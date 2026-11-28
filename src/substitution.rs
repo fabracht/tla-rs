@@ -41,10 +41,44 @@ fn substitute_bound(var: &Arc<str>, body: &Expr, subs: &[(Arc<str>, Expr)]) -> (
 pub fn apply_substitutions(module_defs: &Definitions, subs: &[(Arc<str>, Expr)]) -> Definitions {
     let mut result = BTreeMap::new();
     for (name, (params, body)) in module_defs {
-        let new_body = Arc::new(substitute_expr(body, subs));
-        result.insert(name.clone(), (params.clone(), new_body));
+        let (params, body) = substitute_operator(params, body, subs);
+        result.insert(name.clone(), (params, Arc::new(body)));
     }
     result
+}
+
+/// The operator `params` `body` with `subs` applied, avoiding capture as for a
+/// binder: a substitution of a parameter's name does not reach the body, and a
+/// parameter whose name a replacement uses is renamed to a fresh name first
+/// (`Op(y) == c + y` with `c <- y` becomes `Op(y$0) == y + y$0`).
+fn substitute_operator(
+    params: &[Arc<str>],
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+) -> (Vec<Arc<str>>, Expr) {
+    let free: Vec<(Arc<str>, Expr)> = subs
+        .iter()
+        .filter(|(target, _)| !params.contains(target))
+        .cloned()
+        .collect();
+    let mut body = body.clone();
+    let mut renamed = Vec::with_capacity(params.len());
+    for param in params {
+        if !free.iter().any(|(_, repl)| expr_references(repl, param)) {
+            renamed.push(param.clone());
+            continue;
+        }
+        let fresh = fresh_name(param, |cand| {
+            expr_references(&body, cand)
+                || params.contains(cand)
+                || free
+                    .iter()
+                    .any(|(p, r)| p == cand || expr_references(r, cand))
+        });
+        body = substitute_expr(&body, &[(param.clone(), Expr::Var(fresh.clone()))]);
+        renamed.push(fresh);
+    }
+    (renamed, substitute_expr(&body, &free))
 }
 
 /// `Op(args)'` (or `I!Op(args)'`) as `LET $primed == Op(args) IN $primed'`: priming an operator with
@@ -216,6 +250,45 @@ fn prime_expr(expr: &Expr) -> Expr {
         Expr::EnabledOp(e) => Expr::EnabledOp(p(e)),
 
         Expr::LabeledAction(label, action) => Expr::LabeledAction(label.clone(), p(action)),
+    }
+}
+
+/// `UNCHANGED vars` with `subs` applied: a name replaced by a name or a tuple of
+/// names stays in the `UNCHANGED` as those names, and one replaced by any other
+/// expression `e` becomes `e' = e`.
+fn substitute_unchanged(vars: &[Arc<str>], subs: &[(Arc<str>, Expr)]) -> Expr {
+    let mut names = Vec::new();
+    let mut equations = Vec::new();
+    for name in vars {
+        match subs.iter().find(|(param, _)| param == name) {
+            Some((_, replacement)) => match unchanged_names(replacement) {
+                Some(replaced) => names.extend(replaced),
+                None => equations.push(Expr::Eq(
+                    Box::new(prime_expr(replacement)),
+                    Box::new(replacement.clone()),
+                )),
+            },
+            None => names.push(name.clone()),
+        }
+    }
+    let unchanged = (!names.is_empty()).then_some(Expr::Unchanged(names));
+    unchanged
+        .into_iter()
+        .chain(equations)
+        .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)))
+        .unwrap_or_else(|| Expr::Unchanged(Vec::new()))
+}
+
+/// The names `expr` is made of when it is a name or a tuple of them, nested or
+/// not, as `UNCHANGED` lists them.
+fn unchanged_names(expr: &Expr) -> Option<Vec<Arc<str>>> {
+    match expr {
+        Expr::Var(name) => Some(vec![name.clone()]),
+        Expr::TupleLit(elements) => elements.iter().try_fold(Vec::new(), |mut names, element| {
+            names.extend(unchanged_names(element)?);
+            Some(names)
+        }),
+        _ => None,
     }
 }
 
@@ -475,11 +548,21 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(l, subs)),
             Box::new(substitute_expr(r, subs)),
         ),
-        Expr::CustomOp(name, l, r) => Expr::CustomOp(
-            name.clone(),
-            Box::new(substitute_expr(l, subs)),
-            Box::new(substitute_expr(r, subs)),
-        ),
+        Expr::CustomOp(name, l, r) => {
+            let (l, r) = (substitute_expr(l, subs), substitute_expr(r, subs));
+            let key = crate::ast::infix_key(name);
+            match subs.iter().find(|(param, _)| *param == key).map(|(_, r)| r) {
+                Some(Expr::Var(operator)) => {
+                    Expr::CustomOp(operator.clone(), Box::new(l), Box::new(r))
+                }
+                Some(Expr::QualifiedCall(instance, operator, instance_args))
+                    if instance_args.is_empty() =>
+                {
+                    Expr::QualifiedCall(instance.clone(), operator.clone(), vec![l, r])
+                }
+                _ => Expr::CustomOp(name.clone(), Box::new(l), Box::new(r)),
+            }
+        }
         Expr::Except(base, updates) => {
             let new_updates: Vec<_> = updates
                 .iter()
@@ -564,7 +647,7 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 .collect(),
         ),
 
-        Expr::Unchanged(vars) => Expr::Unchanged(vars.clone()),
+        Expr::Unchanged(vars) => substitute_unchanged(vars, subs),
         Expr::Prime(var) => {
             for (param, replacement) in subs {
                 if param == var {

@@ -877,24 +877,17 @@ fn walk_qualified_call(
             Some((instance_defs.clone(), params.clone(), body.clone()))
         }),
         Expr::FnCall(instance_name, instance_args) => {
-            let concrete: Option<Vec<Value>> = instance_args
-                .iter()
-                .map(|a| eval(a, env, ctx.defs).ok())
-                .collect();
+            let inst_args = super::instance_arguments(instance_args, env, ctx.defs, Some(ctx.vars));
             PARAMETERIZED_INSTANCES.with(|r| {
                 let instances = r.borrow();
                 let param_inst = instances.get(instance_name)?;
                 if instance_args.len() != param_inst.params.len() {
                     return None;
                 }
-                let instance_defs = match &concrete {
-                    Some(vals) => super::resolve_parameterized_defs(param_inst, vals.clone()),
-                    None => super::resolve_parameterized_defs_symbolic(
-                        param_inst,
-                        instance_args.to_vec(),
-                    ),
-                };
-                let (params, body) = instance_defs.get(op)?;
+                let instance_defs =
+                    super::resolve_parameterized_defs_symbolic(param_inst, inst_args.clone());
+                let (params, body) =
+                    instance_defs.get(&crate::ast::instance_key(instance_name, op))?;
                 let params = params.clone();
                 let body = body.clone();
                 Some((instance_defs, params, body))
@@ -903,7 +896,9 @@ fn walk_qualified_call(
         _ => None,
     };
 
-    let Some((instance_defs, params, body)) = resolved else {
+    let (Some((instance_defs, params, body)), Expr::Var(alias) | Expr::FnCall(alias, _)) =
+        (resolved, instance_expr)
+    else {
         let fallback =
             Expr::QualifiedCall(Box::new(instance_expr.clone()), op.clone(), args.to_vec());
         return walk_bool(&fallback, cont, env, ctx, run);
@@ -918,10 +913,7 @@ fn walk_qualified_call(
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let bound_body = substitute_expr(&body, &subs);
 
-    let mut merged = ctx.defs.clone();
-    for (name, def) in instance_defs {
-        merged.insert(name, def);
-    }
+    let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
     let sub_ctx = WalkCtx {
         vars: ctx.vars,
         state_keys: ctx.state_keys,
