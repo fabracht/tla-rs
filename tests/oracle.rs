@@ -2982,3 +2982,26 @@ fn test_should_pass_action_constraint() {
         }
     }
 }
+
+/// `--check-refinement` checks every generated transition, as TLC checks the
+/// refinement's `[][Next]_v` as an implied action: the `x' = x + 3` step leaves
+/// the model through an `ACTION_CONSTRAINT` or a `CONSTRAINT`, and is still no
+/// abstract step.
+#[test]
+fn test_refinement_checks_transitions_outside_constraints() {
+    for name in ["refinement_outside_action", "refinement_outside_constraint"] {
+        let path = format!("test_cases/should_violate/{name}/{name}.tla");
+        let config = CheckerConfig {
+            allow_deadlock: true,
+            check_refinement: Some("A".into()),
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                check_spec_file_with_config(Path::new(&path), config),
+                CheckResult::RefinementViolation(..)
+            ),
+            "{name} must be caught as a refinement violation"
+        );
+    }
+}

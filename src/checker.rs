@@ -1339,6 +1339,36 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     }
                 }
             }
+            if let Some(refinement) = &refinement
+                && let Some(from) = states.get_index(current_idx)
+            {
+                match refinement.step_refines(from, &transition.state, &spec.vars, &base_env, &defs)
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let (mut trace, mut actions) =
+                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        trace.push(transition.state.clone());
+                        actions.push(transition.action.clone());
+                        stats.elapsed_secs = elapsed_secs();
+                        return CheckResult::RefinementViolation(
+                            RefinementViolation {
+                                trace,
+                                actions,
+                                alias: refinement.alias(),
+                                at_init: false,
+                            },
+                            stats,
+                        );
+                    }
+                    Err(e) => {
+                        let (trace, _actions) =
+                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                        return CheckResult::NextError(e, trace, dot);
+                    }
+                }
+            }
             let within_constraints = passes_action_constraints(
                 &config.action_constraints,
                 &mut env,
@@ -1415,36 +1445,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
                     return CheckResult::NextError(e, trace, dot);
-                }
-            }
-            if let Some(refinement) = &refinement
-                && let Some(from) = states.get_index(current_idx)
-            {
-                match refinement.step_refines(from, &transition.state, &spec.vars, &base_env, &defs)
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        let (mut trace, mut actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        trace.push(transition.state.clone());
-                        actions.push(transition.action.clone());
-                        stats.elapsed_secs = elapsed_secs();
-                        return CheckResult::RefinementViolation(
-                            RefinementViolation {
-                                trace,
-                                actions,
-                                alias: refinement.alias(),
-                                at_init: false,
-                            },
-                            stats,
-                        );
-                    }
-                    Err(e) => {
-                        let (trace, _actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
-                    }
                 }
             }
             let canonical = symmetry.canonicalize(&transition.state).into_owned();
