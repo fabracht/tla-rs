@@ -1824,13 +1824,11 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                         )));
                     }
 
-                    let mut inst_arg_vals = Vec::with_capacity(instance_args.len());
-                    for arg_expr in instance_args {
-                        inst_arg_vals.push(eval(arg_expr, env, defs)?);
-                    }
-
+                    let vars = super::global_state::state_vars_in_scope();
+                    let inst_args =
+                        super::instance_arguments(instance_args, env, defs, vars.as_deref());
                     let instance_defs =
-                        super::resolve_parameterized_defs(param_inst, inst_arg_vals);
+                        super::resolve_parameterized_defs_symbolic(param_inst, inst_args);
 
                     let scoped = crate::ast::instance_key(instance_name, op);
                     let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
@@ -2006,13 +2004,11 @@ fn instance_definitions(
             if parameterized.params.len() != args.len() {
                 return None;
             }
-            let values = match args.iter().map(|arg| eval(arg, env, defs)).collect() {
-                Ok(values) => values,
-                Err(error) => return Some(Err(error)),
-            };
+            let vars = super::global_state::state_vars_in_scope();
+            let inst_args = super::instance_arguments(args, env, defs, vars.as_deref());
             (
                 name,
-                super::resolve_parameterized_defs(&parameterized, values),
+                super::resolve_parameterized_defs_symbolic(&parameterized, inst_args),
             )
         }
         _ => return None,

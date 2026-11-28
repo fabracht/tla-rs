@@ -877,23 +877,15 @@ fn walk_qualified_call(
             Some((instance_defs.clone(), params.clone(), body.clone()))
         }),
         Expr::FnCall(instance_name, instance_args) => {
-            let concrete: Option<Vec<Value>> = instance_args
-                .iter()
-                .map(|a| eval(a, env, ctx.defs).ok())
-                .collect();
+            let inst_args = super::instance_arguments(instance_args, env, ctx.defs, Some(ctx.vars));
             PARAMETERIZED_INSTANCES.with(|r| {
                 let instances = r.borrow();
                 let param_inst = instances.get(instance_name)?;
                 if instance_args.len() != param_inst.params.len() {
                     return None;
                 }
-                let instance_defs = match &concrete {
-                    Some(vals) => super::resolve_parameterized_defs(param_inst, vals.clone()),
-                    None => super::resolve_parameterized_defs_symbolic(
-                        param_inst,
-                        instance_args.to_vec(),
-                    ),
-                };
+                let instance_defs =
+                    super::resolve_parameterized_defs_symbolic(param_inst, inst_args.clone());
                 let (params, body) =
                     instance_defs.get(&crate::ast::instance_key(instance_name, op))?;
                 let params = params.clone();

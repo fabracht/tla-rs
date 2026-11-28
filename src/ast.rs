@@ -419,6 +419,13 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
     format!("{alias}.{name}").into()
 }
 
+/// The name under which a substitution renames the infix operator `\name`,
+/// apart from the identifier `name`, which may be a variable, constant or
+/// parameter of the same module.
+pub fn infix_key(name: &str) -> Arc<str> {
+    format!("\\{name}").into()
+}
+
 /// A liveness obligation named after the definition it came from: a cfg `PROPERTY`,
 /// or (legacy, without a cfg that defines the behavior) a `*Spec` definition whose
 /// temporal conjuncts are checked instead of assumed.

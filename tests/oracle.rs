@@ -3008,3 +3008,28 @@ fn test_should_pass_prime_defined_op() {
         result
     );
 }
+
+#[test]
+fn test_should_pass_instance_infix_names_and_variable_arguments() {
+    for (name, states) in [
+        ("instance_infix_names", 3),
+        ("parameterized_instance_unchanged", 3),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_should_violate_parameterized_instance_variable() {
+    let path = Path::new(
+        "test_cases/should_violate/parameterized_instance_variable/parameterized_instance_variable.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "P(a)!Step must step the variable a"
+    );
+}

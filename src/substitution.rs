@@ -550,7 +550,8 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         ),
         Expr::CustomOp(name, l, r) => {
             let (l, r) = (substitute_expr(l, subs), substitute_expr(r, subs));
-            match subs.iter().find(|(param, _)| param == name).map(|(_, r)| r) {
+            let key = crate::ast::infix_key(name);
+            match subs.iter().find(|(param, _)| *param == key).map(|(_, r)| r) {
                 Some(Expr::Var(operator)) => {
                     Expr::CustomOp(operator.clone(), Box::new(l), Box::new(r))
                 }
@@ -558,11 +559,6 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                     if instance_args.is_empty() =>
                 {
                     Expr::QualifiedCall(instance.clone(), operator.clone(), vec![l, r])
-                }
-                Some(Expr::Lambda(params, body)) if params.len() == 2 => {
-                    let bindings: Vec<(Arc<str>, Expr)> =
-                        params.iter().cloned().zip([l, r]).collect();
-                    substitute_expr(body, &bindings)
                 }
                 _ => Expr::CustomOp(name.clone(), Box::new(l), Box::new(r)),
             }

@@ -16,7 +16,7 @@ mod walk;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::ast::Expr;
+use crate::ast::{Env, Expr};
 
 pub type Definitions = crate::ast::DefinitionMap;
 pub type ResolvedInstances = BTreeMap<Arc<str>, Definitions>;
@@ -83,12 +83,25 @@ pub(crate) fn with_instance_definitions(
     merged
 }
 
-pub(crate) fn resolve_parameterized_defs(
-    param_inst: &ParameterizedInstance,
-    inst_arg_vals: Vec<crate::ast::Value>,
-) -> Definitions {
-    let inst_arg_exprs: Vec<Expr> = inst_arg_vals.into_iter().map(Expr::Lit).collect();
-    resolve_parameterized_defs_symbolic(param_inst, inst_arg_exprs)
+/// The arguments of a parameterized instance `P(args)` as they are substituted
+/// for its parameters: an argument that reads no state variable by its value,
+/// and any other as the expression itself, so `P(s)!Step` primes `s` and
+/// `UNCHANGED` of the parameter leaves `s` unchanged. Without `vars`, every
+/// argument is substituted as an expression.
+pub(crate) fn instance_arguments(
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+    vars: Option<&[Arc<str>]>,
+) -> Vec<Expr> {
+    args.iter()
+        .map(|arg| match vars {
+            Some(vars) if !ast_utils::references_state(arg, vars, defs) => {
+                eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit)
+            }
+            _ => arg.clone(),
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_parameterized_defs_symbolic(

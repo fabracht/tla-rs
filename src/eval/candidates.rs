@@ -552,14 +552,17 @@ fn collect_candidates_impl<T: CandidateTarget>(
                         if let Some(param_inst) = instances.get(instance_name)
                             && instance_args.len() == param_inst.params.len()
                         {
-                            let inst_arg_vals: Option<Vec<Value>> = instance_args
-                                .iter()
-                                .map(|arg| eval(arg, env, defs).ok())
-                                .collect();
-
-                            if let Some(inst_arg_vals) = inst_arg_vals {
-                                let instance_defs =
-                                    super::resolve_parameterized_defs(param_inst, inst_arg_vals);
+                            let vars = super::global_state::state_vars_in_scope();
+                            let inst_args = super::instance_arguments(
+                                instance_args,
+                                env,
+                                defs,
+                                vars.as_deref(),
+                            );
+                            {
+                                let instance_defs = super::resolve_parameterized_defs_symbolic(
+                                    param_inst, inst_args,
+                                );
                                 let scoped = crate::ast::instance_key(instance_name, op);
 
                                 if let Some((params, body)) = instance_defs.get(&scoped)
