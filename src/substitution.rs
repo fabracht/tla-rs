@@ -41,10 +41,44 @@ fn substitute_bound(var: &Arc<str>, body: &Expr, subs: &[(Arc<str>, Expr)]) -> (
 pub fn apply_substitutions(module_defs: &Definitions, subs: &[(Arc<str>, Expr)]) -> Definitions {
     let mut result = BTreeMap::new();
     for (name, (params, body)) in module_defs {
-        let new_body = Arc::new(substitute_expr(body, subs));
-        result.insert(name.clone(), (params.clone(), new_body));
+        let (params, body) = substitute_operator(params, body, subs);
+        result.insert(name.clone(), (params, Arc::new(body)));
     }
     result
+}
+
+/// The operator `params` `body` with `subs` applied, avoiding capture as for a
+/// binder: a substitution of a parameter's name does not reach the body, and a
+/// parameter whose name a replacement uses is renamed to a fresh name first
+/// (`Op(y) == c + y` with `c <- y` becomes `Op(y$0) == y + y$0`).
+fn substitute_operator(
+    params: &[Arc<str>],
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+) -> (Vec<Arc<str>>, Expr) {
+    let free: Vec<(Arc<str>, Expr)> = subs
+        .iter()
+        .filter(|(target, _)| !params.contains(target))
+        .cloned()
+        .collect();
+    let mut body = body.clone();
+    let mut renamed = Vec::with_capacity(params.len());
+    for param in params {
+        if !free.iter().any(|(_, repl)| expr_references(repl, param)) {
+            renamed.push(param.clone());
+            continue;
+        }
+        let fresh = fresh_name(param, |cand| {
+            expr_references(&body, cand)
+                || params.contains(cand)
+                || free
+                    .iter()
+                    .any(|(p, r)| p == cand || expr_references(r, cand))
+        });
+        body = substitute_expr(&body, &[(param.clone(), Expr::Var(fresh.clone()))]);
+        renamed.push(fresh);
+    }
+    (renamed, substitute_expr(&body, &free))
 }
 
 /// `Op(args)'` (or `I!Op(args)'`) as `LET $primed == Op(args) IN $primed'`: priming an operator with
@@ -515,15 +549,23 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(r, subs)),
         ),
         Expr::CustomOp(name, l, r) => {
-            let operator = match subs.iter().find(|(param, _)| param == name) {
-                Some((_, Expr::Var(operator))) => operator.clone(),
-                _ => name.clone(),
-            };
-            Expr::CustomOp(
-                operator,
-                Box::new(substitute_expr(l, subs)),
-                Box::new(substitute_expr(r, subs)),
-            )
+            let (l, r) = (substitute_expr(l, subs), substitute_expr(r, subs));
+            match subs.iter().find(|(param, _)| param == name).map(|(_, r)| r) {
+                Some(Expr::Var(operator)) => {
+                    Expr::CustomOp(operator.clone(), Box::new(l), Box::new(r))
+                }
+                Some(Expr::QualifiedCall(instance, operator, instance_args))
+                    if instance_args.is_empty() =>
+                {
+                    Expr::QualifiedCall(instance.clone(), operator.clone(), vec![l, r])
+                }
+                Some(Expr::Lambda(params, body)) if params.len() == 2 => {
+                    let bindings: Vec<(Arc<str>, Expr)> =
+                        params.iter().cloned().zip([l, r]).collect();
+                    substitute_expr(body, &bindings)
+                }
+                _ => Expr::CustomOp(name.clone(), Box::new(l), Box::new(r)),
+            }
         }
         Expr::Except(base, updates) => {
             let new_updates: Vec<_> = updates
