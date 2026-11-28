@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{DefinitionMap, Expr, InstanceDecl, Spec, UnparsedDefinition};
+use crate::ast::{DefinitionMap, Expr, InstanceDecl, Spec, UnparsedDefinition, instance_key};
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
 use crate::substitution::{apply_substitutions, substitute_expr};
@@ -635,21 +635,25 @@ fn rename_substitutions(
         .collect()
 }
 
-/// `definitions` of the instance `alias` with each definition without parameters
-/// also under the key `alias.Name`, which no name in an environment can take
-/// (`.` is not part of an identifier), and every reference to it in the
-/// definitions renamed to that key: a constant or bound variable of the caller
-/// with the same name then cannot stand in for the instance's definition.
-fn scope_definitions(alias: &Arc<str>, definitions: &DefinitionMap) -> DefinitionMap {
+/// `definitions` of the instance `alias` with each definition also under its
+/// [`instance_key`], and every reference to it in the definitions renamed to
+/// that key: a constant, bound variable or definition of the caller with the same
+/// name then cannot stand in for the instance's definition, nor the instance's
+/// for a name of the caller that a `WITH` expression uses.
+fn scope_definitions(
+    alias: &Arc<str>,
+    definitions: &DefinitionMap,
+    declared: &[Arc<str>],
+) -> DefinitionMap {
     let keys: Vec<(Arc<str>, Arc<str>)> = definitions
-        .iter()
-        .filter(|(_, (params, _))| params.is_empty())
-        .map(|(name, _)| (name.clone(), format!("{alias}.{name}").into()))
+        .keys()
+        .map(|name| (name.clone(), instance_key(alias, name)))
         .collect();
-    let renamings: Vec<(Arc<str>, Expr)> = keys
-        .iter()
-        .map(|(name, key)| (name.clone(), Expr::Var(key.clone())))
-        .collect();
+    let renamings = definition_renamings(
+        keys.iter()
+            .map(|(name, key)| (name.clone(), Expr::Var(key.clone()))),
+        declared,
+    );
     let mut scoped = substitute_definitions(definitions, &renamings);
     for (name, key) in keys {
         if let Some(definition) = scoped.get(&name).cloned() {
@@ -657,6 +661,22 @@ fn scope_definitions(alias: &Arc<str>, definitions: &DefinitionMap) -> Definitio
         }
     }
     scoped
+}
+
+/// `renamings` of definitions by name, each for the identifier and for the infix
+/// operator of that name, except an identifier `declared` as a variable or
+/// constant, which then names that and the definition is the infix operator.
+fn definition_renamings(
+    renamings: impl Iterator<Item = (Arc<str>, Expr)>,
+    declared: &[Arc<str>],
+) -> Vec<(Arc<str>, Expr)> {
+    renamings
+        .flat_map(|(name, renaming)| {
+            let infix = (crate::ast::infix_key(&name), renaming.clone());
+            let identifier = (!declared.contains(&name)).then_some((name, renaming));
+            identifier.into_iter().chain([infix])
+        })
+        .collect()
 }
 
 fn declared_names(module: &Spec) -> Vec<Arc<str>> {
@@ -827,15 +847,14 @@ pub fn declared_instances(
         &mut |name| registry.get(name).map(|loaded| loaded.instances.clone()),
         &mut vec![inst.module_name.clone()],
     );
-    let own_definitions: Vec<(Arc<str>, Expr)> = module
-        .definitions
-        .keys()
-        .map(|name| {
+    let own_definitions = definition_renamings(
+        module.definitions.keys().map(|name| {
             let qualified =
                 Expr::QualifiedCall(Box::new(Expr::Var(outer.clone())), name.clone(), Vec::new());
             (name.clone(), qualified)
-        })
-        .collect();
+        }),
+        &declared_names(module),
+    );
     let renamings: Vec<(Arc<str>, Expr)> = inherited
         .iter()
         .cloned()
@@ -899,12 +918,17 @@ pub fn resolve_instance_list(
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &declared_names(module));
                 substitutions.extend(renames);
-                let scoped = scope_definitions(&alias, &module.definitions);
+                let scoped =
+                    scope_definitions(&alias, &module.definitions, &declared_names(module));
                 let substituted = apply_substitutions(&scoped, &substitutions);
                 resolved.insert(alias.clone(), substituted);
                 instance_vars.insert(alias, module.vars.clone());
             } else {
-                let module_defs = scope_definitions(&alias, &module.definitions);
+                let module_defs =
+                    scope_definitions(&alias, &module.definitions, &declared_names(module))
+                        .into_iter()
+                        .filter(|(name, _)| !module.definitions.contains_key(name))
+                        .collect();
                 parameterized.insert(
                     alias,
                     ParameterizedInstance {

@@ -16,7 +16,7 @@ mod walk;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::ast::Expr;
+use crate::ast::{Env, Expr};
 
 pub type Definitions = crate::ast::DefinitionMap;
 pub type ResolvedInstances = BTreeMap<Arc<str>, Definitions>;
@@ -59,12 +59,49 @@ pub(crate) use self::helpers::eval_set;
 pub(crate) use self::state::angle_action_enabled_in;
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 
-pub(crate) fn resolve_parameterized_defs(
-    param_inst: &ParameterizedInstance,
-    inst_arg_vals: Vec<crate::ast::Value>,
+/// `defs` with the definitions of the instance `alias` under their
+/// [`instance_key`](crate::ast::instance_key)s, by which they refer to each
+/// other, as its operators are evaluated: a name of `defs`, which a `WITH`
+/// expression or an argument substituted into them refers to, keeps its
+/// definition.
+pub(crate) fn with_instance_definitions(
+    defs: &Definitions,
+    alias: &str,
+    instance_defs: &Definitions,
 ) -> Definitions {
-    let inst_arg_exprs: Vec<Expr> = inst_arg_vals.into_iter().map(Expr::Lit).collect();
-    resolve_parameterized_defs_symbolic(param_inst, inst_arg_exprs)
+    let prefix = crate::ast::instance_key(alias, "");
+    let mut merged = defs.clone();
+    for (name, def) in instance_defs
+        .range::<str, _>((
+            std::ops::Bound::Included(&*prefix),
+            std::ops::Bound::Unbounded,
+        ))
+        .take_while(|(name, _)| name.starts_with(&*prefix))
+    {
+        merged.insert(name.clone(), def.clone());
+    }
+    merged
+}
+
+/// The arguments of a parameterized instance `P(args)` as they are substituted
+/// for its parameters: an argument that reads no state variable by its value,
+/// and any other as the expression itself, so `P(s)!Step` primes `s` and
+/// `UNCHANGED` of the parameter leaves `s` unchanged. Without `vars`, every
+/// argument is substituted as an expression.
+pub(crate) fn instance_arguments(
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+    vars: Option<&[Arc<str>]>,
+) -> Vec<Expr> {
+    args.iter()
+        .map(|arg| match vars {
+            Some(vars) if !ast_utils::references_state(arg, vars, defs) => {
+                eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit)
+            }
+            _ => arg.clone(),
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_parameterized_defs_symbolic(
