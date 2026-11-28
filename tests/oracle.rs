@@ -3067,3 +3067,44 @@ fn test_should_violate_parameterized_instance_variable() {
         "P(a)!Step must step the variable a"
     );
 }
+
+/// As in TLC, a successor's `CONSTRAINT` is evaluated before the
+/// `ACTION_CONSTRAINT`, and the action constraint only when the state
+/// constraint holds: `f[x']` is never applied outside `f`'s domain here, while
+/// `g[x]` is, and its error is reported.
+#[test]
+fn test_constraint_before_action_constraint() {
+    let path = Path::new("test_cases/should_pass/constraint_order/constraint_order.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("constraint_order.tla should pass, got: {other:?}"),
+    }
+    let path =
+        Path::new("test_cases/should_error/constraint_order_error/constraint_order_error.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::NextError(..)),
+        "g[4] in the CONSTRAINT must be reported"
+    );
+}
+
+/// A successor outside the `CONSTRAINT` that breaks both an invariant and the
+/// refinement is reported for the invariant, as TLC checks invariants before
+/// implied actions.
+#[test]
+fn test_refinement_after_invariant_on_excluded_successor() {
+    let path = Path::new(
+        "test_cases/should_violate/refinement_after_invariant/refinement_after_invariant.tla",
+    );
+    let config = CheckerConfig {
+        allow_deadlock: true,
+        check_refinement: Some("A".into()),
+        ..Default::default()
+    };
+    assert!(
+        matches!(
+            check_spec_file_with_config(path, config),
+            CheckResult::InvariantViolation(..)
+        ),
+        "the invariant must be reported before the refinement"
+    );
+}
