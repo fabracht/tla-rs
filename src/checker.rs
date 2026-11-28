@@ -1,6 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,6 +34,8 @@ pub struct CheckerConfig {
     pub max_depth: usize,
     pub max_seconds: Option<u64>,
     pub symmetric_constants: Vec<Arc<str>>,
+    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model values.
+    pub symmetry_definition: Option<(Arc<str>, Expr)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub export_dot_path: Option<PathBuf>,
     pub allow_deadlock: bool,
@@ -102,6 +102,7 @@ impl Default for CheckerConfig {
             max_depth: 100,
             max_seconds: None,
             symmetric_constants: Vec::new(),
+            symmetry_definition: None,
             #[cfg(not(target_arch = "wasm32"))]
             export_dot_path: None,
             allow_deadlock: false,
@@ -659,16 +660,30 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             );
         }
     }
+    if let Some((name, definition)) = &config.symmetry_definition {
+        match symmetry_of_definition(name, definition, &domains, &defs, config.quiet) {
+            Ok(Some(sets)) => {
+                for set in sets {
+                    symmetry.add_symmetric_set(set);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => return CheckResult::PrepareError(error),
+        }
+    }
     if !symmetry.is_empty() && !config.quiet {
-        eprintln!(
-            "  Symmetry reduction enabled for: {}",
-            config
-                .symmetric_constants
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let sources: Vec<String> = config
+            .symmetric_constants
+            .iter()
+            .map(|constant| constant.to_string())
+            .chain(
+                config
+                    .symmetry_definition
+                    .iter()
+                    .map(|(name, _)| format!("SYMMETRY {name}")),
+            )
+            .collect();
+        eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
     }
 
     update_checker_stats(EvalCheckerStats {
@@ -790,7 +805,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
 
     let refinement = match &config.check_refinement {
         Some(alias) => {
-            if !config.symmetric_constants.is_empty() {
+            if !config.symmetric_constants.is_empty() || config.symmetry_definition.is_some() {
                 return CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(
                     "--check-refinement cannot be combined with --symmetry: symmetry reduction \
                      prunes symmetric transitions, so a refinement violation on a pruned sibling \
@@ -1709,6 +1724,77 @@ fn violated_action_property<'a>(
     }
     Ok(violated)
 }
+
+/// The symmetric sets a cfg `SYMMETRY name` gives: `definition` evaluated to a
+/// set of permutations of model values. `None`, with a warning, when the value
+/// is not such a set, or its permutations do not generate every permutation of
+/// each of their sets.
+fn symmetry_of_definition(
+    name: &Arc<str>,
+    definition: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    quiet: bool,
+) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
+    let warn = |reason: String| {
+        if !quiet {
+            eprintln!("  Warning: SYMMETRY '{name}' {reason}; checking without symmetry");
+        }
+        Ok(None)
+    };
+    let members = match eval(definition, &mut constants.clone(), defs) {
+        Ok(Value::Set(members)) => members,
+        Ok(other) => {
+            return warn(format!(
+                "is {}, not a set of permutations",
+                format_value(&other)
+            ));
+        }
+        Err(error) => {
+            return warn(format!(
+                "cannot be evaluated: {}",
+                format_eval_error(&error)
+            ));
+        }
+    };
+    let (permutations, others): (Vec<_>, Vec<_>) = members
+        .iter()
+        .partition(|member| crate::symmetry::permutation_of(member).is_some());
+    if !others.is_empty() && !quiet {
+        let others: Vec<String> = others.into_iter().map(format_value).collect();
+        eprintln!(
+            "  Warning: SYMMETRY '{name}' members that are not values of Permutations are ignored, as in TLC: {}",
+            others.join(", ")
+        );
+    }
+    let permutations: Vec<crate::symmetry::Permutation> = permutations
+        .into_iter()
+        .filter_map(crate::symmetry::permutation_of)
+        .collect();
+    let non_model: BTreeSet<String> = permutations
+        .iter()
+        .flat_map(|permutation| permutation.keys())
+        .filter(|element| !matches!(element, Value::Model(_)))
+        .map(format_value)
+        .collect();
+    if !non_model.is_empty() {
+        return Err(PrepareSpecError::NonModelValueSymmetry(
+            name.clone(),
+            non_model.into_iter().collect(),
+        ));
+    }
+    match SymmetryConfig::symmetric_sets_of(&permutations, MAX_SYMMETRY_GROUP) {
+        Some(sets) => Ok(Some(sets)),
+        None => warn(format!(
+            "does not generate the permutations of each of its sets (or more than \
+             {MAX_SYMMETRY_GROUP} permutations)"
+        )),
+    }
+}
+
+/// The most permutations a `SYMMETRY` whose members are not all of one product of
+/// `Permutations` may generate before it is given up.
+const MAX_SYMMETRY_GROUP: usize = 40_320;
 
 fn record_property_violation(
     stats: &mut CheckStats,

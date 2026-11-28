@@ -83,7 +83,7 @@ Supported directives:
 - `INIT`/`NEXT`, or `SPECIFICATION` (temporal formula in `Init /\ [][Next]_vars` form, with exactly one `[][Next]_v` conjunct, as in TLC)
 - `CONSTANT`/`CONSTANTS`: `Name = value` assignments, or `Name <- Def` substitutions. A constant `Name` takes the value of the zero-parameter definition `Def`. Any other `Name` is an operator: one the spec defines, directly or through the modules it extends or instances, or a built-in (`Nat`, `Int`, or an operator of the standard modules such as `Seq` or `Cardinality`). As in TLC, the definition of it that the spec sees is replaced by `Def` wherever it is used, including by modules it instances, while a module that defines its own operator of that name keeps it. `Def` must take the same number of arguments, and may be `Nat`, `Int`, `BOOLEAN` or `STRING` (`Init <- MCInit`, `Seq <- LimitedSeq`, `Nat <- Int`)
 - `INVARIANT`/`INVARIANTS` and `PROPERTY`/`PROPERTIES`
-- `SYMMETRY`
+- `SYMMETRY`: a definition whose value is a set of permutations, as `Permutations(S)` gives them (`S` a constant or a defined set of model values, or a union of such sets of permutations); as in TLC, members not given by `Permutations` are ignored with a warning, and the symmetric sets are those the permutations move
 - `CHECK_DEADLOCK TRUE|FALSE` (`FALSE` is the same as `--allow-deadlock`)
 - `SYMBOLIC_INTEGERS TRUE|FALSE` (same as `--symbolic-integers`)
 - `CONSTRAINT`/`CONSTRAINTS`: states outside the constraint are still checked against invariants, as in TLC, but not explored further

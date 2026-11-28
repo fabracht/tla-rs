@@ -2971,3 +2971,19 @@ fn test_should_pass_prime_defined_op() {
         result
     );
 }
+
+#[test]
+fn test_should_pass_symmetry_definitions() {
+    for (name, states) in [
+        ("symmetry_defined_set", 1),
+        ("symmetry_union", 2),
+        ("symmetry_mixed_members", 2),
+        ("symmetry_overlapping", 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
