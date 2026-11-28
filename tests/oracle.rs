@@ -2971,3 +2971,14 @@ fn test_should_pass_prime_defined_op() {
         result
     );
 }
+
+#[test]
+fn test_should_pass_action_constraint() {
+    for (name, states) in [("action_constraint", 7), ("action_constraint_deadlock", 4)] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}

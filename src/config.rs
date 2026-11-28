@@ -1029,6 +1029,24 @@ pub fn apply_config(
         }
     }
 
+    for c in &cfg.action_constraints {
+        match spec.definitions.get(c.as_ref()) {
+            Some((params, expr)) if params.is_empty() => {
+                checker_config.action_constraints.push((**expr).clone());
+            }
+            Some(_) => {
+                return Err(format!(
+                    "ACTION_CONSTRAINT definition '{c}' must have zero parameters"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "ACTION_CONSTRAINT definition '{c}' not found in spec"
+                ));
+            }
+        }
+    }
+
     if let Some(view_name) = &cfg.view {
         match spec.definitions.get(view_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
@@ -1049,15 +1067,6 @@ pub fn apply_config(
         warnings.push(format!(
             "{directive} '{name}' is not yet supported, ignoring"
         ));
-    }
-
-    if !cfg.action_constraints.is_empty() {
-        for c in &cfg.action_constraints {
-            warnings.push(format!(
-                "ACTION_CONSTRAINT '{}' is not yet supported, ignoring",
-                c
-            ));
-        }
     }
 
     Ok(warnings)

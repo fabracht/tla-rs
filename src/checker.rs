@@ -52,6 +52,8 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
+    /// The cfg `ACTION_CONSTRAINT`s: a transition that falsifies one is not taken.
+    pub action_constraints: Vec<Expr>,
     /// The cfg `VIEW`: states with the same value of it are the same state.
     pub view: Option<Expr>,
     pub allow_unassigned_stutter: bool,
@@ -118,6 +120,7 @@ impl Default for CheckerConfig {
             #[cfg(not(target_arch = "wasm32"))]
             trace_json_path: None,
             state_constraints: Vec::new(),
+            action_constraints: Vec::new(),
             view: None,
             allow_unassigned_stutter: false,
             use_inference_engine: false,
@@ -1336,7 +1339,19 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     }
                 }
             }
-            match state_passes_constraints(&transition.state, &mut constraint_env) {
+            let within_constraints = passes_action_constraints(
+                &config.action_constraints,
+                &mut env,
+                &primed_vars,
+                &transition.state,
+                &defs,
+                &ctx,
+            )
+            .and_then(|passes| match passes {
+                true => state_passes_constraints(&transition.state, &mut constraint_env),
+                false => Ok(false),
+            });
+            match within_constraints {
                 Ok(true) => {}
                 Ok(false) => {
                     if needs_liveness_check {
@@ -1708,6 +1723,36 @@ fn violated_action_property<'a>(
         }
     }
     Ok(violated)
+}
+
+/// Whether the transition to `successor` satisfies every `ACTION_CONSTRAINT`;
+/// `env` holds the current state and gets the successor bound to the primed names.
+fn passes_action_constraints(
+    constraints: &[Expr],
+    env: &mut Env,
+    primed_vars: &[Arc<str>],
+    successor: &State,
+    defs: &Definitions,
+    ctx: &EvalContext,
+) -> Result<bool, EvalError> {
+    if constraints.is_empty() {
+        return Ok(true);
+    }
+    bind_state(env, primed_vars, successor);
+    for constraint in constraints {
+        match eval_with_context(constraint, env, defs, ctx)? {
+            Value::Bool(true) => {}
+            Value::Bool(false) => return Ok(false),
+            other => {
+                return Err(EvalError::type_mismatch_ctx(
+                    "Bool",
+                    other,
+                    "ACTION_CONSTRAINT",
+                ));
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn record_property_violation(
