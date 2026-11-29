@@ -576,7 +576,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn at_line_start(&self) -> bool {
-        self.pos == 0 || self.input[..self.pos].ends_with('\n')
+        let before = &self.input[..self.pos];
+        let line = before.rsplit_once('\n').map_or(before, |(_, line)| line);
+        line.chars().all(|c| c == ' ' || c == '\t' || c == '\r')
     }
 
     fn starts_with(&self, s: &str) -> bool {
