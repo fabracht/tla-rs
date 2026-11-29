@@ -852,6 +852,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let unparsed_definitions: Vec<String> = spec
+        .unparsed_definitions()
+        .map(|unparsed| unparsed.to_string())
+        .collect();
+
     let mut domains = Env::new();
 
     let cfg_path = config_path.or_else(|| {
@@ -957,6 +962,11 @@ fn main() -> ExitCode {
 
         println!("  Invariants: {} detected", spec.invariants.len());
         println!("  Definitions: {} declared", spec.definitions.len());
+
+        for unparsed in &unparsed_definitions {
+            eprintln!("  Parse error: {unparsed}");
+            has_issues = true;
+        }
 
         config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =

@@ -1856,3 +1856,21 @@ fn validate_spec_classifies_properties_for_the_requested_liveness_engine() {
         "the legacy engine rejects it"
     );
 }
+
+#[test]
+fn validate_spec_warns_about_a_definition_of_an_extended_module_that_did_not_parse() {
+    let out = runner::validate_spec(&ValidateSpecInput {
+        spec_path: "test_cases/should_error/validate_unparsed/U.tla".to_string(),
+        constants: Default::default(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    let warnings = out.warnings;
+    assert!(
+        warnings.iter().any(|w| w
+            .message
+            .contains("`Unused` is defined, but its definition did not parse")
+            && w.message.contains("ulib.tla:6:14")),
+        "got: {warnings:?}"
+    );
+}
