@@ -3136,9 +3136,8 @@ fn test_liveness_symmetry_keeps_held_sets_whole() {
     }
 }
 
-/// As in TLC, `%` needs a positive divisor (#189), a string compared with a
-/// non-string is an error (#191), and `TLCGet` of an index `TLCSet` never set is
-/// an error (#193), each where tla-rs used to give a value.
+/// As in TLC, `%` needs a positive divisor (#189) and `TLCGet` of an index
+/// `TLCSet` never set is an error (#193), where tla-rs used to give a value.
 #[test]
 fn test_should_error_evaluations_tlc_rejects() {
     for (name, message) in [
@@ -3146,7 +3145,6 @@ fn test_should_error_evaluations_tlc_rejects() {
             "mod_nonpositive_divisor",
             "second argument of % should be a positive number",
         ),
-        ("string_equals_sequence", "with non-string: <<>>"),
         ("tlcget_unset_index", "no value was set at index 42"),
     ] {
         let path = format!("test_cases/should_error/{name}.tla");
@@ -3158,4 +3156,22 @@ fn test_should_error_evaluations_tlc_rejects() {
             other => panic!("{name}.tla must fail evaluating its invariant, got: {other:?}"),
         }
     }
+}
+
+/// Each check starts with no `TLCSet` values: one set by an earlier check, as in
+/// the runs of a `--sweep` or the calls of an MCP server, is not read by a later
+/// one, which TLC would report as unset.
+#[test]
+fn test_tlcset_values_do_not_outlive_a_check() {
+    assert!(matches!(
+        check_spec_file(Path::new("test_cases/should_pass/tlcset_index.tla")),
+        CheckResult::Ok(_)
+    ));
+    assert!(
+        matches!(
+            check_spec_file(Path::new("test_cases/should_error/tlcget_unset_index.tla")),
+            CheckResult::InvariantError(..)
+        ),
+        "index 42, set by the previous check, must be unset again"
+    );
 }

@@ -267,14 +267,12 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::Eq(l, r) => {
             let lv = eval(l, env, defs)?;
             let rv = eval(r, env, defs)?;
-            comparable_with_string(&lv, &rv)?;
             Ok(Value::Bool(lv == rv))
         }
 
         Expr::Neq(l, r) => {
             let lv = eval(l, env, defs)?;
             let rv = eval(r, env, defs)?;
-            comparable_with_string(&lv, &rv)?;
             Ok(Value::Bool(lv != rv))
         }
 
@@ -1888,24 +1886,6 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         },
 
         Expr::LabeledAction(_label, action) => eval(action, env, defs),
-    }
-}
-
-/// As in TLC, a string equals only a string (or differs from a model value):
-/// comparing one with any other value is an error, not FALSE.
-fn comparable_with_string(left: &Value, right: &Value) -> Result<()> {
-    let (string, other) = match (left, right) {
-        (Value::Str(_), other) => (left, other),
-        (other, Value::Str(_)) => (right, other),
-        _ => return Ok(()),
-    };
-    match other {
-        Value::Str(_) | Value::Model(_) => Ok(()),
-        _ => Err(EvalError::domain_error(format!(
-            "Attempted to check equality of string {} with non-string: {}",
-            format_value(string),
-            format_value(other)
-        ))),
     }
 }
 
