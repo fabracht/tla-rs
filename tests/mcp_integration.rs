@@ -128,9 +128,11 @@ fn check_spec_returns_invariant_violation_with_trace() {
             invariant,
             trace,
             actions,
+            properties_checked,
             stats,
         } => {
             assert_eq!(invariant.as_deref(), Some("Inv"));
+            assert!(properties_checked.is_empty());
             assert!(!trace.is_empty());
             assert_eq!(trace.len(), actions.len());
             let first = trace.first().unwrap();

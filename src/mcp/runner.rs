@@ -348,6 +348,7 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
                     invariant: invariant_name(spec, cex.violated_invariant),
                     trace,
                     actions,
+                    properties_checked: properties_checked(&stats),
                     stats: summarize_stats(&stats),
                 };
             }
@@ -360,11 +361,7 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
                 );
             }
             CheckOutcome::Ok {
-                properties_checked: stats
-                    .properties_checked
-                    .iter()
-                    .map(|name| name.to_string())
-                    .collect(),
+                properties_checked: properties_checked(&stats),
                 stats: summarize_stats(&stats),
             }
         }
@@ -375,6 +372,7 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
                 invariant,
                 trace,
                 actions,
+                properties_checked: properties_checked(&stats),
                 stats: summarize_stats(&stats),
             }
         }
@@ -423,6 +421,7 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
                 .into_iter()
                 .map(|a| a.map(|s| s.to_string()))
                 .collect(),
+            properties_checked: properties_checked(&stats),
             stats: summarize_stats(&stats),
         },
         CheckResult::MaxStatesExceeded(stats) => CheckOutcome::LimitReached {
@@ -547,6 +546,15 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
         error: outcome.1,
         partial_stats: None,
     }
+}
+
+/// The cfg `PROPERTY` names the search checked to the end without a violation.
+fn properties_checked(stats: &crate::checker::CheckStats) -> Vec<String> {
+    stats
+        .properties_checked
+        .iter()
+        .map(|name| name.to_string())
+        .collect()
 }
 
 fn invariant_name(spec: &Spec, idx: usize) -> Option<String> {
@@ -992,6 +1000,7 @@ mod tests {
             other => panic!("the invariant InvBad must fail with its parse error: {other:?}"),
         }
     }
+
     #[test]
     fn check_spec_reports_violations_recorded_under_continue_on_violation() {
         let dir_name = "tlc_test_check_spec_continue_on_violation";
@@ -1011,6 +1020,34 @@ mod tests {
                 assert_eq!(trace.len(), 3);
             }
             other => panic!("the recorded violation of InvSafe must be reported: {other:?}"),
+        }
+    }
+    #[test]
+    fn check_spec_reports_property_violations_recorded_under_continue_on_violation() {
+        let dir_name = "tlc_test_check_spec_continue_on_property_violation";
+        let spec = "---- MODULE ContProp ----\nEXTENDS Naturals\nVARIABLES x\nInit == x = 0\nNext == x' = (x + 1) % 3\nStep == [][x' # 2]_x\nLive == []<>(x = 0)\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\n====\n";
+        let path = write_spec(dir_name, spec);
+        let mut cfg = std::fs::File::create(path.with_extension("cfg")).expect("create cfg");
+        cfg.write_all(b"SPECIFICATION Spec\nPROPERTY Step Live\n")
+            .expect("write cfg");
+        let input = CheckSpecInput {
+            continue_on_violation: true,
+            ..check_input(&path)
+        };
+        let out = check_spec(&input);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(dir_name));
+        match &out.outcome {
+            CheckOutcome::PropertyViolation {
+                property,
+                trace,
+                properties_checked,
+                ..
+            } => {
+                assert_eq!(property, "Step");
+                assert_eq!(trace.len(), 3);
+                assert_eq!(properties_checked, &vec!["Live".to_string()]);
+            }
+            other => panic!("the recorded violation of Step must be reported: {other:?}"),
         }
     }
 }
