@@ -3222,6 +3222,33 @@ fn test_should_pass_lazy_instance_argument() {
     );
 }
 
+/// A deferred argument keeps a primed state variable a name (#296): `6 \div x'`
+/// is evaluated in the next state, where `x' = 0`, as in TLC, not with the
+/// current `x = 1`.
+#[test]
+fn test_should_error_lazy_primed_argument() {
+    let path = Path::new("test_cases/should_error/lazy_primed_argument.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("6 \\div x' is 6 \\div 0, got: {other:?}"),
+    }
+}
+
+/// An undefined name in an unused argument is still an error (#296), as SANY
+/// rejects it wherever it is.
+#[test]
+fn test_should_error_lazy_undefined_argument() {
+    let path = Path::new("test_cases/should_error/lazy_undefined_argument.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("Undefinedd"), "got: {e}")
+        }
+        other => panic!("Undefinedd is not defined, got: {other:?}"),
+    }
+}
+
 /// The same argument, used by the body, is still an error (#296).
 #[test]
 fn test_should_error_lazy_used_argument() {
