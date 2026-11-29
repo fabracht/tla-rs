@@ -907,6 +907,7 @@ pub fn apply_config(
             ));
         }
     } else {
+        checker_config.cfg_invariants = true;
         let mut new_invariants = Vec::new();
         let mut new_names = Vec::new();
         for inv_name in &cfg.invariants {
