@@ -3081,3 +3081,17 @@ fn test_symmetry_sets_given_twice_or_overlapping() {
         other => panic!("symmetry_recursive.tla should pass, got: {other:?}"),
     }
 }
+
+/// Liveness under a `SYMMETRY` whose sets hold elements no state uses is checked
+/// on the expanded graph: permuting those elements renames no state, so they do
+/// not count toward the size of the group, which would otherwise make liveness
+/// fall back to the representatives and report a cycle that is no behavior.
+#[test]
+fn test_liveness_symmetry_with_unused_elements() {
+    let path =
+        Path::new("test_cases/should_pass/symmetry_unused_elements/symmetry_unused_elements.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "Prop holds under SF for every element of S"
+    );
+}

@@ -1907,6 +1907,12 @@ fn expand_by_symmetry(
         renamed_successors,
         excluded_successors,
     } = *reduced;
+    let symmetry = &symmetry.restricted_to(
+        states
+            .iter()
+            .chain(excluded_successors.iter().flatten())
+            .chain(renamed_successors.values()),
+    );
     let group = symmetry
         .group(limit / states.len().max(1))
         .ok_or(TooLarge)?;
