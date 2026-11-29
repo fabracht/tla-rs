@@ -255,7 +255,7 @@ impl Parser {
             self.advance();
             self.consume_label();
             let first_line = self.current_line();
-            let mut left = self.parse_comparison()?;
+            let mut left = self.parse_bulleted_comparison(anchor_col)?;
             while *self.peek() == Token::And {
                 let col = self.current_column();
                 let line = self.current_line();
@@ -263,7 +263,7 @@ impl Parser {
                     break;
                 }
                 self.advance();
-                let right = self.parse_comparison()?;
+                let right = self.parse_bulleted_comparison(anchor_col)?;
                 left = Expr::And(Box::new(left), Box::new(right));
             }
             return Ok(left);
@@ -291,6 +291,13 @@ impl Parser {
             }
         }
         Ok(left)
+    }
+
+    fn parse_bulleted_comparison(&mut self, column: u32) -> Result<Expr> {
+        self.list_col_stack.push(column);
+        let item = self.parse_comparison();
+        self.list_col_stack.pop();
+        item
     }
 
     pub(super) fn parse_quantifier_body(&mut self) -> Result<Expr> {

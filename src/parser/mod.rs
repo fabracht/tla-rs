@@ -465,6 +465,21 @@ mod tests {
         assert_eq!(disjuncts(else_branch), 3);
     }
 
+    #[test]
+    fn let_in_a_branch_bullet_ends_at_the_next_bullet() {
+        let input = r"IF x = 0
+THEN /\ y' = LET k == TRUE IN k
+     /\ x' = x + 1
+ELSE /\ x' = LET k == 2 IN k
+     /\ y' = FALSE";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, then_branch, else_branch) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        assert_eq!(conjuncts(then_branch), 2, "got {then_branch:?}");
+        assert_eq!(conjuncts(else_branch), 2, "got {else_branch:?}");
+    }
+
     fn conjuncts(e: &Expr) -> usize {
         match e {
             Expr::And(l, r) => conjuncts(l) + conjuncts(r),
