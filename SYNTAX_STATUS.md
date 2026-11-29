@@ -390,7 +390,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 | `a ** b == a * b` (user-defined infix operator) | The module fails to parse; [#186](https://github.com/fabracht/tla-rs/issues/186) | Supported |
 | `⟨1, 2⟩`, `1 ÷ 1`, `Op ≜ e` | Error: unexpected character; [#194](https://github.com/fabracht/tla-rs/issues/194) | Supported |
 | `Cardinality` used without `EXTENDS FiniteSets` | Evaluated; [#192](https://github.com/fabracht/tla-rs/issues/192) | Error: unknown operator |
-| cfg `ACTION_CONSTRAINT`, `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
+| cfg `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
 | Liveness under `SYMMETRY` | Checked on the graph expanded by the symmetry group (TLC's verdict without `SYMMETRY`) | Unsound for liveness (TLC warns) |
 
 ---

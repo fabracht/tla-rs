@@ -3010,6 +3010,40 @@ fn test_should_pass_prime_defined_op() {
 }
 
 #[test]
+fn test_should_pass_action_constraint() {
+    for (name, states) in [("action_constraint", 7), ("action_constraint_deadlock", 4)] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// `--check-refinement` checks every generated transition, as TLC checks the
+/// refinement's `[][Next]_v` as an implied action: the `x' = x + 3` step leaves
+/// the model through an `ACTION_CONSTRAINT` or a `CONSTRAINT`, and is still no
+/// abstract step.
+#[test]
+fn test_refinement_checks_transitions_outside_constraints() {
+    for name in ["refinement_outside_action", "refinement_outside_constraint"] {
+        let path = format!("test_cases/should_violate/{name}/{name}.tla");
+        let config = CheckerConfig {
+            allow_deadlock: true,
+            check_refinement: Some("A".into()),
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                check_spec_file_with_config(Path::new(&path), config),
+                CheckResult::RefinementViolation(..)
+            ),
+            "{name} must be caught as a refinement violation"
+        );
+    }
+}
+
+#[test]
 fn test_should_pass_instance_infix_names_and_variable_arguments() {
     for (name, states) in [
         ("instance_infix_names", 3),
@@ -3031,6 +3065,118 @@ fn test_should_violate_parameterized_instance_variable() {
     assert!(
         matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
         "P(a)!Step must step the variable a"
+    );
+}
+
+/// As in TLC, a successor's `CONSTRAINT` is evaluated before the
+/// `ACTION_CONSTRAINT`, and the action constraint only when the state
+/// constraint holds: `f[x']` is never applied outside `f`'s domain here, while
+/// `g[x]` is, and its error is reported.
+#[test]
+fn test_constraint_before_action_constraint() {
+    let path = Path::new("test_cases/should_pass/constraint_order/constraint_order.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("constraint_order.tla should pass, got: {other:?}"),
+    }
+    let path =
+        Path::new("test_cases/should_error/constraint_order_error/constraint_order_error.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::NextError(..)),
+        "g[4] in the CONSTRAINT must be reported"
+    );
+}
+
+/// A successor outside the `CONSTRAINT` that breaks both an invariant and the
+/// refinement is reported for the invariant, as TLC checks invariants before
+/// implied actions.
+#[test]
+fn test_refinement_after_invariant_on_excluded_successor() {
+    let path = Path::new(
+        "test_cases/should_violate/refinement_after_invariant/refinement_after_invariant.tla",
+    );
+    let config = CheckerConfig {
+        allow_deadlock: true,
+        check_refinement: Some("A".into()),
+        ..Default::default()
+    };
+    assert!(
+        matches!(
+            check_spec_file_with_config(path, config),
+            CheckResult::InvariantViolation(..)
+        ),
+        "the invariant must be reported before the refinement"
+    );
+}
+
+/// On a transition outside the constraints, the constraints and the successor's
+/// invariants are evaluated before the `PROPERTY` action parts, as in TLC: the
+/// invariant is reported, and an `ACTION_CONSTRAINT` that cannot be evaluated is
+/// reported as such.
+#[test]
+fn test_constraints_and_invariants_before_action_properties() {
+    let path = Path::new(
+        "test_cases/should_violate/invariant_before_action_property/invariant_before_action_property.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the invariant must be reported before the action property"
+    );
+    let path =
+        Path::new("test_cases/should_error/action_constraint_error/action_constraint_error.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::NextError(..)),
+        "f[2] in the ACTION_CONSTRAINT must be reported"
+    );
+}
+
+/// A successor's `CONSTRAINT` and, when it is outside the constraints, its
+/// invariants are evaluated at the successor's level, as in TLC:
+/// `TLCGet("level")` is one more than that of the state it comes from.
+#[test]
+fn test_successor_level_in_constraints_and_excluded_invariants() {
+    let path = Path::new("test_cases/should_pass/constraint_level/constraint_level.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("constraint_level.tla should pass, got: {other:?}"),
+    }
+    let path = Path::new(
+        "test_cases/should_violate/excluded_successor_level/excluded_successor_level.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "TLCGet(\"level\") <= 3 must fail at the excluded successor of level 4"
+    );
+    let path = Path::new(
+        "test_cases/should_violate/excluded_successor_every_level/excluded_successor_every_level.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "x = 99 reached again at level 3 must be checked again"
+    );
+}
+
+#[test]
+fn test_should_error_action_constraint_definition_did_not_parse() {
+    let mut spec = parse(
+        "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x < 0 /\\ x' = x + 1\nAC == x' \\in {1, 2, }",
+    )
+    .expect("spec parses");
+    let cfg = parse_cfg("INIT Init\nNEXT Next\nACTION_CONSTRAINT AC\n").expect("cfg parses");
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut CheckerConfig::default(),
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("ACTION_CONSTRAINT AC must report why AC did not parse");
+    };
+    assert!(
+        message.contains("ACTION_CONSTRAINT `AC` is defined, but its definition did not parse"),
+        "{message}"
     );
 }
 
