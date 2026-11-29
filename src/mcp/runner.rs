@@ -286,10 +286,8 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
     }
 
     let advisories = collect_advisories(input);
-    let predicate_warning = crate::checker::unchecked_predicate_warning(
-        &loaded.spec,
-        !loaded.checker_config.count_properties.is_empty(),
-    );
+    let predicate_warning =
+        crate::checker::unchecked_predicate_warning(&loaded.spec, &loaded.checker_config);
 
     let legacy_warning =
         crate::config::legacy_temporal_warning(&loaded.spec, loaded.checker_config.check_liveness);
