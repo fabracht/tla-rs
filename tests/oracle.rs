@@ -3041,6 +3041,7 @@ fn test_should_pass_symmetry_definitions() {
         ("symmetry_union", 2),
         ("symmetry_mixed_members", 2),
         ("symmetry_overlapping", 2),
+        ("symmetry_large_union", 2),
     ] {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         match check_spec_file(Path::new(&path)) {

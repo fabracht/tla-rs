@@ -18,33 +18,6 @@ impl SymmetryConfig {
         }
     }
 
-    /// The symmetric sets of the group `permutations` generate, as a cfg
-    /// `SYMMETRY` gives it: its orbits, when the group permutes each of them in
-    /// every way (`Permutations(S)`, or a union of them). `None` when it does
-    /// not, or when it has more than `limit` elements.
-    pub fn symmetric_sets_of(
-        permutations: &[Permutation],
-        limit: usize,
-    ) -> Option<Vec<BTreeSet<Value>>> {
-        let elements: BTreeSet<Value> = permutations
-            .iter()
-            .flat_map(|permutation| permutation.keys().cloned())
-            .collect();
-        let generators: BTreeSet<Permutation> = permutations
-            .iter()
-            .map(|permutation| completed(permutation, &elements))
-            .collect();
-        let orbits = orbits(&generators, &elements);
-        let full_order = orbits.iter().try_fold(1usize, |order, orbit| {
-            (1..=orbit.len()).try_fold(order, |acc, n| acc.checked_mul(n))
-        });
-        if full_order == Some(generators.len()) {
-            return Some(orbits);
-        }
-        let order = group_order(&generators, &elements, limit)?;
-        (full_order == Some(order)).then_some(orbits)
-    }
-
     pub fn add_symmetric_set(&mut self, elements: BTreeSet<Value>) {
         if elements.len() > 1 {
             self.symmetric_sets.push(elements);
@@ -233,84 +206,6 @@ impl SymmetryConfig {
             }
         }
     }
-}
-
-/// The permutation a member of a cfg `SYMMETRY` set stands for, when it is one
-/// `Permutations(S)` gives: a tuple whose `i`-th component is the image of the
-/// `i`-th least element of `S`.
-pub fn permutation_of(value: &Value) -> Option<Permutation> {
-    match value {
-        Value::Tuple(images) => {
-            let domain: BTreeSet<Value> = images.iter().cloned().collect();
-            (domain.len() == images.len())
-                .then(|| domain.into_iter().zip(images.iter().cloned()).collect())
-        }
-        _ => None,
-    }
-}
-
-/// `permutation` extended by the identity to every element of `elements`.
-fn completed(permutation: &Permutation, elements: &BTreeSet<Value>) -> Permutation {
-    elements
-        .iter()
-        .map(|element| {
-            let image = permutation.get(element).unwrap_or(element);
-            (element.clone(), image.clone())
-        })
-        .collect()
-}
-
-/// The orbits of `elements` under the group `generators` generate.
-fn orbits(generators: &BTreeSet<Permutation>, elements: &BTreeSet<Value>) -> Vec<BTreeSet<Value>> {
-    let mut orbits: Vec<BTreeSet<Value>> = Vec::new();
-    for element in elements {
-        if orbits.iter().any(|orbit| orbit.contains(element)) {
-            continue;
-        }
-        let mut orbit = BTreeSet::from([element.clone()]);
-        let mut frontier = vec![element.clone()];
-        while let Some(current) = frontier.pop() {
-            for generator in generators {
-                if let Some(image) = generator.get(&current)
-                    && orbit.insert(image.clone())
-                {
-                    frontier.push(image.clone());
-                }
-            }
-        }
-        orbits.push(orbit);
-    }
-    orbits
-}
-
-/// The number of elements of the group `generators` generate, `None` when it
-/// has more than `limit`.
-fn group_order(
-    generators: &BTreeSet<Permutation>,
-    elements: &BTreeSet<Value>,
-    limit: usize,
-) -> Option<usize> {
-    let identity: Permutation = elements.iter().map(|e| (e.clone(), e.clone())).collect();
-    let mut group = BTreeSet::from([identity.clone()]);
-    let mut frontier = vec![identity];
-    while let Some(current) = frontier.pop() {
-        for generator in generators {
-            let composed: Permutation = current
-                .iter()
-                .map(|(element, image)| {
-                    let next = generator.get(image).unwrap_or(image);
-                    (element.clone(), next.clone())
-                })
-                .collect();
-            if group.insert(composed.clone()) {
-                if group.len() > limit {
-                    return None;
-                }
-                frontier.push(composed);
-            }
-        }
-    }
-    Some(group.len())
 }
 
 /// Every ordering of `elements`.

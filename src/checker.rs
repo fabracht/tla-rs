@@ -1725,10 +1725,12 @@ fn violated_action_property<'a>(
     Ok(violated)
 }
 
-/// The symmetric sets a cfg `SYMMETRY name` gives: `definition` evaluated to a
-/// set of permutations of model values. `None`, with a warning, when the value
-/// is not such a set, or its permutations do not generate every permutation of
-/// each of their sets.
+/// The symmetric sets a cfg `SYMMETRY name` gives, as TLC reads it: every
+/// `Permutations(S)` its definition is a union of contributes `S`, and sets that
+/// share an element are one set, as their permutations together permute the
+/// union in every way. A union operand that is not a `Permutations` (an explicit
+/// permutation, say) is ignored with a warning, as TLC ignores it; a definition
+/// with no `Permutations` at all gives no symmetry.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
@@ -1736,44 +1738,41 @@ fn symmetry_of_definition(
     defs: &Definitions,
     quiet: bool,
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
-    let warn = |reason: String| {
-        if !quiet {
-            eprintln!("  Warning: SYMMETRY '{name}' {reason}; checking without symmetry");
+    let mut sets: Vec<BTreeSet<Value>> = Vec::new();
+    let mut ignored = 0usize;
+    let mut operands = vec![definition];
+    while let Some(operand) = operands.pop() {
+        match operand {
+            Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
+            Expr::Var(other) => match defs.get(other) {
+                Some((params, body)) if params.is_empty() => operands.push(body.as_ref()),
+                _ => ignored += 1,
+            },
+            Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
+                Ok(Value::Set(elements)) => {
+                    let mut merged = elements.as_ref().clone();
+                    sets.retain(|set| {
+                        let overlaps = !set.is_disjoint(&merged);
+                        if overlaps {
+                            merged.extend(set.iter().cloned());
+                        }
+                        !overlaps
+                    });
+                    sets.push(merged);
+                }
+                Ok(_) | Err(_) => ignored += 1,
+            },
+            _ => ignored += 1,
         }
-        Ok(None)
-    };
-    let members = match eval(definition, &mut constants.clone(), defs) {
-        Ok(Value::Set(members)) => members,
-        Ok(other) => {
-            return warn(format!(
-                "is {}, not a set of permutations",
-                format_value(&other)
-            ));
-        }
-        Err(error) => {
-            return warn(format!(
-                "cannot be evaluated: {}",
-                format_eval_error(&error)
-            ));
-        }
-    };
-    let (permutations, others): (Vec<_>, Vec<_>) = members
-        .iter()
-        .partition(|member| crate::symmetry::permutation_of(member).is_some());
-    if !others.is_empty() && !quiet {
-        let others: Vec<String> = others.into_iter().map(format_value).collect();
+    }
+    if ignored > 0 && !quiet {
         eprintln!(
-            "  Warning: SYMMETRY '{name}' members that are not values of Permutations are ignored, as in TLC: {}",
-            others.join(", ")
+            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants are ignored, as in TLC"
         );
     }
-    let permutations: Vec<crate::symmetry::Permutation> = permutations
-        .into_iter()
-        .filter_map(crate::symmetry::permutation_of)
-        .collect();
-    let non_model: BTreeSet<String> = permutations
+    let non_model: BTreeSet<String> = sets
         .iter()
-        .flat_map(|permutation| permutation.keys())
+        .flatten()
         .filter(|element| !matches!(element, Value::Model(_)))
         .map(format_value)
         .collect();
@@ -1783,18 +1782,8 @@ fn symmetry_of_definition(
             non_model.into_iter().collect(),
         ));
     }
-    match SymmetryConfig::symmetric_sets_of(&permutations, MAX_SYMMETRY_GROUP) {
-        Some(sets) => Ok(Some(sets)),
-        None => warn(format!(
-            "does not generate the permutations of each of its sets (or more than \
-             {MAX_SYMMETRY_GROUP} permutations)"
-        )),
-    }
+    Ok((!sets.is_empty()).then_some(sets))
 }
-
-/// The most permutations a `SYMMETRY` whose members are not all of one product of
-/// `Permutations` may generate before it is given up.
-const MAX_SYMMETRY_GROUP: usize = 40_320;
 
 fn record_property_violation(
     stats: &mut CheckStats,
