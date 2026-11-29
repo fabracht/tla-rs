@@ -15,6 +15,24 @@ impl Parser {
         self.parse_implication(Self::parse_or)
     }
 
+    /// An `IF` condition: an expression in which a `/\` left of a bulleted
+    /// condition's bullet, outside an enclosing junction list, continues the
+    /// condition as an infix conjunction, and `=>` or `<=>` after it takes the
+    /// whole conjunction, as in SANY.
+    pub(super) fn parse_if_condition(&mut self) -> Result<Expr> {
+        self.parse_implication(Self::parse_continued_disjunction)
+    }
+
+    fn parse_continued_disjunction(&mut self) -> Result<Expr> {
+        let mut left = self.parse_or()?;
+        while *self.peek() == Token::And && !self.at_enclosing_bullet() {
+            self.advance();
+            let right = self.parse_and_conjunct(None)?;
+            left = Expr::And(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
     /// An implication over `operand`s, as TLA+ ranks them: `=>` binds looser than
     /// `<=>` and `~>`, which bind looser than the junctions `operand` parses. An
     /// operator at or left of the enclosing bullet column ends the expression, so
@@ -116,23 +134,12 @@ impl Parser {
     /// column of the innermost junction list being parsed: there it ends the list's
     /// current item, so an operator such as `=>` takes the whole list as its left
     /// operand, as in SANY.
-    fn at_enclosing_bullet(&self) -> bool {
+    pub(super) fn at_enclosing_bullet(&self) -> bool {
         self.paren_depth == 0
             && self
                 .list_col_stack
                 .last()
                 .is_some_and(|&bullet| self.current_column() <= bullet)
-    }
-
-    /// Whether the junction at the current token ends a nested body (a quantifier
-    /// body, an `IF` branch) that began at `start_line`/`start_col`: inside a
-    /// junction list, at or left of the innermost bullet column, as in SANY;
-    /// elsewhere, on a later line left of the body's first token.
-    fn ends_nested_body(&self, start_line: u32, start_col: u32) -> bool {
-        match self.list_col_stack.last() {
-            Some(&enclosing) => self.current_column() <= enclosing,
-            None => self.current_line() != start_line && self.current_column() < start_col,
-        }
     }
 
     pub(super) fn parse_and_conjunct(&mut self, list_col: Option<u32>) -> Result<Expr> {
@@ -235,15 +242,16 @@ impl Parser {
     }
 
     fn parse_single_or(&mut self) -> Result<Expr> {
-        let start_col = self.current_column();
-        let start_line = self.current_line();
         let mut left = self.parse_single_and()?;
         while *self.peek() == Token::Or {
-            if self.paren_depth == 0 && self.ends_nested_body(start_line, start_col) {
+            if self.at_enclosing_bullet() {
                 break;
             }
             self.advance();
-            let right = self.parse_single_and()?;
+            let right = match self.consume_label() {
+                Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
+                None => self.parse_single_and()?,
+            };
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -270,17 +278,18 @@ impl Parser {
             return Ok(left);
         }
 
-        let start_col = self.current_column();
-        let start_line = self.current_line();
         let mut left = self.parse_comparison()?;
         loop {
             match self.peek() {
                 Token::And => {
-                    if self.paren_depth == 0 && self.ends_nested_body(start_line, start_col) {
+                    if self.at_enclosing_bullet() {
                         break;
                     }
                     self.advance();
-                    let right = self.parse_comparison()?;
+                    let right = match self.consume_label() {
+                        Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
+                        None => self.parse_comparison()?,
+                    };
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
@@ -299,32 +308,34 @@ impl Parser {
     }
 
     fn parse_quantifier_or(&mut self) -> Result<Expr> {
-        let start_col = self.current_column();
-        let start_line = self.current_line();
         let mut left = self.parse_quantifier_and()?;
         while *self.peek() == Token::Or {
-            if self.paren_depth == 0 && self.ends_nested_body(start_line, start_col) {
+            if self.at_enclosing_bullet() {
                 break;
             }
             self.advance();
-            let right = self.parse_quantifier_and()?;
+            let right = match self.consume_label() {
+                Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
+                None => self.parse_quantifier_and()?,
+            };
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
     fn parse_quantifier_and(&mut self) -> Result<Expr> {
-        let start_col = self.current_column();
-        let start_line = self.current_line();
         let mut left = self.parse_comparison()?;
         loop {
             match self.peek() {
                 Token::And => {
-                    if self.paren_depth == 0 && self.ends_nested_body(start_line, start_col) {
+                    if self.at_enclosing_bullet() {
                         break;
                     }
                     self.advance();
-                    let right = self.parse_comparison()?;
+                    let right = match self.consume_label() {
+                        Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
+                        None => self.parse_comparison()?,
+                    };
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
