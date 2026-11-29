@@ -52,6 +52,9 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
+    /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
+    /// naming convention.
+    pub cfg_invariants: bool,
     /// The cfg `VIEW`: states with the same value of it are the same state.
     pub view: Option<Expr>,
     pub allow_unassigned_stutter: bool,
@@ -119,6 +122,7 @@ impl Default for CheckerConfig {
             #[cfg(not(target_arch = "wasm32"))]
             trace_json_path: None,
             state_constraints: Vec::new(),
+            cfg_invariants: false,
             view: None,
             allow_unassigned_stutter: false,
             use_inference_engine: false,
@@ -1234,17 +1238,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         );
                     }
                 }
-                Ok(_) => {
+                Ok(other) => {
                     let (trace, _actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
                     return CheckResult::InvariantError(
-                        EvalError::TypeMismatch {
-                            expected: "Bool",
-                            got: Value::Bool(false),
-                            context: Some("invariant evaluation"),
-                            span: None,
-                        },
+                        EvalError::type_mismatch_ctx("Bool", other, "invariant evaluation"),
                         trace,
                         dot,
                     );
@@ -2773,8 +2772,8 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
         .any(|(other, (_, body))| other != name && uses(body))
 }
 
-pub fn unchecked_predicate_warning(spec: &Spec, has_count_properties: bool) -> Option<String> {
-    if has_count_properties
+pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Option<String> {
+    if !config.count_properties.is_empty()
         || !spec.liveness_properties.is_empty()
         || !spec.safety_properties.is_empty()
         || !spec.quantified_fairness.is_empty()
@@ -2795,7 +2794,12 @@ pub fn unchecked_predicate_warning(spec: &Spec, has_count_properties: bool) -> O
                 && spec.init.as_ref() != Some(body)
                 && spec.next.as_ref() != Some(body)
                 && !spec.invariant_names.iter().flatten().any(|n| n == name)
-                && !predicate_is_used(spec, name, body);
+                && !predicate_is_used(spec, name, body)
+                && !config
+                    .state_constraints
+                    .iter()
+                    .chain(config.view.iter())
+                    .any(|e| e == body || expr_references(e, name) || expr_contains(e, body));
             looks_unchecked.then_some(name.as_ref())
         })
         .collect();
@@ -2804,8 +2808,12 @@ pub fn unchecked_predicate_warning(spec: &Spec, has_count_properties: bool) -> O
         return None;
     }
 
+    let advice = match config.cfg_invariants {
+        true => "List one under INVARIANT in the cfg to check it.",
+        false => "Name one with an Inv or TypeOK prefix, or list it under INVARIANT in the cfg.",
+    };
     Some(format!(
-        "these definitions look like boolean predicates that may have been intended as invariants but are not being checked: {}. Name one with an Inv or TypeOK prefix, or list it under INVARIANT in the cfg.",
+        "these definitions look like boolean predicates that may have been intended as invariants but are not being checked: {}. {advice}",
         candidates.join(", ")
     ))
 }
@@ -3372,7 +3380,7 @@ mod tests {
 
     #[test]
     fn warns_for_boolean_def_when_nothing_checked() {
-        let msg = unchecked_predicate_warning(&spec_with(vec![]), false)
+        let msg = unchecked_predicate_warning(&spec_with(vec![]), &CheckerConfig::default())
             .expect("should warn when nothing is checked");
         assert!(msg.contains("Safety"), "got: {msg}");
         assert!(!msg.contains("Init"), "init must be excluded: {msg}");
@@ -3381,18 +3389,51 @@ mod tests {
     #[test]
     fn no_warning_when_an_invariant_is_present() {
         let spec = spec_with(vec![le(var_expr("x"), lit_int(1))]);
-        assert!(unchecked_predicate_warning(&spec, false).is_none());
+        assert!(unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none());
     }
 
     #[test]
     fn no_warning_when_count_properties_present() {
-        assert!(unchecked_predicate_warning(&spec_with(vec![]), true).is_none());
+        assert!(
+            unchecked_predicate_warning(
+                &spec_with(vec![]),
+                &CheckerConfig {
+                    count_properties: vec![Arc::from("Counted")],
+                    ..Default::default()
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn no_warning_for_a_cfg_constraint() {
+        let config = CheckerConfig {
+            state_constraints: vec![le(var_expr("x"), lit_int(1))],
+            ..Default::default()
+        };
+        assert!(unchecked_predicate_warning(&spec_with(vec![]), &config).is_none());
+    }
+
+    #[test]
+    fn advice_under_a_cfg_invariant_list_is_to_list_the_definition() {
+        let spec = spec_with(vec![le(var_expr("x"), lit_int(3))]);
+        let config = CheckerConfig {
+            cfg_invariants: true,
+            ..Default::default()
+        };
+        let msg = unchecked_predicate_warning(&spec, &config).expect("Safety is not checked");
+        assert!(msg.contains("List one under INVARIANT"), "got: {msg}");
+        assert!(
+            !msg.contains("prefix"),
+            "renaming does not help under a cfg list: {msg}"
+        );
     }
 
     #[test]
     fn warns_for_misnamed_invariant_even_when_another_is_checked() {
         let spec = spec_with(vec![le(var_expr("x"), lit_int(3))]);
-        let msg = unchecked_predicate_warning(&spec, false)
+        let msg = unchecked_predicate_warning(&spec, &CheckerConfig::default())
             .expect("a dangling misnamed invariant should warn even alongside a checked one");
         assert!(msg.contains("Safety"), "got: {msg}");
     }
@@ -3429,7 +3470,7 @@ mod tests {
             operator_overrides: Default::default(),
         };
         assert!(
-            unchecked_predicate_warning(&spec, false).is_none(),
+            unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
             "an inlined helper predicate must not be flagged as an unchecked invariant"
         );
     }
@@ -3466,7 +3507,7 @@ mod tests {
             operator_overrides: Default::default(),
         };
         assert!(
-            unchecked_predicate_warning(&spec, false).is_none(),
+            unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
             "a temporal specification formula must not be flagged as an unchecked invariant"
         );
     }

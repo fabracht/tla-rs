@@ -1082,7 +1082,7 @@ fn main() -> ExitCode {
         return run_sweep(&spec, &domains, &config, &sweep_name, &sweep_values);
     }
 
-    if let Some(message) = unchecked_predicate_warning(&spec, !config.count_properties.is_empty()) {
+    if let Some(message) = unchecked_predicate_warning(&spec, &config) {
         eprintln!("Warning: {message}");
     }
     if let Some(message) = legacy_temporal_warning(&spec, config.check_liveness) {

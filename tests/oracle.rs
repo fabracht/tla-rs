@@ -3135,3 +3135,19 @@ fn test_liveness_symmetry_keeps_held_sets_whole() {
         );
     }
 }
+
+/// A non-boolean invariant reports the value it gave (#195), not `Bool`.
+#[test]
+fn test_should_error_invariant_not_boolean() {
+    let path = Path::new("test_cases/should_error/invariant_not_boolean.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(
+            tla_checker::eval::EvalError::TypeMismatch { got, .. },
+            _,
+            _,
+        ) => {
+            assert_eq!(got, Value::Int(7));
+        }
+        other => panic!("InvOk == 7 must be a type mismatch, got: {other:?}"),
+    }
+}
