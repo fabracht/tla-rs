@@ -3044,6 +3044,9 @@ fn test_should_pass_primed_enabled() {
         ("primed_enabled_E3", 2),
         ("primed_enabled_E4", 4),
         ("primed_enabled_E5", 2),
+        ("primed_enabled_Plet", 2),
+        ("primed_enabled_Plet2", 2),
+        ("primed_enabled_Psublet", 2),
     ] {
         let path = format!("test_cases/should_pass/primed_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {

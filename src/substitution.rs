@@ -230,6 +230,7 @@ fn prime_expr(expr: &Expr) -> Expr {
         Expr::CopiesIn(l, r) => Expr::CopiesIn(p(l), p(r)),
 
         Expr::If(cond, then_br, else_br) => Expr::If(p(cond), p(then_br), p(else_br)),
+        Expr::Let(_, _, body) if crate::eval::contains_enabled(body) => primed_application(expr),
         Expr::Let(var, binding, body) => Expr::Let(var.clone(), p(binding), p(body)),
         Expr::Case(branches) => Expr::Case(
             branches

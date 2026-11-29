@@ -1081,6 +1081,9 @@ impl Parser {
                 }
                 Lambda(params.clone(), body)
             }
+            Let(_, _, body) if crate::eval::contains_enabled(body) => {
+                crate::substitution::primed_application(expr)
+            }
             Let(n, binding, body) => {
                 let binding = un(binding, bound);
                 bound.push(n.clone());
