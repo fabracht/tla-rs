@@ -242,6 +242,25 @@ pub(crate) fn is_operator_reference(
     }
 }
 
+/// Whether `expr` holds an `ENABLED`, as written: priming it must then evaluate
+/// the whole expression in the next state rather than prime its parts, since an
+/// `ENABLED` reads the state it is evaluated in.
+pub(crate) fn contains_enabled(expr: &Expr) -> bool {
+    let mut visited = BTreeSet::new();
+    let is_enabled = |e: &Expr| matches!(e, Expr::EnabledOp(_));
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut visited,
+        &is_enabled,
+        Walk {
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            skips_enabled: false,
+        },
+    )
+}
+
 pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = BTreeSet::new();
     let is_prime = |e: &Expr| matches!(e, Expr::Prime(_) | Expr::Unchanged(_));

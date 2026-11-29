@@ -987,7 +987,7 @@ impl Parser {
             BagCardinality(e) => BagCardinality(un(e, bound)),
             Always(e) => Always(un(e, bound)),
             Eventually(e) => Eventually(un(e, bound)),
-            EnabledOp(e) => EnabledOp(un(e, bound)),
+            EnabledOp(_) => crate::substitution::primed_application(expr),
 
             And(l, r) => And(un(l, bound), un(r, bound)),
             Or(l, r) => Or(un(l, bound), un(r, bound)),
@@ -1080,6 +1080,9 @@ impl Parser {
                     bound.pop();
                 }
                 Lambda(params.clone(), body)
+            }
+            Let(_, _, body) if crate::eval::contains_enabled(body) => {
+                crate::substitution::primed_application(expr)
             }
             Let(n, binding, body) => {
                 let binding = un(binding, bound);
