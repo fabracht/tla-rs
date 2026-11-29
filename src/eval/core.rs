@@ -114,6 +114,67 @@ fn eval_substituted(
     eval(&substitute_expr(body, &subs), env, defs)
 }
 
+/// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
+/// environment. An argument that fails to evaluate is put in place of its
+/// parameter, closed over that environment ([`closed_over`]), so its error is
+/// raised only where the body uses it, as in TLC; the others are bound to their
+/// values, each evaluated once.
+fn eval_call(
+    body: &Expr,
+    params: &[Arc<str>],
+    args: &[Expr],
+    env: &mut Env,
+    arg_defs: &Definitions,
+    body_defs: &Definitions,
+) -> Result<Value> {
+    let mut arg_vals = Vec::with_capacity(args.len());
+    let mut deferred = Vec::new();
+    for (param, arg_expr) in params.iter().zip(args) {
+        match eval(arg_expr, env, arg_defs) {
+            Ok(value) => arg_vals.push((param.clone(), value)),
+            Err(e) if super::ast_utils::expr_contains(arg_expr, &Expr::OldValue) => return Err(e),
+            Err(_) => deferred.push((param.clone(), closed_over(arg_expr, env))),
+        }
+    }
+    let deferred_body;
+    let body = if deferred.is_empty() {
+        body
+    } else {
+        deferred_body = substitute_expr(body, &deferred);
+        &deferred_body
+    };
+    let mut prevs = Vec::with_capacity(arg_vals.len());
+    for (param, val) in arg_vals {
+        prevs.push((param.clone(), env.insert(param, val)));
+    }
+    let result = eval(body, env, body_defs);
+    for (param, prev) in prevs {
+        match prev {
+            Some(old) => {
+                env.insert(param, old);
+            }
+            None => {
+                env.remove(&param);
+            }
+        }
+    }
+    result
+}
+
+/// `expr` with every unprimed name the environment binds replaced by its value:
+/// an operator argument or `LET` definition that failed to evaluate is put in
+/// place of its parameter as this expression, so it is evaluated only where it
+/// is used, as in TLC, and no binder of the body can capture its names. One that
+/// reads `@` keeps its error, as `@` would refer to an `EXCEPT` of the body.
+fn closed_over(expr: &Expr, env: &Env) -> Expr {
+    let bound: Vec<(Arc<str>, Expr)> = env
+        .iter()
+        .filter(|(name, _)| !name.ends_with('\''))
+        .map(|(name, value)| (name.clone(), Expr::Lit(value.clone())))
+        .collect();
+    substitute_expr(expr, &bound)
+}
+
 /// `evaluate` run as `Op'` for an operator `Op` without parameters, in the next
 /// state: with every state variable bound to its next-state value, so the
 /// operators it calls, with or without parameters, see the next state too. When
@@ -868,29 +929,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 {
                     return eval_substituted(body, params, args, env, defs);
                 }
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg_expr in args {
-                    match eval(arg_expr, env, defs) {
-                        Ok(value) => arg_vals.push(value),
-                        Err(_) => return eval_substituted(body, params, args, env, defs),
-                    }
-                }
-                let mut prevs = Vec::with_capacity(params.len());
-                for (param, val) in params.iter().zip(arg_vals) {
-                    prevs.push((param.clone(), env.insert(param.clone(), val)));
-                }
-                let result = eval(body, env, defs);
-                for (param, prev) in prevs {
-                    match prev {
-                        Some(old) => {
-                            env.insert(param, old);
-                        }
-                        None => {
-                            env.remove(&param);
-                        }
-                    }
-                }
-                result
+                eval_call(body, params, args, env, defs, defs)
             } else {
                 Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
             }
@@ -936,24 +975,8 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     let args = [(**left).clone(), (**right).clone()];
                     return eval_substituted(body, params, &args, env, defs);
                 }
-                let lv = eval(left, env, defs)?;
-                let rv = eval(right, env, defs)?;
-                let mut prevs = Vec::with_capacity(2);
-                for (param, val) in params.iter().zip([lv, rv]) {
-                    prevs.push((param.clone(), env.insert(param.clone(), val)));
-                }
-                let result = eval(body, env, defs);
-                for (param, prev) in prevs {
-                    match prev {
-                        Some(old) => {
-                            env.insert(param, old);
-                        }
-                        None => {
-                            env.remove(&param);
-                        }
-                    }
-                }
-                result
+                let args = [(**left).clone(), (**right).clone()];
+                eval_call(body, params, &args, env, defs, defs)
             } else {
                 Err(EvalError::domain_error(format!(
                     "undefined custom operator: \\{}",
@@ -1651,7 +1674,16 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 }
                 let val = match eval(binding, env, defs) {
                     Ok(value) => value,
-                    Err(_) => return eval_substituted(body, bound, binding_arg, env, defs),
+                    Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
+                        return eval_substituted(body, bound, binding_arg, env, defs);
+                    }
+                    Err(e) if super::ast_utils::expr_contains(binding, &Expr::OldValue) => {
+                        return Err(e);
+                    }
+                    Err(_) => {
+                        let deferred = [(var.clone(), closed_over(binding, env))];
+                        return eval(&substitute_expr(body, &deferred), env, defs);
+                    }
                 };
                 let prev = env.insert(var.clone(), val);
                 let result = eval(body, env, defs);
@@ -1781,26 +1813,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     return function_value(Some(op), &definition, env, &merged_defs);
                 }
 
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg_expr in args {
-                    arg_vals.push(eval(arg_expr, env, defs)?);
-                }
-                let mut prevs = Vec::with_capacity(params.len());
-                for (param, val) in params.iter().zip(arg_vals) {
-                    prevs.push((param.clone(), env.insert(param.clone(), val)));
-                }
-                let result = eval(body, env, &merged_defs);
-                for (param, prev) in prevs {
-                    match prev {
-                        Some(old) => {
-                            env.insert(param, old);
-                        }
-                        None => {
-                            env.remove(&param);
-                        }
-                    }
-                }
-                result
+                eval_call(body, params, args, env, defs, &merged_defs)
             }),
             Expr::FnCall(instance_name, instance_args) => {
                 PARAMETERIZED_INSTANCES.with(|inst_ref| {

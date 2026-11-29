@@ -3185,6 +3185,43 @@ fn test_should_pass_lazy_unused_argument() {
     }
 }
 
+/// A failing argument is closed over the caller's bindings before it takes the
+/// parameter's place (#296): the `z` of `1 \div z` is the caller's `\A z`, not
+/// the parameter of the callee's `G(z)`, so the division by zero is reported, as
+/// in TLC.
+#[test]
+fn test_should_error_lazy_argument_not_captured() {
+    let path = Path::new("test_cases/should_error/lazy_argument_not_captured.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div 0 reaches the body, got: {other:?}"),
+    }
+}
+
+/// The arguments that evaluate are evaluated once when another one fails (#296):
+/// the `TLCSet` runs once, as in TLC.
+#[test]
+fn test_should_pass_lazy_argument_side_effect() {
+    let path = Path::new("test_cases/should_pass/lazy_argument_side_effect.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "TLCSet must run once"
+    );
+}
+
+/// An instance call's unused failing argument is not an error either (#296).
+#[test]
+fn test_should_pass_lazy_instance_argument() {
+    let path =
+        Path::new("test_cases/should_pass/lazy_instance_argument/lazy_instance_argument.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "I!Second does not use its first argument"
+    );
+}
+
 /// The same argument, used by the body, is still an error (#296).
 #[test]
 fn test_should_error_lazy_used_argument() {
