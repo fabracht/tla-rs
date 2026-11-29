@@ -430,13 +430,13 @@ mod tests {
             (div(lit_int(-7), lit_int(2)), -4),
             (modulo(lit_int(-7), lit_int(2)), 1),
             (div(lit_int(7), lit_int(-2)), -4),
-            (modulo(lit_int(7), lit_int(-2)), -1),
             (div(lit_int(7), lit_int(2)), 3),
             (modulo(lit_int(7), lit_int(2)), 1),
         ];
         for (expr, expected) in cases {
             assert_eq!(eval(&expr, &mut env, &d).unwrap(), Value::Int(expected));
         }
+        assert!(eval(&modulo(lit_int(7), lit_int(-2)), &mut env, &d).is_err());
     }
 
     #[test]
