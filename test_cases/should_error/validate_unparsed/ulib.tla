@@ -5,6 +5,8 @@ VARIABLE x
 
 Unused == x +++ ))
 
+Alias == Unused
+
 TypeOK == x \in 0..3
 
 Init == x = 0
