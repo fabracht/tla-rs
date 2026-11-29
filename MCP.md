@@ -112,7 +112,7 @@ The boolean toggles `allow_deadlock` and `check_liveness` are `Option<bool>` —
 | `symbolic_integers` | Optional boolean, as cfg `SYMBOLIC_INTEGERS`: `Nat`/`Int` become infinite sets decided by membership instead of `0..100` / `-100..100`. |
 | `state_constraint` | Inline constraint expression (above). |
 | `count_satisfying` | Names of zero-argument boolean definitions to evaluate on every reachable state; counts come back in `stats.property_stats` as `{name, satisfied, violated, errors}`. |
-| `continue_on_violation` | Default `false`. When `true`, invariant violations (and violations of a `PROPERTY`'s `[][A]_v` parts) are counted instead of ending the run: the result reports the outcome of the rest of the search (`ok` if nothing else fails, unlike the CLI's `--continue --json`: [#196](https://github.com/fabracht/tla-rs/issues/196)) and lists the counts in `stats.violations` (`{kind, name, count}`) and `stats.violation_count`, without traces. |
+| `continue_on_violation` | Default `false`. When `true`, invariant violations (and violations of a `PROPERTY`'s `[][A]_v` parts) are counted instead of ending the run: the result is `invariant_violation` (or `property_violation` when only `PROPERTY` parts were violated) with the first recorded violation's trace, as the CLI's `--continue --json` reports it, and lists the counts in `stats.violations` (`{kind, name, count}`) and `stats.violation_count`. |
 
 ### Outputs
 

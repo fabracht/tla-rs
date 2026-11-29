@@ -341,14 +341,33 @@ fn error_phase_for(kind: &super::schema::ErrorKind) -> ErrorPhase {
 
 fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckOutcome {
     match result {
-        CheckResult::Ok(stats) => CheckOutcome::Ok {
-            properties_checked: stats
-                .properties_checked
-                .iter()
-                .map(|name| name.to_string())
-                .collect(),
-            stats: summarize_stats(&stats),
-        },
+        CheckResult::Ok(mut stats) => {
+            if let Some(cex) = stats.violation_traces.first() {
+                let (trace, actions) = counterexample_to_snapshots(cex, spec);
+                return CheckOutcome::InvariantViolation {
+                    invariant: invariant_name(spec, cex.violated_invariant),
+                    trace,
+                    actions,
+                    stats: summarize_stats(&stats),
+                };
+            }
+            if !stats.property_violation_traces.is_empty() {
+                let violation = stats.property_violation_traces.remove(0);
+                return map_check_result(
+                    CheckResult::PropertyViolation(violation, stats),
+                    spec,
+                    source,
+                );
+            }
+            CheckOutcome::Ok {
+                properties_checked: stats
+                    .properties_checked
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect(),
+                stats: summarize_stats(&stats),
+            }
+        }
         CheckResult::InvariantViolation(cex, stats) => {
             let invariant = invariant_name(spec, cex.violated_invariant);
             let (trace, actions) = counterexample_to_snapshots(&cex, spec);
@@ -971,6 +990,27 @@ mod tests {
                 error.message
             ),
             other => panic!("the invariant InvBad must fail with its parse error: {other:?}"),
+        }
+    }
+    #[test]
+    fn check_spec_reports_violations_recorded_under_continue_on_violation() {
+        let dir_name = "tlc_test_check_spec_continue_on_violation";
+        let spec = "---- MODULE Cont ----\nEXTENDS Naturals\nVARIABLES x\nInit == x = 0\nNext == x' = (x + 1) % 3\nInvSafe == x < 2\n====\n";
+        let path = write_spec(dir_name, spec);
+        let input = CheckSpecInput {
+            continue_on_violation: true,
+            ..check_input(&path)
+        };
+        let out = check_spec(&input);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(dir_name));
+        match &out.outcome {
+            CheckOutcome::InvariantViolation {
+                invariant, trace, ..
+            } => {
+                assert_eq!(invariant.as_deref(), Some("InvSafe"));
+                assert_eq!(trace.len(), 3);
+            }
+            other => panic!("the recorded violation of InvSafe must be reported: {other:?}"),
         }
     }
 }
