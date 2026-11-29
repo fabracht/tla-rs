@@ -520,6 +520,34 @@ impl Spec {
         unparsed_definition(&self.definitions, name)
     }
 
+    /// The definitions that did not parse, each once (an alias or an instance
+    /// key shares the body of the definition it names), in name order.
+    pub fn unparsed_definitions(&self) -> impl Iterator<Item = &UnparsedDefinition> {
+        self.definitions
+            .keys()
+            .filter_map(|name| self.unparsed_definition(name))
+            .map(|unparsed| {
+                (
+                    (
+                        &unparsed.name,
+                        &unparsed.file,
+                        unparsed.line,
+                        unparsed.column,
+                    ),
+                    unparsed,
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+    }
+
+    /// The definitions of `EXTENDS`ed modules that did not parse: the root
+    /// module's are reported by its own parse.
+    pub fn unparsed_extended_definitions(&self) -> impl Iterator<Item = &UnparsedDefinition> {
+        self.unparsed_definitions()
+            .filter(|unparsed| unparsed.file.is_some())
+    }
+
     /// The declared constants that neither have a value in `domains` nor are
     /// substituted by the cfg.
     pub fn unassigned_constants<'a>(&'a self, domains: &Env) -> Vec<&'a Arc<str>> {
