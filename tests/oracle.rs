@@ -3164,3 +3164,15 @@ fn test_should_error_assume_not_boolean() {
         other => panic!("ASSUME 3 must be a type mismatch, got: {other:?}"),
     }
 }
+
+/// A LET inside an item of a junction list in an IF branch ends at the next
+/// bullet (#206), as in TLC: 3 states, where the LET used to take the next
+/// item into its body.
+#[test]
+fn test_should_pass_let_in_branch_junction() {
+    let path = Path::new("test_cases/should_pass/let_in_branch_junction.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("let_in_branch_junction.tla should pass, got: {other:?}"),
+    }
+}
