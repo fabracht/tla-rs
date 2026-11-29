@@ -567,6 +567,7 @@ fn state_with_env(env: &Env, state: &State, vars: &[Arc<str>]) -> Env {
 
 #[wasm_bindgen]
 pub fn explore_init(spec_source: &str, cfg_source: &str, constants_json: &str) -> String {
+    crate::eval::reset_tlc_state();
     let (spec, env, defs) = match prepare_explorer(spec_source, cfg_source, constants_json) {
         Ok(t) => t,
         Err(e) => return err_json(&e),

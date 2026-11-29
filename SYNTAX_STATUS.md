@@ -40,7 +40,7 @@ Cross-checked against:
 | `*` | | Multiplication |
 | `/` | | Integer division (aliased to `\div`; warns once — in TLA+ `/` is real division from the Reals module, which TLC cannot evaluate and tla-rs does not support; use `\div`) |
 | `\div` | | Integer division |
-| `%` | | Modulo; the result has the sign of the divisor (`(-7) % 2 = 1`); see [Known Differences from TLC](#known-differences-from-tlc) for a negative divisor |
+| `%` | | Modulo; the divisor must be positive, as in TLC (`(-7) % 2 = 1`; `7 % 0` and `7 % (-2)` are errors) |
 | `^` | | Exponentiation |
 | `..` | | Integer range |
 | `\b` | | Binary literals (`\b1010` = 10) |
@@ -157,7 +157,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Permutations(S)` | All permutations of set (max 10 elements by default; `--max-permutations`) |
 | `SortSeq(s, cmp)` | Sort sequence with comparator LAMBDA |
 | `RandomElement(S)` | Random element from set (deterministic with seed) |
-| `TLCGet(i)` | Get the value `TLCSet` stored at index i (FALSE when none was stored, where TLC errors), or a statistic by string key (below) |
+| `TLCGet(i)` | Get the value `TLCSet` stored at index i (an error when none was stored, as in TLC), or a statistic by string key (below) |
 | `TLCSet(i, v)` | Set TLC state value at index i |
 | `Any` | Special constant where `v \in Any` for all v |
 | `TLCEval(v)` | Force eager evaluation (no-op in tla-rs) |

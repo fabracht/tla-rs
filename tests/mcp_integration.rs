@@ -1856,3 +1856,31 @@ fn validate_spec_classifies_properties_for_the_requested_liveness_engine() {
         "the legacy engine rejects it"
     );
 }
+
+#[test]
+fn replay_scenario_does_not_read_tlcset_values_of_an_earlier_replay() {
+    let replay = |spec_path: &str, scenario: &str| {
+        runner::replay_scenario(&ReplayScenarioInput {
+            spec_path: spec_path.to_string(),
+            scenario: scenario.to_string(),
+            constants: Default::default(),
+            config_path: None,
+            liveness_engine: None,
+        })
+    };
+    let setter = replay("test_cases/should_pass/tlcset_index.tla", "step: x' = 0\n");
+    assert!(
+        matches!(setter.status, ScenarioStatus::Ok),
+        "the setter's replay must succeed, got {:?}",
+        setter.status
+    );
+    let reader = replay(
+        "test_cases/should_error/tlcget_unset_in_next.tla",
+        "step: x' = 1\n",
+    );
+    assert!(
+        matches!(reader.status, ScenarioStatus::Error),
+        "index 42 is unset in this spec, got {:?}",
+        reader.status
+    );
+}
