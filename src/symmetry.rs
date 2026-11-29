@@ -24,10 +24,10 @@ impl SymmetryConfig {
         }
     }
 
-    /// This symmetry with each set cut down to the elements some state of `states`
-    /// holds: a permutation of elements no state holds leaves every state as it is,
-    /// so the restricted group renames `states` into the same states, and it may be
-    /// far smaller.
+    /// This symmetry without the sets no state of `states` holds an element of:
+    /// every permutation of such a set leaves every state, and every renaming of
+    /// one, as it is, so the group without it renames `states` into the same
+    /// states, and it may be far smaller. A set with an element held is kept whole.
     pub fn restricted_to<'a>(&self, states: impl IntoIterator<Item = &'a State>) -> Self {
         let members: BTreeSet<Value> = self.symmetric_sets.iter().flatten().cloned().collect();
         let mut held = BTreeSet::new();
@@ -37,8 +37,12 @@ impl SymmetryConfig {
             }
         }
         let mut restricted = Self::new();
-        for set in &self.symmetric_sets {
-            restricted.add_symmetric_set(set.intersection(&held).cloned().collect());
+        for set in self
+            .symmetric_sets
+            .iter()
+            .filter(|set| !set.is_disjoint(&held))
+        {
+            restricted.add_symmetric_set(set.clone());
         }
         restricted
     }

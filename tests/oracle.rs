@@ -3117,3 +3117,21 @@ fn test_liveness_symmetry_with_unused_elements() {
         "Prop holds under SF for every element of S"
     );
 }
+
+/// Liveness under `SYMMETRY` keeps a symmetric set whole once any element of it
+/// is held: the states that rename the held element to one no representative
+/// holds (`x = b` when every representative has `x = a`) are behaviors too, and
+/// they violate these properties, as TLC without `SYMMETRY` reports.
+#[test]
+fn test_liveness_symmetry_keeps_held_sets_whole() {
+    for name in ["symmetry_held_element", "symmetry_chosen_element"] {
+        let path = format!("test_cases/should_violate/{name}/{name}.tla");
+        assert!(
+            matches!(
+                check_spec_file(Path::new(&path)),
+                CheckResult::LivenessViolation(..)
+            ),
+            "{name} must be a liveness violation"
+        );
+    }
+}
