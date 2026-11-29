@@ -3155,3 +3155,27 @@ fn test_successor_level_in_constraints_and_excluded_invariants() {
         "x = 99 reached again at level 3 must be checked again"
     );
 }
+
+#[test]
+fn test_should_error_action_constraint_definition_did_not_parse() {
+    let mut spec = parse(
+        "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x < 0 /\\ x' = x + 1\nAC == x' \\in {1, 2, }",
+    )
+    .expect("spec parses");
+    let cfg = parse_cfg("INIT Init\nNEXT Next\nACTION_CONSTRAINT AC\n").expect("cfg parses");
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut CheckerConfig::default(),
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("ACTION_CONSTRAINT AC must report why AC did not parse");
+    };
+    assert!(
+        message.contains("ACTION_CONSTRAINT `AC` is defined, but its definition did not parse"),
+        "{message}"
+    );
+}

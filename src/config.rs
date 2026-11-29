@@ -686,6 +686,7 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
         .chain(tagged("INVARIANT", &cfg.invariants))
         .chain(tagged("PROPERTY", &cfg.properties))
         .chain(tagged("CONSTRAINT", &cfg.constraints))
+        .chain(tagged("ACTION_CONSTRAINT", &cfg.action_constraints))
         .chain(tagged("VIEW", cfg.view.as_slice()))
         .chain(tagged("SYMMETRY", cfg.symmetry.as_slice()))
         .chain(
