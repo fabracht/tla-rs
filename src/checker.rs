@@ -218,8 +218,8 @@ pub enum CheckResult {
     PropertyViolation(PropertyViolation, CheckStats),
     Deadlock(Vec<State>, Vec<Option<Arc<str>>>, CheckStats),
     InitError(EvalError),
-    NextError(EvalError, Vec<State>, Option<String>),
-    InvariantError(EvalError, Vec<State>, Option<String>),
+    NextError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
+    InvariantError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
     LivenessError(LivenessError, CheckStats),
     MaxStatesExceeded(CheckStats),
     MaxDepthExceeded(CheckStats),
@@ -712,6 +712,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     span: None,
                 },
                 vec![],
+                vec![],
                 None,
             );
         }
@@ -953,7 +954,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             );
                         }
                     }
-                    Err(e) => return CheckResult::InvariantError(e, vec![state.clone()], None),
+                    Err(e) => {
+                        return CheckResult::InvariantError(
+                            e,
+                            vec![state.clone()],
+                            vec![None],
+                            None,
+                        );
+                    }
                 }
             }
             let mut env = base_env.clone();
@@ -991,7 +999,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
             let violated = match violated_invariants(spec, &state, &base_env, &defs) {
                 Ok(violated) => violated,
-                Err(e) => return CheckResult::InvariantError(e, vec![state.clone()], None),
+                Err(e) => {
+                    return CheckResult::InvariantError(e, vec![state.clone()], vec![None], None);
+                }
             };
             if let Some(&first) = violated.first() {
                 if !config.continue_on_violation {
@@ -1187,6 +1197,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     span: None,
                 },
                 vec![],
+                vec![],
                 None,
             );
         };
@@ -1234,20 +1245,21 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     }
                 }
                 Ok(other) => {
-                    let (trace, _actions) =
+                    let (trace, actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
                     return CheckResult::InvariantError(
                         EvalError::type_mismatch_ctx("Bool", other, "invariant evaluation"),
                         trace,
+                        actions,
                         dot,
                     );
                 }
                 Err(e) => {
-                    let (trace, _actions) =
+                    let (trace, actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::InvariantError(e, trace, dot);
+                    return CheckResult::InvariantError(e, trace, actions, dot);
                 }
             }
         }
@@ -1280,10 +1292,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         ) {
             Ok(s) => s,
             Err(e) => {
-                let (trace, _actions) =
+                let (trace, actions) =
                     reconstruct_trace(current_idx, &states, &parent, &parent_action);
                 let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                return CheckResult::NextError(e, trace, dot);
+                return CheckResult::NextError(e, trace, actions, dot);
             }
         };
 
@@ -1338,10 +1350,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         }
                     }
                     Err(e) => {
-                        let (trace, _actions) =
+                        let (trace, actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
+                        return CheckResult::NextError(e, trace, actions, dot);
                     }
                 }
             }
@@ -1370,9 +1382,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     let violated = match violated {
                         Ok(violated) => violated,
                         Err(e) => {
-                            let (trace, _actions) = with_successor();
+                            let (trace, actions) = with_successor();
                             let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                            return CheckResult::InvariantError(e, trace, dot);
+                            return CheckResult::InvariantError(e, trace, actions, dot);
                         }
                     };
                     if let Some(&first) = violated.first() {
@@ -1405,10 +1417,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     continue;
                 }
                 Err(e) => {
-                    let (trace, _actions) =
+                    let (trace, actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::NextError(e, trace, dot);
+                    return CheckResult::NextError(e, trace, actions, dot);
                 }
             }
             if let Some(refinement) = &refinement
@@ -1434,10 +1446,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         );
                     }
                     Err(e) => {
-                        let (trace, _actions) =
+                        let (trace, actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
+                        return CheckResult::NextError(e, trace, actions, dot);
                     }
                 }
             }
@@ -1446,10 +1458,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
                     Ok(inserted) => inserted,
                     Err(e) => {
-                        let (trace, _actions) =
+                        let (trace, actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
+                        return CheckResult::NextError(e, trace, actions, dot);
                     }
                 };
             if collect_edges
@@ -2974,18 +2986,18 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 json_string(&format_eval_error(e))
             )
         }
-        CheckResult::NextError(e, trace, _) => {
+        CheckResult::NextError(e, trace, actions, _) => {
             format!(
                 r#"{{"status": "next_error", "error": {}, "trace": {}}}"#,
                 json_string(&format_eval_error(e)),
-                trace_to_json(trace, &spec.vars)
+                trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
-        CheckResult::InvariantError(e, trace, _) => {
+        CheckResult::InvariantError(e, trace, actions, _) => {
             format!(
                 r#"{{"status": "invariant_error", "error": {}, "trace": {}}}"#,
                 json_string(&format_eval_error(e)),
-                trace_to_json(trace, &spec.vars)
+                trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
         CheckResult::LivenessError(error, stats) => {
@@ -3108,11 +3120,12 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
 pub fn write_trace_json(
     path: &std::path::Path,
     trace: &[State],
+    actions: &[Option<Arc<str>>],
     vars: &[Arc<str>],
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
-    writeln!(file, "{}", trace_to_json(trace, vars))
+    writeln!(file, "{}", trace_to_json_with_actions(trace, actions, vars))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
