@@ -446,12 +446,12 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             error: StructuredError::from_eval(&err, Some(source)),
             partial_stats: None,
         },
-        CheckResult::NextError(err, _trace, _dot) => CheckOutcome::Error {
+        CheckResult::NextError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Next,
             error: StructuredError::from_eval(&err, Some(source)),
             partial_stats: None,
         },
-        CheckResult::InvariantError(err, _trace, _dot) => CheckOutcome::Error {
+        CheckResult::InvariantError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Invariant,
             error: StructuredError::from_eval(&err, Some(source)),
             partial_stats: None,
