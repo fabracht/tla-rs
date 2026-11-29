@@ -230,7 +230,8 @@ impl Parser {
                 break;
             }
             self.advance();
-            let right = self.parse_single_and()?;
+            let label = self.consume_label();
+            let right = wrap_with_label(self.parse_single_and()?, label);
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -265,7 +266,8 @@ impl Parser {
                         break;
                     }
                     self.advance();
-                    let right = self.parse_comparison()?;
+                    let label = self.consume_label();
+                    let right = wrap_with_label(self.parse_comparison()?, label);
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
@@ -290,7 +292,8 @@ impl Parser {
                 break;
             }
             self.advance();
-            let right = self.parse_quantifier_and()?;
+            let label = self.consume_label();
+            let right = wrap_with_label(self.parse_quantifier_and()?, label);
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -305,7 +308,8 @@ impl Parser {
                         break;
                     }
                     self.advance();
-                    let right = self.parse_comparison()?;
+                    let label = self.consume_label();
+                    let right = wrap_with_label(self.parse_comparison()?, label);
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {

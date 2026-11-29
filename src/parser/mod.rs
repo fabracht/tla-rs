@@ -539,6 +539,23 @@ ELSE UNCHANGED x";
         assert_eq!(then_branch_conjuncts(input), 2);
     }
 
+    #[test]
+    fn label_on_a_disjunct_that_continues_an_else_branch() {
+        let input = r"IF x = 0 THEN x' = 1 ELSE x' = 0
+     \/ lbl :: x' = 3";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, _, else_branch) = &expr else {
+            panic!("the disjunct continues the ELSE branch, got {expr:?}");
+        };
+        let Expr::Or(_, labeled) = else_branch.as_ref() else {
+            panic!("expected two disjuncts, got {else_branch:?}");
+        };
+        assert!(
+            matches!(labeled.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {labeled:?}"
+        );
+    }
+
     fn conjuncts(e: &Expr) -> usize {
         match e {
             Expr::And(l, r) => conjuncts(l) + conjuncts(r),
