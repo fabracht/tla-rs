@@ -3249,6 +3249,35 @@ fn test_should_error_lazy_undefined_argument() {
     }
 }
 
+/// A failing argument that calls a `LET` operator of the caller is not deferred
+/// (#296): the operator reads the caller's `z` when called, where the callee's
+/// `\A z` would rebind it, so the division by zero is reported now, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_let_operator() {
+    let path = Path::new("test_cases/should_error/lazy_argument_let_operator.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("G(1) divides by the caller's z = 0, got: {other:?}"),
+    }
+}
+
+/// A deferred argument reading a state variable is closed over its value (#296):
+/// the instanced module's `\A x` does not capture the caller's `x`, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_instance_binder() {
+    let path = Path::new(
+        "test_cases/should_error/lazy_argument_instance_binder/lazy_argument_instance_binder.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div x with the caller's x = 0, got: {other:?}"),
+    }
+}
+
 /// The same argument, used by the body, is still an error (#296).
 #[test]
 fn test_should_error_lazy_used_argument() {
