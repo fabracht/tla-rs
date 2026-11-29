@@ -3033,3 +3033,22 @@ fn test_should_violate_parameterized_instance_variable() {
         "P(a)!Step must step the variable a"
     );
 }
+
+/// `(ENABLED A)'` is `ENABLED A` evaluated in the next state, as in TLC, not
+/// `ENABLED` of `A` with its variables primed (#249).
+#[test]
+fn test_should_pass_primed_enabled() {
+    for (name, states) in [
+        ("primed_enabled_E1", 2),
+        ("primed_enabled_E2", 1),
+        ("primed_enabled_E3", 2),
+        ("primed_enabled_E4", 4),
+        ("primed_enabled_E5", 2),
+    ] {
+        let path = format!("test_cases/should_pass/primed_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}

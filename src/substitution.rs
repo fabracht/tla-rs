@@ -247,7 +247,7 @@ fn prime_expr(expr: &Expr) -> Expr {
         Expr::StrongFairness(subscript, action) => Expr::StrongFairness(p(subscript), p(action)),
         Expr::BoxAction(action, subscript) => Expr::BoxAction(p(action), p(subscript)),
         Expr::DiamondAction(action, subscript) => Expr::DiamondAction(p(action), p(subscript)),
-        Expr::EnabledOp(e) => Expr::EnabledOp(p(e)),
+        Expr::EnabledOp(_) => primed_application(expr),
 
         Expr::LabeledAction(label, action) => Expr::LabeledAction(label.clone(), p(action)),
     }
