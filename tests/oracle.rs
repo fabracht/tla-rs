@@ -3147,4 +3147,11 @@ fn test_successor_level_in_constraints_and_excluded_invariants() {
         matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
         "TLCGet(\"level\") <= 3 must fail at the excluded successor of level 4"
     );
+    let path = Path::new(
+        "test_cases/should_violate/excluded_successor_every_level/excluded_successor_every_level.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "x = 99 reached again at level 3 must be checked again"
+    );
 }

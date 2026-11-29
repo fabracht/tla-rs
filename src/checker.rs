@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -849,7 +849,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         };
 
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
-    let mut excluded_checked: HashSet<State> = HashSet::new();
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
     let max_violation_traces: usize = 10;
@@ -976,7 +975,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
         }
         if !within_constraints {
-            if spec.invariants.is_empty() || !excluded_checked.insert(state.clone()) {
+            if spec.invariants.is_empty() {
                 continue;
             }
             let violated = match violated_invariants(spec, &state, &base_env, &defs) {
@@ -1319,9 +1318,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         }
                         excluded_successors[current_idx].push(transition.state.clone());
                     }
-                    if !spec.invariants.is_empty()
-                        && excluded_checked.insert(transition.state.clone())
-                    {
+                    if !spec.invariants.is_empty() {
                         crate::eval::set_checker_level(depth as i64 + 1);
                         let violated =
                             violated_invariants(spec, &transition.state, &base_env, &defs);
