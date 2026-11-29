@@ -105,9 +105,9 @@ Two opt-in inputs turn a run into a measurement:
   violated, errors}]`
 - `continue_on_violation: true` counts invariant violations instead of stopping
   at the first, reported as `stats.violations: [{kind, name, count}]` and
-  `stats.violation_count`; the `status` reflects the rest of the search, so a
-  run whose only failures were counted returns `ok`
-  ([#196](https://github.com/fabracht/tla-rs/issues/196))
+  `stats.violation_count`; a run whose only failures were counted returns
+  `invariant_violation` (or `property_violation`) with the first recorded
+  trace, as the CLI's `--continue --json` does
 
 ### 🔭 #1: Pre-flight branching-factor estimator
 

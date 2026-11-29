@@ -245,6 +245,8 @@ pub enum CheckOutcome {
         invariant: Option<String>,
         trace: Vec<StateSnapshot>,
         actions: Vec<Option<String>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        properties_checked: Vec<String>,
         stats: CheckStatsSummary,
     },
     Deadlock {
@@ -263,6 +265,8 @@ pub enum CheckOutcome {
         kind: PropertyViolationKindOutput,
         trace: Vec<StateSnapshot>,
         actions: Vec<Option<String>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        properties_checked: Vec<String>,
         stats: CheckStatsSummary,
     },
     LimitReached {
