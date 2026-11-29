@@ -1,6 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,6 +34,8 @@ pub struct CheckerConfig {
     pub max_depth: usize,
     pub max_seconds: Option<u64>,
     pub symmetric_constants: Vec<Arc<str>>,
+    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model values.
+    pub symmetry_definition: Option<(Arc<str>, Expr)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub export_dot_path: Option<PathBuf>,
     pub allow_deadlock: bool,
@@ -54,6 +54,9 @@ pub struct CheckerConfig {
     pub state_constraints: Vec<Expr>,
     /// The cfg `ACTION_CONSTRAINT`s: a transition that falsifies one is not taken.
     pub action_constraints: Vec<Expr>,
+    /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
+    /// naming convention.
+    pub cfg_invariants: bool,
     /// The cfg `VIEW`: states with the same value of it are the same state.
     pub view: Option<Expr>,
     pub allow_unassigned_stutter: bool,
@@ -104,6 +107,7 @@ impl Default for CheckerConfig {
             max_depth: 100,
             max_seconds: None,
             symmetric_constants: Vec::new(),
+            symmetry_definition: None,
             #[cfg(not(target_arch = "wasm32"))]
             export_dot_path: None,
             allow_deadlock: false,
@@ -121,6 +125,7 @@ impl Default for CheckerConfig {
             trace_json_path: None,
             state_constraints: Vec::new(),
             action_constraints: Vec::new(),
+            cfg_invariants: false,
             view: None,
             allow_unassigned_stutter: false,
             use_inference_engine: false,
@@ -216,8 +221,8 @@ pub enum CheckResult {
     PropertyViolation(PropertyViolation, CheckStats),
     Deadlock(Vec<State>, Vec<Option<Arc<str>>>, CheckStats),
     InitError(EvalError),
-    NextError(EvalError, Vec<State>, Option<String>),
-    InvariantError(EvalError, Vec<State>, Option<String>),
+    NextError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
+    InvariantError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
     LivenessError(LivenessError, CheckStats),
     MaxStatesExceeded(CheckStats),
     MaxDepthExceeded(CheckStats),
@@ -566,15 +571,10 @@ pub fn prepare_spec(
         match eval(assume, &mut domains, &defs) {
             Ok(Value::Bool(true)) => {}
             Ok(Value::Bool(false)) => return Err(PrepareSpecError::AssumeViolation(idx)),
-            Ok(_) => {
+            Ok(other) => {
                 return Err(PrepareSpecError::AssumeError(
                     idx,
-                    EvalError::TypeMismatch {
-                        expected: "Bool",
-                        got: Value::Bool(false),
-                        context: Some("ASSUME evaluation"),
-                        span: None,
-                    },
+                    EvalError::type_mismatch_ctx("Bool", other, "ASSUME evaluation"),
                 ));
             }
             Err(e) => return Err(PrepareSpecError::AssumeError(idx, e)),
@@ -634,7 +634,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         Err(e) => return CheckResult::PrepareError(e),
     };
 
-    let mut symmetry = SymmetryConfig::new();
+    let mut symmetric_sets: Vec<BTreeSet<Value>> = Vec::new();
     for sym_const in &config.symmetric_constants {
         if let Some(Value::Set(elements)) = domains.get(sym_const) {
             let non_model: Vec<String> = elements
@@ -648,7 +648,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     non_model,
                 ));
             }
-            symmetry.add_symmetric_set(elements.as_ref().clone());
+            symmetric_sets.push(elements.as_ref().clone());
         } else if !config.quiet {
             let available: Vec<_> = spec.constants.iter().map(|c| c.as_ref()).collect();
             eprintln!(
@@ -662,16 +662,30 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             );
         }
     }
+    if let Some((name, definition)) = &config.symmetry_definition {
+        match symmetry_of_definition(name, definition, &domains, &defs, config.quiet) {
+            Ok(Some(sets)) => symmetric_sets.extend(sets),
+            Ok(None) => {}
+            Err(error) => return CheckResult::PrepareError(error),
+        }
+    }
+    let mut symmetry = SymmetryConfig::new();
+    for set in merged_sets(symmetric_sets) {
+        symmetry.add_symmetric_set(set);
+    }
     if !symmetry.is_empty() && !config.quiet {
-        eprintln!(
-            "  Symmetry reduction enabled for: {}",
-            config
-                .symmetric_constants
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let sources: Vec<String> = config
+            .symmetric_constants
+            .iter()
+            .map(|constant| constant.to_string())
+            .chain(
+                config
+                    .symmetry_definition
+                    .iter()
+                    .map(|(name, _)| format!("SYMMETRY {name}")),
+            )
+            .collect();
+        eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
     }
 
     update_checker_stats(EvalCheckerStats {
@@ -700,6 +714,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     message: "missing Next definition".to_string(),
                     span: None,
                 },
+                vec![],
                 vec![],
                 None,
             );
@@ -793,7 +808,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
 
     let refinement = match &config.check_refinement {
         Some(alias) => {
-            if !config.symmetric_constants.is_empty() {
+            if !config.symmetric_constants.is_empty() || config.symmetry_definition.is_some() {
                 return CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(
                     "--check-refinement cannot be combined with --symmetry: symmetry reduction \
                      prunes symmetric transitions, so a refinement violation on a pruned sibling \
@@ -942,7 +957,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             );
                         }
                     }
-                    Err(e) => return CheckResult::InvariantError(e, vec![state.clone()], None),
+                    Err(e) => {
+                        return CheckResult::InvariantError(
+                            e,
+                            vec![state.clone()],
+                            vec![None],
+                            None,
+                        );
+                    }
                 }
             }
             let mut env = base_env.clone();
@@ -980,7 +1002,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
             let violated = match violated_invariants(spec, &state, &base_env, &defs) {
                 Ok(violated) => violated,
-                Err(e) => return CheckResult::InvariantError(e, vec![state.clone()], None),
+                Err(e) => {
+                    return CheckResult::InvariantError(e, vec![state.clone()], vec![None], None);
+                }
             };
             if let Some(&first) = violated.first() {
                 if !config.continue_on_violation {
@@ -1176,6 +1200,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     span: None,
                 },
                 vec![],
+                vec![],
                 None,
             );
         };
@@ -1222,26 +1247,22 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         );
                     }
                 }
-                Ok(_) => {
-                    let (trace, _actions) =
+                Ok(other) => {
+                    let (trace, actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
                     return CheckResult::InvariantError(
-                        EvalError::TypeMismatch {
-                            expected: "Bool",
-                            got: Value::Bool(false),
-                            context: Some("invariant evaluation"),
-                            span: None,
-                        },
+                        EvalError::type_mismatch_ctx("Bool", other, "invariant evaluation"),
                         trace,
+                        actions,
                         dot,
                     );
                 }
                 Err(e) => {
-                    let (trace, _actions) =
+                    let (trace, actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::InvariantError(e, trace, dot);
+                    return CheckResult::InvariantError(e, trace, actions, dot);
                 }
             }
         }
@@ -1274,10 +1295,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         ) {
             Ok(s) => s,
             Err(e) => {
-                let (trace, _actions) =
+                let (trace, actions) =
                     reconstruct_trace(current_idx, &states, &parent, &parent_action);
                 let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                return CheckResult::NextError(e, trace, dot);
+                return CheckResult::NextError(e, trace, actions, dot);
             }
         };
 
@@ -1333,10 +1354,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         let violated = match violated {
                             Ok(violated) => violated,
                             Err(e) => {
-                                let (trace, _actions) = with_successor();
+                                let (trace, actions) = with_successor();
                                 let dot =
                                     do_export(&states, &parent, Some(current_idx), &all_edges);
-                                return CheckResult::InvariantError(e, trace, dot);
+                                return CheckResult::InvariantError(e, trace, actions, dot);
                             }
                         };
                         if let Some(&first) = violated.first() {
@@ -1370,10 +1391,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     false
                 }
                 Err(e) => {
-                    let (trace, _actions) =
+                    let (trace, actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::NextError(e, trace, dot);
+                    return CheckResult::NextError(e, trace, actions, dot);
                 }
             };
             if !action_properties.is_empty() {
@@ -1414,10 +1435,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         }
                     }
                     Err(e) => {
-                        let (trace, _actions) =
+                        let (trace, actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
+                        return CheckResult::NextError(e, trace, actions, dot);
                     }
                 }
             }
@@ -1444,10 +1465,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         );
                     }
                     Err(e) => {
-                        let (trace, _actions) =
+                        let (trace, actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
+                        return CheckResult::NextError(e, trace, actions, dot);
                     }
                 }
             }
@@ -1459,10 +1480,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
                     Ok(inserted) => inserted,
                     Err(e) => {
-                        let (trace, _actions) =
+                        let (trace, actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
+                        return CheckResult::NextError(e, trace, actions, dot);
                     }
                 };
             if collect_edges
@@ -1762,6 +1783,72 @@ fn passes_action_constraints(
     Ok(true)
 }
 
+/// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
+/// definition is a union of, through zero-parameter definitions (each followed
+/// once), contributes `S`. Any other part of the union (an explicit
+/// permutation, an `IF`, an operator call) is ignored with a warning; a
+/// definition with no `Permutations` gives no symmetry.
+fn symmetry_of_definition(
+    name: &Arc<str>,
+    definition: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    quiet: bool,
+) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
+    let mut sets: Vec<BTreeSet<Value>> = Vec::new();
+    let mut ignored = 0usize;
+    let mut followed: Vec<&Arc<str>> = Vec::new();
+    let mut operands = vec![definition];
+    while let Some(operand) = operands.pop() {
+        match operand {
+            Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
+            Expr::Var(other) => match defs.get(other) {
+                Some((params, body)) if params.is_empty() && !followed.contains(&other) => {
+                    followed.push(other);
+                    operands.push(body.as_ref());
+                }
+                _ => ignored += 1,
+            },
+            Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
+                Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
+                Ok(_) | Err(_) => ignored += 1,
+            },
+            _ => ignored += 1,
+        }
+    }
+    if ignored > 0 && !quiet {
+        eprintln!(
+            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
+        );
+    }
+    let non_model: BTreeSet<String> = sets
+        .iter()
+        .flatten()
+        .filter(|element| !matches!(element, Value::Model(_)))
+        .map(format_value)
+        .collect();
+    if !non_model.is_empty() {
+        return Err(PrepareSpecError::NonModelValueSymmetry(
+            name.clone(),
+            non_model.into_iter().collect(),
+        ));
+    }
+    Ok((!sets.is_empty()).then_some(sets))
+}
+
+/// `sets` with every two that share an element joined, until none do: the
+/// permutations of two such sets together permute their union in every way, and
+/// a set given twice is one set.
+fn merged_sets(sets: Vec<BTreeSet<Value>>) -> Vec<BTreeSet<Value>> {
+    sets.into_iter().fold(Vec::new(), |merged, set| {
+        let (overlapping, mut disjoint): (Vec<_>, Vec<_>) = merged
+            .into_iter()
+            .partition(|other: &BTreeSet<Value>| !other.is_disjoint(&set));
+        disjoint.push(overlapping.into_iter().flatten().chain(set).collect());
+        disjoint
+    })
+}
+
 fn record_property_violation(
     stats: &mut CheckStats,
     counts: &mut BTreeMap<Arc<str>, usize>,
@@ -1878,6 +1965,12 @@ fn expand_by_symmetry(
         renamed_successors,
         excluded_successors,
     } = *reduced;
+    let symmetry = &symmetry.restricted_to(
+        states
+            .iter()
+            .chain(excluded_successors.iter().flatten())
+            .chain(renamed_successors.values()),
+    );
     let group = symmetry
         .group(limit / states.len().max(1))
         .ok_or(TooLarge)?;
@@ -2738,8 +2831,8 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
         .any(|(other, (_, body))| other != name && uses(body))
 }
 
-pub fn unchecked_predicate_warning(spec: &Spec, has_count_properties: bool) -> Option<String> {
-    if has_count_properties
+pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Option<String> {
+    if !config.count_properties.is_empty()
         || !spec.liveness_properties.is_empty()
         || !spec.safety_properties.is_empty()
         || !spec.quantified_fairness.is_empty()
@@ -2760,7 +2853,12 @@ pub fn unchecked_predicate_warning(spec: &Spec, has_count_properties: bool) -> O
                 && spec.init.as_ref() != Some(body)
                 && spec.next.as_ref() != Some(body)
                 && !spec.invariant_names.iter().flatten().any(|n| n == name)
-                && !predicate_is_used(spec, name, body);
+                && !predicate_is_used(spec, name, body)
+                && !config
+                    .state_constraints
+                    .iter()
+                    .chain(config.view.iter())
+                    .any(|e| e == body || expr_references(e, name));
             looks_unchecked.then_some(name.as_ref())
         })
         .collect();
@@ -2769,8 +2867,12 @@ pub fn unchecked_predicate_warning(spec: &Spec, has_count_properties: bool) -> O
         return None;
     }
 
+    let advice = match config.cfg_invariants {
+        true => "List one under INVARIANT in the cfg to check it.",
+        false => "Name one with an Inv or TypeOK prefix, or list it under INVARIANT in the cfg.",
+    };
     Some(format!(
-        "these definitions look like boolean predicates that may have been intended as invariants but are not being checked: {}. Name one with an Inv or TypeOK prefix, or list it under INVARIANT in the cfg.",
+        "these definitions look like boolean predicates that may have been intended as invariants but are not being checked: {}. {advice}",
         candidates.join(", ")
     ))
 }
@@ -2936,18 +3038,18 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 json_string(&format_eval_error(e))
             )
         }
-        CheckResult::NextError(e, trace, _) => {
+        CheckResult::NextError(e, trace, actions, _) => {
             format!(
                 r#"{{"status": "next_error", "error": {}, "trace": {}}}"#,
                 json_string(&format_eval_error(e)),
-                trace_to_json(trace, &spec.vars)
+                trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
-        CheckResult::InvariantError(e, trace, _) => {
+        CheckResult::InvariantError(e, trace, actions, _) => {
             format!(
                 r#"{{"status": "invariant_error", "error": {}, "trace": {}}}"#,
                 json_string(&format_eval_error(e)),
-                trace_to_json(trace, &spec.vars)
+                trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
         CheckResult::LivenessError(error, stats) => {
@@ -3070,11 +3172,12 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
 pub fn write_trace_json(
     path: &std::path::Path,
     trace: &[State],
+    actions: &[Option<Arc<str>>],
     vars: &[Arc<str>],
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
-    writeln!(file, "{}", trace_to_json(trace, vars))
+    writeln!(file, "{}", trace_to_json_with_actions(trace, actions, vars))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3337,7 +3440,7 @@ mod tests {
 
     #[test]
     fn warns_for_boolean_def_when_nothing_checked() {
-        let msg = unchecked_predicate_warning(&spec_with(vec![]), false)
+        let msg = unchecked_predicate_warning(&spec_with(vec![]), &CheckerConfig::default())
             .expect("should warn when nothing is checked");
         assert!(msg.contains("Safety"), "got: {msg}");
         assert!(!msg.contains("Init"), "init must be excluded: {msg}");
@@ -3346,18 +3449,65 @@ mod tests {
     #[test]
     fn no_warning_when_an_invariant_is_present() {
         let spec = spec_with(vec![le(var_expr("x"), lit_int(1))]);
-        assert!(unchecked_predicate_warning(&spec, false).is_none());
+        assert!(unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none());
     }
 
     #[test]
     fn no_warning_when_count_properties_present() {
-        assert!(unchecked_predicate_warning(&spec_with(vec![]), true).is_none());
+        assert!(
+            unchecked_predicate_warning(
+                &spec_with(vec![]),
+                &CheckerConfig {
+                    count_properties: vec![Arc::from("Counted")],
+                    ..Default::default()
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn no_warning_for_a_cfg_constraint() {
+        let config = CheckerConfig {
+            state_constraints: vec![le(var_expr("x"), lit_int(1))],
+            ..Default::default()
+        };
+        assert!(unchecked_predicate_warning(&spec_with(vec![]), &config).is_none());
+    }
+
+    #[test]
+    fn warns_for_a_predicate_whose_body_only_appears_inside_a_constraint() {
+        let config = CheckerConfig {
+            state_constraints: vec![and(
+                le(var_expr("x"), lit_int(1)),
+                le(var_expr("x"), lit_int(4)),
+            )],
+            ..Default::default()
+        };
+        let msg = unchecked_predicate_warning(&spec_with(vec![]), &config)
+            .expect("Safety is not the constraint, only part of its text");
+        assert!(msg.contains("Safety"), "got: {msg}");
+    }
+
+    #[test]
+    fn advice_under_a_cfg_invariant_list_is_to_list_the_definition() {
+        let spec = spec_with(vec![le(var_expr("x"), lit_int(3))]);
+        let config = CheckerConfig {
+            cfg_invariants: true,
+            ..Default::default()
+        };
+        let msg = unchecked_predicate_warning(&spec, &config).expect("Safety is not checked");
+        assert!(msg.contains("List one under INVARIANT"), "got: {msg}");
+        assert!(
+            !msg.contains("prefix"),
+            "renaming does not help under a cfg list: {msg}"
+        );
     }
 
     #[test]
     fn warns_for_misnamed_invariant_even_when_another_is_checked() {
         let spec = spec_with(vec![le(var_expr("x"), lit_int(3))]);
-        let msg = unchecked_predicate_warning(&spec, false)
+        let msg = unchecked_predicate_warning(&spec, &CheckerConfig::default())
             .expect("a dangling misnamed invariant should warn even alongside a checked one");
         assert!(msg.contains("Safety"), "got: {msg}");
     }
@@ -3394,7 +3544,7 @@ mod tests {
             operator_overrides: Default::default(),
         };
         assert!(
-            unchecked_predicate_warning(&spec, false).is_none(),
+            unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
             "an inlined helper predicate must not be flagged as an unchecked invariant"
         );
     }
@@ -3431,7 +3581,7 @@ mod tests {
             operator_overrides: Default::default(),
         };
         assert!(
-            unchecked_predicate_warning(&spec, false).is_none(),
+            unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
             "a temporal specification formula must not be flagged as an unchecked invariant"
         );
     }

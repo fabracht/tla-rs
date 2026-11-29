@@ -465,6 +465,80 @@ mod tests {
         assert_eq!(disjuncts(else_branch), 3);
     }
 
+    #[test]
+    fn let_in_a_branch_bullet_ends_at_the_next_bullet() {
+        let input = r"IF x = 0
+THEN /\ y' = LET k == TRUE IN k
+     /\ x' = x + 1
+ELSE /\ x' = LET k == 2 IN k
+     /\ y' = FALSE";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, then_branch, else_branch) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        assert_eq!(conjuncts(then_branch), 2, "got {then_branch:?}");
+        assert_eq!(conjuncts(else_branch), 2, "got {else_branch:?}");
+    }
+
+    fn then_branch_conjuncts(input: &str) -> usize {
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, then_branch, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        conjuncts(then_branch)
+    }
+
+    #[test]
+    fn infix_conjunction_on_a_later_branch_bullet_stays_in_its_item() {
+        let input = r"IF x = 0
+THEN /\ x' = 1
+     /\ y' = 1 /\ TRUE
+ELSE UNCHANGED x";
+        assert_eq!(then_branch_conjuncts(input), 3);
+    }
+
+    #[test]
+    fn implication_in_a_branch_bullet_stays_in_its_item() {
+        let input = r"IF x = 0
+THEN /\ y = 2 => x = 0
+     /\ y = 2
+ELSE TRUE";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, then_branch, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::And(first, _) = then_branch.as_ref() else {
+            panic!("expected a two-item list, got {then_branch:?}");
+        };
+        assert!(matches!(first.as_ref(), Expr::Implies(..)), "got {first:?}");
+    }
+
+    #[test]
+    fn disjunct_right_of_a_branch_bullet_continues_its_item() {
+        let input = r"IF x = 0
+THEN /\ y' \in {1, 2}
+        \/ y' = 3
+     /\ x' = 1
+ELSE UNCHANGED x";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, then_branch, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::And(first, _) = then_branch.as_ref() else {
+            panic!("expected a two-item list, got {then_branch:?}");
+        };
+        assert_eq!(disjuncts(first), 2);
+    }
+
+    #[test]
+    fn label_on_a_later_branch_bullet_is_accepted() {
+        let input = r"IF x = 0
+THEN /\ x' = 1
+     /\ lbl :: y' = 1
+ELSE UNCHANGED x";
+        assert_eq!(then_branch_conjuncts(input), 2);
+    }
+
     fn conjuncts(e: &Expr) -> usize {
         match e {
             Expr::And(l, r) => conjuncts(l) + conjuncts(r),

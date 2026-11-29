@@ -255,7 +255,7 @@ impl Parser {
             self.advance();
             self.consume_label();
             let first_line = self.current_line();
-            let mut left = self.parse_comparison()?;
+            let mut left = self.parse_bullet_item(anchor_col)?;
             while *self.peek() == Token::And {
                 let col = self.current_column();
                 let line = self.current_line();
@@ -263,7 +263,8 @@ impl Parser {
                     break;
                 }
                 self.advance();
-                let right = self.parse_comparison()?;
+                let label = self.consume_label();
+                let right = wrap_with_label(self.parse_bullet_item(anchor_col)?, label);
                 left = Expr::And(Box::new(left), Box::new(right));
             }
             return Ok(left);
@@ -987,7 +988,7 @@ impl Parser {
             BagCardinality(e) => BagCardinality(un(e, bound)),
             Always(e) => Always(un(e, bound)),
             Eventually(e) => Eventually(un(e, bound)),
-            EnabledOp(e) => EnabledOp(un(e, bound)),
+            EnabledOp(_) => crate::substitution::primed_application(expr),
 
             And(l, r) => And(un(l, bound), un(r, bound)),
             Or(l, r) => Or(un(l, bound), un(r, bound)),
@@ -1080,6 +1081,9 @@ impl Parser {
                     bound.pop();
                 }
                 Lambda(params.clone(), body)
+            }
+            Let(_, _, body) if crate::eval::contains_enabled(body) => {
+                crate::substitution::primed_application(expr)
             }
             Let(n, binding, body) => {
                 let binding = un(binding, bound);

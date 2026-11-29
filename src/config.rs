@@ -908,6 +908,7 @@ pub fn apply_config(
             ));
         }
     } else {
+        checker_config.cfg_invariants = true;
         let mut new_invariants = Vec::new();
         let mut new_names = Vec::new();
         for inv_name in &cfg.invariants {
@@ -984,22 +985,16 @@ pub fn apply_config(
     if let Some(ref sym_name) = cfg.symmetry
         && cli_symmetry.is_empty()
     {
-        if let Some((_params, expr)) = spec.definitions.get(sym_name.as_ref()) {
-            if let Expr::FnCall(const_name, _) = expr.as_ref() {
-                checker_config.symmetric_constants.push(const_name.clone());
-            } else if let Expr::Permutations(inner) = expr.as_ref() {
-                if let Expr::Var(const_name) = inner.as_ref() {
-                    checker_config.symmetric_constants.push(const_name.clone());
-                } else {
-                    checker_config.symmetric_constants.push(sym_name.clone());
-                }
-            } else if let Expr::Var(const_name) = expr.as_ref() {
-                checker_config.symmetric_constants.push(const_name.clone());
-            } else {
-                checker_config.symmetric_constants.push(sym_name.clone());
+        match spec.definitions.get(sym_name.as_ref()) {
+            Some((params, expr)) if params.is_empty() => {
+                checker_config.symmetry_definition = Some((sym_name.clone(), (**expr).clone()));
             }
-        } else {
-            checker_config.symmetric_constants.push(sym_name.clone());
+            Some(_) => {
+                return Err(format!(
+                    "SYMMETRY definition '{sym_name}' must have zero parameters"
+                ));
+            }
+            None => checker_config.symmetric_constants.push(sym_name.clone()),
         }
     }
 
@@ -1848,7 +1843,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(checker_config.symmetric_constants, vec![Arc::from("RM")]);
+        assert!(checker_config.symmetric_constants.is_empty());
+        assert_eq!(
+            checker_config.symmetry_definition,
+            Some((
+                Arc::from("Perms"),
+                Expr::Permutations(Box::new(Expr::Var(Arc::from("RM"))))
+            ))
+        );
     }
 
     #[test]

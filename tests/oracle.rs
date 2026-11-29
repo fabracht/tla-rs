@@ -684,7 +684,7 @@ fn test_next_from_non_enumerable_set_is_an_error() {
     let path = Path::new("test_cases/should_error/next_not_enumerable.tla");
     let result = check_spec_file_allow_deadlock(path);
     assert!(
-        matches!(result, CheckResult::NextError(_, _, _)),
+        matches!(result, CheckResult::NextError(..)),
         "`x' \\in Seq({{1,2}})` cannot enumerate successors, so it must be reported; \
          discarding the enumeration error leaves no candidates, the collector falls back \
          to the current value, and the run reports a clean pass over one state, got: {:?}",
@@ -735,7 +735,7 @@ fn test_undefined_name_in_set_domain_is_reported() {
     let path = Path::new("test_cases/should_error/undefined_in_seq_domain.tla");
     let result = check_spec_file_allow_deadlock(path);
     assert!(
-        matches!(result, CheckResult::InvariantError(_, _, _)),
+        matches!(result, CheckResult::InvariantError(..)),
         "an undefined name in a `Seq(..)` domain must be reported even when the sequence \
          is empty; deferring the domain evaluation into the element loop makes the \
          invariant silently vacuous, got: {:?}",
@@ -2638,7 +2638,7 @@ fn test_should_error_infix_operator_that_did_not_parse() {
     )
     .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
-        CheckResult::NextError(e, _, _) => {
+        CheckResult::NextError(e, ..) => {
             let msg = e.to_string();
             assert!(
                 msg.contains("`\\prec` is defined, but its definition did not parse: line 2"),
@@ -2703,7 +2703,7 @@ fn test_should_error_invariant_that_did_not_parse() {
     )
     .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
-        CheckResult::InvariantError(e, _, _) => {
+        CheckResult::InvariantError(e, ..) => {
             let msg = e.to_string();
             assert!(
                 msg.contains("`InvBounded` is defined, but its definition did not parse: line 4"),
@@ -3178,4 +3178,143 @@ fn test_should_error_action_constraint_definition_did_not_parse() {
         message.contains("ACTION_CONSTRAINT `AC` is defined, but its definition did not parse"),
         "{message}"
     );
+}
+
+/// `(ENABLED A)'` is `ENABLED A` evaluated in the next state, as in TLC, not
+/// `ENABLED` of `A` with its variables primed (#249).
+#[test]
+fn test_should_pass_primed_enabled() {
+    for (name, states) in [
+        ("primed_enabled_E1", 2),
+        ("primed_enabled_E2", 1),
+        ("primed_enabled_E3", 2),
+        ("primed_enabled_E4", 4),
+        ("primed_enabled_E5", 2),
+        ("primed_enabled_Plet", 2),
+        ("primed_enabled_Plet2", 2),
+        ("primed_enabled_Psublet", 2),
+    ] {
+        let path = format!("test_cases/should_pass/primed_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_symmetry_definitions() {
+    for (name, states) in [
+        ("symmetry_defined_set", 1),
+        ("symmetry_union", 2),
+        ("symmetry_mixed_members", 2),
+        ("symmetry_overlapping", 2),
+        ("symmetry_large_union", 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// Symmetric sets given more than once, or overlapping, are one set: a constant
+/// naming the set the cfg `SYMMETRY` already permutes (as MCP's `symmetry` input
+/// adds one), or `--symmetry S --symmetry T` with `S` and `T` sharing an element,
+/// keeps the symmetry group small enough to check liveness on its expansion.
+#[test]
+fn test_symmetry_sets_given_twice_or_overlapping() {
+    for (name, constants, max_states) in [
+        ("symmetry_constant_and_definition", vec!["S"], 20),
+        ("symmetry_overlapping_constants", vec!["S", "T"], 1_000_000),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        let config = CheckerConfig {
+            symmetric_constants: constants.into_iter().map(Into::into).collect(),
+            max_states,
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                check_spec_file_with_config(Path::new(&path), config),
+                CheckResult::Ok(_)
+            ),
+            "{name} must pass"
+        );
+    }
+    let path = Path::new("test_cases/should_pass/symmetry_recursive/symmetry_recursive.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("symmetry_recursive.tla should pass, got: {other:?}"),
+    }
+}
+
+/// Liveness under a `SYMMETRY` whose sets hold elements no state uses is checked
+/// on the expanded graph: permuting those elements renames no state, so they do
+/// not count toward the size of the group, which would otherwise make liveness
+/// fall back to the representatives and report a cycle that is no behavior.
+#[test]
+fn test_liveness_symmetry_with_unused_elements() {
+    let path =
+        Path::new("test_cases/should_pass/symmetry_unused_elements/symmetry_unused_elements.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "Prop holds under SF for every element of S"
+    );
+}
+
+/// Liveness under `SYMMETRY` keeps a symmetric set whole once any element of it
+/// is held: the states that rename the held element to one no representative
+/// holds (`x = b` when every representative has `x = a`) are behaviors too, and
+/// they violate these properties, as TLC without `SYMMETRY` reports.
+#[test]
+fn test_liveness_symmetry_keeps_held_sets_whole() {
+    for name in ["symmetry_held_element", "symmetry_chosen_element"] {
+        let path = format!("test_cases/should_violate/{name}/{name}.tla");
+        assert!(
+            matches!(
+                check_spec_file(Path::new(&path)),
+                CheckResult::LivenessViolation(..)
+            ),
+            "{name} must be a liveness violation"
+        );
+    }
+}
+
+/// A non-boolean invariant reports the value it gave (#195), not `Bool`.
+#[test]
+fn test_should_error_invariant_not_boolean() {
+    let path = Path::new("test_cases/should_error/invariant_not_boolean.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(tla_checker::eval::EvalError::TypeMismatch { got, .. }, ..) => {
+            assert_eq!(got, Value::Int(7));
+        }
+        other => panic!("InvOk == 7 must be a type mismatch, got: {other:?}"),
+    }
+}
+
+/// A non-boolean `ASSUME` reports the value it gave, as an invariant does (#195).
+#[test]
+fn test_should_error_assume_not_boolean() {
+    let path = Path::new("test_cases/should_error/assume_not_boolean.tla");
+    match check_spec_file(path) {
+        CheckResult::PrepareError(PrepareSpecError::AssumeError(
+            _,
+            tla_checker::eval::EvalError::TypeMismatch { got, .. },
+        )) => assert_eq!(got, Value::Int(3)),
+        other => panic!("ASSUME 3 must be a type mismatch, got: {other:?}"),
+    }
+}
+
+/// A LET inside an item of a junction list in an IF branch ends at the next
+/// bullet (#206), as in TLC: 3 states, where the LET used to take the next
+/// item into its body.
+#[test]
+fn test_should_pass_let_in_branch_junction() {
+    let path = Path::new("test_cases/should_pass/let_in_branch_junction.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("let_in_branch_junction.tla should pass, got: {other:?}"),
+    }
 }

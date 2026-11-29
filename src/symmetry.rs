@@ -24,6 +24,29 @@ impl SymmetryConfig {
         }
     }
 
+    /// This symmetry without the sets no state of `states` holds an element of:
+    /// every permutation of such a set leaves every state, and every renaming of
+    /// one, as it is, so the group without it renames `states` into the same
+    /// states, and it may be far smaller. A set with an element held is kept whole.
+    pub fn restricted_to<'a>(&self, states: impl IntoIterator<Item = &'a State>) -> Self {
+        let members: BTreeSet<Value> = self.symmetric_sets.iter().flatten().cloned().collect();
+        let mut held = BTreeSet::new();
+        for state in states {
+            for value in &state.values {
+                collect_members(value, &members, &mut held);
+            }
+        }
+        let mut restricted = Self::new();
+        for set in self
+            .symmetric_sets
+            .iter()
+            .filter(|set| !set.is_disjoint(&held))
+        {
+            restricted.add_symmetric_set(set.clone());
+        }
+        restricted
+    }
+
     pub fn is_empty(&self) -> bool {
         self.symmetric_sets.is_empty()
     }
@@ -205,6 +228,26 @@ impl SymmetryConfig {
                 Value::tuple(mapped)
             }
         }
+    }
+}
+
+/// The elements of `members` that `value` holds, at any depth, added to `held`.
+fn collect_members(value: &Value, members: &BTreeSet<Value>, held: &mut BTreeSet<Value>) {
+    if members.contains(value) {
+        held.insert(value.clone());
+        return;
+    }
+    match value {
+        Value::Set(s) => s.iter().for_each(|e| collect_members(e, members, held)),
+        Value::Fn(f) => f.iter().for_each(|(k, v)| {
+            collect_members(k, members, held);
+            collect_members(v, members, held);
+        }),
+        Value::Record(r) => r
+            .iter()
+            .for_each(|(_, v)| collect_members(v, members, held)),
+        Value::Tuple(t) => t.iter().for_each(|e| collect_members(e, members, held)),
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {}
     }
 }
 

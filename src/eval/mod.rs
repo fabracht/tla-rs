@@ -50,7 +50,7 @@ pub use self::state::{
 };
 
 pub(crate) use self::ast_utils::{
-    contains_free_prime_ref, contains_prime_ref, expr_contains, expr_references,
+    contains_enabled, contains_free_prime_ref, contains_prime_ref, expr_contains, expr_references,
     parameterized_let_op, primes_parameter, reaches_temporal, references_state,
     uses_run_dependent_builtin,
 };
