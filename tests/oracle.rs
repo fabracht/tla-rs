@@ -3108,3 +3108,24 @@ fn test_refinement_after_invariant_on_excluded_successor() {
         "the invariant must be reported before the refinement"
     );
 }
+
+/// On a transition outside the constraints, the constraints and the successor's
+/// invariants are evaluated before the `PROPERTY` action parts, as in TLC: the
+/// invariant is reported, and an `ACTION_CONSTRAINT` that cannot be evaluated is
+/// reported as such.
+#[test]
+fn test_constraints_and_invariants_before_action_properties() {
+    let path = Path::new(
+        "test_cases/should_violate/invariant_before_action_property/invariant_before_action_property.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the invariant must be reported before the action property"
+    );
+    let path =
+        Path::new("test_cases/should_error/action_constraint_error/action_constraint_error.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::NextError(..)),
+        "f[2] in the ACTION_CONSTRAINT must be reported"
+    );
+}

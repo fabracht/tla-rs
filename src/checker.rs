@@ -1294,51 +1294,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 .transitions_by_action
                 .entry(transition.action.clone())
                 .or_insert(0) += 1;
-            if !action_properties.is_empty() {
-                match violated_action_property(
-                    &action_properties,
-                    &mut env,
-                    &mut successor_env,
-                    &primed_vars,
-                    &transition.state,
-                    &defs,
-                    &ctx,
-                ) {
-                    Ok(violated) if violated.is_empty() => {}
-                    Ok(violated) => {
-                        let (mut trace, mut actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        trace.push(transition.state.clone());
-                        actions.push(transition.action.clone());
-                        let mut violations = violated.into_iter().map(|name| PropertyViolation {
-                            property: name.clone(),
-                            kind: PropertyViolationKind::Action,
-                            trace: trace.clone(),
-                            actions: actions.clone(),
-                        });
-                        if !config.continue_on_violation
-                            && let Some(first) = violations.next()
-                        {
-                            stats.elapsed_secs = elapsed_secs();
-                            return CheckResult::PropertyViolation(first, stats);
-                        }
-                        for violation in violations {
-                            record_property_violation(
-                                &mut stats,
-                                &mut property_violation_counts,
-                                violation,
-                                max_violation_traces,
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        let (trace, _actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, dot);
-                    }
-                }
-            }
             let within_constraints =
                 state_passes_constraints(&transition.state, &mut constraint_env).and_then(
                     |passes| match passes {
@@ -1420,6 +1375,51 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     return CheckResult::NextError(e, trace, dot);
                 }
             };
+            if !action_properties.is_empty() {
+                match violated_action_property(
+                    &action_properties,
+                    &mut env,
+                    &mut successor_env,
+                    &primed_vars,
+                    &transition.state,
+                    &defs,
+                    &ctx,
+                ) {
+                    Ok(violated) if violated.is_empty() => {}
+                    Ok(violated) => {
+                        let (mut trace, mut actions) =
+                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        trace.push(transition.state.clone());
+                        actions.push(transition.action.clone());
+                        let mut violations = violated.into_iter().map(|name| PropertyViolation {
+                            property: name.clone(),
+                            kind: PropertyViolationKind::Action,
+                            trace: trace.clone(),
+                            actions: actions.clone(),
+                        });
+                        if !config.continue_on_violation
+                            && let Some(first) = violations.next()
+                        {
+                            stats.elapsed_secs = elapsed_secs();
+                            return CheckResult::PropertyViolation(first, stats);
+                        }
+                        for violation in violations {
+                            record_property_violation(
+                                &mut stats,
+                                &mut property_violation_counts,
+                                violation,
+                                max_violation_traces,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let (trace, _actions) =
+                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                        return CheckResult::NextError(e, trace, dot);
+                    }
+                }
+            }
             if let Some(refinement) = &refinement
                 && let Some(from) = states.get_index(current_idx)
             {
