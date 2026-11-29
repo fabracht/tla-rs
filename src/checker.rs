@@ -568,15 +568,10 @@ pub fn prepare_spec(
         match eval(assume, &mut domains, &defs) {
             Ok(Value::Bool(true)) => {}
             Ok(Value::Bool(false)) => return Err(PrepareSpecError::AssumeViolation(idx)),
-            Ok(_) => {
+            Ok(other) => {
                 return Err(PrepareSpecError::AssumeError(
                     idx,
-                    EvalError::TypeMismatch {
-                        expected: "Bool",
-                        got: Value::Bool(false),
-                        context: Some("ASSUME evaluation"),
-                        span: None,
-                    },
+                    EvalError::type_mismatch_ctx("Bool", other, "ASSUME evaluation"),
                 ));
             }
             Err(e) => return Err(PrepareSpecError::AssumeError(idx, e)),
@@ -2799,7 +2794,7 @@ pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Optio
                     .state_constraints
                     .iter()
                     .chain(config.view.iter())
-                    .any(|e| e == body || expr_references(e, name) || expr_contains(e, body));
+                    .any(|e| e == body || expr_references(e, name));
             looks_unchecked.then_some(name.as_ref())
         })
         .collect();
@@ -3413,6 +3408,20 @@ mod tests {
             ..Default::default()
         };
         assert!(unchecked_predicate_warning(&spec_with(vec![]), &config).is_none());
+    }
+
+    #[test]
+    fn warns_for_a_predicate_whose_body_only_appears_inside_a_constraint() {
+        let config = CheckerConfig {
+            state_constraints: vec![and(
+                le(var_expr("x"), lit_int(1)),
+                le(var_expr("x"), lit_int(4)),
+            )],
+            ..Default::default()
+        };
+        let msg = unchecked_predicate_warning(&spec_with(vec![]), &config)
+            .expect("Safety is not the constraint, only part of its text");
+        assert!(msg.contains("Safety"), "got: {msg}");
     }
 
     #[test]
