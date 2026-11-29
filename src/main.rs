@@ -13,7 +13,7 @@ use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, PrepareSpecError,
     PropertyViolationKind, check, check_result_to_json, eval_error_to_diagnostic,
-    format_eval_error, format_trace, format_trace_with_actions, format_trace_with_diffs,
+    format_eval_error, format_trace_with_actions, format_trace_with_diffs,
     unchecked_predicate_warning, write_trace_json,
 };
 use tla_checker::config::{
@@ -1121,15 +1121,28 @@ fn main() -> ExitCode {
 
     if let Some(ref trace_path) = config.trace_json_path {
         let trace = match &result {
-            CheckResult::InvariantViolation(cex, _) => Some(&cex.trace),
-            CheckResult::Deadlock(trace, _, _) => Some(trace),
-            CheckResult::PropertyViolation(violation, _) => Some(&violation.trace),
-            CheckResult::NextError(_, trace, _) => Some(trace),
-            CheckResult::InvariantError(_, trace, _) => Some(trace),
+            CheckResult::InvariantViolation(cex, _) => {
+                Some((cex.trace.as_slice(), cex.actions.as_slice()))
+            }
+            CheckResult::RefinementViolation(violation, _) => {
+                Some((violation.trace.as_slice(), violation.actions.as_slice()))
+            }
+            CheckResult::Deadlock(trace, actions, _) => {
+                Some((trace.as_slice(), actions.as_slice()))
+            }
+            CheckResult::PropertyViolation(violation, _) => {
+                Some((violation.trace.as_slice(), violation.actions.as_slice()))
+            }
+            CheckResult::NextError(_, trace, actions, _) => {
+                Some((trace.as_slice(), actions.as_slice()))
+            }
+            CheckResult::InvariantError(_, trace, actions, _) => {
+                Some((trace.as_slice(), actions.as_slice()))
+            }
             _ => None,
         };
-        if let Some(trace) = trace {
-            if let Err(e) = write_trace_json(trace_path, trace, &spec.vars) {
+        if let Some((trace, actions)) = trace {
+            if let Err(e) = write_trace_json(trace_path, trace, actions, &spec.vars) {
                 eprintln!(
                     "failed to write trace JSON to {}: {}",
                     trace_path.display(),
@@ -1404,20 +1417,26 @@ fn main() -> ExitCode {
             eprintln!("{}", diag.render_colored(&source, &colors));
             ExitCode::FAILURE
         }
-        CheckResult::NextError(e, trace, _) => {
+        CheckResult::NextError(e, trace, actions, _) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating Next");
             eprintln!("{}", diag.render_colored(&source, &colors));
             eprintln!("State when error occurred:");
-            print!("{}", format_trace(&trace, &spec.vars));
+            print!(
+                "{}",
+                format_trace_with_actions(&trace, &actions, &spec.vars)
+            );
             ExitCode::FAILURE
         }
-        CheckResult::InvariantError(e, trace, _) => {
+        CheckResult::InvariantError(e, trace, actions, _) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating invariant");
             eprintln!("{}", diag.render_colored(&source, &colors));
             eprintln!("State when error occurred:");
-            print!("{}", format_trace(&trace, &spec.vars));
+            print!(
+                "{}",
+                format_trace_with_actions(&trace, &actions, &spec.vars)
+            );
             ExitCode::FAILURE
         }
         CheckResult::LivenessError(error, stats) => {

@@ -684,7 +684,7 @@ fn test_next_from_non_enumerable_set_is_an_error() {
     let path = Path::new("test_cases/should_error/next_not_enumerable.tla");
     let result = check_spec_file_allow_deadlock(path);
     assert!(
-        matches!(result, CheckResult::NextError(_, _, _)),
+        matches!(result, CheckResult::NextError(..)),
         "`x' \\in Seq({{1,2}})` cannot enumerate successors, so it must be reported; \
          discarding the enumeration error leaves no candidates, the collector falls back \
          to the current value, and the run reports a clean pass over one state, got: {:?}",
@@ -735,7 +735,7 @@ fn test_undefined_name_in_set_domain_is_reported() {
     let path = Path::new("test_cases/should_error/undefined_in_seq_domain.tla");
     let result = check_spec_file_allow_deadlock(path);
     assert!(
-        matches!(result, CheckResult::InvariantError(_, _, _)),
+        matches!(result, CheckResult::InvariantError(..)),
         "an undefined name in a `Seq(..)` domain must be reported even when the sequence \
          is empty; deferring the domain evaluation into the element loop makes the \
          invariant silently vacuous, got: {:?}",
@@ -2638,7 +2638,7 @@ fn test_should_error_infix_operator_that_did_not_parse() {
     )
     .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
-        CheckResult::NextError(e, _, _) => {
+        CheckResult::NextError(e, ..) => {
             let msg = e.to_string();
             assert!(
                 msg.contains("`\\prec` is defined, but its definition did not parse: line 2"),
@@ -2703,7 +2703,7 @@ fn test_should_error_invariant_that_did_not_parse() {
     )
     .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
-        CheckResult::InvariantError(e, _, _) => {
+        CheckResult::InvariantError(e, ..) => {
             let msg = e.to_string();
             assert!(
                 msg.contains("`InvBounded` is defined, but its definition did not parse: line 4"),
@@ -3141,11 +3141,7 @@ fn test_liveness_symmetry_keeps_held_sets_whole() {
 fn test_should_error_invariant_not_boolean() {
     let path = Path::new("test_cases/should_error/invariant_not_boolean.tla");
     match check_spec_file(path) {
-        CheckResult::InvariantError(
-            tla_checker::eval::EvalError::TypeMismatch { got, .. },
-            _,
-            _,
-        ) => {
+        CheckResult::InvariantError(tla_checker::eval::EvalError::TypeMismatch { got, .. }, ..) => {
             assert_eq!(got, Value::Int(7));
         }
         other => panic!("InvOk == 7 must be a type mismatch, got: {other:?}"),

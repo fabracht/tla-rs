@@ -404,14 +404,14 @@ fn result_to_wasm(
         CheckResult::InitError(e) => {
             WasmCheckResult::err("InitError", format_eval_error(&e), warnings)
         }
-        CheckResult::NextError(e, trace, dot) => WasmCheckResult::err_with_trace(
+        CheckResult::NextError(e, trace, _, dot) => WasmCheckResult::err_with_trace(
             "NextError",
             format_eval_error(&e),
             vec![format_trace(&trace, vars)],
             dot,
             warnings,
         ),
-        CheckResult::InvariantError(e, trace, dot) => WasmCheckResult::err_with_trace(
+        CheckResult::InvariantError(e, trace, _, dot) => WasmCheckResult::err_with_trace(
             "InvariantError",
             format_eval_error(&e),
             vec![format_trace(&trace, vars)],
