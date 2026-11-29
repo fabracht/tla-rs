@@ -556,6 +556,50 @@ ELSE UNCHANGED x";
         );
     }
 
+    #[test]
+    fn quantifier_in_a_bulleted_if_condition_ends_at_the_next_bullet() {
+        let input = r"IF /\ \A i \in {} : FALSE
+   /\ FALSE
+THEN x' = 1 ELSE x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(cond, _, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::And(first, _) = cond.as_ref() else {
+            panic!("expected a two-item condition, got {cond:?}");
+        };
+        assert!(matches!(first.as_ref(), Expr::Forall(..)), "got {first:?}");
+    }
+
+    #[test]
+    fn conjunct_left_of_a_bulleted_if_condition_continues_it() {
+        let input = r"IF /\ x < 2
+   /\ y = 0
+ /\ z = 0
+THEN x' = 1 ELSE x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(cond, _, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        assert_eq!(conjuncts(cond), 3, "got {cond:?}");
+    }
+
+    #[test]
+    fn label_after_an_infix_conjunction_covers_the_rest_of_the_branch() {
+        let input = r"IF x = 0 THEN x' = 1 ELSE FALSE /\ lbl :: FALSE \/ x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, _, else_branch) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::And(_, labeled) = else_branch.as_ref() else {
+            panic!("expected FALSE /\\ (labeled), got {else_branch:?}");
+        };
+        let Expr::LabeledAction(_, body) = labeled.as_ref() else {
+            panic!("expected the label, got {labeled:?}");
+        };
+        assert_eq!(disjuncts(body), 2, "got {body:?}");
+    }
+
     fn conjuncts(e: &Expr) -> usize {
         match e {
             Expr::And(l, r) => conjuncts(l) + conjuncts(r),

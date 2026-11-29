@@ -116,7 +116,7 @@ impl Parser {
     /// column of the innermost junction list being parsed: there it ends the list's
     /// current item, so an operator such as `=>` takes the whole list as its left
     /// operand, as in SANY.
-    fn at_enclosing_bullet(&self) -> bool {
+    pub(super) fn at_enclosing_bullet(&self) -> bool {
         self.paren_depth == 0
             && self
                 .list_col_stack
@@ -230,8 +230,10 @@ impl Parser {
                 break;
             }
             self.advance();
-            let label = self.consume_label();
-            let right = wrap_with_label(self.parse_single_and()?, label);
+            let right = match self.consume_label() {
+                Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
+                None => self.parse_single_and()?,
+            };
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -266,8 +268,10 @@ impl Parser {
                         break;
                     }
                     self.advance();
-                    let label = self.consume_label();
-                    let right = wrap_with_label(self.parse_comparison()?, label);
+                    let right = match self.consume_label() {
+                        Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
+                        None => self.parse_comparison()?,
+                    };
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
@@ -292,8 +296,10 @@ impl Parser {
                 break;
             }
             self.advance();
-            let label = self.consume_label();
-            let right = wrap_with_label(self.parse_quantifier_and()?, label);
+            let right = match self.consume_label() {
+                Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
+                None => self.parse_quantifier_and()?,
+            };
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -308,8 +314,10 @@ impl Parser {
                         break;
                     }
                     self.advance();
-                    let label = self.consume_label();
-                    let right = wrap_with_label(self.parse_comparison()?, label);
+                    let right = match self.consume_label() {
+                        Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
+                        None => self.parse_comparison()?,
+                    };
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {

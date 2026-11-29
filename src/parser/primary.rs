@@ -794,18 +794,12 @@ impl Parser {
     }
 
     pub(super) fn parse_if(&mut self) -> Result<Expr> {
-        let cond = if *self.peek() == Token::And {
+        let mut cond = self.parse_expr()?;
+        while *self.peek() == Token::And && !self.at_enclosing_bullet() {
             self.advance();
-            let mut left = self.parse_comparison()?;
-            while *self.peek() == Token::And {
-                self.advance();
-                let right = self.parse_comparison()?;
-                left = Expr::And(Box::new(left), Box::new(right));
-            }
-            left
-        } else {
-            self.parse_expr()?
-        };
+            let right = self.parse_expr()?;
+            cond = Expr::And(Box::new(cond), Box::new(right));
+        }
         self.expect(Token::Then)?;
         let then_br = self.parse_single_expr()?;
         self.expect(Token::Else)?;
