@@ -380,10 +380,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 |-------|--------|-----|
 | `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE with no warning, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101` | Infinite sets |
 | `a / b` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate |
-| `7 % (-2)` | `-1` (the result has the sign of the divisor); [#189](https://github.com/fabracht/tla-rs/issues/189) | Error: the second argument of `%` must be positive |
 | `CHOOSE x : x = 3`, `CHOOSE x : x \notin S` | Evaluated; [#190](https://github.com/fabracht/tla-rs/issues/190) | Error: unbounded `CHOOSE` |
-| `"" = <<>>` | FALSE; [#191](https://github.com/fabracht/tla-rs/issues/191) | Error: equality of a string with a non-string |
-| `TLCGet(i)` for an index never set | FALSE; [#193](https://github.com/fabracht/tla-rs/issues/193) | Error |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
 | `Next == <<A>>_v` | Error: `<<A>>_v` cannot be evaluated as an action; [#188](https://github.com/fabracht/tla-rs/issues/188) | Checked as the action `A /\ v' # v` |

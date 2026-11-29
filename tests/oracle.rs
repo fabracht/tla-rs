@@ -3135,3 +3135,27 @@ fn test_liveness_symmetry_keeps_held_sets_whole() {
         );
     }
 }
+
+/// As in TLC, `%` needs a positive divisor (#189), a string compared with a
+/// non-string is an error (#191), and `TLCGet` of an index `TLCSet` never set is
+/// an error (#193), each where tla-rs used to give a value.
+#[test]
+fn test_should_error_evaluations_tlc_rejects() {
+    for (name, message) in [
+        (
+            "mod_nonpositive_divisor",
+            "second argument of % should be a positive number",
+        ),
+        ("string_equals_sequence", "with non-string: <<>>"),
+        ("tlcget_unset_index", "no value was set at index 42"),
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantError(error, _, _) => {
+                let text = format!("{error:?}");
+                assert!(text.contains(message), "{name}: {text}");
+            }
+            other => panic!("{name}.tla must fail evaluating its invariant, got: {other:?}"),
+        }
+    }
+}
