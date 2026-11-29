@@ -3129,3 +3129,22 @@ fn test_constraints_and_invariants_before_action_properties() {
         "f[2] in the ACTION_CONSTRAINT must be reported"
     );
 }
+
+/// A successor's `CONSTRAINT` and, when it is outside the constraints, its
+/// invariants are evaluated at the successor's level, as in TLC:
+/// `TLCGet("level")` is one more than that of the state it comes from.
+#[test]
+fn test_successor_level_in_constraints_and_excluded_invariants() {
+    let path = Path::new("test_cases/should_pass/constraint_level/constraint_level.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("constraint_level.tla should pass, got: {other:?}"),
+    }
+    let path = Path::new(
+        "test_cases/should_violate/excluded_successor_level/excluded_successor_level.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "TLCGet(\"level\") <= 3 must fail at the excluded successor of level 4"
+    );
+}

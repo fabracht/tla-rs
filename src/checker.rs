@@ -921,6 +921,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         base_env.clone()
     };
 
+    crate::eval::set_checker_level(1);
     for state in initial {
         let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
             Ok(passes) => passes,
@@ -1294,20 +1295,21 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 .transitions_by_action
                 .entry(transition.action.clone())
                 .or_insert(0) += 1;
-            let within_constraints =
-                state_passes_constraints(&transition.state, &mut constraint_env).and_then(
-                    |passes| match passes {
-                        true => passes_action_constraints(
-                            &config.action_constraints,
-                            &mut env,
-                            &primed_vars,
-                            &transition.state,
-                            &defs,
-                            &ctx,
-                        ),
-                        false => Ok(false),
-                    },
-                );
+            crate::eval::set_checker_level(depth as i64 + 1);
+            let in_state_constraints =
+                state_passes_constraints(&transition.state, &mut constraint_env);
+            crate::eval::set_checker_level(depth as i64);
+            let within_constraints = in_state_constraints.and_then(|passes| match passes {
+                true => passes_action_constraints(
+                    &config.action_constraints,
+                    &mut env,
+                    &primed_vars,
+                    &transition.state,
+                    &defs,
+                    &ctx,
+                ),
+                false => Ok(false),
+            });
             let within_constraints = match within_constraints {
                 Ok(true) => true,
                 Ok(false) => {
@@ -1320,8 +1322,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     if !spec.invariants.is_empty()
                         && excluded_checked.insert(transition.state.clone())
                     {
+                        crate::eval::set_checker_level(depth as i64 + 1);
                         let violated =
                             violated_invariants(spec, &transition.state, &base_env, &defs);
+                        crate::eval::set_checker_level(depth as i64);
                         let with_successor = || {
                             let (mut trace, mut actions) =
                                 reconstruct_trace(current_idx, &states, &parent, &parent_action);
