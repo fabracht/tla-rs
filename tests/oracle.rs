@@ -3198,3 +3198,13 @@ fn test_should_violate_quantifier_body_left_disjunct() {
         "C(t) is in the body of \\E t"
     );
 }
+
+/// Text before the line that opens the module is ignored (#204), as SANY does.
+#[test]
+fn test_should_pass_module_preamble() {
+    let path = Path::new("test_cases/should_pass/module_preamble.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "the prose before ---- MODULE is not part of the module"
+    );
+}

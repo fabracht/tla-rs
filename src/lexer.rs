@@ -417,11 +417,26 @@ pub struct Lexer<'a> {
     module_ended: bool,
 }
 
+/// The offset of the first line that opens a module (`----` dashes, then
+/// `MODULE`): text before it is ignored, as SANY ignores it. 0 when no line does.
+fn module_header_offset(input: &str) -> usize {
+    let mut offset = 0;
+    for line in input.split_inclusive('\n') {
+        let after_dashes = line.trim_start().trim_start_matches('-');
+        let dashes = line.trim_start().len() - after_dashes.len();
+        if dashes >= 4 && after_dashes.trim_start().starts_with("MODULE") {
+            return offset + (line.len() - line.trim_start().len());
+        }
+        offset += line.len();
+    }
+    0
+}
+
 impl<'a> Lexer<'a> {
     pub fn new(input: &'a str) -> Self {
         Self {
             input,
-            pos: 0,
+            pos: module_header_offset(input),
             open_modules: 0,
             module_ended: false,
         }
