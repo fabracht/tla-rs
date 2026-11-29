@@ -548,7 +548,6 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
     }
 }
 
-/// The cfg `PROPERTY` names the search checked to the end without a violation.
 fn properties_checked(stats: &crate::checker::CheckStats) -> Vec<String> {
     stats
         .properties_checked
@@ -1022,6 +1021,7 @@ mod tests {
             other => panic!("the recorded violation of InvSafe must be reported: {other:?}"),
         }
     }
+
     #[test]
     fn check_spec_reports_property_violations_recorded_under_continue_on_violation() {
         let dir_name = "tlc_test_check_spec_continue_on_property_violation";
