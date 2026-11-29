@@ -95,6 +95,7 @@ fn run_variant(manifest_dir: &Path, beat: &Beat, name: &str, variant: &Variant) 
         Err(e) => return fail(format!("{}", e)),
     };
 
+    crate::eval::reset_tlc_state();
     let (env, defs) = match prepare_spec(
         &prepared.spec,
         &prepared.domains,

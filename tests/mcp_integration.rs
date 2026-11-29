@@ -1884,3 +1884,16 @@ fn replay_scenario_does_not_read_tlcset_values_of_an_earlier_replay() {
         reader.status
     );
 }
+
+#[test]
+fn validate_demo_keeps_tlcset_values_stored_by_an_assume() {
+    let out = runner::validate_demo(&ValidateDemoInput {
+        manifest_path: "test_cases/demo/AssumeTlcSet.demo.json".to_string(),
+    });
+    assert!(
+        matches!(out.status, DemoStatus::Passed),
+        "TLCGet(2) holds the 9 the ASSUME stored, got {:?} ({:?})",
+        out.status,
+        out.error
+    );
+}

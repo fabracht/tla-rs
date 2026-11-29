@@ -111,6 +111,7 @@ pub fn execute_scenario(
     scenario: &Scenario,
     constants: &Env,
 ) -> Result<ScenarioResult, EvalError> {
+    crate::eval::reset_tlc_state();
     let defs = build_definitions(spec);
     execute_scenario_with(spec, scenario, constants, &defs)
 }
@@ -135,7 +136,6 @@ pub fn execute_scenario_with(
     constants: &Env,
     defs: &Definitions,
 ) -> Result<ScenarioResult, EvalError> {
-    crate::eval::reset_tlc_state();
     replay(spec, scenario, constants, defs, 0)
 }
 
