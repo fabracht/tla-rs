@@ -59,6 +59,13 @@ pub fn prepare(
     let mut warnings: Vec<ParseWarning> = parser_warnings
         .iter()
         .map(|w| ParseWarning::from_spanned(w, &source))
+        .chain(
+            spec.unparsed_extended_definitions()
+                .map(|unparsed| ParseWarning {
+                    message: unparsed.to_string(),
+                    span: None,
+                }),
+        )
         .collect();
 
     let mut domains = Env::new();

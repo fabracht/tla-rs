@@ -67,6 +67,10 @@ pub fn prepare_from_path_with_engine(
             span: None,
         }
     })?;
+    warnings.extend(
+        spec.unparsed_extended_definitions()
+            .map(|unparsed| Spanned::new(unparsed.to_string(), Span::default())),
+    );
 
     let mut domains = Env::new();
     let mut checker_config = CheckerConfig {

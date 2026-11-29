@@ -958,6 +958,11 @@ fn main() -> ExitCode {
         println!("  Invariants: {} detected", spec.invariants.len());
         println!("  Definitions: {} declared", spec.definitions.len());
 
+        for unparsed in spec.unparsed_definitions() {
+            eprintln!("  Parse error: {unparsed}");
+            has_issues = true;
+        }
+
         config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =
             tla_checker::checker::liveness_property_error(&spec, &domains, &config)
