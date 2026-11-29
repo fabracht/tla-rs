@@ -3278,6 +3278,35 @@ fn test_should_error_lazy_argument_instance_binder() {
     }
 }
 
+/// A failing argument that calls a `LET` operator of the caller is not deferred
+/// (#296), so the callee's own `LET G` cannot shadow it: the division by zero of
+/// the caller's `G` is reported, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_let_shadowed() {
+    let path = Path::new("test_cases/should_error/lazy_argument_let_shadowed.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("the caller's G divides by 0, got: {other:?}"),
+    }
+}
+
+/// A primed failing argument of an instance call is not deferred (#296): it keeps
+/// the state variable `x` as a name, which the instance's `\A x` would bind.
+#[test]
+fn test_should_error_lazy_primed_instance_binder() {
+    let path = Path::new(
+        "test_cases/should_error/lazy_primed_instance_binder/lazy_primed_instance_binder.tla",
+    );
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div 0 when x' = 1 - x, got: {other:?}"),
+    }
+}
+
 /// The same argument, used by the body, is still an error (#296).
 #[test]
 fn test_should_error_lazy_used_argument() {

@@ -403,28 +403,6 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
 
 /// Whether `expr` uses a built-in whose value depends on the run rather than on the
 /// state (`TLCGet`, `RandomElement`, the time), directly or through definitions.
-/// Whether `expr`, or a definition it uses, reads a variable for which `bound`
-/// holds.
-pub(crate) fn reads_variable_through_definitions(
-    expr: &Expr,
-    defs: &Definitions,
-    bound: &dyn Fn(&Arc<str>) -> bool,
-) -> bool {
-    let mut visited = BTreeSet::new();
-    let reads_bound = |e: &Expr| matches!(e, Expr::Var(name) if bound(name));
-    refers_through_defs(
-        expr,
-        defs,
-        &mut visited,
-        &reads_bound,
-        Walk {
-            lets: LetScope::Resolved,
-            unknown_calls_match: false,
-            skips_enabled: false,
-        },
-    )
-}
-
 pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = BTreeSet::new();
     let is_run_dependent = |e: &Expr| {
@@ -438,6 +416,26 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
         defs,
         &mut visited,
         &is_run_dependent,
+        Walk {
+            lets: LetScope::Resolved,
+            unknown_calls_match: false,
+            skips_enabled: false,
+        },
+    )
+}
+
+/// Whether `expr`, or a definition it uses, holds a node for which `leaf` holds.
+pub(crate) fn refers_through_definitions(
+    expr: &Expr,
+    defs: &Definitions,
+    leaf: &dyn Fn(&Expr) -> bool,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    refers_through_defs(
+        expr,
+        defs,
+        &mut visited,
+        leaf,
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,

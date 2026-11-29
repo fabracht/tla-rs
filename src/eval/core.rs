@@ -125,13 +125,14 @@ fn eval_call<'a>(
     env: &mut Env,
     arg_defs: &Definitions,
     body_defs: &Definitions,
+    in_instance: bool,
 ) -> Result<Value> {
     let mut arg_vals = Vec::with_capacity(params.len());
     let mut deferred = Vec::new();
     for (param, arg_expr) in params.iter().zip(args) {
         match eval(arg_expr, env, arg_defs) {
             Ok(value) => arg_vals.push((param.clone(), value)),
-            Err(e) => match deferred_argument(&e, arg_expr, env, arg_defs) {
+            Err(e) => match deferred_argument(&e, arg_expr, env, arg_defs, in_instance) {
                 Some(lazy) => deferred.push((param.clone(), lazy)),
                 None => return Err(e),
             },
@@ -212,6 +213,7 @@ fn deferred_argument(
     expr: &Expr,
     env: &Env,
     defs: &Definitions,
+    in_instance: bool,
 ) -> Option<Expr> {
     let state_vars = super::global_state::state_vars_in_scope();
     let undefined_name = match error {
@@ -235,10 +237,16 @@ fn deferred_argument(
     } else {
         &[]
     };
+    if in_instance && !kept.is_empty() {
+        return None;
+    }
     let closed = closed_over(expr, env, kept);
-    let reads_caller_binding =
-        |name: &Arc<str>| !name.ends_with('\'') && !kept.contains(name) && env.contains_key(name);
-    if super::ast_utils::reads_variable_through_definitions(&closed, defs, &reads_caller_binding) {
+    let calls_definition = |node: &Expr| match node {
+        Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name) && !name.contains('$'),
+        Expr::QualifiedCall(..) | Expr::CustomOp(..) => true,
+        _ => false,
+    };
+    if super::ast_utils::refers_through_definitions(&closed, defs, &calls_definition) {
         return None;
     }
     Some(closed)
@@ -1009,7 +1017,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 {
                     return eval_substituted(body, params, args, env, defs);
                 }
-                eval_call(body, params, args, env, defs, defs)
+                eval_call(body, params, args, env, defs, defs, false)
             } else {
                 Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
             }
@@ -1062,6 +1070,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     env,
                     defs,
                     defs,
+                    false,
                 )
             } else {
                 Err(EvalError::domain_error(format!(
@@ -1763,7 +1772,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
                         return eval_substituted(body, bound, binding_arg, env, defs);
                     }
-                    Err(e) => match deferred_argument(&e, binding, env, defs) {
+                    Err(e) => match deferred_argument(&e, binding, env, defs, false) {
                         Some(lazy) => {
                             let (renamed, extended) = with_deferred_definitions(
                                 body,
@@ -1904,7 +1913,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     return function_value(Some(op), &definition, env, &merged_defs);
                 }
 
-                eval_call(body, params, args, env, defs, &merged_defs)
+                eval_call(body, params, args, env, defs, &merged_defs, true)
             }),
             Expr::FnCall(instance_name, instance_args) => {
                 PARAMETERIZED_INSTANCES.with(|inst_ref| {
@@ -1952,7 +1961,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                         return eval_substituted(body, params, args, env, &merged_defs);
                     }
 
-                    eval_call(body, params, args, env, defs, &merged_defs)
+                    eval_call(body, params, args, env, defs, &merged_defs, true)
                 })
             }
             Expr::Unparsed(unparsed) => Err(EvalError::unparsed(unparsed)),
