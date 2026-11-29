@@ -3050,3 +3050,34 @@ fn test_should_pass_symmetry_definitions() {
         }
     }
 }
+
+/// Symmetric sets given more than once, or overlapping, are one set: a constant
+/// naming the set the cfg `SYMMETRY` already permutes (as MCP's `symmetry` input
+/// adds one), or `--symmetry S --symmetry T` with `S` and `T` sharing an element,
+/// keeps the symmetry group small enough to check liveness on its expansion.
+#[test]
+fn test_symmetry_sets_given_twice_or_overlapping() {
+    for (name, constants, max_states) in [
+        ("symmetry_constant_and_definition", vec!["S"], 20),
+        ("symmetry_overlapping_constants", vec!["S", "T"], 1_000_000),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        let config = CheckerConfig {
+            symmetric_constants: constants.into_iter().map(Into::into).collect(),
+            max_states,
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                check_spec_file_with_config(Path::new(&path), config),
+                CheckResult::Ok(_)
+            ),
+            "{name} must pass"
+        );
+    }
+    let path = Path::new("test_cases/should_pass/symmetry_recursive/symmetry_recursive.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("symmetry_recursive.tla should pass, got: {other:?}"),
+    }
+}

@@ -632,7 +632,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         Err(e) => return CheckResult::PrepareError(e),
     };
 
-    let mut symmetry = SymmetryConfig::new();
+    let mut symmetric_sets: Vec<BTreeSet<Value>> = Vec::new();
     for sym_const in &config.symmetric_constants {
         if let Some(Value::Set(elements)) = domains.get(sym_const) {
             let non_model: Vec<String> = elements
@@ -646,7 +646,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     non_model,
                 ));
             }
-            symmetry.add_symmetric_set(elements.as_ref().clone());
+            symmetric_sets.push(elements.as_ref().clone());
         } else if !config.quiet {
             let available: Vec<_> = spec.constants.iter().map(|c| c.as_ref()).collect();
             eprintln!(
@@ -662,14 +662,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     }
     if let Some((name, definition)) = &config.symmetry_definition {
         match symmetry_of_definition(name, definition, &domains, &defs, config.quiet) {
-            Ok(Some(sets)) => {
-                for set in sets {
-                    symmetry.add_symmetric_set(set);
-                }
-            }
+            Ok(Some(sets)) => symmetric_sets.extend(sets),
             Ok(None) => {}
             Err(error) => return CheckResult::PrepareError(error),
         }
+    }
+    let mut symmetry = SymmetryConfig::new();
+    for set in merged_sets(symmetric_sets) {
+        symmetry.add_symmetric_set(set);
     }
     if !symmetry.is_empty() && !config.quiet {
         let sources: Vec<String> = config
@@ -1725,12 +1725,11 @@ fn violated_action_property<'a>(
     Ok(violated)
 }
 
-/// The symmetric sets a cfg `SYMMETRY name` gives, as TLC reads it: every
-/// `Permutations(S)` its definition is a union of contributes `S`, and sets that
-/// share an element are one set, as their permutations together permute the
-/// union in every way. A union operand that is not a `Permutations` (an explicit
-/// permutation, say) is ignored with a warning, as TLC ignores it; a definition
-/// with no `Permutations` at all gives no symmetry.
+/// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
+/// definition is a union of, through zero-parameter definitions (each followed
+/// once), contributes `S`. Any other part of the union (an explicit
+/// permutation, an `IF`, an operator call) is ignored with a warning; a
+/// definition with no `Permutations` gives no symmetry.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
@@ -1740,26 +1739,20 @@ fn symmetry_of_definition(
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
     let mut sets: Vec<BTreeSet<Value>> = Vec::new();
     let mut ignored = 0usize;
+    let mut followed: Vec<&Arc<str>> = Vec::new();
     let mut operands = vec![definition];
     while let Some(operand) = operands.pop() {
         match operand {
             Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
             Expr::Var(other) => match defs.get(other) {
-                Some((params, body)) if params.is_empty() => operands.push(body.as_ref()),
+                Some((params, body)) if params.is_empty() && !followed.contains(&other) => {
+                    followed.push(other);
+                    operands.push(body.as_ref());
+                }
                 _ => ignored += 1,
             },
             Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
-                Ok(Value::Set(elements)) => {
-                    let mut merged = elements.as_ref().clone();
-                    sets.retain(|set| {
-                        let overlaps = !set.is_disjoint(&merged);
-                        if overlaps {
-                            merged.extend(set.iter().cloned());
-                        }
-                        !overlaps
-                    });
-                    sets.push(merged);
-                }
+                Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
                 Ok(_) | Err(_) => ignored += 1,
             },
             _ => ignored += 1,
@@ -1767,7 +1760,7 @@ fn symmetry_of_definition(
     }
     if ignored > 0 && !quiet {
         eprintln!(
-            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants are ignored, as in TLC"
+            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
         );
     }
     let non_model: BTreeSet<String> = sets
@@ -1783,6 +1776,19 @@ fn symmetry_of_definition(
         ));
     }
     Ok((!sets.is_empty()).then_some(sets))
+}
+
+/// `sets` with every two that share an element joined, until none do: the
+/// permutations of two such sets together permute their union in every way, and
+/// a set given twice is one set.
+fn merged_sets(sets: Vec<BTreeSet<Value>>) -> Vec<BTreeSet<Value>> {
+    sets.into_iter().fold(Vec::new(), |merged, set| {
+        let (overlapping, mut disjoint): (Vec<_>, Vec<_>) = merged
+            .into_iter()
+            .partition(|other: &BTreeSet<Value>| !other.is_disjoint(&set));
+        disjoint.push(overlapping.into_iter().flatten().chain(set).collect());
+        disjoint
+    })
 }
 
 fn record_property_violation(
