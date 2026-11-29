@@ -15,6 +15,24 @@ impl Parser {
         self.parse_implication(Self::parse_or)
     }
 
+    /// An `IF` condition: an expression in which a `/\` left of a bulleted
+    /// condition's bullet, outside an enclosing junction list, continues the
+    /// condition as an infix conjunction, and `=>` or `<=>` after it takes the
+    /// whole conjunction, as in SANY.
+    pub(super) fn parse_if_condition(&mut self) -> Result<Expr> {
+        self.parse_implication(Self::parse_continued_disjunction)
+    }
+
+    fn parse_continued_disjunction(&mut self) -> Result<Expr> {
+        let mut left = self.parse_or()?;
+        while *self.peek() == Token::And && !self.at_enclosing_bullet() {
+            self.advance();
+            let right = self.parse_and_conjunct(None)?;
+            left = Expr::And(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
     /// An implication over `operand`s, as TLA+ ranks them: `=>` binds looser than
     /// `<=>` and `~>`, which bind looser than the junctions `operand` parses. An
     /// operator at or left of the enclosing bullet column ends the expression, so

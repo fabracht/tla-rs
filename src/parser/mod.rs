@@ -585,6 +585,22 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
+    fn implication_after_a_continued_if_condition_takes_the_whole_condition() {
+        let input = r"IF /\ x < 2
+   /\ y = 0
+ /\ TRUE => FALSE
+THEN x' = 1 ELSE x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(cond, _, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::Implies(left, _) = cond.as_ref() else {
+            panic!("=> takes the whole condition, got {cond:?}");
+        };
+        assert_eq!(conjuncts(left), 3, "got {left:?}");
+    }
+
+    #[test]
     fn label_after_an_infix_conjunction_covers_the_rest_of_the_branch() {
         let input = r"IF x = 0 THEN x' = 1 ELSE FALSE /\ lbl :: FALSE \/ x' = 2";
         let expr = parse_expr(input).unwrap();
