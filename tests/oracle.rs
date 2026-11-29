@@ -3055,3 +3055,83 @@ fn test_should_pass_primed_enabled() {
         }
     }
 }
+
+#[test]
+fn test_should_pass_symmetry_definitions() {
+    for (name, states) in [
+        ("symmetry_defined_set", 1),
+        ("symmetry_union", 2),
+        ("symmetry_mixed_members", 2),
+        ("symmetry_overlapping", 2),
+        ("symmetry_large_union", 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// Symmetric sets given more than once, or overlapping, are one set: a constant
+/// naming the set the cfg `SYMMETRY` already permutes (as MCP's `symmetry` input
+/// adds one), or `--symmetry S --symmetry T` with `S` and `T` sharing an element,
+/// keeps the symmetry group small enough to check liveness on its expansion.
+#[test]
+fn test_symmetry_sets_given_twice_or_overlapping() {
+    for (name, constants, max_states) in [
+        ("symmetry_constant_and_definition", vec!["S"], 20),
+        ("symmetry_overlapping_constants", vec!["S", "T"], 1_000_000),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        let config = CheckerConfig {
+            symmetric_constants: constants.into_iter().map(Into::into).collect(),
+            max_states,
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                check_spec_file_with_config(Path::new(&path), config),
+                CheckResult::Ok(_)
+            ),
+            "{name} must pass"
+        );
+    }
+    let path = Path::new("test_cases/should_pass/symmetry_recursive/symmetry_recursive.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("symmetry_recursive.tla should pass, got: {other:?}"),
+    }
+}
+
+/// Liveness under a `SYMMETRY` whose sets hold elements no state uses is checked
+/// on the expanded graph: permuting those elements renames no state, so they do
+/// not count toward the size of the group, which would otherwise make liveness
+/// fall back to the representatives and report a cycle that is no behavior.
+#[test]
+fn test_liveness_symmetry_with_unused_elements() {
+    let path =
+        Path::new("test_cases/should_pass/symmetry_unused_elements/symmetry_unused_elements.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "Prop holds under SF for every element of S"
+    );
+}
+
+/// Liveness under `SYMMETRY` keeps a symmetric set whole once any element of it
+/// is held: the states that rename the held element to one no representative
+/// holds (`x = b` when every representative has `x = a`) are behaviors too, and
+/// they violate these properties, as TLC without `SYMMETRY` reports.
+#[test]
+fn test_liveness_symmetry_keeps_held_sets_whole() {
+    for name in ["symmetry_held_element", "symmetry_chosen_element"] {
+        let path = format!("test_cases/should_violate/{name}/{name}.tla");
+        assert!(
+            matches!(
+                check_spec_file(Path::new(&path)),
+                CheckResult::LivenessViolation(..)
+            ),
+            "{name} must be a liveness violation"
+        );
+    }
+}

@@ -1554,12 +1554,12 @@ fn main() -> ExitCode {
                 name
             ))
             .with_note(format!("not model values: {}", members.join(", ")))
-            .with_help(format!(
+            .with_help(
                 "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
-                 elements; declare them as bare identifiers (CONSTANT {} = {{a, b}}) \
-                 rather than strings",
-                name
-            ));
+                 elements; make them model values in the cfg (CONSTANT S = {a, b}, or \
+                 CONSTANT a = a) rather than numbers or strings"
+                    .to_string(),
+            );
             eprintln!("{}", diag.render_colored(&source, &colors));
             ExitCode::FAILURE
         }
