@@ -872,10 +872,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 for arg_expr in args {
                     match eval(arg_expr, env, defs) {
                         Ok(value) => arg_vals.push(value),
-                        Err(_) if super::ast_utils::contains_prime_ref(arg_expr, defs) => {
-                            return eval_substituted(body, params, args, env, defs);
-                        }
-                        Err(e) => return Err(e),
+                        Err(_) => return eval_substituted(body, params, args, env, defs),
                     }
                 }
                 let mut prevs = Vec::with_capacity(params.len());
@@ -1654,10 +1651,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 }
                 let val = match eval(binding, env, defs) {
                     Ok(value) => value,
-                    Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
-                        return eval_substituted(body, bound, binding_arg, env, defs);
-                    }
-                    Err(e) => return Err(e),
+                    Err(_) => return eval_substituted(body, bound, binding_arg, env, defs),
                 };
                 let prev = env.insert(var.clone(), val);
                 let result = eval(body, env, defs);

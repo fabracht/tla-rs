@@ -3172,3 +3172,27 @@ fn test_should_pass_let_in_branch_junction() {
         other => panic!("let_in_branch_junction.tla should pass, got: {other:?}"),
     }
 }
+
+/// An operator argument or a `LET` definition that fails to evaluate is an error
+/// only where it is used (#296), as in TLC: 4 states with no error, where
+/// `7 \div 0` used to stop the check.
+#[test]
+fn test_should_pass_lazy_unused_argument() {
+    let path = Path::new("test_cases/should_pass/lazy_unused_argument.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("lazy_unused_argument.tla should pass, got: {other:?}"),
+    }
+}
+
+/// The same argument, used by the body, is still an error (#296).
+#[test]
+fn test_should_error_lazy_used_argument() {
+    let path = Path::new("test_cases/should_error/lazy_used_argument.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("7 \\div 0 is used, got: {other:?}"),
+    }
+}
