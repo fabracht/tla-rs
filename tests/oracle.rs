@@ -3176,3 +3176,29 @@ fn test_should_pass_let_in_branch_junction() {
         other => panic!("let_in_branch_junction.tla should pass, got: {other:?}"),
     }
 }
+
+/// A conjunct left of a quantifier body's first token, with no enclosing junction
+/// list, still belongs to the body (#229), as in TLC: 4 states, where `p` used to
+/// be out of scope there.
+#[test]
+fn test_should_pass_quantifier_body_left_bullet() {
+    let path = Path::new("test_cases/should_pass/quantifier_body_left_bullet.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("quantifier_body_left_bullet.tla should pass, got: {other:?}"),
+    }
+}
+
+/// The same with a disjunct (#201): `C(t)` is inside `\E t`, so `n` reaches 4
+/// through `B(1)` and `B(2)`, and `Inv` is violated as TLC reports.
+#[test]
+fn test_should_violate_quantifier_body_left_disjunct() {
+    let path = Path::new("test_cases/should_violate/quantifier_body_left_disjunct.tla");
+    assert!(
+        matches!(
+            check_spec_file_allow_deadlock(path),
+            CheckResult::InvariantViolation(..)
+        ),
+        "C(t) is in the body of \\E t"
+    );
+}
