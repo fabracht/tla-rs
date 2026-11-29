@@ -118,10 +118,10 @@ fn eval_substituted(
 /// environment. An argument that fails to evaluate is put in place of its
 /// parameter ([`deferred_argument`]), so its error is raised only where the body
 /// uses it, as in TLC; the others are bound to their values, each evaluated once.
-fn eval_call<'a>(
+fn eval_call<A: std::borrow::Borrow<Expr>>(
     body: &Expr,
     params: &[Arc<str>],
-    args: impl IntoIterator<Item = &'a Expr>,
+    args: &[A],
     env: &mut Env,
     arg_defs: &Definitions,
     body_defs: &Definitions,
@@ -129,10 +129,18 @@ fn eval_call<'a>(
 ) -> Result<Value> {
     let mut arg_vals = Vec::with_capacity(params.len());
     let mut deferred = Vec::new();
-    for (param, arg_expr) in params.iter().zip(args) {
+    for (param, arg) in params.iter().zip(args) {
+        let arg_expr = arg.borrow();
         match eval(arg_expr, env, arg_defs) {
             Ok(value) => arg_vals.push((param.clone(), value)),
-            Err(e) => match deferred_argument(&e, arg_expr, env, arg_defs, in_instance) {
+            Err(e) if super::ast_utils::contains_prime_ref(arg_expr, arg_defs) => {
+                if in_instance {
+                    return Err(e);
+                }
+                let owned: Vec<Expr> = args.iter().map(|arg| arg.borrow().clone()).collect();
+                return eval_substituted(body, params, &owned, env, body_defs);
+            }
+            Err(e) => match deferred_argument(&e, arg_expr, env, arg_defs) {
                 Some(lazy) => deferred.push((param.clone(), lazy)),
                 None => return Err(e),
             },
@@ -196,24 +204,21 @@ fn with_deferred_definitions(
     (substitute_expr(body, &renames), extended)
 }
 
-/// The operator argument or `LET` definition `expr`, which raised `error`, as an
-/// expression to put in place of its parameter, so it is evaluated only where it
-/// is used, as in TLC. Every name the environment binds is replaced by its value,
-/// so no binder of the body can capture it; in an `expr` that reads a primed
-/// variable or `UNCHANGED`, a state variable stays a name instead, so it keeps its
-/// next-state meaning. `None`, to raise the error now, for an undefined name
-/// other than a primed or state variable (SANY rejects it wherever it is), for
-/// `expr` reading `@` (it would refer to an `EXCEPT` of the body), and for `expr`
-/// calling a definition that reads a name the environment binds (a `LET` operator
-/// of the caller reads it when called, where the body may have rebound it). A
-/// primed `expr` when the state variables are not known is put in as it is, as
-/// before.
+/// The unprimed operator argument or `LET` definition `expr`, which raised
+/// `error`, as an expression to put in place of its parameter, so it is evaluated
+/// only where it is used, as in TLC. Every name the environment binds is replaced
+/// by its value, so no binder of the body can capture it. `None`, to raise the
+/// error now, for an undefined name other than a primed or state variable (SANY
+/// rejects it wherever it is), for `expr` reading `@` (it would refer to an
+/// `EXCEPT` of the body), and for `expr` calling a definition (a caller's `LET`
+/// operator is looked up by name and reads names when called, so the body could
+/// shadow or rebind them). A failing primed argument is substituted as before
+/// ([`eval_call`]).
 fn deferred_argument(
     error: &EvalError,
     expr: &Expr,
     env: &Env,
     defs: &Definitions,
-    in_instance: bool,
 ) -> Option<Expr> {
     let state_vars = super::global_state::state_vars_in_scope();
     let undefined_name = match error {
@@ -225,22 +230,7 @@ fn deferred_argument(
     if undefined_name || super::ast_utils::expr_contains(expr, &Expr::OldValue) {
         return None;
     }
-    let Some(state_vars) = state_vars else {
-        return Some(if super::ast_utils::contains_prime_ref(expr, defs) {
-            expr.clone()
-        } else {
-            closed_over(expr, env, &[])
-        });
-    };
-    let kept: &[Arc<str>] = if super::ast_utils::contains_prime_ref(expr, defs) {
-        &state_vars
-    } else {
-        &[]
-    };
-    if in_instance && !kept.is_empty() {
-        return None;
-    }
-    let closed = closed_over(expr, env, kept);
+    let closed = closed_over(expr, env);
     let calls_definition = |node: &Expr| match node {
         Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name) && !name.contains('$'),
         Expr::QualifiedCall(..) | Expr::CustomOp(..) => true,
@@ -252,12 +242,11 @@ fn deferred_argument(
     Some(closed)
 }
 
-/// `expr` with every unprimed name the environment binds, other than `kept`,
-/// replaced by its value.
-fn closed_over(expr: &Expr, env: &Env, kept: &[Arc<str>]) -> Expr {
+/// `expr` with every unprimed name the environment binds replaced by its value.
+fn closed_over(expr: &Expr, env: &Env) -> Expr {
     let bound: Vec<(Arc<str>, Expr)> = env
         .iter()
-        .filter(|(name, _)| !name.ends_with('\'') && !kept.contains(name))
+        .filter(|(name, _)| !name.ends_with('\''))
         .map(|(name, value)| (name.clone(), Expr::Lit(value.clone())))
         .collect();
     substitute_expr(expr, &bound)
@@ -1066,7 +1055,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 eval_call(
                     body,
                     params,
-                    [left.as_ref(), right.as_ref()],
+                    &[left.as_ref(), right.as_ref()],
                     env,
                     defs,
                     defs,
@@ -1772,7 +1761,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
                         return eval_substituted(body, bound, binding_arg, env, defs);
                     }
-                    Err(e) => match deferred_argument(&e, binding, env, defs, false) {
+                    Err(e) => match deferred_argument(&e, binding, env, defs) {
                         Some(lazy) => {
                             let (renamed, extended) = with_deferred_definitions(
                                 body,

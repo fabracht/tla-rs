@@ -3307,6 +3307,18 @@ fn test_should_error_lazy_primed_instance_binder() {
     }
 }
 
+/// A failing primed argument that calls a definition is substituted, as before
+/// (#296): `Half(6 \div x')` is used only when `x' = 1`, so the check passes, as
+/// in TLC, where an error raised at the call would stop it.
+#[test]
+fn test_should_pass_lazy_primed_argument_calls_definition() {
+    let path = Path::new("test_cases/should_pass/lazy_primed_argument_calls_definition.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("Half(6 \\div x') is unused when x' = 0, got: {other:?}"),
+    }
+}
+
 /// The same argument, used by the body, is still an error (#296).
 #[test]
 fn test_should_error_lazy_used_argument() {
