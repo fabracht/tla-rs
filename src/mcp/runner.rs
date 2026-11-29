@@ -523,11 +523,10 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
             StructuredError::internal(format!(
                 "symmetry set '{}' must contain only model values, but has {}; \
                  symmetry reduction is sound only over uninterpreted, pairwise-distinct \
-                 elements — declare them as bare identifiers (CONSTANT {} = {{a, b}}) \
-                 rather than strings",
+                 elements — make them model values in the cfg (CONSTANT S = {{a, b}}, \
+                 or CONSTANT a = a) rather than numbers or strings",
                 name,
                 members.join(", "),
-                name
             )),
         ),
         PrepareSpecError::RefinementConfigError(message) => {

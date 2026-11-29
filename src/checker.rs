@@ -1,6 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,6 +34,8 @@ pub struct CheckerConfig {
     pub max_depth: usize,
     pub max_seconds: Option<u64>,
     pub symmetric_constants: Vec<Arc<str>>,
+    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model values.
+    pub symmetry_definition: Option<(Arc<str>, Expr)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub export_dot_path: Option<PathBuf>,
     pub allow_deadlock: bool,
@@ -102,6 +102,7 @@ impl Default for CheckerConfig {
             max_depth: 100,
             max_seconds: None,
             symmetric_constants: Vec::new(),
+            symmetry_definition: None,
             #[cfg(not(target_arch = "wasm32"))]
             export_dot_path: None,
             allow_deadlock: false,
@@ -631,7 +632,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         Err(e) => return CheckResult::PrepareError(e),
     };
 
-    let mut symmetry = SymmetryConfig::new();
+    let mut symmetric_sets: Vec<BTreeSet<Value>> = Vec::new();
     for sym_const in &config.symmetric_constants {
         if let Some(Value::Set(elements)) = domains.get(sym_const) {
             let non_model: Vec<String> = elements
@@ -645,7 +646,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     non_model,
                 ));
             }
-            symmetry.add_symmetric_set(elements.as_ref().clone());
+            symmetric_sets.push(elements.as_ref().clone());
         } else if !config.quiet {
             let available: Vec<_> = spec.constants.iter().map(|c| c.as_ref()).collect();
             eprintln!(
@@ -659,16 +660,30 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             );
         }
     }
+    if let Some((name, definition)) = &config.symmetry_definition {
+        match symmetry_of_definition(name, definition, &domains, &defs, config.quiet) {
+            Ok(Some(sets)) => symmetric_sets.extend(sets),
+            Ok(None) => {}
+            Err(error) => return CheckResult::PrepareError(error),
+        }
+    }
+    let mut symmetry = SymmetryConfig::new();
+    for set in merged_sets(symmetric_sets) {
+        symmetry.add_symmetric_set(set);
+    }
     if !symmetry.is_empty() && !config.quiet {
-        eprintln!(
-            "  Symmetry reduction enabled for: {}",
-            config
-                .symmetric_constants
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let sources: Vec<String> = config
+            .symmetric_constants
+            .iter()
+            .map(|constant| constant.to_string())
+            .chain(
+                config
+                    .symmetry_definition
+                    .iter()
+                    .map(|(name, _)| format!("SYMMETRY {name}")),
+            )
+            .collect();
+        eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
     }
 
     update_checker_stats(EvalCheckerStats {
@@ -790,7 +805,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
 
     let refinement = match &config.check_refinement {
         Some(alias) => {
-            if !config.symmetric_constants.is_empty() {
+            if !config.symmetric_constants.is_empty() || config.symmetry_definition.is_some() {
                 return CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(
                     "--check-refinement cannot be combined with --symmetry: symmetry reduction \
                      prunes symmetric transitions, so a refinement violation on a pruned sibling \
@@ -1710,6 +1725,72 @@ fn violated_action_property<'a>(
     Ok(violated)
 }
 
+/// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
+/// definition is a union of, through zero-parameter definitions (each followed
+/// once), contributes `S`. Any other part of the union (an explicit
+/// permutation, an `IF`, an operator call) is ignored with a warning; a
+/// definition with no `Permutations` gives no symmetry.
+fn symmetry_of_definition(
+    name: &Arc<str>,
+    definition: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    quiet: bool,
+) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
+    let mut sets: Vec<BTreeSet<Value>> = Vec::new();
+    let mut ignored = 0usize;
+    let mut followed: Vec<&Arc<str>> = Vec::new();
+    let mut operands = vec![definition];
+    while let Some(operand) = operands.pop() {
+        match operand {
+            Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
+            Expr::Var(other) => match defs.get(other) {
+                Some((params, body)) if params.is_empty() && !followed.contains(&other) => {
+                    followed.push(other);
+                    operands.push(body.as_ref());
+                }
+                _ => ignored += 1,
+            },
+            Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
+                Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
+                Ok(_) | Err(_) => ignored += 1,
+            },
+            _ => ignored += 1,
+        }
+    }
+    if ignored > 0 && !quiet {
+        eprintln!(
+            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
+        );
+    }
+    let non_model: BTreeSet<String> = sets
+        .iter()
+        .flatten()
+        .filter(|element| !matches!(element, Value::Model(_)))
+        .map(format_value)
+        .collect();
+    if !non_model.is_empty() {
+        return Err(PrepareSpecError::NonModelValueSymmetry(
+            name.clone(),
+            non_model.into_iter().collect(),
+        ));
+    }
+    Ok((!sets.is_empty()).then_some(sets))
+}
+
+/// `sets` with every two that share an element joined, until none do: the
+/// permutations of two such sets together permute their union in every way, and
+/// a set given twice is one set.
+fn merged_sets(sets: Vec<BTreeSet<Value>>) -> Vec<BTreeSet<Value>> {
+    sets.into_iter().fold(Vec::new(), |merged, set| {
+        let (overlapping, mut disjoint): (Vec<_>, Vec<_>) = merged
+            .into_iter()
+            .partition(|other: &BTreeSet<Value>| !other.is_disjoint(&set));
+        disjoint.push(overlapping.into_iter().flatten().chain(set).collect());
+        disjoint
+    })
+}
+
 fn record_property_violation(
     stats: &mut CheckStats,
     counts: &mut BTreeMap<Arc<str>, usize>,
@@ -1826,6 +1907,12 @@ fn expand_by_symmetry(
         renamed_successors,
         excluded_successors,
     } = *reduced;
+    let symmetry = &symmetry.restricted_to(
+        states
+            .iter()
+            .chain(excluded_successors.iter().flatten())
+            .chain(renamed_successors.values()),
+    );
     let group = symmetry
         .group(limit / states.len().max(1))
         .ok_or(TooLarge)?;
