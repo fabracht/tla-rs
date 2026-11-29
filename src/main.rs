@@ -1110,16 +1110,26 @@ fn main() -> ExitCode {
     }
 
     if let Some(ref trace_path) = config.trace_json_path {
+        let unrecorded: &[Option<Arc<str>>] = &[];
         let trace = match &result {
-            CheckResult::InvariantViolation(cex, _) => Some(&cex.trace),
-            CheckResult::Deadlock(trace, _, _) => Some(trace),
-            CheckResult::PropertyViolation(violation, _) => Some(&violation.trace),
-            CheckResult::NextError(_, trace, _) => Some(trace),
-            CheckResult::InvariantError(_, trace, _) => Some(trace),
+            CheckResult::InvariantViolation(cex, _) => {
+                Some((cex.trace.as_slice(), cex.actions.as_slice()))
+            }
+            CheckResult::RefinementViolation(violation, _) => {
+                Some((violation.trace.as_slice(), violation.actions.as_slice()))
+            }
+            CheckResult::Deadlock(trace, actions, _) => {
+                Some((trace.as_slice(), actions.as_slice()))
+            }
+            CheckResult::PropertyViolation(violation, _) => {
+                Some((violation.trace.as_slice(), violation.actions.as_slice()))
+            }
+            CheckResult::NextError(_, trace, _) => Some((trace.as_slice(), unrecorded)),
+            CheckResult::InvariantError(_, trace, _) => Some((trace.as_slice(), unrecorded)),
             _ => None,
         };
-        if let Some(trace) = trace {
-            if let Err(e) = write_trace_json(trace_path, trace, &spec.vars) {
+        if let Some((trace, actions)) = trace {
+            if let Err(e) = write_trace_json(trace_path, trace, actions, &spec.vars) {
                 eprintln!(
                     "failed to write trace JSON to {}: {}",
                     trace_path.display(),

@@ -3108,11 +3108,12 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
 pub fn write_trace_json(
     path: &std::path::Path,
     trace: &[State],
+    actions: &[Option<Arc<str>>],
     vars: &[Arc<str>],
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
-    writeln!(file, "{}", trace_to_json(trace, vars))
+    writeln!(file, "{}", trace_to_json_with_actions(trace, actions, vars))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
