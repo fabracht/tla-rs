@@ -414,6 +414,8 @@ pub struct Lexer<'a> {
     input: &'a str,
     pos: usize,
     open_modules: usize,
+    header_modules: usize,
+    closed_modules: usize,
     module_ended: bool,
 }
 
@@ -437,6 +439,21 @@ fn module_header_offset(input: &str) -> usize {
     0
 }
 
+/// The length of a module header's rest after its opening dashes,
+/// ` MODULE Name ----`, so that what follows on the line (a comment, a `====`,
+/// module text) is read as such; `None` when the rest is not in that form.
+fn header_end(rest: &str) -> Option<usize> {
+    let after_keyword = rest.trim_start().strip_prefix("MODULE")?;
+    let name = after_keyword.trim_start();
+    let after_name = name.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    if after_name.len() == name.len() {
+        return None;
+    }
+    let dashes = after_name.trim_start();
+    let after_dashes = dashes.trim_start_matches('-');
+    (dashes.len() - after_dashes.len() >= 4).then(|| rest.len() - after_dashes.len())
+}
+
 /// Where the dash run of the first `MODULE` preceded by four or more dashes
 /// begins in `line`; each dash run is scanned once.
 fn module_header_start(line: &str) -> Option<usize> {
@@ -453,6 +470,8 @@ impl<'a> Lexer<'a> {
             input,
             pos: module_header_offset(input),
             open_modules: 0,
+            header_modules: 0,
+            closed_modules: 0,
             module_ended: false,
         }
     }
@@ -565,16 +584,25 @@ impl<'a> Lexer<'a> {
                 let opens_module =
                     self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
                 let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
+                let closes_after = self.input[self.pos..line_end]
+                    .trim_start()
+                    .starts_with("====");
                 if self.pos - start >= 4 && (opens_module || at_column_0) {
                     if opens_module {
                         self.open_modules += 1;
+                        self.header_modules += 1;
+                        self.pos = header_end(&self.input[self.pos..line_end])
+                            .map_or(line_end, |end| self.pos + end);
+                    } else if !closes_after {
+                        self.pos = line_end;
                     }
-                    self.pos = line_end;
                 } else {
                     self.pos = start;
                     break;
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('=') {
+            } else if (self.at_line_start() && self.peek_char() == Some('='))
+                || self.starts_with("====")
+            {
                 let start = self.pos;
                 while self.peek_char() == Some('=') {
                     self.advance();
@@ -582,6 +610,7 @@ impl<'a> Lexer<'a> {
                 if self.pos - start >= 4 {
                     if self.open_modules > 0 {
                         self.open_modules -= 1;
+                        self.closed_modules += 1;
                         if self.open_modules == 0 {
                             self.module_ended = true;
                             return Ok(());
@@ -661,8 +690,14 @@ impl<'a> Lexer<'a> {
         self.skip_whitespace_and_comments()
             .map_err(|error| error.message)?;
 
-        if self.module_ended || self.pos >= self.input.len() {
+        if self.module_ended {
             return Ok(Token::Eof);
+        }
+        if self.pos >= self.input.len() {
+            return match self.unclosed_module() {
+                Some(error) => Err(error.message),
+                None => Ok(Token::Eof),
+            };
         }
 
         if self.consume("<=>") || self.consume("≡") {
@@ -1095,12 +1130,34 @@ impl<'a> Lexer<'a> {
         Ok(tokens)
     }
 
+    /// The error for an input that ended inside a module, before its `====` line,
+    /// as SANY reports it: a truncated file is not checked as if it were whole.
+    /// Only modules opened by a `---- MODULE` line count, so a stray `MODULE`
+    /// keyword is left to the parser to report. The error points at the start of
+    /// the last character, so its span stays inside the input. The spanned token
+    /// stream ends normally and the parser reports this after the module's own
+    /// errors, as SANY reports the first error in the file.
+    pub fn unclosed_module(&self) -> Option<LexError> {
+        (self.header_modules > self.closed_modules).then(|| {
+            LexError::new(
+                "the module is not closed: expected a ==== line before the end of the file",
+                self.input
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(at, _)| at),
+            )
+        })
+    }
+
     pub fn next_token_spanned(&mut self) -> Result<Spanned<Token>, LexError> {
         self.skip_whitespace_and_comments()?;
 
         let start = self.pos as u32;
 
-        if self.module_ended || self.pos >= self.input.len() {
+        if self.module_ended {
+            return Ok(Spanned::new(Token::Eof, Span::new(start, start)));
+        }
+        if self.pos >= self.input.len() {
             return Ok(Spanned::new(Token::Eof, Span::new(start, start)));
         }
 
@@ -1614,6 +1671,49 @@ mod tests {
     fn an_unrecognized_header_is_not_skipped_for_an_inner_module() {
         let input = "junk ---- MODULE M ----\n---- MODULE Inner ----\n====\n====\n";
         assert_eq!(module_header_offset(input), 0);
+    }
+
+    #[test]
+    fn a_module_without_its_closing_line_is_an_error() {
+        let error = Lexer::new("---- MODULE M ----\nx == 1\n")
+            .tokenize()
+            .unwrap_err();
+        assert!(error.contains("the module is not closed"), "{error}");
+        assert!(Lexer::new("x + 1").tokenize().is_ok());
+        assert!(Lexer::new("x' = MODULE").tokenize().is_ok());
+        let mut unclosed = Lexer::new("---- MODULE M ----\nx == 1\n");
+        assert!(unclosed.tokenize_spanned().is_ok());
+        assert_eq!(
+            unclosed.unclosed_module().map(|error| error.offset),
+            Some(25)
+        );
+        let mut multibyte = Lexer::new("---- MODULE M ----\n\\* café");
+        assert!(multibyte.tokenize_spanned().is_ok());
+        assert_eq!(
+            multibyte.unclosed_module().map(|error| error.offset),
+            Some("---- MODULE M ----\n\\* caf".len())
+        );
+        assert!(
+            Lexer::new("---- MODULE M ----\nx == 1 ====\n")
+                .tokenize()
+                .is_ok()
+        );
+        assert!(
+            Lexer::new("---- MODULE M ----\nx == 1\n====\n")
+                .tokenize()
+                .is_ok()
+        );
+        assert!(Lexer::new("---- MODULE M ---- ====\n").tokenize().is_ok());
+        assert!(
+            Lexer::new("---- MODULE M ---- \\* ====\nx == 1\n")
+                .tokenize()
+                .is_err()
+        );
+        assert!(
+            Lexer::new("---- MODULE M ---- (* a\n==== *)\nx == 1\n====\n")
+                .tokenize()
+                .is_ok()
+        );
     }
 
     #[test]
