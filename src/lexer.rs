@@ -439,6 +439,21 @@ fn module_header_offset(input: &str) -> usize {
     0
 }
 
+/// The length of a module header's rest after its opening dashes,
+/// ` MODULE Name ----`, so that what follows on the line (a comment, a `====`,
+/// module text) is read as such; `None` when the rest is not in that form.
+fn header_end(rest: &str) -> Option<usize> {
+    let after_keyword = rest.trim_start().strip_prefix("MODULE")?;
+    let name = after_keyword.trim_start();
+    let after_name = name.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    if after_name.len() == name.len() {
+        return None;
+    }
+    let dashes = after_name.trim_start();
+    let after_dashes = dashes.trim_start_matches('-');
+    (dashes.len() - after_dashes.len() >= 4).then(|| rest.len() - after_dashes.len())
+}
+
 /// Where the dash run of the first `MODULE` preceded by four or more dashes
 /// begins in `line`; each dash run is scanned once.
 fn module_header_start(line: &str) -> Option<usize> {
@@ -576,9 +591,8 @@ impl<'a> Lexer<'a> {
                     if opens_module {
                         self.open_modules += 1;
                         self.header_modules += 1;
-                        self.pos = self.input[self.pos..line_end]
-                            .find("====")
-                            .map_or(line_end, |at| self.pos + at);
+                        self.pos = header_end(&self.input[self.pos..line_end])
+                            .map_or(line_end, |end| self.pos + end);
                     } else if !closes_after {
                         self.pos = line_end;
                     }
@@ -1690,6 +1704,16 @@ mod tests {
                 .is_ok()
         );
         assert!(Lexer::new("---- MODULE M ---- ====\n").tokenize().is_ok());
+        assert!(
+            Lexer::new("---- MODULE M ---- \\* ====\nx == 1\n")
+                .tokenize()
+                .is_err()
+        );
+        assert!(
+            Lexer::new("---- MODULE M ---- (* a\n==== *)\nx == 1\n====\n")
+                .tokenize()
+                .is_ok()
+        );
     }
 
     #[test]
