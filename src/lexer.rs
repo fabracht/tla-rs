@@ -512,7 +512,7 @@ impl<'a> Lexer<'a> {
         Some(c)
     }
 
-    fn skip_whitespace_and_comments(&mut self) {
+    fn skip_whitespace_and_comments(&mut self) -> Result<(), LexError> {
         loop {
             while self.peek_char().is_some_and(|c| c.is_whitespace()) {
                 self.advance();
@@ -522,6 +522,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                 }
             } else if self.starts_with("(*") {
+                let opener = self.pos;
                 self.advance();
                 self.advance();
                 let mut depth = 1;
@@ -534,6 +535,9 @@ impl<'a> Lexer<'a> {
                         self.advance();
                     }
                     self.advance();
+                }
+                if depth > 0 {
+                    return Err(LexError::new("unterminated comment", opener));
                 }
             } else if self.at_line_start() && self.peek_char() == Some('-') {
                 let start = self.pos;
@@ -565,7 +569,7 @@ impl<'a> Lexer<'a> {
                         self.open_modules -= 1;
                         if self.open_modules == 0 {
                             self.module_ended = true;
-                            return;
+                            return Ok(());
                         }
                     }
                     while self.peek_char().is_some_and(|c| c != '\n') {
@@ -579,12 +583,15 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        Ok(())
     }
 
     fn at_line_start(&self) -> bool {
-        let before = &self.input[..self.pos];
-        let line = before.rsplit_once('\n').map_or(before, |(_, line)| line);
-        line.chars().all(|c| c == ' ' || c == '\t' || c == '\r')
+        self.input[..self.pos]
+            .bytes()
+            .rev()
+            .find(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+            .is_none_or(|b| b == b'\n')
     }
 
     fn starts_with(&self, s: &str) -> bool {
@@ -636,7 +643,8 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token(&mut self) -> Result<Token, String> {
-        self.skip_whitespace_and_comments();
+        self.skip_whitespace_and_comments()
+            .map_err(|error| error.message)?;
 
         if self.module_ended || self.pos >= self.input.len() {
             return Ok(Token::Eof);
@@ -1073,7 +1081,7 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token_spanned(&mut self) -> Result<Spanned<Token>, LexError> {
-        self.skip_whitespace_and_comments();
+        self.skip_whitespace_and_comments()?;
 
         let start = self.pos as u32;
 
@@ -1571,6 +1579,29 @@ mod tests {
             let error = Lexer::new(input).tokenize().unwrap_err();
             assert!(error.contains("unterminated string"), "{input:?}: {error}");
         }
+    }
+
+    #[test]
+    fn an_unterminated_comment_is_an_error() {
+        for input in [
+            "x (* a",
+            "x (* the opener \"(*\" is quoted *)\nInv == x",
+            "x (* a (*) b *)",
+            "x (* outer \\* (* inner\n*)",
+        ] {
+            let error = Lexer::new(input).tokenize().unwrap_err();
+            assert!(error.contains("unterminated comment"), "{input:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_lexes_in_linear_time() {
+        let elements: Vec<String> = (0..200_000).map(|n| n.to_string()).collect();
+        let input = format!("S == <<{}>>", elements.join(", "));
+        let started = std::time::Instant::now();
+        let tokens = Lexer::new(&input).tokenize().unwrap();
+        assert_eq!(tokens.len(), 2 * elements.len() + 4);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]
