@@ -524,11 +524,15 @@ impl<'a> Lexer<'a> {
             } else if self.starts_with("(*") {
                 self.advance();
                 self.advance();
-                while !self.starts_with("*)") && self.peek_char().is_some() {
-                    self.advance();
-                }
-                if self.starts_with("*)") {
-                    self.advance();
+                let mut depth = 1;
+                while depth > 0 && self.peek_char().is_some() {
+                    if self.starts_with("(*") {
+                        depth += 1;
+                        self.advance();
+                    } else if self.starts_with("*)") {
+                        depth -= 1;
+                        self.advance();
+                    }
                     self.advance();
                 }
             } else if self.at_line_start() && self.peek_char() == Some('-') {
@@ -536,15 +540,17 @@ impl<'a> Lexer<'a> {
                 while self.peek_char() == Some('-') {
                     self.advance();
                 }
-                if self.pos - start >= 4 {
-                    let rest_start = self.pos;
-                    while self.peek_char().is_some_and(|c| c != '\n') {
-                        self.advance();
-                    }
-                    if self.input[rest_start..self.pos].split_whitespace().next() == Some("MODULE")
-                    {
+                let line_end = self.input[self.pos..]
+                    .find('\n')
+                    .map_or(self.input.len(), |end| self.pos + end);
+                let opens_module =
+                    self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
+                let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
+                if self.pos - start >= 4 && (opens_module || at_column_0) {
+                    if opens_module {
                         self.open_modules += 1;
                     }
+                    self.pos = line_end;
                 } else {
                     self.pos = start;
                     break;

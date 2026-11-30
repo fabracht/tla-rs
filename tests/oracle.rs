@@ -3218,3 +3218,14 @@ fn test_should_pass_module_preamble() {
         "the prose before ---- MODULE is not part of the module"
     );
 }
+
+/// Block comments nest, as in SANY (#203): the `====` inside the outer comment
+/// does not end the module, so `InvSmall` is checked and violated, as in TLC.
+#[test]
+fn test_should_violate_nested_comment() {
+    let path = Path::new("test_cases/should_violate/nested_comment.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "InvSmall after the nested comment is checked"
+    );
+}
