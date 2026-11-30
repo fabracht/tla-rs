@@ -269,6 +269,27 @@ pub enum PrepareSpecError {
     ConstantSubstitution(String),
 }
 
+/// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
+/// constant module (no variables, no Init or Next), as TLC checks one, with no
+/// invariant, property, constraint, view, count or export to apply, which TLC
+/// would evaluate or reject.
+pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if config.export_dot_path.is_some() {
+        return false;
+    }
+    spec.vars.is_empty()
+        && spec.init.is_none()
+        && spec.next.is_none()
+        && spec.invariants.is_empty()
+        && spec.safety_properties.is_empty()
+        && spec.liveness_properties.is_empty()
+        && config.state_constraints.is_empty()
+        && config.view.is_none()
+        && config.count_properties.is_empty()
+        && !config.export_dot_string
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn load_module_extends(
     name: &Arc<str>,
@@ -694,7 +715,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         generated: 0,
     });
 
-    if spec.vars.is_empty() && spec.init.is_none() && spec.next.is_none() {
+    if checks_only_assumptions(spec, config) {
         return CheckResult::Ok(CheckStats::default());
     }
     let init_expr = match spec.init.as_ref() {

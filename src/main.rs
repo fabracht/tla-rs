@@ -938,9 +938,11 @@ fn main() -> ExitCode {
 
         let mut has_issues = false;
 
-        if spec.vars.is_empty() {
+        if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
             eprintln!("  Warning: no VARIABLES declared");
             has_issues = true;
+        } else if spec.vars.is_empty() {
+            println!("  Variables: none (a constant module: its ASSUMEs are checked)");
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
