@@ -1445,15 +1445,32 @@ Next == \E <<a, a>> \in Pairs : x' = a
     assert_eq!((next.line, next.column), (5, 12), "points at the binder");
 }
 
+/// An unbounded `CHOOSE` is an error, as in TLC (#190), where tla-rs used to
+/// evaluate `CHOOSE v : v \notin S` and `CHOOSE v : v = e`.
 #[test]
-fn test_should_pass_unbounded_choose() {
-    let path = Path::new("test_cases/should_pass/unbounded_choose.tla");
-    let result = check_spec_file_allow_deadlock(path);
-    assert!(
-        matches!(result, CheckResult::Ok(_)),
-        "unbounded_choose.tla should pass, got: {:?}",
-        result
-    );
+fn test_should_error_unbounded_choose() {
+    let path = Path::new("test_cases/should_error/unbounded_choose.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::InvariantError(e, ..) | CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("unbounded CHOOSE"), "got: {e}")
+        }
+        CheckResult::InitError(e) => {
+            assert!(e.to_string().contains("unbounded CHOOSE"), "got: {e}")
+        }
+        other => panic!("unbounded_choose.tla must fail, got: {other:?}"),
+    }
+}
+
+/// A cfg value for a definition replaces it, as TLC's `CONSTANT NoValue = NoValue`
+/// does, so the unbounded `CHOOSE` it defines is never evaluated (#190).
+#[test]
+fn test_should_pass_unbounded_choose_override() {
+    let path =
+        Path::new("test_cases/should_pass/unbounded_choose_override/unbounded_choose_override.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("NoValue is the model value NoValue, got: {other:?}"),
+    }
 }
 
 #[test]
@@ -3196,5 +3213,34 @@ fn test_should_violate_quantifier_body_left_disjunct() {
             CheckResult::InvariantViolation(..)
         ),
         "C(t) is in the body of \\E t"
+    );
+}
+
+/// `Cardinality` without `EXTENDS FiniteSets` is an unknown operator, as in SANY
+/// (#192): `EXTENDS TLC` does not export it.
+#[test]
+fn test_should_error_cardinality_without_finitesets() {
+    let path = Path::new("test_cases/should_error/cardinality_without_finitesets.tla");
+    match check_spec_file(path) {
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(
+                message.contains("Unknown operator `Cardinality`"),
+                "got: {message}"
+            )
+        }
+        other => panic!("Cardinality is not imported, got: {other:?}"),
+    }
+}
+
+/// `FiniteSets` imported through a module the spec extends makes its operators
+/// available, as EXTENDS is transitive (#192).
+#[test]
+fn test_should_pass_cardinality_through_extends() {
+    let path = Path::new(
+        "test_cases/should_pass/cardinality_through_extends/cardinality_through_extends.tla",
+    );
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "Counting extends FiniteSets"
     );
 }
