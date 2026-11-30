@@ -343,6 +343,20 @@ fn walk_inner(
             Ok(())
         };
     }
+    if matches!(node, Expr::Or(_, _))
+        && (ctx.phase == Phase::Init || run.action.is_some())
+        && ctx
+            .vars
+            .iter()
+            .all(|var| env.contains_key(&ctx.key_for(var)))
+        && let Ok(b) = eval_bool(node, env, ctx.defs)
+    {
+        return if b {
+            advance(cont, env, ctx, run)
+        } else {
+            Ok(())
+        };
+    }
     match node {
         Expr::And(l, r) => {
             let mark = run.journal.len();

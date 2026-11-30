@@ -3440,3 +3440,31 @@ fn test_should_error_tlcset_negative_index() {
         "TLCSet(-1, 3) must fail, got: {result:?}"
     );
 }
+
+/// A disjunct TLC never evaluates is not evaluated once every variable is
+/// assigned: `x = 0 \/ TLCSet(-1, 1)` in Init holds by its first disjunct, so
+/// the negative-index error is not raised (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_init() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_init.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// The same in Next, once `x'` is assigned (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_next() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_next.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An untaken disjunct's side effect does not happen: `TLCSet(1, 5)` in
+/// `x = 0 \/ TLCSet(1, 5)` is never evaluated, so `TLCGet(1)` stays 0, as in
+/// TLC (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
