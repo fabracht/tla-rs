@@ -714,7 +714,12 @@ impl Parser {
             Ok(Expr::Unchanged(vars))
         } else {
             let var = self.expect_ident()?;
-            Ok(Expr::Unchanged(vec![var]))
+            if !matches!(self.peek(), Token::LBracket | Token::Dot) {
+                return Ok(Expr::Unchanged(vec![var]));
+            }
+            let operand = self.parse_postfix_ops(Expr::Var(var))?;
+            let primed = self.prime_distribute(&operand, &mut Vec::new());
+            Ok(Expr::Eq(Box::new(primed), Box::new(operand)))
         }
     }
 

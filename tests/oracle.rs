@@ -3547,3 +3547,16 @@ fn test_should_error_constant_override_next() {
         "got: {result:?}"
     );
 }
+
+/// `UNCHANGED e` for an expression `e` is `e' = e`, as in TLC (#255):
+/// `UNCHANGED f[i]` keeps index `i` and lets the other flip, so `f` reaches
+/// `<<1, 1>>`.
+#[test]
+fn test_should_violate_unchanged_function_application() {
+    let path = Path::new("test_cases/should_violate/unchanged_function_application.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
