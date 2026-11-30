@@ -1177,7 +1177,7 @@ impl Parser {
 
     /// The primes, function applications `[e]` and record accesses `.f` that
     /// follow `expr`, applied left to right.
-    pub(super) fn parse_postfix_ops(&mut self, mut expr: Expr) -> Result<Expr> {
+    fn parse_postfix_ops(&mut self, mut expr: Expr) -> Result<Expr> {
         loop {
             match self.peek() {
                 Token::Prime => {

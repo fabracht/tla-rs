@@ -3560,3 +3560,18 @@ fn test_should_violate_unchanged_function_application() {
         "got: {result:?}"
     );
 }
+
+/// `UNCHANGED f[1]'` is rejected, as TLC rejects it, rather than read as
+/// `f'[1] = f'[1]` (#255).
+#[test]
+fn test_should_error_unchanged_primed_application() {
+    let input = "---- MODULE M ----\nVARIABLE f\nInit == f = <<0, 0>>\nNext == f' = f /\\ UNCHANGED f[1]'\n====\n";
+    let error = match parse(input) {
+        Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
+            Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
+            other => panic!("Next must not parse, got: {other:?}"),
+        },
+        Err(error) => error.message,
+    };
+    assert!(error.contains("cannot be primed"), "{error}");
+}
