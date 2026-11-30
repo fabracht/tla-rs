@@ -3461,6 +3461,93 @@ fn test_should_pass_value_override_local_operator() {
     );
 }
 
+/// A cfg operator override may name a declared constant, as in TLC (#281):
+/// `Base <- N` with `N = 2` makes `Base` 2.
+#[test]
+fn test_should_pass_constant_override_target() {
+    let path =
+        Path::new("test_cases/should_pass/constant_override_target/constant_override_target.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "Base <- N with N = 2 satisfies Inv (x = 2)"
+    );
+}
+
+/// A constant cannot yet replace a definition that comes from an instanced
+/// module (#281): TLC leaves the override out of a module with its own constants
+/// (#340), which tla-rs does not model, so the substitution is an error rather
+/// than a wrong value.
+#[test]
+fn test_should_error_constant_override_of_instanced_definition() {
+    let path = Path::new(
+        "test_cases/should_error/constant_override_instanced/constant_override_instanced.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("comes from an instanced module")),
+        "got: {result:?}"
+    );
+}
+
+/// A constant replacing a definition takes the constant's value, so an instance
+/// that substitutes the same constant name does not change it, as in TLC
+/// (#281): `Base <- N` with `N = 2` makes both `Val` and `I!Val` 2.
+#[test]
+fn test_should_pass_constant_override_extended_and_instanced() {
+    let path = Path::new(
+        "test_cases/should_pass/constant_override_extended_and_instanced/constant_override_extended_and_instanced.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A built-in may be replaced by a constant, as in TLC (#281): `Nat <- N` with
+/// `N = {1, 2}` makes `x \in Nat` choose 1 or 2, violating `x = 0`.
+#[test]
+fn test_should_violate_constant_override_builtin() {
+    let path = Path::new("test_cases/should_violate/constant_override_builtin.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// When the cfg assigns the target constant twice, the override takes the last
+/// value, as the constant does (#281): `Base` is 3, so `x \in 1..Base` gives 3
+/// states.
+#[test]
+fn test_should_pass_constant_override_last_value() {
+    let path = Path::new("test_cases/should_pass/constant_override_last_value.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// A VIEW replaced by a constant is a constant view, which TLC rejects (#281).
+#[test]
+fn test_should_error_constant_override_view() {
+    let path = Path::new("test_cases/should_error/constant_override_view.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("cannot be a constant")),
+        "got: {result:?}"
+    );
+}
+
+/// A NEXT action replaced by a constant is rejected, as TLC does ("The next state
+/// action Next cannot be a constant"), rather than checked with no transitions.
+#[test]
+fn test_should_error_constant_override_next() {
+    let path = Path::new("test_cases/should_error/constant_override_next.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("cannot be a constant")),
+        "got: {result:?}"
+    );
+}
+
 /// An untaken disjunct's side effect does not happen: `TLCSet(1, 5)` in
 /// `x = 0 \/ TLCSet(1, 5)` is never evaluated, so `TLCGet(1)` stays 0, as in
 /// TLC (#286).

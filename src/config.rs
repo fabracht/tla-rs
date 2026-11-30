@@ -715,6 +715,21 @@ pub fn is_value_definition(name: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn defined_through_extends(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
+    spec_path
+        .is_some_and(|spec_path| crate::modules::defined_through_extends(spec, name, spec_path))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn defined_through_extends(
+    _spec: &Spec,
+    _name: &str,
+    _spec_path: Option<&std::path::Path>,
+) -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn definition_is_local(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
     spec_path.is_some_and(|spec_path| crate::modules::definition_is_local(spec, name, spec_path))
 }
@@ -727,10 +742,13 @@ fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path:
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
-/// same `Op` wins), with every use of
-/// the definition of `Op` the root module sees referring to `Def`, as TLC replaces
-/// that definition wherever it is used. The modules inline the operators they use
-/// as they are parsed, so the replacement has to be made then. `spec` is the spec
+/// same `Op` wins), with every use of the definition of `Op` the root module sees
+/// referring to `Def`, as TLC replaces that definition wherever it is used. When
+/// `Def` is a declared constant with a value (in the cfg or `cli_constants`, the
+/// last assignment winning), `Op <- Def` is taken as `Op = value` with that value,
+/// so no name the constant could be captured by is involved. The modules inline
+/// the operators they use as they are parsed, so the replacement has to be made
+/// then. `spec` is the spec
 /// parsed without it, which tells constants from operators and the arity each
 /// operator takes; it is returned unchanged when the cfg substitutes only
 /// constants. Call it before [`apply_config`], which then binds only the
@@ -744,12 +762,17 @@ pub fn override_operators(
 ) -> Result<Spec, String> {
     let root = crate::parser::parse(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
-    let assigned = cli_constants.iter().chain(
-        cfg.constants
-            .iter()
-            .filter(|(name, _)| !cli_constants.iter().any(|(cli, _)| cli == name)),
-    );
-    let valued: Vec<(Arc<str>, Value)> = assigned
+    let assigned: Vec<(Arc<str>, Value)> = cli_constants
+        .iter()
+        .chain(
+            cfg.constants
+                .iter()
+                .filter(|(name, _)| !cli_constants.iter().any(|(cli, _)| cli == name)),
+        )
+        .cloned()
+        .collect();
+    let mut valued: Vec<(Arc<str>, Value)> = assigned
+        .iter()
         .filter(|(name, _)| {
             !spec.constants.contains(name)
                 && spec.definitions.contains_key(name)
@@ -759,13 +782,6 @@ pub fn override_operators(
         })
         .cloned()
         .collect();
-    if let Some(view) = cfg
-        .view
-        .as_ref()
-        .filter(|view| valued.iter().any(|(name, _)| name == *view))
-    {
-        return Err(format!("the view function {view} cannot be a constant"));
-    }
     let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
         .substitutions
         .iter()
@@ -795,6 +811,17 @@ pub fn override_operators(
         };
         let found = match target.as_ref() {
             "Nat" | "Int" | "BOOLEAN" | "STRING" if !spec.definitions.contains_key(target) => 0,
+            _ if spec.constants.contains(target) => {
+                if !root.definitions.contains_key(name)
+                    && crate::parser::builtin_arity(name).is_none()
+                    && !defined_through_extends(&root, name, spec_path)
+                {
+                    return Err(format!(
+                        "substitution '{name} <- {target}': '{name}' comes from an instanced module, where a constant as the replacement is not supported yet (#340)"
+                    ));
+                }
+                0
+            }
             _ => match spec.definitions.get(target) {
                 Some((params, _)) => params.len(),
                 None => {
@@ -809,6 +836,42 @@ pub fn override_operators(
                 "substitution '{name} <- {target}': '{target}' must take as many arguments as '{name}' ({expected}), not {found}"
             ));
         }
+    }
+    let replaced: Vec<(Arc<str>, Arc<str>)> = replaced
+        .into_iter()
+        .map(|(name, target)| {
+            match assigned
+                .iter()
+                .rev()
+                .find(|(constant, _)| spec.constants.contains(&target) && *constant == target)
+            {
+                Some((_, value)) => {
+                    valued.push((name.clone(), value.clone()));
+                    let renamed = value_definition_name(&name);
+                    (name, renamed)
+                }
+                None => (name, target),
+            }
+        })
+        .collect();
+    if let Some(view) = cfg
+        .view
+        .as_ref()
+        .filter(|view| valued.iter().any(|(name, _)| name == *view))
+    {
+        return Err(format!("the view function {view} cannot be a constant"));
+    }
+    let constant_valued = |directive: &Option<Arc<str>>| {
+        directive
+            .as_ref()
+            .filter(|name| valued.iter().any(|(valued, _)| valued == *name))
+            .cloned()
+    };
+    if let Some(init) = constant_valued(&cfg.init) {
+        return Err(format!("the initial predicate {init} cannot be a constant"));
+    }
+    if let Some(next) = constant_valued(&cfg.next) {
+        return Err(format!("the next state action {next} cannot be a constant"));
     }
     let root_name = crate::parser::module_name(source);
     let overrides: crate::parser::OperatorOverrides = replaced
@@ -836,12 +899,15 @@ pub fn override_operators(
         _ => {}
     }
     for (name, value) in valued {
-        let Some((params, body)) = overridden.definitions.get_mut(&name) else {
-            continue;
-        };
         let literal = Arc::new(Expr::Lit(value));
-        *body = literal.clone();
-        let params = params.clone();
+        let params = match overridden.definitions.get_mut(&name) {
+            Some((params, body)) => {
+                *body = literal.clone();
+                params.clone()
+            }
+            None if crate::parser::builtin_arity(&name).is_some() => Vec::new(),
+            None => continue,
+        };
         overridden
             .definitions
             .insert(value_definition_name(&name), (params, literal));

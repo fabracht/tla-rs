@@ -868,6 +868,7 @@ fn main() -> ExitCode {
         }
     });
 
+    let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
         let cfg_input = match fs::read_to_string(cfg_file) {
             Ok(s) => s,
@@ -883,6 +884,14 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        override_constants = tlc_cfg
+            .substitutions
+            .iter()
+            .filter(|(name, target)| {
+                !spec.constants.contains(name) && spec.constants.contains(target)
+            })
+            .map(|(_, target)| target.clone())
+            .collect();
         spec = match override_operators(
             &tlc_cfg,
             spec,
@@ -1113,6 +1122,12 @@ fn main() -> ExitCode {
         if !spec.constants.contains(&sweep_name) && spec.definitions.contains_key(&sweep_name) {
             eprintln!(
                 "--sweep {sweep_name}: '{sweep_name}' is a definition, not a declared CONSTANT; a sweep varies a declared constant"
+            );
+            return ExitCode::FAILURE;
+        }
+        if override_constants.contains(&sweep_name) {
+            eprintln!(
+                "--sweep {sweep_name}: the cfg replaces an operator by '{sweep_name}', whose value is fixed when the cfg is applied; run once per value with -c {sweep_name}=VALUE"
             );
             return ExitCode::FAILURE;
         }
