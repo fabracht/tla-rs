@@ -576,7 +576,9 @@ impl<'a> Lexer<'a> {
                     if opens_module {
                         self.open_modules += 1;
                         self.header_modules += 1;
-                        self.pos = line_end;
+                        self.pos = self.input[self.pos..line_end]
+                            .find("====")
+                            .map_or(line_end, |at| self.pos + at);
                     } else if !closes_after {
                         self.pos = line_end;
                     }
@@ -1687,6 +1689,7 @@ mod tests {
                 .tokenize()
                 .is_ok()
         );
+        assert!(Lexer::new("---- MODULE M ---- ====\n").tokenize().is_ok());
     }
 
     #[test]
