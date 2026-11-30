@@ -883,7 +883,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        spec = match override_operators(&tlc_cfg, spec, &input, Some(Path::new(&spec_path))) {
+        spec = match override_operators(
+            &tlc_cfg,
+            spec,
+            &input,
+            Some(Path::new(&spec_path)),
+            &constants,
+        ) {
             Ok(spec) => spec,
             Err(e) => {
                 eprintln!("error applying {}: {}", cfg_file.display(), e);
@@ -932,15 +938,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    config.spec_path = Some(PathBuf::from(&spec_path));
+
     if validate_only {
         println!("Validating spec: {}", spec_path);
         println!();
 
         let mut has_issues = false;
 
-        if spec.vars.is_empty() {
+        if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
             eprintln!("  Warning: no VARIABLES declared");
             has_issues = true;
+        } else if spec.vars.is_empty() {
+            println!("  Variables: none (a constant module, checked by its ASSUMEs)");
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
@@ -961,14 +971,27 @@ fn main() -> ExitCode {
         }
 
         println!("  Invariants: {} detected", spec.invariants.len());
-        println!("  Definitions: {} declared", spec.definitions.len());
+        println!(
+            "  Definitions: {} declared",
+            spec.definitions
+                .keys()
+                .filter(|name| !tla_checker::config::is_value_definition(name))
+                .count()
+        );
 
         for unparsed in &unparsed_definitions {
             eprintln!("  Parse error: {unparsed}");
             has_issues = true;
         }
+        if let Some(message) = tla_checker::checker::unimported_standard_operator(
+            &spec,
+            &spec.definitions,
+            Some(Path::new(&spec_path)),
+        ) {
+            eprintln!("  Parse error: {message}");
+            has_issues = true;
+        }
 
-        config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =
             tla_checker::checker::liveness_property_error(&spec, &domains, &config)
         {
@@ -1082,13 +1105,17 @@ fn main() -> ExitCode {
     println!("  Invariants: {}", spec.invariants.len());
     println!();
 
-    config.spec_path = Some(PathBuf::from(&spec_path));
-
     if config.dot_mode != DotMode::default() && config.export_dot_path.is_none() {
         eprintln!("warning: --dot-mode has no effect without --export-dot");
     }
 
     if let Some((sweep_name, sweep_values)) = sweep {
+        if !spec.constants.contains(&sweep_name) && spec.definitions.contains_key(&sweep_name) {
+            eprintln!(
+                "--sweep {sweep_name}: '{sweep_name}' is a definition, not a declared CONSTANT; a sweep varies a declared constant"
+            );
+            return ExitCode::FAILURE;
+        }
         return run_sweep(&spec, &domains, &config, &sweep_name, &sweep_values);
     }
 

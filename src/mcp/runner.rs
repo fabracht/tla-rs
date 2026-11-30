@@ -102,7 +102,7 @@ pub fn prepare(
         })?;
         let cfg_parsed = parse_cfg(&cfg_contents)
             .map_err(|e| StructuredError::config(format!("cfg parse error: {}", e)))?;
-        spec = override_operators(&cfg_parsed, spec, &contents, Some(&path))
+        spec = override_operators(&cfg_parsed, spec, &contents, Some(&path), &cli_constants)
             .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
         let cfg_warnings = apply_config(
             &cfg_parsed,
@@ -148,16 +148,23 @@ pub fn validate_spec(input: &ValidateSpecInput) -> ValidateSpecOutput {
         &input.constants,
         liveness_engine(input.liveness_engine),
     ) {
-        Ok(loaded) => match crate::checker::liveness_property_error(
+        Ok(loaded) => match crate::checker::unimported_standard_operator(
             &loaded.spec,
-            &loaded.domains,
-            &loaded.checker_config,
+            &loaded.spec.definitions,
+            Some(std::path::Path::new(&input.spec_path)),
         ) {
-            Some(message) => ValidateSpecOutput::error(StructuredError::config(message)),
-            None => ValidateSpecOutput::ok(
-                summarize_spec(&loaded.spec, &loaded.domains),
-                loaded.warnings,
-            ),
+            Some(message) => ValidateSpecOutput::error(StructuredError::parse(message, None)),
+            None => match crate::checker::liveness_property_error(
+                &loaded.spec,
+                &loaded.domains,
+                &loaded.checker_config,
+            ) {
+                Some(message) => ValidateSpecOutput::error(StructuredError::config(message)),
+                None => ValidateSpecOutput::ok(
+                    summarize_spec(&loaded.spec, &loaded.domains),
+                    loaded.warnings,
+                ),
+            },
         },
         Err(err) => ValidateSpecOutput::error(err),
     }
@@ -656,7 +663,11 @@ fn summarize_spec(spec: &Spec, domains: &Env) -> SpecSummary {
         invariants: invariant_summaries(spec),
         has_init: spec.init.is_some(),
         has_next: spec.next.is_some(),
-        definition_count: spec.definitions.len(),
+        definition_count: spec
+            .definitions
+            .keys()
+            .filter(|name| !crate::config::is_value_definition(name))
+            .count(),
     }
 }
 

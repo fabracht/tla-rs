@@ -51,7 +51,7 @@ fn check_loaded(path: &Path, mut config: CheckerConfig) -> CheckResult {
     if cfg_path.exists() {
         let cfg_input = fs::read_to_string(&cfg_path).expect("failed to read cfg file");
         let tlc_cfg = parse_cfg(&cfg_input).expect("failed to parse cfg");
-        spec = match override_operators(&tlc_cfg, spec, &input, Some(path)) {
+        spec = match override_operators(&tlc_cfg, spec, &input, Some(path), &[]) {
             Ok(spec) => spec,
             Err(message) => {
                 return CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message));
@@ -1445,15 +1445,32 @@ Next == \E <<a, a>> \in Pairs : x' = a
     assert_eq!((next.line, next.column), (5, 12), "points at the binder");
 }
 
+/// An unbounded `CHOOSE` is an error, as in TLC (#190), where tla-rs used to
+/// evaluate `CHOOSE v : v \notin S` and `CHOOSE v : v = e`.
 #[test]
-fn test_should_pass_unbounded_choose() {
-    let path = Path::new("test_cases/should_pass/unbounded_choose.tla");
-    let result = check_spec_file_allow_deadlock(path);
-    assert!(
-        matches!(result, CheckResult::Ok(_)),
-        "unbounded_choose.tla should pass, got: {:?}",
-        result
-    );
+fn test_should_error_unbounded_choose() {
+    let path = Path::new("test_cases/should_error/unbounded_choose.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::InvariantError(e, ..) | CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("unbounded CHOOSE"), "got: {e}")
+        }
+        CheckResult::InitError(e) => {
+            assert!(e.to_string().contains("unbounded CHOOSE"), "got: {e}")
+        }
+        other => panic!("unbounded_choose.tla must fail, got: {other:?}"),
+    }
+}
+
+/// A cfg value for a definition replaces it, as TLC's `CONSTANT NoValue = NoValue`
+/// does, so the unbounded `CHOOSE` it defines is never evaluated (#190).
+#[test]
+fn test_should_pass_unbounded_choose_override() {
+    let path =
+        Path::new("test_cases/should_pass/unbounded_choose_override/unbounded_choose_override.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("NoValue is the model value NoValue, got: {other:?}"),
+    }
 }
 
 #[test]
@@ -3227,5 +3244,219 @@ fn test_should_violate_nested_comment() {
     assert!(
         matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
         "InvSmall after the nested comment is checked"
+    );
+}
+
+/// A constant module (no variables, no Init or Next) is checked by its ASSUMEs
+/// alone, as in TLC (#215).
+#[test]
+fn test_should_pass_constant_module() {
+    let path = Path::new("test_cases/should_pass/constant_module/constant_module.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "ASSUME N > 0 holds for N = 4"
+    );
+}
+
+/// A false ASSUME in a constant module is still reported (#215).
+#[test]
+fn test_should_error_constant_module_false_assume() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_false_assume/constant_module_false_assume.tla",
+    );
+    assert!(
+        matches!(
+            check_spec_file(path),
+            CheckResult::PrepareError(PrepareSpecError::AssumeViolation(0))
+        ),
+        "ASSUME N > 0 is false for N = 0"
+    );
+}
+
+/// A constant module with a cfg INVARIANT is not passed on its ASSUMEs alone
+/// (#215): TLC evaluates the invariant, which is false here.
+#[test]
+fn test_should_error_constant_module_invariant() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_invariant/constant_module_invariant.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "INVARIANT Limit is false for N = 4, got: {result:?}"
+    );
+}
+
+/// A constant module that extends a user module is not passed on its own
+/// ASSUMEs: the extended module's ASSUMEs, which TLC evaluates, are not checked
+/// (#215).
+#[test]
+fn test_should_error_constant_module_extending_user_module() {
+    let path =
+        Path::new("test_cases/should_error/constant_module_extends/constant_module_extends.tla");
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "CMExtended's ASSUME 1 = 2 is false, got: {result:?}"
+    );
+}
+
+/// A user module named like a standard one (`Bags.tla` next to the spec) is a
+/// user module: a constant module extending it is not passed on its own
+/// ASSUMEs, since TLC also checks `Bags`'s false one (#215).
+#[test]
+fn test_should_error_constant_module_user_bags() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_user_bags/constant_module_user_bags.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "the user's Bags.tla has ASSUME 1 = 2, got: {result:?}"
+    );
+}
+
+/// A constant module with an ACTION_CONSTRAINT is not passed on its ASSUMEs
+/// alone: TLC evaluates the constraint, which is FALSE here (#215).
+#[test]
+fn test_should_error_constant_module_action_constraint() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_action_constraint/constant_module_action_constraint.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "ACTION_CONSTRAINT AC is FALSE, got: {result:?}"
+    );
+}
+
+/// `Cardinality` without `EXTENDS FiniteSets` is an unknown operator, as in SANY
+/// (#192): `EXTENDS TLC` does not export it.
+#[test]
+fn test_should_error_cardinality_without_finitesets() {
+    let path = Path::new("test_cases/should_error/cardinality_without_finitesets.tla");
+    match check_spec_file(path) {
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(
+                message.contains("Unknown operator `Cardinality`"),
+                "got: {message}"
+            )
+        }
+        other => panic!("Cardinality is not imported, got: {other:?}"),
+    }
+}
+
+/// `FiniteSets` imported through a module the spec extends makes its operators
+/// available, as EXTENDS is transitive (#192).
+#[test]
+fn test_should_pass_cardinality_through_extends() {
+    let path = Path::new(
+        "test_cases/should_pass/cardinality_through_extends/cardinality_through_extends.tla",
+    );
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "Counting extends FiniteSets"
+    );
+}
+
+/// A cfg value for a definition keeps the definition, with the value as its body
+/// (#190): `K <- None` still finds `None`, as in TLC.
+#[test]
+fn test_should_pass_value_override_substitution() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_substitution/value_override_substitution.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K is the model value None"
+    );
+}
+
+/// A `<-` for a definition wins over a cfg value for it, as in TLC (#190).
+#[test]
+fn test_should_pass_value_override_with_substitution() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_with_substitution/value_override_with_substitution.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "N <- Seven makes x = 7"
+    );
+}
+
+/// A cfg value replaces an operator with parameters too, as in TLC (#190):
+/// `F(1)` is 3.
+#[test]
+fn test_should_pass_value_override_parameterized() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_parameterized/value_override_parameterized.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "F = 3 makes F(1) = 3"
+    );
+}
+
+/// `Cardinality` in an ASSUME without `EXTENDS FiniteSets` is an unknown
+/// operator, as in SANY (#192).
+#[test]
+fn test_should_error_assume_cardinality_without_finitesets() {
+    let path = Path::new("test_cases/should_error/assume_cardinality_without_finitesets.tla");
+    match check_spec_file(path) {
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(
+                message.contains("Unknown operator `Cardinality`"),
+                "got: {message}"
+            )
+        }
+        other => panic!("Cardinality is not imported, got: {other:?}"),
+    }
+}
+
+/// A cfg value replaces a definition an unnamed INSTANCE brings in, for the
+/// instanced module's own uses too, as in TLC (#190): `Twice` is 2.
+#[test]
+fn test_should_pass_value_override_instance() {
+    let path =
+        Path::new("test_cases/should_pass/value_override_instance/value_override_instance.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K = 2 makes Twice = 2"
+    );
+}
+
+/// A cfg value does not replace a `LOCAL` definition of an extended module,
+/// which the root does not see, as in TLC (#190): `BaseVal` stays 7.
+#[test]
+fn test_should_violate_value_override_local() {
+    let path = Path::new("test_cases/should_violate/value_override_local/value_override_local.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "K = 2 leaves the LOCAL K of VOLocalBase at 7, so Inv (x # 7) is violated"
+    );
+}
+
+/// A cfg value replaces the definition the root sees when a later extended
+/// module has a `LOCAL` one of the same name, as in TLC (#190).
+#[test]
+fn test_should_pass_value_override_visible() {
+    let path =
+        Path::new("test_cases/should_pass/value_override_visible/value_override_visible.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K = 2 replaces VOVisible's K, not VOHidden's LOCAL K"
+    );
+}
+
+/// A `LOCAL` infix operator whose first parameter is named `K` does not make
+/// the definition `K` local (#190).
+#[test]
+fn test_should_pass_value_override_local_operator() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_local_operator/value_override_local_operator.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K = 2 replaces VOLocalOp's K"
     );
 }

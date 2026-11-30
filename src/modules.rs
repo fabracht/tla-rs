@@ -217,6 +217,24 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
 /// over the ones it brings in, and a later module over an earlier one. `None` when
 /// none of them defines `name`.
 pub fn definition_home(spec: &Spec, name: &str, spec_path: &Path) -> Option<Arc<str>> {
+    home_of(spec, name, spec_path, false)
+}
+
+/// The module holding the definition of `name` that `spec` sees through its
+/// modules, leaving out definitions declared `LOCAL`, which the modules
+/// importing theirs do not see.
+pub fn visible_definition_home(spec: &Spec, name: &str, spec_path: &Path) -> Option<Arc<str>> {
+    home_of(spec, name, spec_path, true)
+}
+
+/// Whether every definition of `name` among `spec`'s modules is declared
+/// `LOCAL`, so that `spec` does not see any of them.
+pub fn definition_is_local(spec: &Spec, name: &str, spec_path: &Path) -> bool {
+    definition_home(spec, name, spec_path).is_some()
+        && visible_definition_home(spec, name, spec_path).is_none()
+}
+
+fn home_of(spec: &Spec, name: &str, spec_path: &Path, visible_only: bool) -> Option<Arc<str>> {
     let mut registry = ModuleRegistry::new();
     home_among(
         &imported_modules(&spec.extends, &spec.instances),
@@ -224,7 +242,30 @@ pub fn definition_home(spec: &Spec, name: &str, spec_path: &Path) -> Option<Arc<
         spec_path,
         &mut registry,
         &mut Vec::new(),
+        visible_only,
     )
+}
+
+fn declares_local(registry: &ModuleRegistry, module: &str, name: &str, spec_path: &Path) -> bool {
+    let Ok(path) = registry.find_module(module, spec_path) else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(tokens) = crate::lexer::Lexer::new(&content).tokenize() else {
+        return false;
+    };
+    tokens.windows(3).any(|unit| {
+        matches!(
+            unit,
+            [
+                crate::lexer::Token::Local,
+                crate::lexer::Token::Ident(local),
+                crate::lexer::Token::EqEq | crate::lexer::Token::LParen | crate::lexer::Token::LBracket,
+            ] if local.as_ref() == name
+        )
+    })
 }
 
 fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
@@ -246,6 +287,7 @@ fn home_among(
     spec_path: &Path,
     registry: &mut ModuleRegistry,
     visiting: &mut Vec<Arc<str>>,
+    visible_only: bool,
 ) -> Option<Arc<str>> {
     let mut home = None;
     for module in modules {
@@ -256,12 +298,16 @@ fn home_among(
             continue;
         };
         if loaded.definitions.contains_key(name) {
-            home = Some(module.clone());
+            if !(visible_only && declares_local(registry, module, name, spec_path)) {
+                home = Some(module.clone());
+            }
             continue;
         }
         let imported = imported_modules(&loaded.extends, &loaded.instances);
         visiting.push(module.clone());
-        if let Some(found) = home_among(&imported, name, spec_path, registry, visiting) {
+        if let Some(found) =
+            home_among(&imported, name, spec_path, registry, visiting, visible_only)
+        {
             home = Some(found);
         }
         visiting.pop();

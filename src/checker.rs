@@ -52,6 +52,7 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
+    pub action_constraints: Vec<Arc<str>>,
     /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
     /// naming convention.
     pub cfg_invariants: bool,
@@ -122,6 +123,7 @@ impl Default for CheckerConfig {
             #[cfg(not(target_arch = "wasm32"))]
             trace_json_path: None,
             state_constraints: Vec::new(),
+            action_constraints: Vec::new(),
             cfg_invariants: false,
             view: None,
             allow_unassigned_stutter: false,
@@ -179,7 +181,7 @@ pub struct PropertyViolation {
     pub actions: Vec<Option<Arc<str>>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CheckStats {
     pub states_explored: usize,
     pub transitions: usize,
@@ -255,7 +257,8 @@ impl LivenessError {
 #[derive(Debug)]
 pub enum PrepareSpecError {
     InstanceError(EvalError),
-    /// A module the spec extends or instantiates does not parse.
+    /// A module the spec extends or instantiates does not parse, or the spec uses
+    /// an operator of a standard module it does not import.
     ModuleParse(String),
     MissingConstants(Vec<Arc<str>>),
     AssumeViolation(usize),
@@ -267,6 +270,108 @@ pub enum PrepareSpecError {
     /// A cfg `Name <- Definition` whose definition is missing, takes parameters or
     /// does not evaluate to a constant value.
     ConstantSubstitution(String),
+}
+
+/// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
+/// constant module (no variables, no Init or Next), as TLC checks one, with no
+/// invariant, property, constraint, view, count or export to apply, which TLC
+/// would evaluate or reject (an ACTION_CONSTRAINT or SYMMETRY among them), and
+/// extending only standard modules, whose ASSUMEs TLC would evaluate but
+/// `prepare_spec` does not.
+pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if config.export_dot_path.is_some()
+        || spec.extends.iter().any(|module| {
+            config
+                .spec_path
+                .as_ref()
+                .is_some_and(|path| path.with_file_name(format!("{module}.tla")).exists())
+        })
+    {
+        return false;
+    }
+    spec.vars.is_empty()
+        && spec
+            .extends
+            .iter()
+            .all(|module| stdlib::is_stdlib_module(module))
+        && config.action_constraints.is_empty()
+        && config.symmetric_constants.is_empty()
+        && config.symmetry_definition.is_none()
+        && spec.init.is_none()
+        && spec.next.is_none()
+        && spec.invariants.is_empty()
+        && spec.safety_properties.is_empty()
+        && spec.liveness_properties.is_empty()
+        && config.state_constraints.is_empty()
+        && config.view.is_none()
+        && config.count_properties.is_empty()
+        && !config.export_dot_string
+}
+
+/// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
+/// `IsFiniteSet`) in its behavior, assumptions, properties or definitions
+/// (`defs`): FiniteSets is not imported, by `EXTENDS` (directly or through the
+/// user modules it extends) or by an unnamed `INSTANCE`, as SANY reports it.
+pub fn unimported_standard_operator(
+    spec: &Spec,
+    defs: &Definitions,
+    #[cfg(not(target_arch = "wasm32"))] spec_path: Option<&std::path::Path>,
+) -> Option<String> {
+    let mut imported: BTreeSet<Arc<str>> = spec
+        .instances
+        .iter()
+        .filter(|inst| inst.alias.is_none())
+        .map(|inst| inst.module_name.clone())
+        .collect();
+    let mut pending: Vec<Arc<str>> = spec.extends.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+    while let Some(module) = pending.pop() {
+        if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
+            continue;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(spec_path) = spec_path
+            && let Ok(loaded) = registry.load(&module, spec_path)
+        {
+            pending.extend(loaded.extends.iter().cloned());
+            pending.extend(
+                loaded
+                    .instances
+                    .iter()
+                    .filter(|inst| inst.alias.is_none())
+                    .map(|inst| inst.module_name.clone()),
+            );
+        }
+    }
+    if imported.contains("FiniteSets") {
+        return None;
+    }
+    let exprs: Vec<&Expr> = spec
+        .init
+        .iter()
+        .chain(spec.next.iter())
+        .chain(spec.invariants.iter())
+        .chain(spec.assumes.iter())
+        .chain(spec.temporal_assumptions.iter())
+        .chain(defs.values().map(|(_, body)| body.as_ref()))
+        .collect();
+    let uses = |leaf: &dyn Fn(&Expr) -> bool| {
+        exprs
+            .iter()
+            .any(|expr| crate::eval::refers_through_definitions(expr, defs, leaf))
+    };
+    let operator = if uses(&|node| matches!(node, Expr::Cardinality(_))) {
+        "Cardinality"
+    } else if uses(&|node| matches!(node, Expr::IsFiniteSet(_))) {
+        "IsFiniteSet"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Unknown operator `{operator}`: it is defined in the standard module FiniteSets, which the spec does not extend (add FiniteSets to EXTENDS)"
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -489,6 +594,13 @@ pub fn prepare_spec(
             stdlib::load_module(&inst.module_name, &mut domains);
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let unimported = unimported_standard_operator(spec, &defs, spec_path.map(|p| p.as_path()));
+    #[cfg(target_arch = "wasm32")]
+    let unimported = unimported_standard_operator(spec, &defs);
+    if let Some(message) = unimported {
+        return Err(PrepareSpecError::ModuleParse(message));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     if !spec.instances.is_empty()
@@ -694,6 +806,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         generated: 0,
     });
 
+    if checks_only_assumptions(spec, config) {
+        return CheckResult::Ok(CheckStats::default());
+    }
     let init_expr = match spec.init.as_ref() {
         Some(e) => e,
         None => {
