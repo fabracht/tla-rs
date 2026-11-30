@@ -417,11 +417,41 @@ pub struct Lexer<'a> {
     module_ended: bool,
 }
 
+/// The offset of the first line that opens a module (`----` dashes, then
+/// `MODULE`, after blanks): text before it is ignored, as SANY ignores it. 0 when
+/// no line does, or when a module header appears after other text on an earlier
+/// line, so a header that is not recognized is reported rather than skipped in
+/// favour of a later, inner module.
+fn module_header_offset(input: &str) -> usize {
+    let mut offset = 0;
+    for line in input.split_inclusive('\n') {
+        let content = line.trim_start();
+        if let Some(header) = module_header_start(content) {
+            return match header {
+                0 => offset + (line.len() - content.len()),
+                _ => 0,
+            };
+        }
+        offset += line.len();
+    }
+    0
+}
+
+/// Where the dash run of the first `MODULE` preceded by four or more dashes
+/// begins in `line`; each dash run is scanned once.
+fn module_header_start(line: &str) -> Option<usize> {
+    line.match_indices("MODULE").find_map(|(at, _)| {
+        let before = line[..at].trim_end();
+        let dashes = before.len() - before.trim_end_matches('-').len();
+        (dashes >= 4).then(|| before.len() - dashes)
+    })
+}
+
 impl<'a> Lexer<'a> {
     pub fn new(input: &'a str) -> Self {
         Self {
             input,
-            pos: 0,
+            pos: module_header_offset(input),
             open_modules: 0,
             module_ended: false,
         }
@@ -497,7 +527,7 @@ impl<'a> Lexer<'a> {
         Some(c)
     }
 
-    fn skip_whitespace_and_comments(&mut self) {
+    fn skip_whitespace_and_comments(&mut self) -> Result<(), LexError> {
         loop {
             while self.peek_char().is_some_and(|c| c.is_whitespace()) {
                 self.advance();
@@ -507,29 +537,39 @@ impl<'a> Lexer<'a> {
                     self.advance();
                 }
             } else if self.starts_with("(*") {
+                let opener = self.pos;
                 self.advance();
                 self.advance();
-                while !self.starts_with("*)") && self.peek_char().is_some() {
+                let mut depth = 1;
+                while depth > 0 && self.peek_char().is_some() {
+                    if self.starts_with("(*") {
+                        depth += 1;
+                        self.advance();
+                    } else if self.starts_with("*)") {
+                        depth -= 1;
+                        self.advance();
+                    }
                     self.advance();
                 }
-                if self.starts_with("*)") {
-                    self.advance();
-                    self.advance();
+                if depth > 0 {
+                    return Err(LexError::new("unterminated comment", opener));
                 }
             } else if self.at_line_start() && self.peek_char() == Some('-') {
                 let start = self.pos;
                 while self.peek_char() == Some('-') {
                     self.advance();
                 }
-                if self.pos - start >= 4 {
-                    let rest_start = self.pos;
-                    while self.peek_char().is_some_and(|c| c != '\n') {
-                        self.advance();
-                    }
-                    if self.input[rest_start..self.pos].split_whitespace().next() == Some("MODULE")
-                    {
+                let line_end = self.input[self.pos..]
+                    .find('\n')
+                    .map_or(self.input.len(), |end| self.pos + end);
+                let opens_module =
+                    self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
+                let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
+                if self.pos - start >= 4 && (opens_module || at_column_0) {
+                    if opens_module {
                         self.open_modules += 1;
                     }
+                    self.pos = line_end;
                 } else {
                     self.pos = start;
                     break;
@@ -544,7 +584,7 @@ impl<'a> Lexer<'a> {
                         self.open_modules -= 1;
                         if self.open_modules == 0 {
                             self.module_ended = true;
-                            return;
+                            return Ok(());
                         }
                     }
                     while self.peek_char().is_some_and(|c| c != '\n') {
@@ -558,10 +598,15 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        Ok(())
     }
 
     fn at_line_start(&self) -> bool {
-        self.pos == 0 || self.input[..self.pos].ends_with('\n')
+        self.input[..self.pos]
+            .bytes()
+            .rev()
+            .find(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+            .is_none_or(|b| b == b'\n')
     }
 
     fn starts_with(&self, s: &str) -> bool {
@@ -613,7 +658,8 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token(&mut self) -> Result<Token, String> {
-        self.skip_whitespace_and_comments();
+        self.skip_whitespace_and_comments()
+            .map_err(|error| error.message)?;
 
         if self.module_ended || self.pos >= self.input.len() {
             return Ok(Token::Eof);
@@ -1050,7 +1096,7 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token_spanned(&mut self) -> Result<Spanned<Token>, LexError> {
-        self.skip_whitespace_and_comments();
+        self.skip_whitespace_and_comments()?;
 
         let start = self.pos as u32;
 
@@ -1548,6 +1594,49 @@ mod tests {
             let error = Lexer::new(input).tokenize().unwrap_err();
             assert!(error.contains("unterminated string"), "{input:?}: {error}");
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_before_the_header_is_not_skipped_for_an_inner_module() {
+        let input = "\u{feff}---- MODULE M ----\n---- MODULE Inner ----\n====\n====\n";
+        assert_eq!(module_header_offset(input), 0);
+    }
+
+    #[test]
+    fn a_long_dash_run_in_the_preamble_is_scanned_in_linear_time() {
+        let input = format!("{}\n---- MODULE M ----\n====\n", "-".repeat(400_000));
+        let started = std::time::Instant::now();
+        assert_eq!(module_header_offset(&input), 400_001);
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn an_unrecognized_header_is_not_skipped_for_an_inner_module() {
+        let input = "junk ---- MODULE M ----\n---- MODULE Inner ----\n====\n====\n";
+        assert_eq!(module_header_offset(input), 0);
+    }
+
+    #[test]
+    fn an_unterminated_comment_is_an_error() {
+        for input in [
+            "x (* a",
+            "x (* the opener \"(*\" is quoted *)\nInv == x",
+            "x (* a (*) b *)",
+            "x (* outer \\* (* inner\n*)",
+        ] {
+            let error = Lexer::new(input).tokenize().unwrap_err();
+            assert!(error.contains("unterminated comment"), "{input:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_lexes_in_linear_time() {
+        let elements: Vec<String> = (0..200_000).map(|n| n.to_string()).collect();
+        let input = format!("S == <<{}>>", elements.join(", "));
+        let started = std::time::Instant::now();
+        let tokens = Lexer::new(&input).tokenize().unwrap();
+        assert_eq!(tokens.len(), 2 * elements.len() + 4);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]
