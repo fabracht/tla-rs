@@ -574,7 +574,9 @@ impl<'a> Lexer<'a> {
                     self.pos = start;
                     break;
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('=') {
+            } else if (self.at_line_start() && self.peek_char() == Some('='))
+                || self.starts_with("====")
+            {
                 let start = self.pos;
                 while self.peek_char() == Some('=') {
                     self.advance();

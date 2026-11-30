@@ -3572,3 +3572,15 @@ fn test_should_pass_separator_after_text() {
     let result = check_spec_file(path);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
+
+/// A `----` separator followed by `====` on the same line ends the module, as
+/// in SANY: `Inv` before it is checked and violated.
+#[test]
+fn test_should_violate_separator_then_closing_line() {
+    let path = Path::new("test_cases/should_violate/separator_then_closing_line.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
