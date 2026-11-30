@@ -883,7 +883,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        spec = match override_operators(&tlc_cfg, spec, &input, Some(Path::new(&spec_path))) {
+        spec = match override_operators(
+            &tlc_cfg,
+            spec,
+            &input,
+            Some(Path::new(&spec_path)),
+            &constants,
+        ) {
             Ok(spec) => spec,
             Err(e) => {
                 eprintln!("error applying {}: {}", cfg_file.display(), e);
@@ -963,10 +969,24 @@ fn main() -> ExitCode {
         }
 
         println!("  Invariants: {} detected", spec.invariants.len());
-        println!("  Definitions: {} declared", spec.definitions.len());
+        println!(
+            "  Definitions: {} declared",
+            spec.definitions
+                .keys()
+                .filter(|name| !tla_checker::config::is_value_definition(name))
+                .count()
+        );
 
         for unparsed in &unparsed_definitions {
             eprintln!("  Parse error: {unparsed}");
+            has_issues = true;
+        }
+        if let Some(message) = tla_checker::checker::unimported_standard_operator(
+            &spec,
+            &spec.definitions,
+            Some(Path::new(&spec_path)),
+        ) {
+            eprintln!("  Parse error: {message}");
             has_issues = true;
         }
 
@@ -1091,6 +1111,12 @@ fn main() -> ExitCode {
     }
 
     if let Some((sweep_name, sweep_values)) = sweep {
+        if !spec.constants.contains(&sweep_name) && spec.definitions.contains_key(&sweep_name) {
+            eprintln!(
+                "--sweep {sweep_name}: '{sweep_name}' is a definition, not a declared CONSTANT; a sweep varies a declared constant"
+            );
+            return ExitCode::FAILURE;
+        }
         return run_sweep(&spec, &domains, &config, &sweep_name, &sweep_values);
     }
 
