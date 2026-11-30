@@ -179,7 +179,7 @@ pub struct PropertyViolation {
     pub actions: Vec<Option<Arc<str>>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CheckStats {
     pub states_explored: usize,
     pub transitions: usize,
@@ -694,6 +694,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         generated: 0,
     });
 
+    if spec.vars.is_empty() && spec.init.is_none() && spec.next.is_none() {
+        return CheckResult::Ok(CheckStats::default());
+    }
     let init_expr = match spec.init.as_ref() {
         Some(e) => e,
         None => {

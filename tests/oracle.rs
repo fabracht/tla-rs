@@ -3198,3 +3198,29 @@ fn test_should_violate_quantifier_body_left_disjunct() {
         "C(t) is in the body of \\E t"
     );
 }
+
+/// A constant module (no variables, no Init or Next) is checked by its ASSUMEs
+/// alone, as in TLC (#215).
+#[test]
+fn test_should_pass_constant_module() {
+    let path = Path::new("test_cases/should_pass/constant_module/constant_module.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "ASSUME N > 0 holds for N = 4"
+    );
+}
+
+/// A false ASSUME in a constant module is still reported (#215).
+#[test]
+fn test_should_error_constant_module_false_assume() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_false_assume/constant_module_false_assume.tla",
+    );
+    assert!(
+        matches!(
+            check_spec_file(path),
+            CheckResult::PrepareError(PrepareSpecError::AssumeViolation(0))
+        ),
+        "ASSUME N > 0 is false for N = 0"
+    );
+}
