@@ -3429,3 +3429,14 @@ fn test_should_pass_value_override_local_operator() {
         "K = 2 replaces VOLocalOp's K"
     );
 }
+
+/// `TLCSet` with a negative index is an error, as in TLC (#286).
+#[test]
+fn test_should_error_tlcset_negative_index() {
+    let path = Path::new("test_cases/should_error/tlcset_negative_index.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::InitError(error) if error.to_string().contains("nonnegative integer")),
+        "TLCSet(-1, 3) must fail, got: {result:?}"
+    );
+}

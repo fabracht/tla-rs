@@ -1370,6 +1370,11 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
         Expr::TLCSet(idx_expr, val_expr) => {
             let idx = eval_int(idx_expr, env, defs)?;
+            if idx < 0 {
+                return Err(EvalError::domain_error(format!(
+                    "The first argument of TLCSet should be a nonnegative integer, but instead it is: {idx}"
+                )));
+            }
             let val = eval(val_expr, env, defs)?;
             TLC_STATE.with(|state| {
                 state.borrow_mut().insert(idx, val);
