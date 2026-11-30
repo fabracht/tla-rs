@@ -3321,3 +3321,28 @@ fn test_should_violate_value_override_local() {
         "K = 2 leaves the LOCAL K of VOLocalBase at 7, so Inv (x # 7) is violated"
     );
 }
+
+/// A cfg value replaces the definition the root sees when a later extended
+/// module has a `LOCAL` one of the same name, as in TLC (#190).
+#[test]
+fn test_should_pass_value_override_visible() {
+    let path =
+        Path::new("test_cases/should_pass/value_override_visible/value_override_visible.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K = 2 replaces VOVisible's K, not VOHidden's LOCAL K"
+    );
+}
+
+/// A `LOCAL` infix operator whose first parameter is named `K` does not make
+/// the definition `K` local (#190).
+#[test]
+fn test_should_pass_value_override_local_operator() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_local_operator/value_override_local_operator.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K = 2 replaces VOLocalOp's K"
+    );
+}

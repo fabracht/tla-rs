@@ -172,7 +172,13 @@ pub fn check_spec_with_cfg(
         Err(e) => return wasm_error("ConfigError", e),
     };
 
-    let mut spec = match override_operators(&cfg, spec, spec_source, None, &[]) {
+    let mut spec = match override_operators(
+        &cfg,
+        spec,
+        spec_source,
+        None,
+        &constants_from_json(constants_json),
+    ) {
         Ok(spec) => spec,
         Err(e) => return wasm_error("ConfigError", e),
     };
@@ -243,7 +249,13 @@ pub fn check_spec_with_options(spec_source: &str, options_json: &str) -> String 
             Ok(c) => c,
             Err(e) => return wasm_error("ConfigError", e),
         };
-        spec = match override_operators(&cfg, spec, spec_source, None, &[]) {
+        let option_constants: Vec<(Arc<str>, Value)> = options
+            .constants
+            .iter()
+            .flatten()
+            .map(|(name, value)| (Arc::from(name.as_str()), json_to_value(value.clone())))
+            .collect();
+        spec = match override_operators(&cfg, spec, spec_source, None, &option_constants) {
             Ok(spec) => spec,
             Err(e) => return wasm_error("ConfigError", e),
         };
@@ -289,11 +301,18 @@ fn check_internal(inputs: WasmInputs) -> WasmCheckResult {
     result_to_wasm(result, &spec.vars, warnings)
 }
 
-fn apply_constants_json(domains: &mut Env, constants_json: &str) {
+fn constants_from_json(constants_json: &str) -> Vec<(Arc<str>, Value)> {
     let constants: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(constants_json).unwrap_or_default();
-    for (k, v) in constants {
-        domains.insert(Arc::from(k), json_to_value(v));
+    constants
+        .into_iter()
+        .map(|(name, value)| (Arc::from(name), json_to_value(value)))
+        .collect()
+}
+
+fn apply_constants_json(domains: &mut Env, constants_json: &str) {
+    for (name, value) in constants_from_json(constants_json) {
+        domains.insert(name, value);
     }
 }
 
@@ -525,7 +544,13 @@ fn prepare_explorer(
     let mut config = CheckerConfig::default();
     if !cfg_source.trim().is_empty() {
         let cfg = parse_cfg(cfg_source)?;
-        spec = override_operators(&cfg, spec, spec_source, None, &[])?;
+        spec = override_operators(
+            &cfg,
+            spec,
+            spec_source,
+            None,
+            &constants_from_json(constants_json),
+        )?;
         apply_config(&cfg, &mut spec, &mut domains, &mut config, &[], &[], false)?;
     }
     apply_constants_json(&mut domains, constants_json);
@@ -793,6 +818,20 @@ Inv == count >= 0 /\\ count <= MAX
             result_override.states_explored > result_cfg.states_explored,
             "MAX=5 should produce more states than MAX=2"
         );
+    }
+
+    #[test]
+    fn test_options_constant_for_a_definition_wins_over_the_cfg_value() {
+        let spec = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nLimit == 3\nInit == x = 0\nNext == x < Limit /\\ x' = x + 1\n====\n";
+        let options = serde_json::json!({
+            "cfg_source": "INIT Init\nNEXT Next\nCONSTANT Limit = 1\n",
+            "constants": {"Limit": 4},
+            "allow_deadlock": true
+        })
+        .to_string();
+        let result = parse_result(&check_spec_with_options(spec, &options));
+        assert!(result.success);
+        assert_eq!(result.states_explored, 5);
     }
 
     #[test]

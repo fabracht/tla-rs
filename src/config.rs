@@ -699,17 +699,6 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
     })
 }
 
-/// The spec parsed again from `source` when the cfg substitutes an operator
-/// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
-/// which makes the value the body of the definition, as TLC does; a `<-` for the
-/// same `Op` wins), with every use of
-/// the definition of `Op` the root module sees referring to `Def`, as TLC replaces
-/// that definition wherever it is used. The modules inline the operators they use
-/// as they are parsed, so the replacement has to be made then. `spec` is the spec
-/// parsed without it, which tells constants from operators and the arity each
-/// operator takes; it is returned unchanged when the cfg substitutes only
-/// constants. Call it before [`apply_config`], which then binds only the
-/// substituted constants.
 /// The definition a cfg value for `name` becomes, which every use of `name` is
 /// renamed to: a name no source identifier can have (`$`), so the module that
 /// defines `name` keeps its own definition and no definition refers to itself.
@@ -735,6 +724,17 @@ fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path:
     false
 }
 
+/// The spec parsed again from `source` when the cfg substitutes an operator
+/// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
+/// which makes the value the body of the definition, as TLC does; a `<-` for the
+/// same `Op` wins), with every use of
+/// the definition of `Op` the root module sees referring to `Def`, as TLC replaces
+/// that definition wherever it is used. The modules inline the operators they use
+/// as they are parsed, so the replacement has to be made then. `spec` is the spec
+/// parsed without it, which tells constants from operators and the arity each
+/// operator takes; it is returned unchanged when the cfg substitutes only
+/// constants. Call it before [`apply_config`], which then binds only the
+/// substituted constants.
 pub fn override_operators(
     cfg: &TlcConfig,
     spec: Spec,
@@ -816,6 +816,10 @@ pub fn override_operators(
         .map(|(name, target)| {
             let home = match spec_path {
                 _ if root.definitions.contains_key(&name) => root_name.clone(),
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(spec_path) if valued.iter().any(|(other, _)| *other == name) => {
+                    crate::modules::visible_definition_home(&root, &name, spec_path)
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 Some(spec_path) => crate::modules::definition_home(&root, &name, spec_path),
                 _ => None,
