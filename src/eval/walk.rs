@@ -17,7 +17,9 @@
 use std::sync::Arc;
 
 use super::Definitions;
-use super::ast_utils::{collect_disjuncts_with_labels, contains_prime_ref, let_definition};
+use super::ast_utils::{
+    collect_disjuncts_with_labels, contains_prime_ref, let_definition, refers_through_definitions,
+};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, expand_unchanged_vars};
 use super::error::{EvalError, Result};
 use super::helpers::{
@@ -343,6 +345,16 @@ fn walk_inner(
             Ok(())
         };
     }
+    if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
+        && every_variable_assigned(env, ctx, run)
+        && (ctx.phase == Phase::Init || run.action.is_some() || !may_label(node, ctx.defs))
+    {
+        return if eval_bool(node, env, ctx.defs)? {
+            advance(cont, env, ctx, run)
+        } else {
+            Ok(())
+        };
+    }
     match node {
         Expr::And(l, r) => {
             let mark = run.journal.len();
@@ -466,6 +478,38 @@ fn walk_inner(
 
         _ => walk_bool(node, cont, env, ctx, run),
     }
+}
+
+/// Whether every state variable of the phase is bound as a whole on this
+/// branch, so the rest of the action is a condition TLC evaluates as an ordinary
+/// boolean: a variable assigned only at some indices (`f'[1] = 1`) is not.
+fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
+    ctx.vars.iter().all(|var| {
+        let key = ctx.key_for(var);
+        env.contains_key(&key)
+            && (run.fully_assigned.contains(&key)
+                || !run
+                    .assigned_paths
+                    .iter()
+                    .any(|(path_key, _)| *path_key == key))
+    })
+}
+
+/// Whether walking `node` could name the action of the transition it yields,
+/// which the walk does when no name is set yet: a disjunct of it is named like
+/// an action (`collect_disjuncts_with_labels`, which also recognizes an inlined
+/// definition by its body), or it refers to a definition, a `LET` (the parser's
+/// form of a call), an instance operator (`I!Op`, `I(c)!Op`) or a labelled
+/// action.
+fn may_label(node: &Expr, defs: &Definitions) -> bool {
+    collect_disjuncts_with_labels(node, defs)
+        .iter()
+        .any(|(_, label)| label.is_some())
+        || refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
+            Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
+            Expr::Let(_, _, _) | Expr::LabeledAction(_, _) | Expr::QualifiedCall(..) => true,
+            _ => false,
+        })
 }
 
 /// Walk a named action's body, attributing the successors it emits to `label`
