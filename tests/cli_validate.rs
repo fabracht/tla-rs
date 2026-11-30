@@ -57,3 +57,32 @@ fn validate_reports_a_finite_sets_operator_used_without_extends_finitesets() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn validate_warns_on_a_constant_module_that_check_rejects() {
+    let output = validate(
+        "test_cases/should_error/constant_module_user_bags",
+        "constant_module_user_bags.tla",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "the user's Bags.tla makes it a user module: stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stderr.contains("no VARIABLES declared"), "stderr: {stderr}");
+}
+
+#[test]
+fn validate_accepts_a_constant_module_that_check_passes() {
+    let output = validate(
+        "test_cases/should_pass/constant_module",
+        "constant_module.tla",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Variables: none (a constant module, checked by its ASSUMEs)"),
+        "stdout: {stdout}"
+    );
+}

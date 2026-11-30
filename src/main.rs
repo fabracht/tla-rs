@@ -938,6 +938,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    config.spec_path = Some(PathBuf::from(&spec_path));
+
     if validate_only {
         println!("Validating spec: {}", spec_path);
         println!();
@@ -990,7 +992,6 @@ fn main() -> ExitCode {
             has_issues = true;
         }
 
-        config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =
             tla_checker::checker::liveness_property_error(&spec, &domains, &config)
         {
@@ -1103,8 +1104,6 @@ fn main() -> ExitCode {
     }
     println!("  Invariants: {}", spec.invariants.len());
     println!();
-
-    config.spec_path = Some(PathBuf::from(&spec_path));
 
     if config.dot_mode != DotMode::default() && config.export_dot_path.is_none() {
         eprintln!("warning: --dot-mode has no effect without --export-dot");
