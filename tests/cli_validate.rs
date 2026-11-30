@@ -43,3 +43,17 @@ fn validate_reports_a_definition_the_cfg_overrides() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn validate_reports_a_finite_sets_operator_used_without_extends_finitesets() {
+    let output = validate(
+        "test_cases/should_error",
+        "cardinality_without_finitesets.tla",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Unknown operator `Cardinality`"),
+        "stderr: {stderr}"
+    );
+}

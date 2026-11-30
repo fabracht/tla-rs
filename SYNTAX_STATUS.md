@@ -81,8 +81,8 @@ Cross-checked against:
 | `\E x \in S, y \in T : P` | | Multiple independent bindings |
 | `\E <<x, y>> \in S : P` | | Tuple-binding destructuring (also `\A`, set comprehensions, `CHOOSE`, fn def) |
 | `CHOOSE x \in S : P` | | Bounded Hilbert choice |
-| `CHOOSE x : x \notin S` | | Unbounded — picks a fresh `MODEL_VALUE_i` not in S (TLC rejects unbounded `CHOOSE`) |
-| `CHOOSE x : x = e` | | Unbounded — returns `e` (when `e` is independent of `x`; TLC rejects it) |
+| `CHOOSE x : x \notin S` | | Unbounded: an error, as in TLC; replace the definition with a model value in the cfg (`CONSTANT NoVal = NoVal`) |
+| `CHOOSE x : x = e` | | Unbounded: an error, as in TLC; bound it (`CHOOSE x \in S : x = e`) |
 
 ### Function Operators
 | ASCII | Unicode | Description |
@@ -381,7 +381,6 @@ Current behavior where tla-rs and TLC disagree on the same input:
 | `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE with no warning, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101` | Infinite sets |
 | `a / b` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate |
 | `7 % (-2)` | `-1` (the result has the sign of the divisor); [#189](https://github.com/fabracht/tla-rs/issues/189) | Error: the second argument of `%` must be positive |
-| `CHOOSE x : x = 3`, `CHOOSE x : x \notin S` | Evaluated; [#190](https://github.com/fabracht/tla-rs/issues/190) | Error: unbounded `CHOOSE` |
 | `"" = <<>>` | FALSE; [#191](https://github.com/fabracht/tla-rs/issues/191) | Error: equality of a string with a non-string |
 | `TLCGet(i)` for an index never set | FALSE; [#193](https://github.com/fabracht/tla-rs/issues/193) | Error |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
@@ -389,7 +388,6 @@ Current behavior where tla-rs and TLC disagree on the same input:
 | `Next == <<A>>_v` | Error: `<<A>>_v` cannot be evaluated as an action; [#188](https://github.com/fabracht/tla-rs/issues/188) | Checked as the action `A /\ v' # v` |
 | `a ** b == a * b` (user-defined infix operator) | The module fails to parse; [#186](https://github.com/fabracht/tla-rs/issues/186) | Supported |
 | `⟨1, 2⟩`, `1 ÷ 1`, `Op ≜ e` | Error: unexpected character; [#194](https://github.com/fabracht/tla-rs/issues/194) | Supported |
-| `Cardinality` used without `EXTENDS FiniteSets` | Evaluated; [#192](https://github.com/fabracht/tla-rs/issues/192) | Error: unknown operator |
 | cfg `ACTION_CONSTRAINT`, `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
 | Liveness under `SYMMETRY` | Checked on the graph expanded by the symmetry group (TLC's verdict without `SYMMETRY`) | Unsound for liveness (TLC warns) |
 

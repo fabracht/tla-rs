@@ -424,6 +424,26 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
     )
 }
 
+/// Whether `expr`, or a definition it uses, holds a node for which `leaf` holds.
+pub(crate) fn refers_through_definitions(
+    expr: &Expr,
+    defs: &Definitions,
+    leaf: &dyn Fn(&Expr) -> bool,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    refers_through_defs(
+        expr,
+        defs,
+        &mut visited,
+        leaf,
+        Walk {
+            lets: LetScope::Resolved,
+            unknown_calls_match: false,
+            skips_enabled: false,
+        },
+    )
+}
+
 /// Whether `expr` contains a temporal operator, directly or through the definitions
 /// it calls.
 pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
@@ -706,10 +726,6 @@ pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {
         }
         _ => vec![expr],
     }
-}
-
-pub(crate) fn expr_is_var(expr: &Expr, name: &Arc<str>) -> bool {
-    matches!(expr, Expr::Var(n) if n == name)
 }
 
 pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {

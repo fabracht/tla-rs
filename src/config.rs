@@ -699,8 +699,35 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
     })
 }
 
+/// The definition a cfg value for `name` becomes, which every use of `name` is
+/// renamed to: a name no source identifier can have (`$`), so the module that
+/// defines `name` keeps its own definition and no definition refers to itself.
+fn value_definition_name(name: &Arc<str>) -> Arc<str> {
+    Arc::from(format!("{name}{VALUE_DEFINITION_SUFFIX}"))
+}
+
+const VALUE_DEFINITION_SUFFIX: &str = "$value";
+
+/// Whether `name` is a definition [`override_operators`] made for a cfg value
+/// rather than one the spec declares.
+pub fn is_value_definition(name: &str) -> bool {
+    name.ends_with(VALUE_DEFINITION_SUFFIX)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn definition_is_local(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
+    spec_path.is_some_and(|spec_path| crate::modules::definition_is_local(spec, name, spec_path))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path::Path>) -> bool {
+    false
+}
+
 /// The spec parsed again from `source` when the cfg substitutes an operator
-/// (`Op <- Def` for an `Op` that is not a declared constant), with every use of
+/// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
+/// which makes the value the body of the definition, as TLC does; a `<-` for the
+/// same `Op` wins), with every use of
 /// the definition of `Op` the root module sees referring to `Def`, as TLC replaces
 /// that definition wherever it is used. The modules inline the operators they use
 /// as they are parsed, so the replacement has to be made then. `spec` is the spec
@@ -713,11 +740,42 @@ pub fn override_operators(
     spec: Spec,
     source: &str,
     spec_path: Option<&std::path::Path>,
+    cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
-    let replaced: Vec<&(Arc<str>, Arc<str>)> = cfg
+    let root = crate::parser::parse(source)
+        .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
+    let assigned = cli_constants.iter().chain(
+        cfg.constants
+            .iter()
+            .filter(|(name, _)| !cli_constants.iter().any(|(cli, _)| cli == name)),
+    );
+    let valued: Vec<(Arc<str>, Value)> = assigned
+        .filter(|(name, _)| {
+            !spec.constants.contains(name)
+                && spec.definitions.contains_key(name)
+                && !cfg.substitutions.iter().any(|(other, _)| other == name)
+                && (root.definitions.contains_key(name)
+                    || !definition_is_local(&root, name, spec_path))
+        })
+        .cloned()
+        .collect();
+    if let Some(view) = cfg
+        .view
+        .as_ref()
+        .filter(|view| valued.iter().any(|(name, _)| name == *view))
+    {
+        return Err(format!("the view function {view} cannot be a constant"));
+    }
+    let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
         .substitutions
         .iter()
         .filter(|(name, _)| !spec.constants.contains(name))
+        .cloned()
+        .chain(
+            valued
+                .iter()
+                .map(|(name, _)| (name.clone(), value_definition_name(name))),
+        )
         .collect();
     if replaced.is_empty() {
         return Ok(spec);
@@ -726,7 +784,10 @@ pub fn override_operators(
         Some((params, _)) => Some(params.len()),
         None => crate::parser::builtin_arity(name),
     };
-    for (name, target) in &replaced {
+    for (name, target) in replaced
+        .iter()
+        .filter(|(name, _)| !valued.iter().any(|(other, _)| other == name))
+    {
         let Some(expected) = arity(name) else {
             return Err(format!(
                 "substitution '{name} <- {target}': '{name}' is neither a CONSTANT nor an operator that can be substituted"
@@ -749,20 +810,21 @@ pub fn override_operators(
             ));
         }
     }
-    let root = crate::parser::parse(source)
-        .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     let root_name = crate::parser::module_name(source);
     let overrides: crate::parser::OperatorOverrides = replaced
         .into_iter()
         .map(|(name, target)| {
             let home = match spec_path {
-                _ if root.definitions.contains_key(name) => root_name.clone(),
+                _ if root.definitions.contains_key(&name) => root_name.clone(),
                 #[cfg(not(target_arch = "wasm32"))]
-                Some(spec_path) => crate::modules::definition_home(&root, name, spec_path),
+                Some(spec_path) if valued.iter().any(|(other, _)| *other == name) => {
+                    crate::modules::visible_definition_home(&root, &name, spec_path)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(spec_path) => crate::modules::definition_home(&root, &name, spec_path),
                 _ => None,
             };
-            let target = target.clone();
-            (name.clone(), crate::parser::Override { target, home })
+            (name, crate::parser::Override { target, home })
         })
         .collect();
     let (mut overridden, _) = crate::parser::parse_with_overrides(source, &overrides)
@@ -772,6 +834,17 @@ pub fn override_operators(
         #[cfg(not(target_arch = "wasm32"))]
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut overridden, spec_path)?,
         _ => {}
+    }
+    for (name, value) in valued {
+        let Some((params, body)) = overridden.definitions.get_mut(&name) else {
+            continue;
+        };
+        let literal = Arc::new(Expr::Lit(value));
+        *body = literal.clone();
+        let params = params.clone();
+        overridden
+            .definitions
+            .insert(value_definition_name(&name), (params, literal));
     }
     Ok(overridden)
 }
@@ -1255,10 +1328,34 @@ mod tests {
     fn override_error(module: &str, cfg: &str) -> String {
         let spec = crate::parser::parse(module).unwrap();
         let cfg = parse_cfg(cfg).unwrap();
-        match override_operators(&cfg, spec, module, None) {
+        match override_operators(&cfg, spec, module, None, &[]) {
             Ok(_) => panic!("the substitution should be rejected"),
             Err(error) => error,
         }
+    }
+
+    #[test]
+    fn a_value_for_the_view_is_rejected() {
+        let module = "---- MODULE M ----\nVARIABLE x\nView == x\n====\n";
+        let error = override_error(module, "VIEW View\nCONSTANT View = 1\n");
+        assert!(
+            error.contains("the view function View cannot be a constant"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_command_line_value_for_a_definition_wins_over_the_cfg() {
+        let module = "---- MODULE M ----\nK == 3\n====\n";
+        let spec = crate::parser::parse(module).unwrap();
+        let cfg = parse_cfg("CONSTANT K = 1\n").unwrap();
+        let cli = [(Arc::from("K"), Value::Int(4))];
+        let overridden = override_operators(&cfg, spec, module, None, &cli).unwrap();
+        let value = overridden
+            .definitions
+            .get("K")
+            .map(|(_, body)| body.as_ref());
+        assert!(matches!(value, Some(Expr::Lit(Value::Int(4)))), "{value:?}");
     }
 
     #[test]
@@ -1289,7 +1386,7 @@ mod tests {
                       MCBump(n) == n + 2\nUse == Bump(1)\n====\n";
         let spec = crate::parser::parse(module).unwrap();
         let cfg = parse_cfg("CONSTANT Bump <- MCBump\n").unwrap();
-        let Ok(spec) = override_operators(&cfg, spec, module, None) else {
+        let Ok(spec) = override_operators(&cfg, spec, module, None, &[]) else {
             panic!("the substitution should apply");
         };
         let body = |name: &str| spec.definitions.get(name).map(|(_, body)| (**body).clone());
