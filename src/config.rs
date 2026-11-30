@@ -779,13 +779,6 @@ pub fn override_operators(
         })
         .cloned()
         .collect();
-    if let Some(view) = cfg
-        .view
-        .as_ref()
-        .filter(|view| valued.iter().any(|(name, _)| name == *view))
-    {
-        return Err(format!("the view function {view} cannot be a constant"));
-    }
     let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
         .substitutions
         .iter()
@@ -846,6 +839,7 @@ pub fn override_operators(
         .map(|(name, target)| {
             match assigned
                 .iter()
+                .rev()
                 .find(|(constant, _)| spec.constants.contains(&target) && *constant == target)
             {
                 Some((_, value)) => {
@@ -857,6 +851,13 @@ pub fn override_operators(
             }
         })
         .collect();
+    if let Some(view) = cfg
+        .view
+        .as_ref()
+        .filter(|view| valued.iter().any(|(name, _)| name == *view))
+    {
+        return Err(format!("the view function {view} cannot be a constant"));
+    }
     let root_name = crate::parser::module_name(source);
     let overrides: crate::parser::OperatorOverrides = replaced
         .into_iter()

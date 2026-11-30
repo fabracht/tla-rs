@@ -3512,3 +3512,26 @@ fn test_should_violate_constant_override_builtin() {
         "got: {result:?}"
     );
 }
+
+/// When the cfg assigns the target constant twice, the override takes the last
+/// value, as the constant does (#281): `Base` is 3, so `x \in 1..Base` gives 3
+/// states.
+#[test]
+fn test_should_pass_constant_override_last_value() {
+    let path = Path::new("test_cases/should_pass/constant_override_last_value.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// A VIEW replaced by a constant is a constant view, which TLC rejects (#281).
+#[test]
+fn test_should_error_constant_override_view() {
+    let path = Path::new("test_cases/should_error/constant_override_view.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("cannot be a constant")),
+        "got: {result:?}"
+    );
+}
