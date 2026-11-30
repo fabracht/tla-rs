@@ -345,12 +345,11 @@ fn walk_inner(
             Ok(())
         };
     }
-    if !matches!(node, Expr::And(_, _))
+    if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
         && every_variable_assigned(env, ctx, run)
         && (ctx.phase == Phase::Init || run.action.is_some() || !may_label(node, ctx.defs))
-        && let Ok(b) = eval_bool(node, env, ctx.defs)
     {
-        return if b {
+        return if eval_bool(node, env, ctx.defs)? {
             advance(cont, env, ctx, run)
         } else {
             Ok(())
@@ -481,11 +480,6 @@ fn walk_inner(
     }
 }
 
-/// Walk a named action's body, attributing the successors it emits to `label`
-/// unless an enclosing action already claimed them. The label is restored on the
-/// way out (including on error) so sibling disjuncts are attributed independently.
-/// Matches the inference engine, which labels a transition by the innermost named
-/// disjunct that produced it (`sub_action.or(action)`).
 /// Whether every state variable of the phase is bound as a whole on this
 /// branch, so the rest of the action is a condition TLC evaluates as an ordinary
 /// boolean: a variable assigned only at some indices (`f'[1] = 1`) is not.
@@ -501,17 +495,27 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool 
     })
 }
 
-/// Whether walking `node` could name the action of the transition it yields: it
-/// refers to a definition, a `LET` (the parser's form of a call) or a labelled
-/// action, which the walk takes as the action's name when none is set yet.
+/// Whether walking `node` could name the action of the transition it yields,
+/// which the walk does when no name is set yet: a disjunct of it is named like
+/// an action (`collect_disjuncts_with_labels`, which also recognizes an inlined
+/// definition by its body), or it refers to a definition, a `LET` (the parser's
+/// form of a call) or a labelled action.
 fn may_label(node: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
-        Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
-        Expr::Let(_, _, _) | Expr::LabeledAction(_, _) => true,
-        _ => false,
-    })
+    collect_disjuncts_with_labels(node, defs)
+        .iter()
+        .any(|(_, label)| label.is_some())
+        || refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
+            Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
+            Expr::Let(_, _, _) | Expr::LabeledAction(_, _) => true,
+            _ => false,
+        })
 }
 
+/// Walk a named action's body, attributing the successors it emits to `label`
+/// unless an enclosing action already claimed them. The label is restored on the
+/// way out (including on error) so sibling disjuncts are attributed independently.
+/// Matches the inference engine, which labels a transition by the innermost named
+/// disjunct that produced it (`sub_action.or(action)`).
 fn walk_named(
     label: Arc<str>,
     body: &Expr,
