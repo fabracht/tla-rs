@@ -148,16 +148,23 @@ pub fn validate_spec(input: &ValidateSpecInput) -> ValidateSpecOutput {
         &input.constants,
         liveness_engine(input.liveness_engine),
     ) {
-        Ok(loaded) => match crate::checker::liveness_property_error(
+        Ok(loaded) => match crate::checker::unimported_standard_operator(
             &loaded.spec,
-            &loaded.domains,
-            &loaded.checker_config,
+            &loaded.spec.definitions,
+            Some(std::path::Path::new(&input.spec_path)),
         ) {
-            Some(message) => ValidateSpecOutput::error(StructuredError::config(message)),
-            None => ValidateSpecOutput::ok(
-                summarize_spec(&loaded.spec, &loaded.domains),
-                loaded.warnings,
-            ),
+            Some(message) => ValidateSpecOutput::error(StructuredError::parse(message, None)),
+            None => match crate::checker::liveness_property_error(
+                &loaded.spec,
+                &loaded.domains,
+                &loaded.checker_config,
+            ) {
+                Some(message) => ValidateSpecOutput::error(StructuredError::config(message)),
+                None => ValidateSpecOutput::ok(
+                    summarize_spec(&loaded.spec, &loaded.domains),
+                    loaded.warnings,
+                ),
+            },
         },
         Err(err) => ValidateSpecOutput::error(err),
     }

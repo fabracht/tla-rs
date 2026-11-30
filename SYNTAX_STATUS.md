@@ -82,7 +82,7 @@ Cross-checked against:
 | `\E <<x, y>> \in S : P` | | Tuple-binding destructuring (also `\A`, set comprehensions, `CHOOSE`, fn def) |
 | `CHOOSE x \in S : P` | | Bounded Hilbert choice |
 | `CHOOSE x : x \notin S` | | Unbounded: an error, as in TLC; replace the definition with a model value in the cfg (`CONSTANT NoVal = NoVal`) |
-| `CHOOSE x : x = e` | | Unbounded — returns `e` (when `e` is independent of `x`; TLC rejects it) |
+| `CHOOSE x : x = e` | | Unbounded: an error, as in TLC; bound it (`CHOOSE x \in S : x = e`) |
 
 ### Function Operators
 | ASCII | Unicode | Description |

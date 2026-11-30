@@ -3244,3 +3244,57 @@ fn test_should_pass_cardinality_through_extends() {
         "Counting extends FiniteSets"
     );
 }
+
+/// A cfg value for a definition keeps the definition, with the value as its body
+/// (#190): `K <- None` still finds `None`, as in TLC.
+#[test]
+fn test_should_pass_value_override_substitution() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_substitution/value_override_substitution.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K is the model value None"
+    );
+}
+
+/// A `<-` for a definition wins over a cfg value for it, as in TLC (#190).
+#[test]
+fn test_should_pass_value_override_with_substitution() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_with_substitution/value_override_with_substitution.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "N <- Seven makes x = 7"
+    );
+}
+
+/// A cfg value replaces an operator with parameters too, as in TLC (#190):
+/// `F(1)` is 3.
+#[test]
+fn test_should_pass_value_override_parameterized() {
+    let path = Path::new(
+        "test_cases/should_pass/value_override_parameterized/value_override_parameterized.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "F = 3 makes F(1) = 3"
+    );
+}
+
+/// `Cardinality` in an ASSUME without `EXTENDS FiniteSets` is an unknown
+/// operator, as in SANY (#192).
+#[test]
+fn test_should_error_assume_cardinality_without_finitesets() {
+    let path = Path::new("test_cases/should_error/assume_cardinality_without_finitesets.tla");
+    match check_spec_file(path) {
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(
+                message.contains("Unknown operator `Cardinality`"),
+                "got: {message}"
+            )
+        }
+        other => panic!("Cardinality is not imported, got: {other:?}"),
+    }
+}

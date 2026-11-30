@@ -270,14 +270,51 @@ pub enum PrepareSpecError {
     ConstantSubstitution(String),
 }
 
-/// The `FiniteSets` operator (`Cardinality` or `IsFiniteSet`) that the spec's
-/// behavior, properties or definitions use, if any.
-fn finite_sets_operator_used(spec: &Spec, defs: &Definitions) -> Option<&'static str> {
+/// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
+/// `IsFiniteSet`) in its behavior, assumptions, properties or definitions
+/// (`defs`): FiniteSets is not imported, by `EXTENDS` (directly or through the
+/// user modules it extends) or by an unnamed `INSTANCE`, as SANY reports it.
+pub fn unimported_standard_operator(
+    spec: &Spec,
+    defs: &Definitions,
+    #[cfg(not(target_arch = "wasm32"))] spec_path: Option<&std::path::Path>,
+) -> Option<String> {
+    let mut imported: BTreeSet<Arc<str>> = spec
+        .instances
+        .iter()
+        .filter(|inst| inst.alias.is_none())
+        .map(|inst| inst.module_name.clone())
+        .collect();
+    let mut pending: Vec<Arc<str>> = spec.extends.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+    while let Some(module) = pending.pop() {
+        if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
+            continue;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(spec_path) = spec_path
+            && let Ok(loaded) = registry.load(&module, spec_path)
+        {
+            pending.extend(loaded.extends.iter().cloned());
+            pending.extend(
+                loaded
+                    .instances
+                    .iter()
+                    .filter(|inst| inst.alias.is_none())
+                    .map(|inst| inst.module_name.clone()),
+            );
+        }
+    }
+    if imported.contains("FiniteSets") {
+        return None;
+    }
     let exprs: Vec<&Expr> = spec
         .init
         .iter()
         .chain(spec.next.iter())
         .chain(spec.invariants.iter())
+        .chain(spec.assumes.iter())
         .chain(spec.temporal_assumptions.iter())
         .chain(defs.values().map(|(_, body)| body.as_ref()))
         .collect();
@@ -286,13 +323,16 @@ fn finite_sets_operator_used(spec: &Spec, defs: &Definitions) -> Option<&'static
             .iter()
             .any(|expr| crate::eval::refers_through_definitions(expr, defs, leaf))
     };
-    if uses(&|node| matches!(node, Expr::Cardinality(_))) {
-        Some("Cardinality")
+    let operator = if uses(&|node| matches!(node, Expr::Cardinality(_))) {
+        "Cardinality"
     } else if uses(&|node| matches!(node, Expr::IsFiniteSet(_))) {
-        Some("IsFiniteSet")
+        "IsFiniteSet"
     } else {
-        None
-    }
+        return None;
+    };
+    Some(format!(
+        "Unknown operator `{operator}`: it is defined in the standard module FiniteSets, which the spec does not extend (add FiniteSets to EXTENDS)"
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -303,7 +343,6 @@ fn load_module_extends(
     domains: &mut crate::ast::Env,
     extended_defs: &mut Definitions,
     ancestors: &mut Vec<Arc<str>>,
-    standard_modules: &mut BTreeSet<Arc<str>>,
 ) -> Result<(), PrepareSpecError> {
     if ancestors.iter().any(|a| a == name) {
         let mut cycle_path: Vec<String> = ancestors
@@ -322,13 +361,6 @@ fn load_module_extends(
         for (def_name, def) in &cached.definitions {
             extended_defs.insert(def_name.clone(), def.clone());
         }
-        standard_modules.extend(
-            cached
-                .extends
-                .iter()
-                .filter(|ext| stdlib::is_stdlib_module(ext))
-                .cloned(),
-        );
         return Ok(());
     }
 
@@ -341,17 +373,8 @@ fn load_module_extends(
     for ext in &child_extends {
         if stdlib::is_stdlib_module(ext) {
             stdlib::load_module(ext, domains);
-            standard_modules.insert(ext.clone());
         } else {
-            load_module_extends(
-                ext,
-                spec_path,
-                registry,
-                domains,
-                extended_defs,
-                ancestors,
-                standard_modules,
-            )?;
+            load_module_extends(ext, spec_path, registry, domains, extended_defs, ancestors)?;
         }
     }
     ancestors.pop();
@@ -494,12 +517,8 @@ pub fn prepare_spec(
     let user_constants = domains.clone();
     let mut domains = Env::new();
     stdlib::load_builtins(&mut domains);
-    let mut standard_modules: BTreeSet<Arc<str>> = BTreeSet::new();
     for module in &spec.extends {
         stdlib::load_module(module, &mut domains);
-        if stdlib::is_stdlib_module(module) {
-            standard_modules.insert(module.clone());
-        }
     }
     for (k, v) in user_constants {
         domains.insert(k, v);
@@ -521,7 +540,6 @@ pub fn prepare_spec(
                 &mut domains,
                 &mut extended_defs,
                 &mut ancestors,
-                &mut standard_modules,
             )?;
         }
     }
@@ -535,17 +553,14 @@ pub fn prepare_spec(
     for inst in &spec.instances {
         if stdlib::is_stdlib_module(&inst.module_name) {
             stdlib::load_module(&inst.module_name, &mut domains);
-            if inst.alias.is_none() {
-                standard_modules.insert(inst.module_name.clone());
-            }
         }
     }
-    if !standard_modules.contains("FiniteSets")
-        && let Some(operator) = finite_sets_operator_used(spec, &defs)
-    {
-        return Err(PrepareSpecError::ModuleParse(format!(
-            "Unknown operator `{operator}`: it is defined in the standard module FiniteSets, which the spec does not extend (add FiniteSets to EXTENDS)"
-        )));
+    #[cfg(not(target_arch = "wasm32"))]
+    let unimported = unimported_standard_operator(spec, &defs, spec_path.map(|p| p.as_path()));
+    #[cfg(target_arch = "wasm32")]
+    let unimported = unimported_standard_operator(spec, &defs);
+    if let Some(message) = unimported {
+        return Err(PrepareSpecError::ModuleParse(message));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -967,6 +967,14 @@ fn main() -> ExitCode {
             eprintln!("  Parse error: {unparsed}");
             has_issues = true;
         }
+        if let Some(message) = tla_checker::checker::unimported_standard_operator(
+            &spec,
+            &spec.definitions,
+            Some(Path::new(&spec_path)),
+        ) {
+            eprintln!("  Parse error: {message}");
+            has_issues = true;
+        }
 
         config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =

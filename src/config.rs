@@ -701,7 +701,8 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
 
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
-/// which replaces a zero-parameter definition by the value), with every use of
+/// which makes the value the body of the definition, as TLC does; a `<-` for the
+/// same `Op` wins), with every use of
 /// the definition of `Op` the root module sees referring to `Def`, as TLC replaces
 /// that definition wherever it is used. The modules inline the operators they use
 /// as they are parsed, so the replacement has to be made then. `spec` is the spec
@@ -715,30 +716,22 @@ pub fn override_operators(
     source: &str,
     spec_path: Option<&std::path::Path>,
 ) -> Result<Spec, String> {
-    let valued: Vec<Arc<str>> = cfg
+    let valued: Vec<(Arc<str>, Value)> = cfg
         .constants
         .iter()
-        .map(|(name, _)| name)
-        .filter(|name| !spec.constants.contains(name) && spec.definitions.contains_key(*name))
+        .filter(|(name, _)| {
+            !spec.constants.contains(name)
+                && spec.definitions.contains_key(name)
+                && !cfg.substitutions.iter().any(|(other, _)| other == name)
+        })
         .cloned()
         .collect();
-    for name in &valued {
-        if spec
-            .definitions
-            .get(name)
-            .is_some_and(|(params, _)| !params.is_empty())
-        {
-            return Err(format!(
-                "CONSTANT '{name}': '{name}' is an operator with parameters, which a value cannot replace"
-            ));
-        }
-    }
     let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
         .substitutions
         .iter()
         .filter(|(name, _)| !spec.constants.contains(name))
         .cloned()
-        .chain(valued.iter().map(|name| (name.clone(), name.clone())))
+        .chain(valued.iter().map(|(name, _)| (name.clone(), name.clone())))
         .collect();
     if replaced.is_empty() {
         return Ok(spec);
@@ -747,7 +740,10 @@ pub fn override_operators(
         Some((params, _)) => Some(params.len()),
         None => crate::parser::builtin_arity(name),
     };
-    for (name, target) in replaced.iter().filter(|(name, _)| !valued.contains(name)) {
+    for (name, target) in replaced
+        .iter()
+        .filter(|(name, _)| !valued.iter().any(|(other, _)| other == name))
+    {
         let Some(expected) = arity(name) else {
             return Err(format!(
                 "substitution '{name} <- {target}': '{name}' is neither a CONSTANT nor an operator that can be substituted"
@@ -787,14 +783,16 @@ pub fn override_operators(
         .collect();
     let (mut overridden, _) = crate::parser::parse_with_overrides(source, &overrides)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
-    for name in &valued {
-        overridden.definitions.remove(name);
-    }
     overridden.operator_overrides = overrides;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut overridden, spec_path)?,
         _ => {}
+    }
+    for (name, value) in valued {
+        if let Some((_, body)) = overridden.definitions.get_mut(&name) {
+            *body = Arc::new(Expr::Lit(value));
+        }
     }
     Ok(overridden)
 }
