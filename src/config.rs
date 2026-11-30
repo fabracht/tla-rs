@@ -742,9 +742,11 @@ fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path:
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
-/// same `Op` wins), with every use of
-/// the definition of `Op` the root module sees referring to `Def`, as TLC replaces
-/// that definition wherever it is used. The modules inline the operators they use
+/// same `Op` wins), with every use of the definition of `Op` the root module sees
+/// referring to `Def`, as TLC replaces that definition wherever it is used. When
+/// `Def` is a declared constant with a value (in the cfg or `cli_constants`, the
+/// last assignment winning), `Op <- Def` is taken as `Op = value` with that value,
+/// so no name the constant could be captured by is involved. The modules inline the operators they use
 /// as they are parsed, so the replacement has to be made then. `spec` is the spec
 /// parsed without it, which tells constants from operators and the arity each
 /// operator takes; it is returned unchanged when the cfg substitutes only
