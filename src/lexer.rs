@@ -418,31 +418,33 @@ pub struct Lexer<'a> {
 }
 
 /// The offset of the first line that opens a module (`----` dashes, then
-/// `MODULE`, after blanks or a byte order mark): text before it is ignored, as
-/// SANY ignores it. 0 when no line does, or when a module header appears after
-/// other text on an earlier line, so a header that is not recognized is reported
-/// rather than skipped in favour of a later, inner module.
+/// `MODULE`, after blanks): text before it is ignored, as SANY ignores it. 0 when
+/// no line does, or when a module header appears after other text on an earlier
+/// line, so a header that is not recognized is reported rather than skipped in
+/// favour of a later, inner module.
 fn module_header_offset(input: &str) -> usize {
     let mut offset = 0;
     for line in input.split_inclusive('\n') {
-        let content = line.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-        if opens_module(content) {
-            return offset + (line.len() - content.len());
-        }
-        if content
-            .match_indices("----")
-            .any(|(at, _)| opens_module(&content[at..]))
-        {
-            return 0;
+        let content = line.trim_start();
+        if let Some(header) = module_header_start(content) {
+            return match header {
+                0 => offset + (line.len() - content.len()),
+                _ => 0,
+            };
         }
         offset += line.len();
     }
     0
 }
 
-fn opens_module(text: &str) -> bool {
-    let after_dashes = text.trim_start_matches('-');
-    text.len() - after_dashes.len() >= 4 && after_dashes.trim_start().starts_with("MODULE")
+/// Where the dash run of the first `MODULE` preceded by four or more dashes
+/// begins in `line`; each dash run is scanned once.
+fn module_header_start(line: &str) -> Option<usize> {
+    line.match_indices("MODULE").find_map(|(at, _)| {
+        let before = line[..at].trim_end();
+        let dashes = before.len() - before.trim_end_matches('-').len();
+        (dashes >= 4).then(|| before.len() - dashes)
+    })
 }
 
 impl<'a> Lexer<'a> {
@@ -600,10 +602,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn at_line_start(&self) -> bool {
-        let before = &self.input[..self.pos];
-        before
-            .strip_prefix('\u{feff}')
-            .unwrap_or(before)
+        self.input[..self.pos]
             .bytes()
             .rev()
             .find(|b| !matches!(b, b' ' | b'\t' | b'\r'))
@@ -1598,10 +1597,17 @@ mod tests {
     }
 
     #[test]
-    fn a_byte_order_mark_before_the_header_is_skipped() {
-        let input = "\u{feff}---- MODULE M ----\nx == 1\n====\n";
-        assert_eq!(module_header_offset(input), '\u{feff}'.len_utf8());
-        assert!(Lexer::new(input).tokenize().is_ok());
+    fn a_byte_order_mark_before_the_header_is_not_skipped_for_an_inner_module() {
+        let input = "\u{feff}---- MODULE M ----\n---- MODULE Inner ----\n====\n====\n";
+        assert_eq!(module_header_offset(input), 0);
+    }
+
+    #[test]
+    fn a_long_dash_run_in_the_preamble_is_scanned_in_linear_time() {
+        let input = format!("{}\n---- MODULE M ----\n====\n", "-".repeat(400_000));
+        let started = std::time::Instant::now();
+        assert_eq!(module_header_offset(&input), 400_001);
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
     }
 
     #[test]
