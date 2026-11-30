@@ -746,8 +746,9 @@ fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path:
 /// referring to `Def`, as TLC replaces that definition wherever it is used. When
 /// `Def` is a declared constant with a value (in the cfg or `cli_constants`, the
 /// last assignment winning), `Op <- Def` is taken as `Op = value` with that value,
-/// so no name the constant could be captured by is involved. The modules inline the operators they use
-/// as they are parsed, so the replacement has to be made then. `spec` is the spec
+/// so no name the constant could be captured by is involved. The modules inline
+/// the operators they use as they are parsed, so the replacement has to be made
+/// then. `spec` is the spec
 /// parsed without it, which tells constants from operators and the arity each
 /// operator takes; it is returned unchanged when the cfg substitutes only
 /// constants. Call it before [`apply_config`], which then binds only the
@@ -859,6 +860,18 @@ pub fn override_operators(
         .filter(|view| valued.iter().any(|(name, _)| name == *view))
     {
         return Err(format!("the view function {view} cannot be a constant"));
+    }
+    let constant_valued = |directive: &Option<Arc<str>>| {
+        directive
+            .as_ref()
+            .filter(|name| valued.iter().any(|(valued, _)| valued == *name))
+            .cloned()
+    };
+    if let Some(init) = constant_valued(&cfg.init) {
+        return Err(format!("the initial predicate {init} cannot be a constant"));
+    }
+    if let Some(next) = constant_valued(&cfg.next) {
+        return Err(format!("the next state action {next} cannot be a constant"));
     }
     let root_name = crate::parser::module_name(source);
     let overrides: crate::parser::OperatorOverrides = replaced

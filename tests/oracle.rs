@@ -3535,3 +3535,15 @@ fn test_should_error_constant_override_view() {
         "got: {result:?}"
     );
 }
+
+/// A NEXT action replaced by a constant is rejected, as TLC does ("The next state
+/// action Next cannot be a constant"), rather than checked with no transitions.
+#[test]
+fn test_should_error_constant_override_next() {
+    let path = Path::new("test_cases/should_error/constant_override_next.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("cannot be a constant")),
+        "got: {result:?}"
+    );
+}
