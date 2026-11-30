@@ -1372,7 +1372,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             let index = eval(idx_expr, env, defs)?;
             let val = eval(val_expr, env, defs)?;
             let idx = match index {
-                Value::Int(idx) if idx >= 0 => idx,
+                Value::Int(idx) => idx,
                 other => {
                     return Err(EvalError::domain_error(format!(
                         "The first argument of TLCSet should be a nonnegative integer, but instead it is: {}",
