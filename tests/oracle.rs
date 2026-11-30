@@ -3346,3 +3346,15 @@ fn test_should_pass_value_override_local_operator() {
         "K = 2 replaces VOLocalOp's K"
     );
 }
+
+/// A cfg operator override may name a declared constant, as in TLC (#281):
+/// `Base <- N` with `N = 2` makes `Base` 2.
+#[test]
+fn test_should_pass_constant_override_target() {
+    let path =
+        Path::new("test_cases/should_pass/constant_override_target/constant_override_target.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "Base <- N with N = 2 satisfies Inv (x = 2)"
+    );
+}

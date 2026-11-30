@@ -795,6 +795,7 @@ pub fn override_operators(
         };
         let found = match target.as_ref() {
             "Nat" | "Int" | "BOOLEAN" | "STRING" if !spec.definitions.contains_key(target) => 0,
+            _ if spec.constants.contains(target) => 0,
             _ => match spec.definitions.get(target) {
                 Some((params, _)) => params.len(),
                 None => {
