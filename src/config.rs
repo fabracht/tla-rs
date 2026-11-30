@@ -710,6 +710,13 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
 /// operator takes; it is returned unchanged when the cfg substitutes only
 /// constants. Call it before [`apply_config`], which then binds only the
 /// substituted constants.
+/// The definition a cfg value for `name` becomes, which every use of `name` is
+/// renamed to: a name no source identifier can have (`$`), so the module that
+/// defines `name` keeps its own definition and no definition refers to itself.
+fn value_definition_name(name: &Arc<str>) -> Arc<str> {
+    Arc::from(format!("{name}$value"))
+}
+
 pub fn override_operators(
     cfg: &TlcConfig,
     spec: Spec,
@@ -731,7 +738,11 @@ pub fn override_operators(
         .iter()
         .filter(|(name, _)| !spec.constants.contains(name))
         .cloned()
-        .chain(valued.iter().map(|(name, _)| (name.clone(), name.clone())))
+        .chain(
+            valued
+                .iter()
+                .map(|(name, _)| (name.clone(), value_definition_name(name))),
+        )
         .collect();
     if replaced.is_empty() {
         return Ok(spec);
@@ -790,9 +801,15 @@ pub fn override_operators(
         _ => {}
     }
     for (name, value) in valued {
-        if let Some((_, body)) = overridden.definitions.get_mut(&name) {
-            *body = Arc::new(Expr::Lit(value));
-        }
+        let Some((params, body)) = overridden.definitions.get_mut(&name) else {
+            continue;
+        };
+        let literal = Arc::new(Expr::Lit(value));
+        *body = literal.clone();
+        let params = params.clone();
+        overridden
+            .definitions
+            .insert(value_definition_name(&name), (params, literal));
     }
     Ok(overridden)
 }

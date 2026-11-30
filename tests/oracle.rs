@@ -3298,3 +3298,15 @@ fn test_should_error_assume_cardinality_without_finitesets() {
         other => panic!("Cardinality is not imported, got: {other:?}"),
     }
 }
+
+/// A cfg value replaces a definition an unnamed INSTANCE brings in, for the
+/// instanced module's own uses too, as in TLC (#190): `Twice` is 2.
+#[test]
+fn test_should_pass_value_override_instance() {
+    let path =
+        Path::new("test_cases/should_pass/value_override_instance/value_override_instance.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "K = 2 makes Twice = 2"
+    );
+}
