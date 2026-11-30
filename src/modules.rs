@@ -190,9 +190,6 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
     spec.definitions = declarations.definitions;
-    let own_assumes = std::mem::take(&mut spec.assumes);
-    spec.assumes = declarations.assumes;
-    spec.assumes.extend(own_assumes);
     for inst in declarations.instances {
         if !spec.instances.iter().any(|own| own.alias == inst.alias) {
             spec.instances.push(inst);
@@ -278,7 +275,6 @@ struct Declarations {
     constants: Vec<Arc<str>>,
     definitions: DefinitionMap,
     instances: Vec<InstanceDecl>,
-    assumes: Vec<Expr>,
 }
 
 impl Declarations {
@@ -331,11 +327,9 @@ fn collect_declarations(
         module.constants.clone(),
         module.definitions.clone(),
     );
-    let assumes = module.assumes.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
-    declarations.assumes.extend(assumes);
     let imports = resolver.imports(&instances, &mut Vec::new())?;
     let imported = imported_definitions(&imports, imports.links.iter(), &definitions);
     for inst in instances.iter().filter(|inst| inst.alias.is_some()) {

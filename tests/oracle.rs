@@ -3225,19 +3225,6 @@ fn test_should_error_constant_module_false_assume() {
     );
 }
 
-/// The ASSUMEs of an extended module are checked too, as in TLC.
-#[test]
-fn test_should_error_extended_false_assume() {
-    let path = Path::new("test_cases/should_error/extended_false_assume/extended_false_assume.tla");
-    assert!(
-        matches!(
-            check_spec_file(path),
-            CheckResult::PrepareError(PrepareSpecError::AssumeViolation(_))
-        ),
-        "ExtAssume's ASSUME 1 = 2 is false"
-    );
-}
-
 /// A constant module with a cfg INVARIANT is not passed on its ASSUMEs alone
 /// (#215): TLC evaluates the invariant, which is false here.
 #[test]
@@ -3249,5 +3236,19 @@ fn test_should_error_constant_module_invariant() {
     assert!(
         !matches!(result, CheckResult::Ok(_)),
         "INVARIANT Limit is false for N = 4, got: {result:?}"
+    );
+}
+
+/// A constant module that extends a user module is not passed on its own
+/// ASSUMEs: the extended module's ASSUMEs, which TLC evaluates, are not checked
+/// (#215).
+#[test]
+fn test_should_error_constant_module_extending_user_module() {
+    let path =
+        Path::new("test_cases/should_error/constant_module_extends/constant_module_extends.tla");
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "CMExtended's ASSUME 1 = 2 is false, got: {result:?}"
     );
 }

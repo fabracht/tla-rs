@@ -272,13 +272,18 @@ pub enum PrepareSpecError {
 /// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
 /// constant module (no variables, no Init or Next), as TLC checks one, with no
 /// invariant, property, constraint, view, count or export to apply, which TLC
-/// would evaluate or reject.
+/// would evaluate or reject, and extending only standard modules, whose
+/// ASSUMEs TLC would evaluate but `prepare_spec` does not.
 pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     if config.export_dot_path.is_some() {
         return false;
     }
     spec.vars.is_empty()
+        && spec
+            .extends
+            .iter()
+            .all(|module| stdlib::is_stdlib_module(module))
         && spec.init.is_none()
         && spec.next.is_none()
         && spec.invariants.is_empty()

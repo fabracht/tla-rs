@@ -942,7 +942,7 @@ fn main() -> ExitCode {
             eprintln!("  Warning: no VARIABLES declared");
             has_issues = true;
         } else if spec.vars.is_empty() {
-            println!("  Variables: none (a constant module: its ASSUMEs are checked)");
+            println!("  Variables: none (a constant module, checked by its ASSUMEs)");
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
