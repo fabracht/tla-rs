@@ -714,7 +714,34 @@ impl Parser {
             Ok(Expr::Unchanged(vars))
         } else {
             let var = self.expect_ident()?;
-            Ok(Expr::Unchanged(vec![var]))
+            if !matches!(self.peek(), Token::LBracket | Token::Dot) {
+                return Ok(Expr::Unchanged(vec![var]));
+            }
+            let mut operand = Expr::Var(var);
+            loop {
+                match self.peek() {
+                    Token::LBracket => {
+                        self.advance();
+                        let index = self.parse_arguments()?;
+                        self.expect(Token::RBracket)?;
+                        operand = Expr::FnApp(Box::new(operand), Box::new(index));
+                    }
+                    Token::Dot => {
+                        self.advance();
+                        let field = self.expect_ident()?;
+                        operand = Expr::RecordAccess(Box::new(operand), field);
+                    }
+                    _ => break,
+                }
+            }
+            if *self.peek() == Token::Prime {
+                return Err(ParseError::new(
+                    "UNCHANGED applies to an expression of the current state; it cannot be primed",
+                )
+                .with_span(self.current_span()));
+            }
+            let primed = self.prime_distribute(&operand, &mut Vec::new());
+            Ok(Expr::Eq(Box::new(primed), Box::new(operand)))
         }
     }
 
