@@ -3457,3 +3457,27 @@ fn test_should_error_constant_override_of_instanced_definition() {
         "got: {result:?}"
     );
 }
+
+/// A constant replacing a definition takes the constant's value, so an instance
+/// that substitutes the same constant name does not change it, as in TLC
+/// (#281): `Base <- N` with `N = 2` makes both `Val` and `I!Val` 2.
+#[test]
+fn test_should_pass_constant_override_extended_and_instanced() {
+    let path = Path::new(
+        "test_cases/should_pass/constant_override_extended_and_instanced/constant_override_extended_and_instanced.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A built-in may be replaced by a constant, as in TLC (#281): `Nat <- N` with
+/// `N = {1, 2}` makes `x \in Nat` choose 1 or 2, violating `x = 0`.
+#[test]
+fn test_should_violate_constant_override_builtin() {
+    let path = Path::new("test_cases/should_violate/constant_override_builtin.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}

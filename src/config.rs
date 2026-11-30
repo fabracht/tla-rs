@@ -759,12 +759,17 @@ pub fn override_operators(
 ) -> Result<Spec, String> {
     let root = crate::parser::parse(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
-    let assigned = cli_constants.iter().chain(
-        cfg.constants
-            .iter()
-            .filter(|(name, _)| !cli_constants.iter().any(|(cli, _)| cli == name)),
-    );
-    let valued: Vec<(Arc<str>, Value)> = assigned
+    let assigned: Vec<(Arc<str>, Value)> = cli_constants
+        .iter()
+        .chain(
+            cfg.constants
+                .iter()
+                .filter(|(name, _)| !cli_constants.iter().any(|(cli, _)| cli == name)),
+        )
+        .cloned()
+        .collect();
+    let mut valued: Vec<(Arc<str>, Value)> = assigned
+        .iter()
         .filter(|(name, _)| {
             !spec.constants.contains(name)
                 && spec.definitions.contains_key(name)
@@ -812,6 +817,7 @@ pub fn override_operators(
             "Nat" | "Int" | "BOOLEAN" | "STRING" if !spec.definitions.contains_key(target) => 0,
             _ if spec.constants.contains(target) => {
                 if !root.definitions.contains_key(name)
+                    && crate::parser::builtin_arity(name).is_none()
                     && !defined_through_extends(&root, name, spec_path)
                 {
                     return Err(format!(
@@ -835,6 +841,22 @@ pub fn override_operators(
             ));
         }
     }
+    let replaced: Vec<(Arc<str>, Arc<str>)> = replaced
+        .into_iter()
+        .map(|(name, target)| {
+            match assigned
+                .iter()
+                .find(|(constant, _)| spec.constants.contains(&target) && *constant == target)
+            {
+                Some((_, value)) => {
+                    valued.push((name.clone(), value.clone()));
+                    let renamed = value_definition_name(&name);
+                    (name, renamed)
+                }
+                None => (name, target),
+            }
+        })
+        .collect();
     let root_name = crate::parser::module_name(source);
     let overrides: crate::parser::OperatorOverrides = replaced
         .into_iter()
@@ -861,12 +883,15 @@ pub fn override_operators(
         _ => {}
     }
     for (name, value) in valued {
-        let Some((params, body)) = overridden.definitions.get_mut(&name) else {
-            continue;
-        };
         let literal = Arc::new(Expr::Lit(value));
-        *body = literal.clone();
-        let params = params.clone();
+        let params = match overridden.definitions.get_mut(&name) {
+            Some((params, body)) => {
+                *body = literal.clone();
+                params.clone()
+            }
+            None if crate::parser::builtin_arity(&name).is_some() => Vec::new(),
+            None => continue,
+        };
         overridden
             .definitions
             .insert(value_definition_name(&name), (params, literal));
