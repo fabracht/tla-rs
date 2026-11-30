@@ -52,6 +52,7 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
+    pub action_constraints: Vec<Arc<str>>,
     /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
     /// naming convention.
     pub cfg_invariants: bool,
@@ -122,6 +123,7 @@ impl Default for CheckerConfig {
             #[cfg(not(target_arch = "wasm32"))]
             trace_json_path: None,
             state_constraints: Vec::new(),
+            action_constraints: Vec::new(),
             cfg_invariants: false,
             view: None,
             allow_unassigned_stutter: false,
@@ -272,11 +274,19 @@ pub enum PrepareSpecError {
 /// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
 /// constant module (no variables, no Init or Next), as TLC checks one, with no
 /// invariant, property, constraint, view, count or export to apply, which TLC
-/// would evaluate or reject, and extending only standard modules, whose
-/// ASSUMEs TLC would evaluate but `prepare_spec` does not.
+/// would evaluate or reject (an ACTION_CONSTRAINT or SYMMETRY among them), and
+/// extending only standard modules, whose ASSUMEs TLC would evaluate but
+/// `prepare_spec` does not.
 pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if config.export_dot_path.is_some() {
+    if config.export_dot_path.is_some()
+        || spec.extends.iter().any(|module| {
+            config
+                .spec_path
+                .as_ref()
+                .is_some_and(|path| path.with_file_name(format!("{module}.tla")).exists())
+        })
+    {
         return false;
     }
     spec.vars.is_empty()
@@ -284,6 +294,9 @@ pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
             .extends
             .iter()
             .all(|module| stdlib::is_stdlib_module(module))
+        && config.action_constraints.is_empty()
+        && config.symmetric_constants.is_empty()
+        && config.symmetry_definition.is_none()
         && spec.init.is_none()
         && spec.next.is_none()
         && spec.invariants.is_empty()

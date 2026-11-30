@@ -1046,6 +1046,9 @@ pub fn apply_config(
         ));
     }
 
+    checker_config
+        .action_constraints
+        .clone_from(&cfg.action_constraints);
     if !cfg.action_constraints.is_empty() {
         for c in &cfg.action_constraints {
             warnings.push(format!(

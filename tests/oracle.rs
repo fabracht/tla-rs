@@ -3252,3 +3252,32 @@ fn test_should_error_constant_module_extending_user_module() {
         "CMExtended's ASSUME 1 = 2 is false, got: {result:?}"
     );
 }
+
+/// A user module named like a standard one (`Bags.tla` next to the spec) is a
+/// user module: a constant module extending it is not passed on its own
+/// ASSUMEs, since TLC also checks `Bags`'s false one (#215).
+#[test]
+fn test_should_error_constant_module_user_bags() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_user_bags/constant_module_user_bags.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "the user's Bags.tla has ASSUME 1 = 2, got: {result:?}"
+    );
+}
+
+/// A constant module with an ACTION_CONSTRAINT is not passed on its ASSUMEs
+/// alone: TLC evaluates the constraint, which is FALSE here (#215).
+#[test]
+fn test_should_error_constant_module_action_constraint() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_action_constraint/constant_module_action_constraint.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "ACTION_CONSTRAINT AC is FALSE, got: {result:?}"
+    );
+}
