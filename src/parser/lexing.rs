@@ -9,6 +9,7 @@ use crate::span::{Span, Spanned};
 use super::error::{ParseError, Result};
 
 pub struct Parser {
+    pub(super) unclosed_module: Option<ParseError>,
     pub(super) tokens: Vec<Spanned<Token>>,
     pub(super) pos: usize,
     pub(super) paren_depth: u32,
@@ -101,6 +102,7 @@ impl Parser {
         let mut lexer = Lexer::new(input);
         let tokens = lexer.tokenize_spanned()?;
         Ok(Self {
+            unclosed_module: lexer.unclosed_module().map(ParseError::from),
             tokens,
             pos: 0,
             source: Source::new("", input),

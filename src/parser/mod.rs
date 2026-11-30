@@ -50,8 +50,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
 }
 
 pub fn parse(input: &str) -> Result<Spec> {
-    let mut parser = Parser::new(input)?;
-    parser.parse_spec()
+    parse_with_warnings(input).map(|(spec, _)| spec)
 }
 
 pub fn parse_with_warnings(input: &str) -> Result<(Spec, Vec<Spanned<String>>)> {
@@ -68,6 +67,12 @@ pub fn parse_with_overrides(
     parser.operator_overrides = overrides.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
+    if let Some(unclosed) = parser.unclosed_module.take() {
+        return Err(match warnings.first() {
+            Some(first) => ParseError::new(first.value.clone()).with_span(first.span),
+            None => unclosed,
+        });
+    }
     Ok((spec, warnings))
 }
 

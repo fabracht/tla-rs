@@ -3564,3 +3564,30 @@ fn test_should_error_no_closing_line() {
         error.message
     );
 }
+
+/// A `====` after other text on its line ends the module, as in SANY (#341):
+/// `InvSmall == x < 1 ====` defines `InvSmall`, which is violated at `x = 1`.
+#[test]
+fn test_should_violate_closing_line_after_text() {
+    let path = Path::new("test_cases/should_violate/closing_line_after_text.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "InvSmall must be checked and violated"
+    );
+}
+
+/// In a module without its `====` line, an earlier syntax error is reported
+/// first, as SANY reports the first error in the file (#282).
+#[test]
+fn test_should_error_no_closing_line_after_a_syntax_error() {
+    let input = "---- MODULE M ----\nVARIABLE x\nInit == x = ) 0\nNext == x' = x\n";
+    let error = match parse(input) {
+        Ok(_) => panic!("a module without ==== must not parse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("unexpected `)`"),
+        "{}",
+        error.message
+    );
+}

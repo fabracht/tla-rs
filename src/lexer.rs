@@ -579,7 +579,9 @@ impl<'a> Lexer<'a> {
                     self.pos = start;
                     break;
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('=') {
+            } else if (self.at_line_start() && self.peek_char() == Some('='))
+                || self.starts_with("====")
+            {
                 let start = self.pos;
                 while self.peek_char() == Some('=') {
                     self.advance();
@@ -1107,16 +1109,21 @@ impl<'a> Lexer<'a> {
         Ok(tokens)
     }
 
-    /// The error for an input that ends inside a module, before its `====` line,
+    /// The error for an input that ended inside a module, before its `====` line,
     /// as SANY reports it: a truncated file is not checked as if it were whole.
     /// Only modules opened by a `---- MODULE` line count, so a stray `MODULE`
-    /// keyword is left to the parser to report. The error points at the last
-    /// character, so its span stays inside the input.
-    fn unclosed_module(&self) -> Option<LexError> {
+    /// keyword is left to the parser to report. The error points at the start of
+    /// the last character, so its span stays inside the input. The spanned token
+    /// stream ends normally and the parser reports this after the module's own
+    /// errors, as SANY reports the first error in the file.
+    pub fn unclosed_module(&self) -> Option<LexError> {
         (self.header_modules > self.closed_modules).then(|| {
             LexError::new(
                 "the module is not closed: expected a ==== line before the end of the file",
-                self.input.len().saturating_sub(1),
+                self.input
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(at, _)| at),
             )
         })
     }
@@ -1130,10 +1137,7 @@ impl<'a> Lexer<'a> {
             return Ok(Spanned::new(Token::Eof, Span::new(start, start)));
         }
         if self.pos >= self.input.len() {
-            return match self.unclosed_module() {
-                Some(error) => Err(error),
-                None => Ok(Spanned::new(Token::Eof, Span::new(start, start))),
-            };
+            return Ok(Spanned::new(Token::Eof, Span::new(start, start)));
         }
 
         let token = self.next_token_inner()?;
@@ -1656,10 +1660,23 @@ mod tests {
         assert!(error.contains("the module is not closed"), "{error}");
         assert!(Lexer::new("x + 1").tokenize().is_ok());
         assert!(Lexer::new("x' = MODULE").tokenize().is_ok());
-        let error = Lexer::new("---- MODULE M ----\nx == 1\n")
-            .tokenize_spanned()
-            .unwrap_err();
-        assert_eq!(error.offset, 25);
+        let mut unclosed = Lexer::new("---- MODULE M ----\nx == 1\n");
+        assert!(unclosed.tokenize_spanned().is_ok());
+        assert_eq!(
+            unclosed.unclosed_module().map(|error| error.offset),
+            Some(25)
+        );
+        let mut multibyte = Lexer::new("---- MODULE M ----\n\\* café");
+        assert!(multibyte.tokenize_spanned().is_ok());
+        assert_eq!(
+            multibyte.unclosed_module().map(|error| error.offset),
+            Some("---- MODULE M ----\n\\* caf".len())
+        );
+        assert!(
+            Lexer::new("---- MODULE M ----\nx == 1 ====\n")
+                .tokenize()
+                .is_ok()
+        );
         assert!(
             Lexer::new("---- MODULE M ----\nx == 1\n====\n")
                 .tokenize()
