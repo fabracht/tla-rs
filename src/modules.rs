@@ -268,10 +268,13 @@ fn declares_local(registry: &ModuleRegistry, module: &str, name: &str, spec_path
     })
 }
 
+/// The user modules whose definitions a module sees as its own, for a cfg
+/// override: those it extends and those it instances unnamed without `WITH`.
+/// TLC does not apply an override inside a module instanced with substitutions.
 fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
     let unnamed = instances
         .iter()
-        .filter(|inst| inst.alias.is_none())
+        .filter(|inst| inst.alias.is_none() && inst.substitutions.is_empty())
         .map(|inst| &inst.module_name);
     extends
         .iter()

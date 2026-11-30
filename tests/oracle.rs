@@ -3358,3 +3358,16 @@ fn test_should_pass_constant_override_target() {
         "Base <- N with N = 2 satisfies Inv (x = 2)"
     );
 }
+
+/// A cfg override is not applied inside a module instanced with `WITH`, as in
+/// TLC: `Base <- N` makes the root's `Base` 2 but leaves `OIWLib`'s `Val` 1
+/// (#281).
+#[test]
+fn test_should_pass_override_instance_with() {
+    let path =
+        Path::new("test_cases/should_pass/override_instance_with/override_instance_with.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "x = 1 * 10 + 5 + 2 * 100"
+    );
+}
