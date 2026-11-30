@@ -554,7 +554,10 @@ impl<'a> Lexer<'a> {
                 if depth > 0 {
                     return Err(LexError::new("unterminated comment", opener));
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('-') {
+            } else if (self.at_line_start() && self.peek_char() == Some('-'))
+                || self.starts_with("----")
+            {
+                let line_start = self.at_line_start();
                 let start = self.pos;
                 while self.peek_char() == Some('-') {
                     self.advance();
@@ -562,15 +565,12 @@ impl<'a> Lexer<'a> {
                 let line_end = self.input[self.pos..]
                     .find('\n')
                     .map_or(self.input.len(), |end| self.pos + end);
-                let opens_module =
-                    self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
-                let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
-                if self.pos - start >= 4 && (opens_module || at_column_0) {
-                    if opens_module {
-                        self.open_modules += 1;
-                    }
+                let opens_module = line_start
+                    && self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
+                if opens_module {
+                    self.open_modules += 1;
                     self.pos = line_end;
-                } else {
+                } else if self.pos - start < 4 {
                     self.pos = start;
                     break;
                 }
