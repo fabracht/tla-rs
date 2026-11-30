@@ -3216,6 +3216,89 @@ fn test_should_violate_quantifier_body_left_disjunct() {
     );
 }
 
+/// A constant module (no variables, no Init or Next) is checked by its ASSUMEs
+/// alone, as in TLC (#215).
+#[test]
+fn test_should_pass_constant_module() {
+    let path = Path::new("test_cases/should_pass/constant_module/constant_module.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::Ok(_)),
+        "ASSUME N > 0 holds for N = 4"
+    );
+}
+
+/// A false ASSUME in a constant module is still reported (#215).
+#[test]
+fn test_should_error_constant_module_false_assume() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_false_assume/constant_module_false_assume.tla",
+    );
+    assert!(
+        matches!(
+            check_spec_file(path),
+            CheckResult::PrepareError(PrepareSpecError::AssumeViolation(0))
+        ),
+        "ASSUME N > 0 is false for N = 0"
+    );
+}
+
+/// A constant module with a cfg INVARIANT is not passed on its ASSUMEs alone
+/// (#215): TLC evaluates the invariant, which is false here.
+#[test]
+fn test_should_error_constant_module_invariant() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_invariant/constant_module_invariant.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "INVARIANT Limit is false for N = 4, got: {result:?}"
+    );
+}
+
+/// A constant module that extends a user module is not passed on its own
+/// ASSUMEs: the extended module's ASSUMEs, which TLC evaluates, are not checked
+/// (#215).
+#[test]
+fn test_should_error_constant_module_extending_user_module() {
+    let path =
+        Path::new("test_cases/should_error/constant_module_extends/constant_module_extends.tla");
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "CMExtended's ASSUME 1 = 2 is false, got: {result:?}"
+    );
+}
+
+/// A user module named like a standard one (`Bags.tla` next to the spec) is a
+/// user module: a constant module extending it is not passed on its own
+/// ASSUMEs, since TLC also checks `Bags`'s false one (#215).
+#[test]
+fn test_should_error_constant_module_user_bags() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_user_bags/constant_module_user_bags.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "the user's Bags.tla has ASSUME 1 = 2, got: {result:?}"
+    );
+}
+
+/// A constant module with an ACTION_CONSTRAINT is not passed on its ASSUMEs
+/// alone: TLC evaluates the constraint, which is FALSE here (#215).
+#[test]
+fn test_should_error_constant_module_action_constraint() {
+    let path = Path::new(
+        "test_cases/should_error/constant_module_action_constraint/constant_module_action_constraint.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        !matches!(result, CheckResult::Ok(_)),
+        "ACTION_CONSTRAINT AC is FALSE, got: {result:?}"
+    );
+}
+
 /// `Cardinality` without `EXTENDS FiniteSets` is an unknown operator, as in SANY
 /// (#192): `EXTENDS TLC` does not export it.
 #[test]

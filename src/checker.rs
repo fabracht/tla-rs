@@ -52,6 +52,7 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
+    pub action_constraints: Vec<Arc<str>>,
     /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
     /// naming convention.
     pub cfg_invariants: bool,
@@ -122,6 +123,7 @@ impl Default for CheckerConfig {
             #[cfg(not(target_arch = "wasm32"))]
             trace_json_path: None,
             state_constraints: Vec::new(),
+            action_constraints: Vec::new(),
             cfg_invariants: false,
             view: None,
             allow_unassigned_stutter: false,
@@ -179,7 +181,7 @@ pub struct PropertyViolation {
     pub actions: Vec<Option<Arc<str>>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CheckStats {
     pub states_explored: usize,
     pub transitions: usize,
@@ -268,6 +270,43 @@ pub enum PrepareSpecError {
     /// A cfg `Name <- Definition` whose definition is missing, takes parameters or
     /// does not evaluate to a constant value.
     ConstantSubstitution(String),
+}
+
+/// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
+/// constant module (no variables, no Init or Next), as TLC checks one, with no
+/// invariant, property, constraint, view, count or export to apply, which TLC
+/// would evaluate or reject (an ACTION_CONSTRAINT or SYMMETRY among them), and
+/// extending only standard modules, whose ASSUMEs TLC would evaluate but
+/// `prepare_spec` does not.
+pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if config.export_dot_path.is_some()
+        || spec.extends.iter().any(|module| {
+            config
+                .spec_path
+                .as_ref()
+                .is_some_and(|path| path.with_file_name(format!("{module}.tla")).exists())
+        })
+    {
+        return false;
+    }
+    spec.vars.is_empty()
+        && spec
+            .extends
+            .iter()
+            .all(|module| stdlib::is_stdlib_module(module))
+        && config.action_constraints.is_empty()
+        && config.symmetric_constants.is_empty()
+        && config.symmetry_definition.is_none()
+        && spec.init.is_none()
+        && spec.next.is_none()
+        && spec.invariants.is_empty()
+        && spec.safety_properties.is_empty()
+        && spec.liveness_properties.is_empty()
+        && config.state_constraints.is_empty()
+        && config.view.is_none()
+        && config.count_properties.is_empty()
+        && !config.export_dot_string
 }
 
 /// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
@@ -767,6 +806,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         generated: 0,
     });
 
+    if checks_only_assumptions(spec, config) {
+        return CheckResult::Ok(CheckStats::default());
+    }
     let init_expr = match spec.init.as_ref() {
         Some(e) => e,
         None => {
