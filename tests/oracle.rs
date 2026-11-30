@@ -3216,6 +3216,37 @@ fn test_should_violate_quantifier_body_left_disjunct() {
     );
 }
 
+/// An indented header after such text opens the module too (#204), as in SANY.
+#[test]
+fn test_should_pass_module_preamble_indented() {
+    let path = Path::new("test_cases/should_pass/module_preamble_indented.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "the indented ---- MODULE line opens the module"
+    );
+}
+
+/// Text before the line that opens the module is ignored (#204), as SANY does.
+#[test]
+fn test_should_pass_module_preamble() {
+    let path = Path::new("test_cases/should_pass/module_preamble.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "the prose before ---- MODULE is not part of the module"
+    );
+}
+
+/// Block comments nest, as in SANY (#203): the `====` inside the outer comment
+/// does not end the module, so `InvSmall` is checked and violated, as in TLC.
+#[test]
+fn test_should_violate_nested_comment() {
+    let path = Path::new("test_cases/should_violate/nested_comment.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "InvSmall after the nested comment is checked"
+    );
+}
+
 /// A constant module (no variables, no Init or Next) is checked by its ASSUMEs
 /// alone, as in TLC (#215).
 #[test]
