@@ -3547,3 +3547,20 @@ fn test_should_error_constant_override_next() {
         "got: {result:?}"
     );
 }
+
+/// A module without its closing `====` line is a parse error, as in SANY, so a
+/// truncated file is not checked as if it were whole (#282).
+#[test]
+fn test_should_error_no_closing_line() {
+    let path = Path::new("test_cases/should_error/no_closing_line.tla");
+    let input = fs::read_to_string(path).expect("failed to read spec file");
+    let error = match parse(&input) {
+        Ok(_) => panic!("a module without ==== must not parse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("the module is not closed"),
+        "{}",
+        error.message
+    );
+}
