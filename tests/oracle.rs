@@ -3499,3 +3499,46 @@ fn test_should_pass_untaken_disjunct_side_effect() {
     let result = check_spec_file(path);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
+
+/// The untaken disjunct is not evaluated in an unnamed action either, once
+/// `x'` is assigned (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_unnamed_action() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_unnamed_action.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// Nor inside `\E`, which TLC evaluates as a boolean once every variable is
+/// assigned, stopping at the first witness (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_exists() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_exists.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An untaken disjunct's side effect in an unnamed action does not happen: no
+/// false violation of `TLCGet(1) = 0` (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect_unnamed() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_unnamed.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A variable assigned only at an index (`f'[1] = 1`) is not yet assigned, so
+/// the disjunction that assigns its other index is still walked: 3 states.
+/// Indexed primed assignment is a walker extension (TLC rejects the spec), so
+/// this is asserted only under the walker engine.
+#[test]
+fn test_should_pass_indexed_assignment_then_disjunction() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new("test_cases/should_pass/indexed_assignment_then_disjunction.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}

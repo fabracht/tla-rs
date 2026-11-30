@@ -17,7 +17,9 @@
 use std::sync::Arc;
 
 use super::Definitions;
-use super::ast_utils::{collect_disjuncts_with_labels, contains_prime_ref, let_definition};
+use super::ast_utils::{
+    collect_disjuncts_with_labels, contains_prime_ref, let_definition, refers_through_definitions,
+};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, expand_unchanged_vars};
 use super::error::{EvalError, Result};
 use super::helpers::{
@@ -343,12 +345,9 @@ fn walk_inner(
             Ok(())
         };
     }
-    if matches!(node, Expr::Or(_, _))
-        && (ctx.phase == Phase::Init || run.action.is_some())
-        && ctx
-            .vars
-            .iter()
-            .all(|var| env.contains_key(&ctx.key_for(var)))
+    if !matches!(node, Expr::And(_, _))
+        && every_variable_assigned(env, ctx, run)
+        && (ctx.phase == Phase::Init || run.action.is_some() || !may_label(node, ctx.defs))
         && let Ok(b) = eval_bool(node, env, ctx.defs)
     {
         return if b {
@@ -487,6 +486,32 @@ fn walk_inner(
 /// way out (including on error) so sibling disjuncts are attributed independently.
 /// Matches the inference engine, which labels a transition by the innermost named
 /// disjunct that produced it (`sub_action.or(action)`).
+/// Whether every state variable of the phase is bound as a whole on this
+/// branch, so the rest of the action is a condition TLC evaluates as an ordinary
+/// boolean: a variable assigned only at some indices (`f'[1] = 1`) is not.
+fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
+    ctx.vars.iter().all(|var| {
+        let key = ctx.key_for(var);
+        env.contains_key(&key)
+            && (run.fully_assigned.contains(&key)
+                || !run
+                    .assigned_paths
+                    .iter()
+                    .any(|(path_key, _)| *path_key == key))
+    })
+}
+
+/// Whether walking `node` could name the action of the transition it yields: it
+/// refers to a definition, a `LET` (the parser's form of a call) or a labelled
+/// action, which the walk takes as the action's name when none is set yet.
+fn may_label(node: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
+        Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
+        Expr::Let(_, _, _) | Expr::LabeledAction(_, _) => true,
+        _ => false,
+    })
+}
+
 fn walk_named(
     label: Arc<str>,
     body: &Expr,
