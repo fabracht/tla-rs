@@ -418,18 +418,31 @@ pub struct Lexer<'a> {
 }
 
 /// The offset of the first line that opens a module (`----` dashes, then
-/// `MODULE`): text before it is ignored, as SANY ignores it. 0 when no line does.
+/// `MODULE`, after blanks or a byte order mark): text before it is ignored, as
+/// SANY ignores it. 0 when no line does, or when a module header appears after
+/// other text on an earlier line, so a header that is not recognized is reported
+/// rather than skipped in favour of a later, inner module.
 fn module_header_offset(input: &str) -> usize {
     let mut offset = 0;
     for line in input.split_inclusive('\n') {
-        let after_dashes = line.trim_start().trim_start_matches('-');
-        let dashes = line.trim_start().len() - after_dashes.len();
-        if dashes >= 4 && after_dashes.trim_start().starts_with("MODULE") {
-            return offset + (line.len() - line.trim_start().len());
+        let content = line.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if opens_module(content) {
+            return offset + (line.len() - content.len());
+        }
+        if content
+            .match_indices("----")
+            .any(|(at, _)| opens_module(&content[at..]))
+        {
+            return 0;
         }
         offset += line.len();
     }
     0
+}
+
+fn opens_module(text: &str) -> bool {
+    let after_dashes = text.trim_start_matches('-');
+    text.len() - after_dashes.len() >= 4 && after_dashes.trim_start().starts_with("MODULE")
 }
 
 impl<'a> Lexer<'a> {
@@ -587,7 +600,10 @@ impl<'a> Lexer<'a> {
     }
 
     fn at_line_start(&self) -> bool {
-        self.input[..self.pos]
+        let before = &self.input[..self.pos];
+        before
+            .strip_prefix('\u{feff}')
+            .unwrap_or(before)
             .bytes()
             .rev()
             .find(|b| !matches!(b, b' ' | b'\t' | b'\r'))
@@ -1579,6 +1595,19 @@ mod tests {
             let error = Lexer::new(input).tokenize().unwrap_err();
             assert!(error.contains("unterminated string"), "{input:?}: {error}");
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_before_the_header_is_skipped() {
+        let input = "\u{feff}---- MODULE M ----\nx == 1\n====\n";
+        assert_eq!(module_header_offset(input), '\u{feff}'.len_utf8());
+        assert!(Lexer::new(input).tokenize().is_ok());
+    }
+
+    #[test]
+    fn an_unrecognized_header_is_not_skipped_for_an_inner_module() {
+        let input = "junk ---- MODULE M ----\n---- MODULE Inner ----\n====\n====\n";
+        assert_eq!(module_header_offset(input), 0);
     }
 
     #[test]
