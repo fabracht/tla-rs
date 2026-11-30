@@ -227,6 +227,27 @@ pub fn definition_home(spec: &Spec, name: &str, spec_path: &Path) -> Option<Arc<
     )
 }
 
+/// Whether the definition of `name` that `spec` sees through its modules is
+/// declared `LOCAL` in the module that holds it, which keeps it out of the
+/// modules importing that one.
+pub fn definition_is_local(spec: &Spec, name: &str, spec_path: &Path) -> bool {
+    let Some(home) = definition_home(spec, name, spec_path) else {
+        return false;
+    };
+    let Ok(path) = ModuleRegistry::new().find_module(&home, spec_path) else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(tokens) = crate::lexer::Lexer::new(&content).tokenize() else {
+        return false;
+    };
+    tokens.windows(2).any(|pair| {
+        matches!(pair, [crate::lexer::Token::Local, crate::lexer::Token::Ident(local)] if local.as_ref() == name)
+    })
+}
+
 fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
     let unnamed = instances
         .iter()

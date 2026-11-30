@@ -172,7 +172,7 @@ pub fn check_spec_with_cfg(
         Err(e) => return wasm_error("ConfigError", e),
     };
 
-    let mut spec = match override_operators(&cfg, spec, spec_source, None) {
+    let mut spec = match override_operators(&cfg, spec, spec_source, None, &[]) {
         Ok(spec) => spec,
         Err(e) => return wasm_error("ConfigError", e),
     };
@@ -243,7 +243,7 @@ pub fn check_spec_with_options(spec_source: &str, options_json: &str) -> String 
             Ok(c) => c,
             Err(e) => return wasm_error("ConfigError", e),
         };
-        spec = match override_operators(&cfg, spec, spec_source, None) {
+        spec = match override_operators(&cfg, spec, spec_source, None, &[]) {
             Ok(spec) => spec,
             Err(e) => return wasm_error("ConfigError", e),
         };
@@ -525,7 +525,7 @@ fn prepare_explorer(
     let mut config = CheckerConfig::default();
     if !cfg_source.trim().is_empty() {
         let cfg = parse_cfg(cfg_source)?;
-        spec = override_operators(&cfg, spec, spec_source, None)?;
+        spec = override_operators(&cfg, spec, spec_source, None, &[])?;
         apply_config(&cfg, &mut spec, &mut domains, &mut config, &[], &[], false)?;
     }
     apply_constants_json(&mut domains, constants_json);

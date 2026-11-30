@@ -102,7 +102,7 @@ pub fn prepare(
         })?;
         let cfg_parsed = parse_cfg(&cfg_contents)
             .map_err(|e| StructuredError::config(format!("cfg parse error: {}", e)))?;
-        spec = override_operators(&cfg_parsed, spec, &contents, Some(&path))
+        spec = override_operators(&cfg_parsed, spec, &contents, Some(&path), &cli_constants)
             .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
         let cfg_warnings = apply_config(
             &cfg_parsed,
@@ -663,7 +663,11 @@ fn summarize_spec(spec: &Spec, domains: &Env) -> SpecSummary {
         invariants: invariant_summaries(spec),
         has_init: spec.init.is_some(),
         has_next: spec.next.is_some(),
-        definition_count: spec.definitions.len(),
+        definition_count: spec
+            .definitions
+            .keys()
+            .filter(|name| !crate::config::is_value_definition(name))
+            .count(),
     }
 }
 

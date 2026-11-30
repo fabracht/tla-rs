@@ -51,7 +51,7 @@ fn check_loaded(path: &Path, mut config: CheckerConfig) -> CheckResult {
     if cfg_path.exists() {
         let cfg_input = fs::read_to_string(&cfg_path).expect("failed to read cfg file");
         let tlc_cfg = parse_cfg(&cfg_input).expect("failed to parse cfg");
-        spec = match override_operators(&tlc_cfg, spec, &input, Some(path)) {
+        spec = match override_operators(&tlc_cfg, spec, &input, Some(path), &[]) {
             Ok(spec) => spec,
             Err(message) => {
                 return CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message));
@@ -3308,5 +3308,16 @@ fn test_should_pass_value_override_instance() {
     assert!(
         matches!(check_spec_file(path), CheckResult::Ok(_)),
         "K = 2 makes Twice = 2"
+    );
+}
+
+/// A cfg value does not replace a `LOCAL` definition of an extended module,
+/// which the root does not see, as in TLC (#190): `BaseVal` stays 7.
+#[test]
+fn test_should_violate_value_override_local() {
+    let path = Path::new("test_cases/should_violate/value_override_local/value_override_local.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "K = 2 leaves the LOCAL K of VOLocalBase at 7, so Inv (x # 7) is violated"
     );
 }
