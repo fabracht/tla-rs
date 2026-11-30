@@ -394,6 +394,11 @@ impl Parser {
         let span = error.span.unwrap_or(name_span);
         let (line, column) = self.source.line_char_col(span.start);
         let message = error.to_string();
+        if self.first_definition_error.is_none() {
+            self.first_definition_error = Some(
+                ParseError::new(format!("failed to parse {label}: {message}")).with_span(span),
+            );
+        }
         self.warnings.push(crate::span::Spanned::new(
             format!("failed to parse {label}: {message}"),
             span,

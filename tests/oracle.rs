@@ -3591,3 +3591,28 @@ fn test_should_error_no_closing_line_after_a_syntax_error() {
         error.message
     );
 }
+
+/// In a module without its `====` line, a warning that is not a parse failure
+/// (here the `/` integer-division warning) does not replace the "not closed"
+/// error (#282).
+#[test]
+fn test_should_error_no_closing_line_with_a_warning() {
+    let input = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = (7 / 2) - x\n";
+    let error = match parse(input) {
+        Ok(_) => panic!("a module without ==== must not parse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("the module is not closed"),
+        "{}",
+        error.message
+    );
+}
+
+/// A `====` after a separator's dashes on the same line closes the module, as
+/// in SANY (#282).
+#[test]
+fn test_should_pass_closing_line_after_separator_dashes() {
+    let input = "---- MODULE M ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\n---- ====\n";
+    assert!(parse(input).is_ok());
+}

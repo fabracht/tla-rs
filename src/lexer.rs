@@ -569,12 +569,17 @@ impl<'a> Lexer<'a> {
                 let opens_module =
                     self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
                 let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
+                let closes_after = self.input[self.pos..line_end]
+                    .trim_start()
+                    .starts_with("====");
                 if self.pos - start >= 4 && (opens_module || at_column_0) {
                     if opens_module {
                         self.open_modules += 1;
                         self.header_modules += 1;
+                        self.pos = line_end;
+                    } else if !closes_after {
+                        self.pos = line_end;
                     }
-                    self.pos = line_end;
                 } else {
                     self.pos = start;
                     break;

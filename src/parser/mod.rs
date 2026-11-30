@@ -68,10 +68,7 @@ pub fn parse_with_overrides(
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
     if let Some(unclosed) = parser.unclosed_module.take() {
-        return Err(match warnings.first() {
-            Some(first) => ParseError::new(first.value.clone()).with_span(first.span),
-            None => unclosed,
-        });
+        return Err(parser.first_definition_error.take().unwrap_or(unclosed));
     }
     Ok((spec, warnings))
 }
