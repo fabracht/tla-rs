@@ -715,6 +715,21 @@ pub fn is_value_definition(name: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn defined_through_extends(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
+    spec_path
+        .is_some_and(|spec_path| crate::modules::defined_through_extends(spec, name, spec_path))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn defined_through_extends(
+    _spec: &Spec,
+    _name: &str,
+    _spec_path: Option<&std::path::Path>,
+) -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn definition_is_local(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
     spec_path.is_some_and(|spec_path| crate::modules::definition_is_local(spec, name, spec_path))
 }
@@ -795,7 +810,16 @@ pub fn override_operators(
         };
         let found = match target.as_ref() {
             "Nat" | "Int" | "BOOLEAN" | "STRING" if !spec.definitions.contains_key(target) => 0,
-            _ if spec.constants.contains(target) => 0,
+            _ if spec.constants.contains(target) => {
+                if !root.definitions.contains_key(name)
+                    && !defined_through_extends(&root, name, spec_path)
+                {
+                    return Err(format!(
+                        "substitution '{name} <- {target}': '{name}' comes from an instanced module, where a constant as the replacement is not supported yet (#340)"
+                    ));
+                }
+                0
+            }
             _ => match spec.definitions.get(target) {
                 Some((params, _)) => params.len(),
                 None => {

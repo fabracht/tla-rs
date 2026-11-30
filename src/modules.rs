@@ -268,13 +268,32 @@ fn declares_local(registry: &ModuleRegistry, module: &str, name: &str, spec_path
     })
 }
 
-/// The user modules whose definitions a module sees as its own, for a cfg
-/// override: those it extends and those it instances unnamed without `WITH`.
-/// TLC does not apply an override inside a module instanced with substitutions.
+/// Whether a module `spec` extends, directly or through other extended modules,
+/// defines `name`: one that shares `spec`'s constants, unlike an instanced one.
+pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> bool {
+    let mut registry = ModuleRegistry::new();
+    let mut pending: Vec<Arc<str>> = spec.extends.clone();
+    let mut seen: Vec<Arc<str>> = Vec::new();
+    while let Some(module) = pending.pop() {
+        if seen.contains(&module) || crate::stdlib::is_stdlib_module(&module) {
+            continue;
+        }
+        seen.push(module.clone());
+        let Ok(loaded) = registry.load(&module, spec_path) else {
+            continue;
+        };
+        if loaded.definitions.contains_key(name) {
+            return true;
+        }
+        pending.extend(loaded.extends.iter().cloned());
+    }
+    false
+}
+
 fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
     let unnamed = instances
         .iter()
-        .filter(|inst| inst.alias.is_none() && inst.substitutions.is_empty())
+        .filter(|inst| inst.alias.is_none())
         .map(|inst| &inst.module_name);
     extends
         .iter()

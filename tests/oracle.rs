@@ -3442,15 +3442,18 @@ fn test_should_pass_constant_override_target() {
     );
 }
 
-/// A cfg override is not applied inside a module instanced with `WITH`, as in
-/// TLC: `Base <- N` makes the root's `Base` 2 but leaves `OIWLib`'s `Val` 1
-/// (#281).
+/// A constant cannot yet replace a definition that comes from an instanced
+/// module (#281): TLC leaves the override out of a module with its own constants
+/// (#340), which tla-rs does not model, so the substitution is an error rather
+/// than a wrong value.
 #[test]
-fn test_should_pass_override_instance_with() {
-    let path =
-        Path::new("test_cases/should_pass/override_instance_with/override_instance_with.tla");
+fn test_should_error_constant_override_of_instanced_definition() {
+    let path = Path::new(
+        "test_cases/should_error/constant_override_instanced/constant_override_instanced.tla",
+    );
+    let result = check_spec_file(path);
     assert!(
-        matches!(check_spec_file(path), CheckResult::Ok(_)),
-        "x = 1 * 10 + 5 + 2 * 100"
+        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("comes from an instanced module")),
+        "got: {result:?}"
     );
 }
