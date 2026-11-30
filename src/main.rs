@@ -938,15 +938,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    config.spec_path = Some(PathBuf::from(&spec_path));
+
     if validate_only {
         println!("Validating spec: {}", spec_path);
         println!();
 
         let mut has_issues = false;
 
-        if spec.vars.is_empty() {
+        if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
             eprintln!("  Warning: no VARIABLES declared");
             has_issues = true;
+        } else if spec.vars.is_empty() {
+            println!("  Variables: none (a constant module, checked by its ASSUMEs)");
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
@@ -988,7 +992,6 @@ fn main() -> ExitCode {
             has_issues = true;
         }
 
-        config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =
             tla_checker::checker::liveness_property_error(&spec, &domains, &config)
         {
@@ -1101,8 +1104,6 @@ fn main() -> ExitCode {
     }
     println!("  Invariants: {}", spec.invariants.len());
     println!();
-
-    config.spec_path = Some(PathBuf::from(&spec_path));
 
     if config.dot_mode != DotMode::default() && config.export_dot_path.is_none() {
         eprintln!("warning: --dot-mode has no effect without --export-dot");
