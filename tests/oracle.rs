@@ -3603,3 +3603,27 @@ fn test_should_pass_untaken_disjunct_side_effect_exists() {
     let result = check_spec_file(path);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
+
+/// A call into a parameterized instance keeps its sub-action labels once every
+/// variable is assigned: the walker still names the transitions `I.GoA` and
+/// `I.GoB` (#345). Labels are the walker's, so this is asserted only under
+/// the walker engine.
+#[test]
+fn test_should_pass_parameterized_instance_labels() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new(
+        "test_cases/should_pass/parameterized_instance_labels/parameterized_instance_labels.tla",
+    );
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => {
+            let labels = format!("{:?}", stats.transitions_by_action);
+            assert!(
+                labels.contains("I.GoA") && labels.contains("I.GoB"),
+                "{labels}"
+            );
+        }
+        other => panic!("got: {other:?}"),
+    }
+}
