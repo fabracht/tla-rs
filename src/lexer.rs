@@ -414,6 +414,8 @@ pub struct Lexer<'a> {
     input: &'a str,
     pos: usize,
     open_modules: usize,
+    header_modules: usize,
+    closed_modules: usize,
     module_ended: bool,
 }
 
@@ -453,6 +455,8 @@ impl<'a> Lexer<'a> {
             input,
             pos: module_header_offset(input),
             open_modules: 0,
+            header_modules: 0,
+            closed_modules: 0,
             module_ended: false,
         }
     }
@@ -568,6 +572,7 @@ impl<'a> Lexer<'a> {
                 if self.pos - start >= 4 && (opens_module || at_column_0) {
                     if opens_module {
                         self.open_modules += 1;
+                        self.header_modules += 1;
                     }
                     self.pos = line_end;
                 } else {
@@ -582,6 +587,7 @@ impl<'a> Lexer<'a> {
                 if self.pos - start >= 4 {
                     if self.open_modules > 0 {
                         self.open_modules -= 1;
+                        self.closed_modules += 1;
                         if self.open_modules == 0 {
                             self.module_ended = true;
                             return Ok(());
@@ -1103,11 +1109,14 @@ impl<'a> Lexer<'a> {
 
     /// The error for an input that ends inside a module, before its `====` line,
     /// as SANY reports it: a truncated file is not checked as if it were whole.
+    /// Only modules opened by a `---- MODULE` line count, so a stray `MODULE`
+    /// keyword is left to the parser to report. The error points at the last
+    /// character, so its span stays inside the input.
     fn unclosed_module(&self) -> Option<LexError> {
-        (self.open_modules > 0).then(|| {
+        (self.header_modules > self.closed_modules).then(|| {
             LexError::new(
                 "the module is not closed: expected a ==== line before the end of the file",
-                self.input.len(),
+                self.input.len().saturating_sub(1),
             )
         })
     }
@@ -1646,6 +1655,11 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("the module is not closed"), "{error}");
         assert!(Lexer::new("x + 1").tokenize().is_ok());
+        assert!(Lexer::new("x' = MODULE").tokenize().is_ok());
+        let error = Lexer::new("---- MODULE M ----\nx == 1\n")
+            .tokenize_spanned()
+            .unwrap_err();
+        assert_eq!(error.offset, 25);
         assert!(
             Lexer::new("---- MODULE M ----\nx == 1\n====\n")
                 .tokenize()
