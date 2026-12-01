@@ -561,7 +561,7 @@ pub fn prepare_spec(
     }
     for (k, v) in user_constants
         .into_iter()
-        .filter(|(name, _)| !spec.theorem_names.contains(name))
+        .filter(|(name, _)| spec.constants.contains(name) || !spec.theorem_names.contains(name))
     {
         domains.insert(k, v);
     }

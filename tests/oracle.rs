@@ -3849,3 +3849,12 @@ fn test_should_pass_theorem_constant_ignored() {
     let result = check_spec_file(path);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
+
+/// A theorem of an inline submodule does not hide the enclosing module's constant
+/// of the same name, which takes its cfg value: SANY and TLC accept the spec.
+#[test]
+fn test_should_pass_theorem_in_submodule() {
+    let path = Path::new("test_cases/should_pass/theorem_in_submodule.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}

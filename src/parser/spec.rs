@@ -59,11 +59,13 @@ impl Parser {
                 Token::Variables => {
                     self.advance();
                     let declared = self.parse_declared_names(&vars, true)?;
+                    self.forget_theorems(&declared);
                     vars.extend(declared);
                 }
                 Token::Constants => {
                     self.advance();
                     let declared = self.parse_declared_names(&vars, false)?;
+                    self.forget_theorems(&declared);
                     self.constants.extend(declared);
                 }
                 Token::Assume => {
@@ -74,6 +76,10 @@ impl Parser {
                         self.advance();
                         self.advance();
                         let expr = self.parse_expr()?;
+                        if self.constants.contains(&name) || vars.contains(&name) {
+                            self.assumes.push(expr);
+                            continue;
+                        }
                         self.theorem_names.insert(name.clone());
                         self.definitions.insert(name, expr.clone());
                         self.assumes.push(expr);
@@ -86,6 +92,8 @@ impl Parser {
                     self.advance();
                     if let Token::Ident(name) = self.peek().clone()
                         && *self.peek_n(1) == Token::EqEq
+                        && !self.constants.contains(&name)
+                        && !vars.contains(&name)
                     {
                         self.advance();
                         self.advance();
@@ -343,6 +351,17 @@ impl Parser {
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
         })
+    }
+
+    /// Drops the theorems named like `declared`, constants or variables a module
+    /// declares: a theorem of an inline submodule is not in scope in its enclosing
+    /// module, where the declared name refers to the constant or variable.
+    fn forget_theorems(&mut self, declared: &[Arc<str>]) {
+        for name in declared {
+            if self.theorem_names.remove(name) {
+                self.definitions.remove(name);
+            }
+        }
     }
 
     fn parse_infix_definition(&mut self, symbol: Arc<str>, column: u32) -> Result<Definition> {
