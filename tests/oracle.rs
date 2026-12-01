@@ -3739,8 +3739,10 @@ fn test_should_pass_operator_parameter_call_doubly_recursive() {
 }
 
 /// A primed operator reached through two levels of higher-order calls
-/// (`Apply(Twice, 5)` with `Twice(v) == Apply(Chk, v)`) is seen as primed, so the
-/// inference engine does not evaluate it as a guard: 3 distinct states, as TLC.
+/// (`Apply(Twice, 5)` with `Twice(v) == Apply(Chk, v)`) is seen as primed when
+/// `Apply` is entered a second time with another operator, so it is not evaluated
+/// as a guard: 3 distinct states, as TLC. Guards the re-entry rule of the
+/// analysis walker; main already gets this right.
 #[test]
 fn test_should_pass_nested_operator_argument_prime() {
     let path = Path::new(
@@ -3810,4 +3812,40 @@ fn test_should_violate_nested_operator_argument_state() {
         message.contains("guarded by a condition on the state"),
         "{message}"
     );
+}
+
+/// An operator argument that grows at every recursion level
+/// (`Grow(LAMBDA y : Pos(T, y), s, k - 1)`) does not make the analysis recurse
+/// without end: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_growing_operator_argument() {
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/growing_operator_argument.tla");
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A recursive operator passing itself nine different operators is analyzed in
+/// linear, not factorial, time: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_many_operator_arguments() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/many_operator_arguments.tla");
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// The same under a SPECIFICATION: the recursive operator is not inlined into the
+/// spec level after level (main does not finish), 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_many_operator_arguments_spec() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/many_operator_arguments_spec.tla",
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }

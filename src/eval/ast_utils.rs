@@ -671,9 +671,14 @@ fn refers_through_defs(
                     } else {
                         format!("{name}{operators:?}").into()
                     };
-                    if !visited.insert(key.clone()) {
+                    if visited.contains(&key) {
                         return false;
                     }
+                    if visited.contains(name) {
+                        return scope.unknown_calls_match;
+                    }
+                    visited.insert(name.clone());
+                    visited.insert(key.clone());
                     let result = if operators.is_empty() {
                         refers_through_defs(body, defs, visited, leaf, scope)
                     } else {
@@ -686,6 +691,7 @@ fn refers_through_defs(
                         )
                     };
                     visited.remove(&key);
+                    visited.remove(name);
                     result
                 }
                 None => scope.unknown_calls_match,
