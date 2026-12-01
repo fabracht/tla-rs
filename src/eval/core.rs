@@ -1217,16 +1217,20 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SelectSeq(seq, test) => {
+            let arity = match test.as_ref() {
+                Expr::Lambda(params, _) => Some(params.len()),
+                Expr::Var(name) => defs.get(name).map(|(params, _)| params.len()),
+                _ => None,
+            };
+            if let Some(arity) = arity.filter(|&arity| arity != 1) {
+                return Err(EvalError::domain_error(format!(
+                    "SelectSeq test expects 1 parameter, got {arity}"
+                )));
+            }
             let tv = eval_tuple(seq, env, defs)?;
             let mut result = Vec::new();
             for elem in tv {
                 let keep = if let Expr::Lambda(params, body) = test.as_ref() {
-                    if params.len() != 1 {
-                        return Err(EvalError::domain_error(format!(
-                            "SelectSeq test expects 1 parameter, got {}",
-                            params.len()
-                        )));
-                    }
                     let prev = env.insert(params[0].clone(), elem.clone());
                     let b = eval_bool(body, env, defs)?;
                     match prev {

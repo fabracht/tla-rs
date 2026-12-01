@@ -3792,3 +3792,15 @@ fn test_should_error_sortseq_comparator_arity() {
         "got: {result:?}"
     );
 }
+
+/// A `SelectSeq` test with the wrong arity is rejected even on an empty sequence,
+/// where it is never applied; SANY rejects it.
+#[test]
+fn test_should_error_selectseq_test_arity() {
+    let path = Path::new("test_cases/should_error/selectseq_test_arity.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
