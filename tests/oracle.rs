@@ -3721,3 +3721,62 @@ fn test_should_pass_named_assume_theorem() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// A theorem body that fails to parse inside parentheses does not leave the
+/// parser treating the rest of the module as parenthesized: `Inv`'s bullets keep
+/// their alignment, and `Inv` is violated as in TLC.
+#[test]
+fn test_should_violate_theorem_paren_failure() {
+    let path = Path::new("test_cases/should_violate/theorem_paren_failure.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// The same for an ordinary definition that fails to parse inside parentheses.
+#[test]
+fn test_should_violate_definition_paren_failure() {
+    let path = Path::new("test_cases/should_violate/definition_paren_failure.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A cfg directive cannot name a named `ASSUME` or `THEOREM`, as in TLC, though
+/// expressions can use those names.
+#[test]
+fn test_should_error_cfg_names_theorem() {
+    let path = Path::new("test_cases/should_error/cfg_names_theorem.tla");
+    let input = fs::read_to_string(path).unwrap();
+    for directive in [
+        "INVARIANT APos",
+        "INVARIANT TInv",
+        "PROPERTY TLive",
+        "PROPERTY TSafe",
+    ] {
+        let mut spec = parse(&input).expect("spec parses");
+        let cfg = parse_cfg(&format!(
+            "CONSTANT N = 3\nSPECIFICATION Spec\n{directive}\n"
+        ))
+        .expect("cfg parses");
+        let Err(message) = apply_config(
+            &cfg,
+            &mut spec,
+            &mut Env::new(),
+            &mut CheckerConfig::default(),
+            &[],
+            &[],
+            false,
+        ) else {
+            panic!("{directive} must be rejected");
+        };
+        assert!(
+            message.contains("not found in spec"),
+            "{directive}: {message}"
+        );
+    }
+}

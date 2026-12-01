@@ -3382,6 +3382,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
         let result = CheckResult::InitError(EvalError::domain_error("line one\nline \"two\"\t"));
         let json = check_result_to_json(&result, &spec);
@@ -3476,6 +3477,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3517,6 +3519,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3564,6 +3567,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         }
     }
 
@@ -3671,6 +3675,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -3708,6 +3713,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -3738,6 +3744,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3785,6 +3792,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3830,6 +3838,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3888,6 +3897,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3927,6 +3937,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let domains = Env::new();
@@ -3968,6 +3979,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let result = check(&spec, &Env::new(), &CheckerConfig::default());
@@ -4027,6 +4039,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let result1 = check(&spec1, &Env::new(), &CheckerConfig::default());
@@ -4075,6 +4088,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let result2 = check(&spec2, &Env::new(), &CheckerConfig::default());

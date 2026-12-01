@@ -986,7 +986,7 @@ pub fn apply_config(
     }
 
     if let Some(ref init_name) = cfg.init {
-        match spec.definitions.get(init_name.as_ref()) {
+        match cfg_definition(&spec.definitions, &spec.theorem_names, init_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 spec.init = Some((**expr).clone());
             }
@@ -1003,7 +1003,7 @@ pub fn apply_config(
     }
 
     if let Some(ref next_name) = cfg.next {
-        match spec.definitions.get(next_name.as_ref()) {
+        match cfg_definition(&spec.definitions, &spec.theorem_names, next_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 spec.next = Some((**expr).clone());
             }
@@ -1050,7 +1050,7 @@ pub fn apply_config(
         let mut new_invariants = Vec::new();
         let mut new_names = Vec::new();
         for inv_name in &cfg.invariants {
-            match spec.definitions.get(inv_name.as_ref()) {
+            match cfg_definition(&spec.definitions, &spec.theorem_names, inv_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
                     new_invariants.push((**expr).clone());
                     new_names.push(Some(inv_name.clone()));
@@ -1075,7 +1075,7 @@ pub fn apply_config(
 
     if !cfg.properties.is_empty() {
         for prop_name in &cfg.properties {
-            match spec.definitions.get(prop_name.as_ref()) {
+            match cfg_definition(&spec.definitions, &spec.theorem_names, prop_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
                     let parser_extracted = !cfg_defines_behavior
                         && parser_pre_extracts_temporal(prop_name)
@@ -1147,7 +1147,7 @@ pub fn apply_config(
     }
 
     for c in &cfg.constraints {
-        match spec.definitions.get(c.as_ref()) {
+        match cfg_definition(&spec.definitions, &spec.theorem_names, c.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.state_constraints.push((**expr).clone());
             }
@@ -1164,7 +1164,7 @@ pub fn apply_config(
     }
 
     if let Some(view_name) = &cfg.view {
-        match spec.definitions.get(view_name.as_ref()) {
+        match cfg_definition(&spec.definitions, &spec.theorem_names, view_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.view = Some((**expr).clone());
             }
@@ -1312,6 +1312,18 @@ fn collect_assumptions(expr: &Expr, out: &mut Vec<Expr>) {
 /// The body `expr` stands for when it only names another zero-parameter
 /// definition, as the definition of an operator a cfg substitution replaces does,
 /// followed until it names none.
+/// The definition a cfg directive names. As in TLC, a name defined by a named
+/// `ASSUME` or `THEOREM` cannot be named from the cfg.
+fn cfg_definition<'a>(
+    definitions: &'a crate::ast::DefinitionMap,
+    theorem_names: &BTreeSet<Arc<str>>,
+    name: &str,
+) -> Option<&'a (Vec<Arc<str>>, Arc<Expr>)> {
+    definitions
+        .get(name)
+        .filter(|_| !theorem_names.contains(name))
+}
+
 fn referenced_definition(expr: &Arc<Expr>, definitions: &crate::ast::DefinitionMap) -> Arc<Expr> {
     let mut body = expr.clone();
     for _ in 0..definitions.len() {
@@ -1332,21 +1344,24 @@ fn resolve_specification(
     checks_liveness: bool,
     engine: LivenessEngine,
 ) -> Result<Vec<String>, String> {
-    let expr_clone = match spec.definitions.get(spec_name.as_ref()) {
-        Some((params, expr)) if params.is_empty() => referenced_definition(expr, &spec.definitions),
-        Some(_) => {
-            return Err(format!(
-                "SPECIFICATION definition '{}' must have zero parameters",
-                spec_name
-            ));
-        }
-        None => {
-            return Err(format!(
-                "SPECIFICATION definition '{}' not found in spec",
-                spec_name
-            ));
-        }
-    };
+    let expr_clone =
+        match cfg_definition(&spec.definitions, &spec.theorem_names, spec_name.as_ref()) {
+            Some((params, expr)) if params.is_empty() => {
+                referenced_definition(expr, &spec.definitions)
+            }
+            Some(_) => {
+                return Err(format!(
+                    "SPECIFICATION definition '{}' must have zero parameters",
+                    spec_name
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "SPECIFICATION definition '{}' not found in spec",
+                    spec_name
+                ));
+            }
+        };
     let inlined =
         crate::ast::inline_temporal_definitions(&expr_clone, &spec.vars, &spec.definitions);
     let mut next_relations = Vec::new();
@@ -1975,6 +1990,7 @@ mod tests {
             constants: vec![],
             constant_substitutions: vec![],
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
         spec.definitions.insert(
             Arc::from("Perms"),
@@ -2029,6 +2045,7 @@ mod tests {
             constants: vec![],
             constant_substitutions: vec![],
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let inner = Expr::Eq(
@@ -2084,6 +2101,7 @@ mod tests {
             constants: vec![],
             constant_substitutions: vec![],
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let p = Box::new(Expr::Eq(
@@ -2141,6 +2159,7 @@ mod tests {
             constants: vec![],
             constant_substitutions: vec![],
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let init_expr = Expr::Var(Arc::from("MyInit"));
@@ -2200,6 +2219,7 @@ mod tests {
             constants: vec![],
             constant_substitutions: vec![],
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let init_part_1 = Expr::In(
@@ -2305,6 +2325,7 @@ mod tests {
             constants: vec![],
             constant_substitutions: vec![],
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         spec.definitions.insert(

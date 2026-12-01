@@ -42,6 +42,9 @@ impl Parser {
         let mut invariant_names = Vec::new();
 
         while *self.peek() != Token::Eof {
+            self.paren_depth = 0;
+            self.list_col_stack.clear();
+            self.let_scope.clear();
             match self.peek() {
                 Token::Module => {
                     self.advance();
@@ -71,6 +74,7 @@ impl Parser {
                         self.advance();
                         self.advance();
                         let expr = self.parse_expr()?;
+                        self.theorem_names.insert(name.clone());
                         self.definitions.insert(name, expr.clone());
                         self.assumes.push(expr);
                         continue;
@@ -92,6 +96,7 @@ impl Parser {
                                 if self.at_unit_start()
                                     || matches!(self.peek(), Token::Ident(word) if word.as_ref() == "PROOF") =>
                             {
+                                self.theorem_names.insert(name.clone());
                                 self.definitions.insert(name, expr);
                                 if !self.at_unit_start() {
                                     self.skip_to_next_definition();
@@ -334,6 +339,7 @@ impl Parser {
             temporal_assumptions: Vec::new(),
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: self.theorem_names.clone(),
         })
     }
 

@@ -190,6 +190,7 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
     spec.definitions = declarations.definitions;
+    spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
         if !spec.instances.iter().any(|own| own.alias == inst.alias) {
             spec.instances.push(inst);
@@ -343,6 +344,7 @@ struct Declarations {
     constants: Vec<Arc<str>>,
     definitions: DefinitionMap,
     instances: Vec<InstanceDecl>,
+    theorem_names: std::collections::BTreeSet<Arc<str>>,
 }
 
 impl Declarations {
@@ -388,12 +390,13 @@ fn collect_declarations(
         Err(error @ ModuleError::ParseError(_)) => return Err(error.describe(name)),
         Err(_) => return Ok(()),
     };
-    let (extends, instances, vars, constants, definitions) = (
+    let (extends, instances, vars, constants, definitions, theorem_names) = (
         module.extends.clone(),
         module.instances.clone(),
         module.vars.clone(),
         module.constants.clone(),
         module.definitions.clone(),
+        module.theorem_names.clone(),
     );
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
@@ -420,6 +423,7 @@ fn collect_declarations(
         &constants,
         &rename(&definitions, local_links.into_iter()),
     );
+    declarations.theorem_names.extend(theorem_names);
     Ok(())
 }
 
@@ -1200,6 +1204,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -1238,6 +1243,7 @@ mod tests {
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();
