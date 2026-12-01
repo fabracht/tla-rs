@@ -3818,3 +3818,16 @@ fn test_should_error_sortseq_arity_before_sequence() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// A primed test passed through a recursive higher-order operator to `SelectSeq`
+/// stays primed for both engines, so the step to `x = 2` is taken and `Inv` is
+/// violated, as in TLC.
+#[test]
+fn test_should_violate_selectseq_primed_test_recursive() {
+    let path = Path::new("test_cases/should_violate/selectseq_primed_test_recursive.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}

@@ -513,7 +513,8 @@ fn refers_through_defs(
                             visited.remove(name);
                             result
                         }
-                        _ => refers_through_defs(operator, defs, visited, leaf, scope),
+                        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
+                        None => scope.unknown_calls_match,
                     },
                     _ => refers_through_defs(operator, defs, visited, leaf, scope),
                 }
