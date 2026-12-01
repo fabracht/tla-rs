@@ -3548,6 +3548,34 @@ fn test_should_error_constant_override_next() {
     );
 }
 
+/// `UNCHANGED e` for an expression `e` is `e' = e`, as in TLC (#255):
+/// `UNCHANGED f[i]` keeps index `i` and lets the other flip, so `f` reaches
+/// `<<1, 1>>`.
+#[test]
+fn test_should_violate_unchanged_function_application() {
+    let path = Path::new("test_cases/should_violate/unchanged_function_application.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// `UNCHANGED f[1]'` is rejected, as TLC rejects it, rather than read as
+/// `f'[1] = f'[1]` (#255).
+#[test]
+fn test_should_error_unchanged_primed_application() {
+    let input = "---- MODULE M ----\nVARIABLE f\nInit == f = <<0, 0>>\nNext == f' = f /\\ UNCHANGED f[1]'\n====\n";
+    let error = match parse(input) {
+        Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
+            Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
+            other => panic!("Next must not parse, got: {other:?}"),
+        },
+        Err(error) => error.message,
+    };
+    assert!(error.contains("cannot be primed"), "{error}");
+}
+
 /// Text after a `----` separator on its line is module text, as in SANY
 /// (#350): `---- Next == x' = x` defines `Next`.
 #[test]
