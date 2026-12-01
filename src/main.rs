@@ -959,7 +959,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        if config.verbosity >= 2 {
+        if config.verbosity >= 2 && !config.json_output {
             println!("  Config: {}", cfg_file.display());
         }
     }

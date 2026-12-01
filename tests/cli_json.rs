@@ -17,6 +17,12 @@ fn json_output_of_a_passing_run_is_only_the_json_object() {
 }
 
 #[test]
+fn verbose_json_output_with_a_cfg_is_only_the_json_object() {
+    let report = json_stdout(&["test_cases/official/TwoPhase.tla", "--json", "-v"]);
+    assert_eq!(report["status"], "ok", "{report}");
+}
+
+#[test]
 fn json_output_of_a_violation_is_only_the_json_object() {
     let report = json_stdout(&["test_cases/official/DieHard.tla", "--json"]);
     assert_eq!(report["status"], "invariant_violation", "{report}");
