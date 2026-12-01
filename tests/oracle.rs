@@ -3575,3 +3575,40 @@ fn test_should_error_unchanged_primed_application() {
     };
     assert!(error.contains("cannot be primed"), "{error}");
 }
+
+/// Text after a `----` separator on its line is module text, as in SANY
+/// (#350): `---- Next == x' = x` defines `Next`.
+#[test]
+fn test_should_pass_separator_then_definition() {
+    let path = Path::new("test_cases/should_pass/separator_then_definition.tla");
+    let result = check_spec_file_allow_deadlock(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An indented `----` is a separator, not four minus signs (#351).
+#[test]
+fn test_should_pass_separator_indented() {
+    let path = Path::new("test_cases/should_pass/separator_indented.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A `----` after other text on its line is a separator too, as in SANY (#351).
+#[test]
+fn test_should_pass_separator_after_text() {
+    let path = Path::new("test_cases/should_pass/separator_after_text.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A `----` separator followed by `====` on the same line ends the module, as
+/// in SANY: `Inv` before it is checked and violated.
+#[test]
+fn test_should_violate_separator_then_closing_line() {
+    let path = Path::new("test_cases/should_violate/separator_then_closing_line.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}

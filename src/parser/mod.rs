@@ -1034,7 +1034,7 @@ THEN x' = 1 ELSE x' = 2";
 
     #[test]
     fn a_separator_mentioning_module_does_not_open_one() {
-        let spec = parse("---- MODULE M ----\nVARIABLE x\n---- helpers used by MODULE M ----\nInit == x = 0\n====\nnot TLA+\n")
+        let spec = parse("---- MODULE M ----\nVARIABLE x\n---- (* helpers used by MODULE M *) ----\nInit == x = 0\n====\nnot TLA+\n")
             .expect("text after ==== is ignored");
         assert!(spec.init.is_some());
     }

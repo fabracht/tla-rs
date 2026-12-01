@@ -554,27 +554,27 @@ impl<'a> Lexer<'a> {
                 if depth > 0 {
                     return Err(LexError::new("unterminated comment", opener));
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('-') {
-                let start = self.pos;
+            } else if self.starts_with("----") {
+                let line_start = self.at_line_start();
                 while self.peek_char() == Some('-') {
                     self.advance();
                 }
-                let line_end = self.input[self.pos..]
-                    .find('\n')
-                    .map_or(self.input.len(), |end| self.pos + end);
-                let opens_module =
-                    self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
-                let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
-                if self.pos - start >= 4 && (opens_module || at_column_0) {
-                    if opens_module {
-                        self.open_modules += 1;
-                    }
+                let module_line_end = line_start
+                    .then(|| {
+                        self.input[self.pos..]
+                            .find('\n')
+                            .map_or(self.input.len(), |end| self.pos + end)
+                    })
+                    .filter(|&line_end| {
+                        self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE")
+                    });
+                if let Some(line_end) = module_line_end {
+                    self.open_modules += 1;
                     self.pos = line_end;
-                } else {
-                    self.pos = start;
-                    break;
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('=') {
+            } else if (self.at_line_start() && self.peek_char() == Some('='))
+                || self.starts_with("====")
+            {
                 let start = self.pos;
                 while self.peek_char() == Some('=') {
                     self.advance();
@@ -1636,6 +1636,22 @@ mod tests {
         let started = std::time::Instant::now();
         let tokens = Lexer::new(&input).tokenize().unwrap();
         assert_eq!(tokens.len(), 2 * elements.len() + 4);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn fewer_than_four_dashes_do_not_open_a_module() {
+        let tokens = Lexer::new("x == 1\n- MODULE M\n").tokenize().unwrap();
+        assert_eq!(tokens[3], Token::Minus, "{tokens:?}");
+        assert_eq!(tokens[4], Token::Module, "{tokens:?}");
+    }
+
+    #[test]
+    fn separators_on_one_line_lex_in_linear_time() {
+        let input = format!("Inv == TRUE {}", "---- ".repeat(200_000));
+        let started = std::time::Instant::now();
+        let tokens = Lexer::new(&input).tokenize().unwrap();
+        assert_eq!(tokens.len(), 4);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
