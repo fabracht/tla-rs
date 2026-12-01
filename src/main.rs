@@ -853,7 +853,8 @@ fn main() -> ExitCode {
             for warning in &warnings {
                 eprintln!("  Warning: {}", warning.value);
                 if !warning.span.is_empty() {
-                    eprintln!("    at offset {}..{}", warning.span.start, warning.span.end);
+                    let (line, column) = source.line_char_col(warning.span.start);
+                    eprintln!("    --> {spec_path}:{line}:{column}");
                 }
             }
             s

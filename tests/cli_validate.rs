@@ -86,3 +86,16 @@ fn validate_accepts_a_constant_module_that_check_passes() {
         "stdout: {stdout}"
     );
 }
+
+#[test]
+fn a_parse_warning_names_its_file_line_and_column() {
+    let output = validate("test_cases/should_error", "definition_parse_error.tla");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "failed to parse operator 'Bad': unexpected `|->` (expected `]`, found `|->`)\n    --> definition_parse_error.tla:5:13"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("at offset"), "stderr: {stderr}");
+}
