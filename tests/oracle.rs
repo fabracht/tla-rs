@@ -3663,3 +3663,38 @@ fn test_should_pass_unchanged_operator_call() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// The Unicode forms `≜`, `÷`, `⟨ ⟩`, `∘`, `≺`, `⇔` and `↝` read as their ASCII
+/// forms, as in SANY (#194): TLC 2026.10.03 finds 3 distinct states and no error.
+#[test]
+fn test_should_pass_unicode_operator_forms() {
+    let path = Path::new("test_cases/should_pass/unicode_operator_forms.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// Junction-list bullets are aligned by character, so `Init ≜ ∧ ...` with its
+/// bullets under the first, nested `∨ ∧` lists, `0‥2` and `⟨Next⟩_vars` read as
+/// in SANY (#194): TLC 2026.10.03 finds 6 distinct states and no error.
+#[test]
+fn test_should_pass_unicode_layout() {
+    let path = Path::new("test_cases/should_pass/unicode_layout.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 6),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// Bullets align by UTF-16 code unit, as in SANY: the emoji in the comment counts
+/// two columns, so the second `/\` continues the list and `Next` has two
+/// conjuncts. TLC 2026.10.03 finds 2 distinct states (#194).
+#[test]
+fn test_should_pass_unicode_layout_wide() {
+    let path = Path::new("test_cases/should_pass/unicode_layout_wide.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("got: {other:?}"),
+    }
+}
