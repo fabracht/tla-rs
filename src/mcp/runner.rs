@@ -351,7 +351,8 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
                         span,
                     ),
                     partial_stats: None,
-                });
+                })
+                .with_warnings(loaded.warnings);
             }
         }
     }

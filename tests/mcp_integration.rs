@@ -1956,3 +1956,42 @@ fn check_spec_keeps_the_parse_warnings_when_the_cfg_fails() {
         out.warnings
     );
 }
+
+#[test]
+fn check_spec_keeps_the_parse_warnings_when_the_state_constraint_fails() {
+    let path = std::env::temp_dir().join("tla_mcp_constraint_warn_spec.tla");
+    std::fs::write(
+        &path,
+        "---- MODULE ConstraintWarn ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nBad == x +++ ))\n====\n",
+    )
+    .unwrap();
+    let out = runner::check_spec(&CheckSpecInput {
+        spec_path: path.to_string_lossy().into_owned(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: Some(true),
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: Some("x +++ ))".to_string()),
+        liveness_engine: None,
+        config_path: None,
+    });
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        matches!(out.outcome, CheckOutcome::Error { .. }),
+        "got: {:?}",
+        out.outcome
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.message.contains("failed to parse operator 'Bad'")),
+        "got: {:?}",
+        out.warnings
+    );
+}
