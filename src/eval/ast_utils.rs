@@ -491,7 +491,7 @@ fn refers_through_defs(
         Expr::Prime(_) | Expr::Unchanged(_) => false,
         Expr::EnabledOp(_) if scope.skips_enabled => false,
         Expr::Var(name) => match defs.get(name) {
-            Some((params, body)) if params.is_empty() => {
+            Some((_, body)) => {
                 if !visited.insert(name.clone()) {
                     return false;
                 }
@@ -499,7 +499,7 @@ fn refers_through_defs(
                 visited.remove(name);
                 result
             }
-            _ => false,
+            None => false,
         },
         Expr::Lit(_)
         | Expr::OldValue

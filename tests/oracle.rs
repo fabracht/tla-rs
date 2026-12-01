@@ -3729,3 +3729,35 @@ fn test_should_error_sortseq_comparator_error() {
         "got: {result:?}"
     );
 }
+
+/// A `SortSeq` comparator that fails only on a later pair is reported, as in TLC,
+/// instead of aborting the sort with a panic.
+#[test]
+fn test_should_error_sortseq_comparator_error_later() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_error_later.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SortSeq` comparator that is not an order still gives a sequence, as in TLC,
+/// instead of a panic.
+#[test]
+fn test_should_pass_sortseq_not_an_order() {
+    let path = Path::new("test_cases/should_pass/sortseq_not_an_order.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A named `SelectSeq` test that reads a primed variable is seen by both engines:
+/// TLC finds 4 distinct states.
+#[test]
+fn test_should_pass_selectseq_primed_test() {
+    let path = Path::new("test_cases/should_pass/selectseq_primed_test.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("got: {other:?}"),
+    }
+}

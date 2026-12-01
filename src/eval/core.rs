@@ -27,6 +27,34 @@ use std::sync::Arc;
 pub(crate) const STACK_RED_ZONE: usize = 512 * 1024;
 pub(crate) const STACK_GROWTH: usize = 8 * 1024 * 1024;
 
+/// `items` in a stable merge sort by `precedes` (an element moves ahead of an
+/// earlier one only when it precedes it), stopping at the first error. A
+/// comparator that is not a strict order still gives a result, as in TLC.
+fn stable_sort(
+    mut items: Vec<Value>,
+    precedes: &mut dyn FnMut(&Value, &Value) -> Result<bool>,
+) -> Result<Vec<Value>> {
+    if items.len() <= 1 {
+        return Ok(items);
+    }
+    let right = items.split_off(items.len() / 2);
+    let left = stable_sort(items, precedes)?;
+    let right = stable_sort(right, precedes)?;
+    let mut merged = Vec::with_capacity(left.len() + right.len());
+    let mut left = left.into_iter().peekable();
+    let mut right = right.into_iter().peekable();
+    while let (Some(l), Some(r)) = (left.peek(), right.peek()) {
+        let next = if precedes(r, l)? {
+            right.next()
+        } else {
+            left.next()
+        };
+        merged.extend(next);
+    }
+    merged.extend(left);
+    merged.extend(right);
+    Ok(merged)
+}
 /// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
 /// built-in such as `SelectSeq` applies its operator argument.
 fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
@@ -1297,9 +1325,8 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SortSeq(seq_expr, cmp_expr) => {
-            let mut result = eval_tuple(seq_expr, env, defs)?;
+            let elements = eval_tuple(seq_expr, env, defs)?;
             let mut local = env.clone();
-            let mut failure = None;
             let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
                 match cmp_expr.as_ref() {
                     Expr::Lambda(params, body) if params.len() == 2 => {
@@ -1324,18 +1351,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     }
                 }
             };
-            result.sort_by(|a, b| match precedes(a, b) {
-                Ok(true) => std::cmp::Ordering::Less,
-                Ok(false) => std::cmp::Ordering::Greater,
-                Err(error) => {
-                    failure.get_or_insert(error);
-                    std::cmp::Ordering::Equal
-                }
-            });
-            match failure {
-                Some(error) => Err(error),
-                None => Ok(Value::tuple(result)),
-            }
+            Ok(Value::tuple(stable_sort(elements, &mut precedes)?))
         }
 
         Expr::PrintT(val) => {
