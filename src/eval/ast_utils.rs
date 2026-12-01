@@ -444,8 +444,6 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
-/// Whether `expr` contains a temporal operator, directly or through the definitions
-/// it calls.
 /// Whether the definition `name` with body `body` calls itself, directly or
 /// through the definitions it calls, before any operator argument is substituted.
 pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> bool {
@@ -476,6 +474,8 @@ fn is_temporal_operator(e: &Expr) -> bool {
     )
 }
 
+/// Whether `expr` contains a temporal operator, directly or through the definitions
+/// it calls.
 pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = BTreeSet::new();
     refers_through_defs(
@@ -503,8 +503,33 @@ fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
         _ => false,
     }
 }
+
+/// Whether the operator passed as an argument satisfies `leaf` through its own
+/// body: a `LAMBDA` or instance operator is walked as is, a named operator through
+/// its definition, each at most once per path.
+fn refers_through_operator(
+    operator: &Expr,
+    defs: &Definitions,
+    visited: &mut BTreeSet<Arc<str>>,
+    leaf: &dyn Fn(&Expr) -> bool,
+    scope: Walk,
+) -> bool {
+    match operator {
+        Expr::Var(name) => match defs.get(name) {
+            Some((_, body)) if visited.insert(name.clone()) => {
+                let result = refers_through_defs(body, defs, visited, leaf, scope);
+                visited.remove(name);
+                result
+            }
+            _ => false,
+        },
+        _ => refers_through_defs(operator, defs, visited, leaf, scope),
+    }
+}
+
 /// Whether some subexpression satisfies `leaf`, following zero-argument and
-/// parameterized definitions (each at most once per path), and with
+/// parameterized definitions (each name with the same operator arguments at most
+/// once per path), and with
 /// [`LetScope::Resolved`] the operators of enclosing `LET`s where they are called. A
 /// call to an unknown operator counts as satisfying `leaf`.
 fn refers_through_defs(
@@ -689,10 +714,13 @@ fn refers_through_defs(
                     } else {
                         format!("{name}{operators:?}").into()
                     };
-                    if visited.contains(&key)
-                        || (visited.contains(name) && calls_itself(name, body, defs))
-                    {
+                    if visited.contains(&key) {
                         return false;
+                    }
+                    if visited.contains(name) && calls_itself(name, body, defs) {
+                        return operators.iter().any(|(_, operator)| {
+                            refers_through_operator(operator, defs, visited, leaf, scope)
+                        });
                     }
                     let entered = visited.insert(name.clone());
                     visited.insert(key.clone());

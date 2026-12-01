@@ -3879,3 +3879,47 @@ fn test_should_violate_recursive_temporal_property() {
         "got: {result:?}"
     );
 }
+
+/// A recursive operator that switches to an operator reading the state
+/// (`R(ConstOp, 1)` recursing as `R(StateOp, k - 1)`) makes the function built
+/// from it depend on the state, so `f'` is evaluated in the next state: no
+/// violation, 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_recursive_operator_switching_to_state() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/recursive_operator_switching_to_state.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A quantifier domain built by a recursive operator that switches to an operator
+/// reading the state is state-dependent, and is refused as on main.
+#[test]
+fn test_should_violate_recursive_operator_switching_to_state_domain() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/recursive_operator_switching_to_state_domain.tla",
+    );
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("a state-dependent quantifier domain must be refused");
+    };
+    assert!(
+        message.contains("does not depend on the state"),
+        "{message}"
+    );
+}
