@@ -3698,3 +3698,136 @@ fn test_should_pass_unicode_layout_wide() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// `SelectSeq(s, Test)` takes its test as an operator name, an operator
+/// parameter, an instance operator `M!Odd`, a `LET` operator or a `LAMBDA`, as in
+/// TLC (#212): every invariant holds.
+#[test]
+fn test_should_pass_selectseq_named_test() {
+    let path = Path::new("test_cases/should_pass/selectseq_named_test/selectseq_named_test.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// `SortSeq(s, Op)` takes its comparator as an operator name or an operator
+/// parameter as well as a `LAMBDA`, as in TLC.
+#[test]
+fn test_should_pass_sortseq_named_comparator() {
+    let path = Path::new("test_cases/should_pass/sortseq_named_comparator.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An error in a `SortSeq` comparator is reported, as in TLC, rather than
+/// treated as "equal" and dropped.
+#[test]
+fn test_should_error_sortseq_comparator_error() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_error.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SortSeq` comparator that fails only on a later pair is reported, as in TLC,
+/// instead of aborting the sort with a panic.
+#[test]
+fn test_should_error_sortseq_comparator_error_later() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_error_later.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SortSeq` comparator that is not an order still gives a sequence, as in TLC,
+/// instead of a panic.
+#[test]
+fn test_should_pass_sortseq_not_an_order() {
+    let path = Path::new("test_cases/should_pass/sortseq_not_an_order.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A named `SelectSeq` test that reads a primed variable is seen by both engines:
+/// TLC finds 4 distinct states.
+#[test]
+fn test_should_pass_selectseq_primed_test() {
+    let path = Path::new("test_cases/should_pass/selectseq_primed_test.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// `SortSeq` with a partial order sorts as TLC's insertion sort does: each element
+/// moves left past every earlier one it precedes.
+#[test]
+fn test_should_pass_sortseq_partial_order() {
+    let path = Path::new("test_cases/should_pass/sortseq_partial_order.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A quantifier bound name that matches a parameterized definition (`n` and
+/// `n(k) == x + k`) is not followed into that definition, so the domain `S(2)` is
+/// still constant and `Live` holds, as in TLC.
+#[test]
+fn test_should_pass_bound_name_like_definition() {
+    let path = Path::new("test_cases/should_pass/bound_name_like_definition.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A `SortSeq` comparator with the wrong arity is rejected even when the sequence
+/// is too short for the comparator to be called; SANY rejects it.
+#[test]
+fn test_should_error_sortseq_comparator_arity() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_arity.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SelectSeq` test with the wrong arity is rejected even on an empty sequence,
+/// where it is never applied; SANY rejects it.
+#[test]
+fn test_should_error_selectseq_test_arity() {
+    let path = Path::new("test_cases/should_error/selectseq_test_arity.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// The `SortSeq` comparator's arity is checked before the sequence is evaluated,
+/// so the arity error is reported first, as SANY reports it.
+#[test]
+fn test_should_error_sortseq_arity_before_sequence() {
+    let path = Path::new("test_cases/should_error/sortseq_arity_before_sequence.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(error, ..) => {
+            let message = error.to_string();
+            assert!(message.contains("exactly 2 arguments"), "{message}");
+        }
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// A primed test passed through a recursive higher-order operator to `SelectSeq`
+/// stays primed for both engines, so the step to `x = 2` is taken and `Inv` is
+/// violated, as in TLC.
+#[test]
+fn test_should_violate_selectseq_primed_test_recursive() {
+    let path = Path::new("test_cases/should_violate/selectseq_primed_test_recursive.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}

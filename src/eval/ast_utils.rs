@@ -501,6 +501,24 @@ fn refers_through_defs(
             }
             _ => false,
         },
+        Expr::SortSeq(sequence, operator) | Expr::SelectSeq(sequence, operator) => {
+            refers_through_defs(sequence, defs, visited, leaf, scope)
+                || match operator.as_ref() {
+                    Expr::Var(name) => match defs.get(name) {
+                        Some((params, body)) if !params.is_empty() => {
+                            if !visited.insert(name.clone()) {
+                                return false;
+                            }
+                            let result = refers_through_defs(body, defs, visited, leaf, scope);
+                            visited.remove(name);
+                            result
+                        }
+                        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
+                        None => scope.unknown_calls_match,
+                    },
+                    _ => refers_through_defs(operator, defs, visited, leaf, scope),
+                }
+        }
         Expr::Lit(_)
         | Expr::OldValue
         | Expr::Unparsed(_)
@@ -571,8 +589,6 @@ fn refers_through_defs(
         | Expr::Print(l, r)
         | Expr::Assert(l, r)
         | Expr::TLCSet(l, r)
-        | Expr::SortSeq(l, r)
-        | Expr::SelectSeq(l, r)
         | Expr::BagIn(l, r)
         | Expr::BagAdd(l, r)
         | Expr::BagSub(l, r)
