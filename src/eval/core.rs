@@ -1318,7 +1318,6 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SortSeq(seq_expr, cmp_expr) => {
-            let elements = eval_tuple(seq_expr, env, defs)?;
             match cmp_expr.as_ref() {
                 Expr::Lambda(params, _) if params.len() != 2 => {
                     return Err(EvalError::domain_error(
@@ -1338,6 +1337,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 }
                 _ => {}
             }
+            let elements = eval_tuple(seq_expr, env, defs)?;
             let mut local = env.clone();
             let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
                 match cmp_expr.as_ref() {

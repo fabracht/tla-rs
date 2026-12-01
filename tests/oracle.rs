@@ -3804,3 +3804,17 @@ fn test_should_error_selectseq_test_arity() {
         "got: {result:?}"
     );
 }
+
+/// The `SortSeq` comparator's arity is checked before the sequence is evaluated,
+/// so the arity error is reported first, as SANY reports it.
+#[test]
+fn test_should_error_sortseq_arity_before_sequence() {
+    let path = Path::new("test_cases/should_error/sortseq_arity_before_sequence.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(error, ..) => {
+            let message = error.to_string();
+            assert!(message.contains("exactly 2 arguments"), "{message}");
+        }
+        other => panic!("got: {other:?}"),
+    }
+}
