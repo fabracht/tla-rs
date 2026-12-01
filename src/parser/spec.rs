@@ -179,6 +179,7 @@ impl Parser {
                             self.recover_definition(&name, name_pos, name_span, infix, error)
                         }
                     };
+                    self.theorem_names.remove(&name);
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {
                             self.user_infix_ops.insert(symbol.clone());

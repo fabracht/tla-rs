@@ -3858,3 +3858,28 @@ fn test_should_pass_theorem_in_submodule() {
     let result = check_spec_file(path);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
+
+/// A theorem of an inline submodule does not hide an ordinary definition of the
+/// same name in the enclosing module: the cfg value `Bound = 1` overrides the
+/// outer `Bound`, and `Inv` is violated, as in TLC.
+#[test]
+fn test_should_violate_theorem_redefined_after_submodule() {
+    let path = Path::new("test_cases/should_violate/theorem_redefined_after_submodule.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// The cfg can name the enclosing module's `Inv` even though an inline submodule
+/// has a theorem `Inv`: `Inv` is checked and violated, as in TLC.
+#[test]
+fn test_should_violate_theorem_redefined_invariant() {
+    let path = Path::new("test_cases/should_violate/theorem_redefined_invariant.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
