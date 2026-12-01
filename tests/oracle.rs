@@ -3638,3 +3638,28 @@ fn test_should_error_unchanged_qualified_name_deadlock() {
         "got: {result:?}"
     );
 }
+
+/// `UNCHANGED P(1)!vars` of a parameterized instance is `P(1)!vars' = P(1)!vars`,
+/// as in TLC (#211): 3 distinct states, no error.
+#[test]
+fn test_should_pass_unchanged_parameterized_instance() {
+    let path = Path::new(
+        "test_cases/should_pass/unchanged_qualified_name/unchanged_parameterized_instance.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// `UNCHANGED Dbl(x)` of an operator call is `Dbl(x)' = Dbl(x)`, as in TLC: the
+/// step from `x = 2` to `x = 0` changes it and is not taken, so 3 distinct
+/// states, no error.
+#[test]
+fn test_should_pass_unchanged_operator_call() {
+    let path = Path::new("test_cases/should_pass/unchanged_operator_call.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}

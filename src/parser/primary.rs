@@ -714,10 +714,24 @@ impl Parser {
             Ok(Expr::Unchanged(vars))
         } else {
             let var = self.expect_ident()?;
-            if !matches!(self.peek(), Token::LBracket | Token::Dot | Token::Bang) {
-                return Ok(Expr::Unchanged(vec![var]));
-            }
-            let mut operand = Expr::Var(var);
+            let mut operand = match self.peek() {
+                Token::LBracket | Token::Dot | Token::Bang => Expr::Var(var),
+                Token::LParen => {
+                    self.advance();
+                    let mut args = vec![self.parse_expr()?];
+                    while *self.peek() == Token::Comma {
+                        self.advance();
+                        args.push(self.parse_expr()?);
+                    }
+                    self.expect(Token::RParen)?;
+                    if self.overrides_here(&var) {
+                        Expr::FnCall(var, args)
+                    } else {
+                        self.apply_operator(var, args)?
+                    }
+                }
+                _ => return Ok(Expr::Unchanged(vec![var])),
+            };
             loop {
                 match self.peek() {
                     Token::LBracket => {
