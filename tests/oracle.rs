@@ -3663,3 +3663,28 @@ fn test_should_pass_unchanged_operator_call() {
         other => panic!("got: {other:?}"),
     }
 }
+
+fn invariant_error_message(path: &Path) -> String {
+    match check_spec_file(path) {
+        CheckResult::InvariantError(error, ..) => error.to_string(),
+        other => panic!("expected an invariant evaluation error, got: {other:?}"),
+    }
+}
+
+/// `TLCGet(i)` of an index never set with `TLCSet` is an error, as in TLC
+/// ("TLCGet(42) was undefined."), not `FALSE` (#193).
+#[test]
+fn test_should_error_tlcget_unset() {
+    let message = invariant_error_message(Path::new("test_cases/should_error/tlcget_unset.tla"));
+    assert!(message.contains("TLCGet(42) was undefined"), "{message}");
+}
+
+/// A negative `TLCGet` index is an error, as in TLC (#193).
+#[test]
+fn test_should_error_tlcget_negative() {
+    let message = invariant_error_message(Path::new("test_cases/should_error/tlcget_negative.tla"));
+    assert!(
+        message.contains("TLCGet should be a nonnegative integer, but instead it is: -1"),
+        "{message}"
+    );
+}

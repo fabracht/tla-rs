@@ -1337,12 +1337,13 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::TLCGet(idx_expr) => {
             let key = eval(idx_expr, env, defs)?;
             match key {
+                Value::Int(idx) if idx < 0 => Err(EvalError::domain_error(format!(
+                    "The argument of TLCGet should be a nonnegative integer, but instead it is: {idx}"
+                ))),
                 Value::Int(idx) => TLC_STATE.with(|state| {
-                    Ok(state
-                        .borrow()
-                        .get(&idx)
-                        .cloned()
-                        .unwrap_or(Value::Bool(false)))
+                    state.borrow().get(&idx).cloned().ok_or_else(|| {
+                        EvalError::domain_error(format!("TLCGet({idx}) was undefined"))
+                    })
                 }),
                 Value::Str(s) => CHECKER_STATS.with(|stats| {
                     let stats = stats.borrow();
