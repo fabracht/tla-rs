@@ -1995,3 +1995,29 @@ fn check_spec_keeps_the_parse_warnings_when_the_state_constraint_fails() {
         out.warnings
     );
 }
+
+#[test]
+fn validate_spec_gives_a_span_to_warnings_at_end_of_input_and_on_temporal_parts() {
+    let path = std::env::temp_dir().join("tla_mcp_warning_spans.tla");
+    std::fs::write(
+        &path,
+        "---- MODULE WarnSpans ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nSpec == Init /\\ [][Next]_x /\\ <<Next>>_x\nBad == 1 +\n====\n",
+    )
+    .unwrap();
+    let out = runner::validate_spec(&ValidateSpecInput {
+        spec_path: path.to_string_lossy().into_owned(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    let _ = std::fs::remove_file(&path);
+    let line_of = |needle: &str| {
+        out.warnings
+            .iter()
+            .find(|w| w.message.contains(needle))
+            .and_then(|w| w.span.as_ref())
+            .map(|span| span.start_line)
+    };
+    assert_eq!(line_of("end of input"), Some(7), "{:?}", out.warnings);
+    assert_eq!(line_of("dropping"), Some(5), "{:?}", out.warnings);
+}

@@ -852,8 +852,9 @@ fn main() -> ExitCode {
         Ok((s, warnings)) => {
             for warning in &warnings {
                 eprintln!("  Warning: {}", warning.value);
-                if !warning.span.is_empty() {
-                    eprintln!("    at offset {}..{}", warning.span.start, warning.span.end);
+                if warning.span != tla_checker::span::Span::default() {
+                    let (line, column) = source.line_char_col(warning.span.start);
+                    eprintln!("    --> {spec_path}:{line}:{column}");
                 }
             }
             s
