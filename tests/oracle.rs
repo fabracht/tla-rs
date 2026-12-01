@@ -3663,3 +3663,14 @@ fn test_should_pass_unchanged_operator_call() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// The Unicode forms `≜`, `÷`, `⟨ ⟩`, `∘`, `≺`, `⇔` and `↝` read as their ASCII
+/// forms, as in SANY (#194): TLC 2026.10.03 finds 3 distinct states and no error.
+#[test]
+fn test_should_pass_unicode_operator_forms() {
+    let path = Path::new("test_cases/should_pass/unicode_operator_forms.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
