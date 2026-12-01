@@ -893,13 +893,13 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
-    fn a_theorem_name_is_not_a_definition() {
+    fn a_theorem_name_is_a_definition_but_not_an_invariant() {
         let spec = parse(
             "VARIABLE x\nInit == x = 0\nLEMMA TypeOKInductive == ASSUME NEW y \\in {0, 1} PROVE y \\in {0, 1}\nTHEOREM InvT == x = x\nNext == x' = x",
         )
         .expect("the spec parses");
         assert!(!spec.definitions.contains_key("TypeOKInductive"));
-        assert!(!spec.definitions.contains_key("InvT"));
+        assert!(spec.definitions.contains_key("InvT"));
         assert!(spec.invariants.is_empty());
         assert!(spec.next.is_some());
     }

@@ -65,25 +65,44 @@ impl Parser {
                 }
                 Token::Assume => {
                     self.advance();
-                    if let Token::Ident(_) = self.peek() {
-                        let start = self.pos;
+                    if let Token::Ident(name) = self.peek().clone()
+                        && *self.peek_n(1) == Token::EqEq
+                    {
                         self.advance();
-                        if *self.peek() == Token::EqEq {
-                            self.advance();
-                            let expr = self.parse_expr()?;
-                            self.assumes.push(expr);
-                            continue;
-                        }
-                        self.pos = start;
+                        self.advance();
+                        let expr = self.parse_expr()?;
+                        self.definitions.insert(name, expr.clone());
+                        self.assumes.push(expr);
+                        continue;
                     }
                     let expr = self.parse_expr()?;
                     self.assumes.push(expr);
                 }
                 Token::Theorem | Token::Lemma => {
                     self.advance();
-                    if matches!(self.peek(), Token::Ident(_)) && *self.peek_n(1) == Token::EqEq {
+                    if let Token::Ident(name) = self.peek().clone()
+                        && *self.peek_n(1) == Token::EqEq
+                    {
                         self.advance();
                         self.advance();
+                        let start = self.pos;
+                        let warnings = self.warnings.len();
+                        match self.parse_expr() {
+                            Ok(expr)
+                                if self.at_unit_start()
+                                    || matches!(self.peek(), Token::Ident(word) if word.as_ref() == "PROOF") =>
+                            {
+                                self.definitions.insert(name, expr);
+                                if !self.at_unit_start() {
+                                    self.skip_to_next_definition();
+                                }
+                                continue;
+                            }
+                            _ => {
+                                self.pos = start;
+                                self.warnings.truncate(warnings);
+                            }
+                        }
                     }
                     self.skip_to_next_definition();
                 }

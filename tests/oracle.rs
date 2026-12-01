@@ -3698,3 +3698,26 @@ fn test_should_pass_unicode_layout_wide() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// `ASSUME Name == e` and `THEOREM`/`LEMMA`/`COROLLARY Name == e` define `Name`
+/// as `e`, as in SANY (#214, #234). A theorem followed by a proof, and one
+/// stated as `ASSUME ... PROVE`, are still read. A theorem named like an
+/// invariant is not checked as one. TLC finds 2 distinct states.
+#[test]
+fn test_should_pass_named_assume_theorem() {
+    let path = Path::new("test_cases/should_pass/named_assume_theorem.tla");
+    let spec = parse(&fs::read_to_string(path).unwrap()).unwrap();
+    assert!(
+        !spec
+            .invariant_names
+            .iter()
+            .flatten()
+            .any(|n| n.as_ref() == "InvT"),
+        "{:?}",
+        spec.invariant_names
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("got: {other:?}"),
+    }
+}
