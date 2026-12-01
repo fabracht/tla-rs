@@ -3698,3 +3698,34 @@ fn test_should_pass_unicode_layout_wide() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// `SelectSeq(s, Test)` takes its test as an operator name, an operator
+/// parameter, an instance operator `M!Odd`, a `LET` operator or a `LAMBDA`, as in
+/// TLC (#212): every invariant holds.
+#[test]
+fn test_should_pass_selectseq_named_test() {
+    let path = Path::new("test_cases/should_pass/selectseq_named_test/selectseq_named_test.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// `SortSeq(s, Op)` takes its comparator as an operator name or an operator
+/// parameter as well as a `LAMBDA`, as in TLC.
+#[test]
+fn test_should_pass_sortseq_named_comparator() {
+    let path = Path::new("test_cases/should_pass/sortseq_named_comparator.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An error in a `SortSeq` comparator is reported, as in TLC, rather than
+/// treated as "equal" and dropped.
+#[test]
+fn test_should_error_sortseq_comparator_error() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_error.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}

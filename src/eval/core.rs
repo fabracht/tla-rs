@@ -27,6 +27,17 @@ use std::sync::Arc;
 pub(crate) const STACK_RED_ZONE: usize = 512 * 1024;
 pub(crate) const STACK_GROWTH: usize = 8 * 1024 * 1024;
 
+/// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
+/// built-in such as `SelectSeq` applies its operator argument.
+fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
+    match operator {
+        Expr::Var(name) => Some(Expr::FnCall(name.clone(), args)),
+        Expr::QualifiedCall(instance, name, instance_args) if instance_args.is_empty() => {
+            Some(Expr::QualifiedCall(instance.clone(), name.clone(), args))
+        }
+        _ => None,
+    }
+}
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs))
 }
@@ -1211,9 +1222,13 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     }
                     b
                 } else {
-                    return Err(EvalError::domain_error(
-                        "SelectSeq test must be a LAMBDA expression",
-                    ));
+                    let call =
+                        operator_call(test, vec![Expr::Lit(elem.clone())]).ok_or_else(|| {
+                            EvalError::domain_error(
+                                "SelectSeq test must be an operator name or a LAMBDA expression",
+                            )
+                        })?;
+                    eval_bool(&call, env, defs)?
                 };
                 if keep {
                     result.push(elem);
@@ -1282,32 +1297,45 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SortSeq(seq_expr, cmp_expr) => {
-            let tv = eval_tuple(seq_expr, env, defs)?;
-            let mut result = tv;
-            if let Expr::Lambda(params, body) = cmp_expr.as_ref() {
-                if params.len() != 2 {
-                    return Err(EvalError::domain_error(
-                        "SortSeq comparator must take exactly 2 arguments",
-                    ));
-                }
-                let param_a = &params[0];
-                let param_b = &params[1];
-                let mut local = env.clone();
-                result.sort_by(|a, b| {
-                    local.insert(param_a.clone(), a.clone());
-                    local.insert(param_b.clone(), b.clone());
-                    match eval_bool(body, &mut local, defs) {
-                        Ok(true) => std::cmp::Ordering::Less,
-                        Ok(false) => std::cmp::Ordering::Greater,
-                        Err(_) => std::cmp::Ordering::Equal,
+            let mut result = eval_tuple(seq_expr, env, defs)?;
+            let mut local = env.clone();
+            let mut failure = None;
+            let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
+                match cmp_expr.as_ref() {
+                    Expr::Lambda(params, body) if params.len() == 2 => {
+                        local.insert(params[0].clone(), a.clone());
+                        local.insert(params[1].clone(), b.clone());
+                        eval_bool(body, &mut local, defs)
                     }
-                });
-            } else {
-                return Err(EvalError::domain_error(
-                    "SortSeq comparator must be a LAMBDA expression",
-                ));
+                    Expr::Lambda(..) => Err(EvalError::domain_error(
+                        "SortSeq comparator must take exactly 2 arguments",
+                    )),
+                    _ => {
+                        let call = operator_call(
+                            cmp_expr,
+                            vec![Expr::Lit(a.clone()), Expr::Lit(b.clone())],
+                        )
+                        .ok_or_else(|| {
+                            EvalError::domain_error(
+                                "SortSeq comparator must be an operator name or a LAMBDA expression",
+                            )
+                        })?;
+                        eval_bool(&call, &mut local, defs)
+                    }
+                }
+            };
+            result.sort_by(|a, b| match precedes(a, b) {
+                Ok(true) => std::cmp::Ordering::Less,
+                Ok(false) => std::cmp::Ordering::Greater,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    std::cmp::Ordering::Equal
+                }
+            });
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(Value::tuple(result)),
             }
-            Ok(Value::tuple(result))
         }
 
         Expr::PrintT(val) => {
