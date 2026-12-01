@@ -62,6 +62,10 @@ impl ValidateSpecOutput {
             error: Some(error),
         }
     }
+
+    pub fn with_warnings(self, warnings: Vec<ParseWarning>) -> Self {
+        Self { warnings, ..self }
+    }
 }
 
 #[derive(Serialize, JsonSchema, Debug, Clone)]
@@ -154,6 +158,10 @@ impl ListInvariantsOutput {
             warnings: Vec::new(),
             error: Some(error),
         }
+    }
+
+    pub fn with_warnings(self, warnings: Vec<ParseWarning>) -> Self {
+        Self { warnings, ..self }
     }
 }
 
