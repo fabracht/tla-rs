@@ -290,6 +290,40 @@ fn run_sweep(
     }
 }
 
+fn print_spec_header(spec_path: &str, spec: &Spec) {
+    println!("Checking spec: {}", spec_path);
+    if !spec.extends.is_empty() {
+        println!(
+            "  Extends: {}",
+            spec.extends
+                .iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    println!(
+        "  Variables: {}",
+        spec.vars
+            .iter()
+            .map(|s| s.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !spec.constants.is_empty() {
+        println!(
+            "  Constants: {}",
+            spec.constants
+                .iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    println!("  Invariants: {}", spec.invariants.len());
+    println!();
+}
+
 fn missing_value(args: &[String], i: usize) -> bool {
     args.get(i).is_none_or(|arg| arg.starts_with('-'))
 }
@@ -925,7 +959,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        if config.verbosity >= 2 {
+        if config.verbosity >= 2 && !config.json_output {
             println!("  Config: {}", cfg_file.display());
         }
     }
@@ -1082,37 +1116,9 @@ fn main() -> ExitCode {
         }
     }
 
-    println!("Checking spec: {}", spec_path);
-    if !spec.extends.is_empty() {
-        println!(
-            "  Extends: {}",
-            spec.extends
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+    if !config.json_output {
+        print_spec_header(&spec_path, &spec);
     }
-    println!(
-        "  Variables: {}",
-        spec.vars
-            .iter()
-            .map(|s| s.as_ref())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    if !spec.constants.is_empty() {
-        println!(
-            "  Constants: {}",
-            spec.constants
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    println!("  Invariants: {}", spec.invariants.len());
-    println!();
 
     if config.dot_mode != DotMode::default() && config.export_dot_path.is_none() {
         eprintln!("warning: --dot-mode has no effect without --export-dot");
