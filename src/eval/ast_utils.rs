@@ -446,25 +446,43 @@ pub(crate) fn refers_through_definitions(
 
 /// Whether `expr` contains a temporal operator, directly or through the definitions
 /// it calls.
+/// Whether the definition `name` with body `body` calls itself, directly or
+/// through the definitions it calls, before any operator argument is substituted.
+pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(
+        body,
+        defs,
+        &|e| matches!(e, Expr::FnCall(callee, _) if callee == name),
+    )
+}
+
+/// Whether `expr` itself contains a temporal operator, directly or through the
+/// definitions it calls, counting a call of an unknown operator (an operator
+/// parameter) as not temporal.
+pub(crate) fn defines_temporal(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &is_temporal_operator)
+}
+
+fn is_temporal_operator(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Always(_)
+            | Expr::Eventually(_)
+            | Expr::LeadsTo(_, _)
+            | Expr::WeakFairness(_, _)
+            | Expr::StrongFairness(_, _)
+            | Expr::BoxAction(_, _)
+            | Expr::DiamondAction(_, _)
+    )
+}
+
 pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = BTreeSet::new();
-    let is_temporal = |e: &Expr| {
-        matches!(
-            e,
-            Expr::Always(_)
-                | Expr::Eventually(_)
-                | Expr::LeadsTo(_, _)
-                | Expr::WeakFairness(_, _)
-                | Expr::StrongFairness(_, _)
-                | Expr::BoxAction(_, _)
-                | Expr::DiamondAction(_, _)
-        )
-    };
     refers_through_defs(
         expr,
         defs,
         &mut visited,
-        &is_temporal,
+        &is_temporal_operator,
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: true,
@@ -671,13 +689,12 @@ fn refers_through_defs(
                     } else {
                         format!("{name}{operators:?}").into()
                     };
-                    if visited.contains(&key) {
+                    if visited.contains(&key)
+                        || (visited.contains(name) && calls_itself(name, body, defs))
+                    {
                         return false;
                     }
-                    if visited.contains(name) {
-                        return scope.unknown_calls_match;
-                    }
-                    visited.insert(name.clone());
+                    let entered = visited.insert(name.clone());
                     visited.insert(key.clone());
                     let result = if operators.is_empty() {
                         refers_through_defs(body, defs, visited, leaf, scope)
@@ -691,7 +708,9 @@ fn refers_through_defs(
                         )
                     };
                     visited.remove(&key);
-                    visited.remove(name);
+                    if entered {
+                        visited.remove(name);
+                    }
                     result
                 }
                 None => scope.unknown_calls_match,

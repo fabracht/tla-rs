@@ -975,11 +975,8 @@ impl Normalizer<'_> {
             return call.clone();
         }
         let recursive = local.is_none()
-            && crate::eval::refers_through_definitions(
-                &body,
-                self.defs,
-                &|e| matches!(e, Expr::FnCall(callee, _) if callee == name),
-            );
+            && crate::eval::calls_itself(name, &body, self.defs)
+            && !crate::eval::defines_temporal(&body, self.defs);
         let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
         let body = crate::substitution::substitute_expr(&body, &subs);
         if local.is_none() && (recursive || !crate::eval::reaches_temporal(&body, self.defs)) {
