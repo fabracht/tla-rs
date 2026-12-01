@@ -1219,37 +1219,39 @@ impl Parser {
                     expr = Expr::ReflexiveTransitiveClosure(Box::new(expr));
                 }
                 Token::Bang => {
-                    self.advance();
-                    let op_name = self.expect_ident()?;
-                    let mut args = Vec::new();
-                    if *self.peek() == Token::LParen {
-                        self.advance();
-                        if *self.peek() != Token::RParen {
-                            args.push(self.parse_expr()?);
-                            while *self.peek() == Token::Comma {
-                                self.advance();
-                                args.push(self.parse_expr()?);
-                            }
-                        }
-                        self.expect(Token::RParen)?;
-                    }
-                    let instance = match expr {
-                        Expr::QualifiedCall(outer, nested, nested_args)
-                            if nested_args.is_empty() =>
-                        {
-                            match *outer {
-                                Expr::Var(outer) => Expr::Var(format!("{outer}!{nested}").into()),
-                                other => Expr::QualifiedCall(Box::new(other), nested, nested_args),
-                            }
-                        }
-                        other => other,
-                    };
-                    expr = Expr::QualifiedCall(Box::new(instance), op_name, args);
+                    expr = self.parse_qualified_suffix(expr)?;
                 }
                 _ => break,
             }
         }
         Ok(expr)
+    }
+
+    pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
+        self.expect(Token::Bang)?;
+        let op_name = self.expect_ident()?;
+        let mut args = Vec::new();
+        if *self.peek() == Token::LParen {
+            self.advance();
+            if *self.peek() != Token::RParen {
+                args.push(self.parse_expr()?);
+                while *self.peek() == Token::Comma {
+                    self.advance();
+                    args.push(self.parse_expr()?);
+                }
+            }
+            self.expect(Token::RParen)?;
+        }
+        let instance = match expr {
+            Expr::QualifiedCall(outer, nested, nested_args) if nested_args.is_empty() => {
+                match *outer {
+                    Expr::Var(outer) => Expr::Var(format!("{outer}!{nested}").into()),
+                    other => Expr::QualifiedCall(Box::new(other), nested, nested_args),
+                }
+            }
+            other => other,
+        };
+        Ok(Expr::QualifiedCall(Box::new(instance), op_name, args))
     }
 }
 

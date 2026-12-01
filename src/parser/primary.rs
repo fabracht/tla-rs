@@ -714,7 +714,7 @@ impl Parser {
             Ok(Expr::Unchanged(vars))
         } else {
             let var = self.expect_ident()?;
-            if !matches!(self.peek(), Token::LBracket | Token::Dot) {
+            if !matches!(self.peek(), Token::LBracket | Token::Dot | Token::Bang) {
                 return Ok(Expr::Unchanged(vec![var]));
             }
             let mut operand = Expr::Var(var);
@@ -730,6 +730,9 @@ impl Parser {
                         self.advance();
                         let field = self.expect_ident()?;
                         operand = Expr::RecordAccess(Box::new(operand), field);
+                    }
+                    Token::Bang => {
+                        operand = self.parse_qualified_suffix(operand)?;
                     }
                     _ => break,
                 }
