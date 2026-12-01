@@ -3686,3 +3686,15 @@ fn test_should_pass_unicode_layout() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// Bullets align by UTF-16 code unit, as in SANY: the emoji in the comment counts
+/// two columns, so the second `/\` continues the list and `Next` has two
+/// conjuncts. TLC 2026.10.03 finds 2 distinct states (#194).
+#[test]
+fn test_should_pass_unicode_layout_wide() {
+    let path = Path::new("test_cases/should_pass/unicode_layout_wide.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("got: {other:?}"),
+    }
+}

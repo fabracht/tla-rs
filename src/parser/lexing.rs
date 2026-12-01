@@ -142,7 +142,7 @@ impl Parser {
     }
 
     pub(super) fn column_of(&self, byte_offset: u32) -> u32 {
-        self.source.line_char_col(byte_offset).1 as u32 - 1
+        self.source.layout_column(byte_offset)
     }
 
     pub(super) fn line_of(&self, byte_offset: u32) -> u32 {
