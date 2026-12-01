@@ -1874,3 +1874,85 @@ fn validate_spec_warns_about_a_definition_of_an_extended_module_that_did_not_par
         "got: {warnings:?}"
     );
 }
+
+const CFG_ERROR_SPEC: &str = "test_cases/should_error/cfg_error_warnings/cfg_error_warnings.tla";
+
+fn names_every_unparsed_definition(warnings: &[tla_checker::mcp::schema::ParseWarning]) -> bool {
+    ["Init", "InvBad", "Live"].iter().all(|name| {
+        warnings.iter().any(|w| {
+            w.message.contains(&format!(
+                "`{name}` is defined, but its definition did not parse"
+            )) || w
+                .message
+                .contains(&format!("failed to parse operator '{name}'"))
+        })
+    })
+}
+
+#[test]
+fn validate_spec_keeps_the_parse_warnings_when_the_cfg_fails() {
+    let out = runner::validate_spec(&ValidateSpecInput {
+        spec_path: CFG_ERROR_SPEC.to_string(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    assert!(matches!(out.status, ValidationStatus::Error));
+    let error = out
+        .error
+        .as_ref()
+        .map(|e| e.message.clone())
+        .unwrap_or_default();
+    assert!(error.contains("cfg apply error"), "{error}");
+    assert!(
+        names_every_unparsed_definition(&out.warnings),
+        "got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn list_invariants_keeps_the_parse_warnings_when_the_cfg_fails() {
+    let out = runner::list_invariants(&ListInvariantsInput {
+        spec_path: CFG_ERROR_SPEC.to_string(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    assert!(matches!(out.status, ValidationStatus::Error));
+    assert!(
+        names_every_unparsed_definition(&out.warnings),
+        "got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn check_spec_keeps_the_parse_warnings_when_the_cfg_fails() {
+    let out = runner::check_spec(&CheckSpecInput {
+        spec_path: CFG_ERROR_SPEC.to_string(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    });
+    assert!(
+        matches!(out.outcome, CheckOutcome::Error { .. }),
+        "got: {:?}",
+        out.outcome
+    );
+    assert!(
+        names_every_unparsed_definition(&out.warnings),
+        "got: {:?}",
+        out.warnings
+    );
+}
