@@ -3698,3 +3698,42 @@ fn test_should_pass_unicode_layout_wide() {
         other => panic!("got: {other:?}"),
     }
 }
+
+fn reachable_states(path: &Path) -> usize {
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => stats.states_explored,
+        other => panic!("{}: {other:?}", path.display()),
+    }
+}
+
+/// A call `T(e)` of an operator parameter inside a recursive operator is
+/// analyzed with the operator passed in, so a constant quantifier domain around a
+/// temporal formula is accepted, as in TLC (#391): 3 distinct states.
+#[test]
+fn test_should_pass_operator_parameter_call_recursive() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_recursive.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// The same through an operator of an extended module, which the parser does not
+/// inline (#391).
+#[test]
+fn test_should_pass_operator_parameter_call_extended() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_extended.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A doubly recursive operator calling its operator parameter is not inlined
+/// into the SPECIFICATION level after level: it is not temporal once its
+/// arguments are in place (#391). TLC finds 3 distinct states.
+#[test]
+fn test_should_pass_operator_parameter_call_doubly_recursive() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_doubly_recursive.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}

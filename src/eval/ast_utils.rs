@@ -643,11 +643,23 @@ fn refers_through_defs(
                 return true;
             }
             match defs.get(name) {
-                Some((_, body)) => {
+                Some((params, body)) => {
                     if !visited.insert(name.clone()) {
                         return false;
                     }
-                    let result = refers_through_defs(body, defs, visited, leaf, scope);
+                    let result = if params.len() == args.len() && !params.is_empty() {
+                        let subs: Vec<(Arc<str>, Expr)> =
+                            params.iter().cloned().zip(args.iter().cloned()).collect();
+                        refers_through_defs(
+                            &crate::substitution::substitute_expr(body, &subs),
+                            defs,
+                            visited,
+                            leaf,
+                            scope,
+                        )
+                    } else {
+                        refers_through_defs(body, defs, visited, leaf, scope)
+                    };
                     visited.remove(name);
                     result
                 }
