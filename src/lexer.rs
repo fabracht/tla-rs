@@ -562,12 +562,16 @@ impl<'a> Lexer<'a> {
                 while self.peek_char() == Some('-') {
                     self.advance();
                 }
-                let line_end = self.input[self.pos..]
-                    .find('\n')
-                    .map_or(self.input.len(), |end| self.pos + end);
-                let opens_module = line_start
-                    && self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
-                if opens_module {
+                let module_line_end = line_start
+                    .then(|| {
+                        self.input[self.pos..]
+                            .find('\n')
+                            .map_or(self.input.len(), |end| self.pos + end)
+                    })
+                    .filter(|&line_end| {
+                        self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE")
+                    });
+                if let Some(line_end) = module_line_end {
                     self.open_modules += 1;
                     self.pos = line_end;
                 } else if self.pos - start < 4 {
@@ -1638,6 +1642,15 @@ mod tests {
         let started = std::time::Instant::now();
         let tokens = Lexer::new(&input).tokenize().unwrap();
         assert_eq!(tokens.len(), 2 * elements.len() + 4);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn separators_on_one_line_lex_in_linear_time() {
+        let input = format!("Inv == TRUE {}", "---- ".repeat(200_000));
+        let started = std::time::Instant::now();
+        let tokens = Lexer::new(&input).tokenize().unwrap();
+        assert_eq!(tokens.len(), 4);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
