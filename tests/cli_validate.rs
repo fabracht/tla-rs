@@ -99,3 +99,37 @@ fn a_parse_warning_names_its_file_line_and_column() {
     );
     assert!(!stderr.contains("at offset"), "stderr: {stderr}");
 }
+
+fn validate_text(name: &str, text: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("tla_cli_validate_{name}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = format!("{name}.tla");
+    std::fs::write(dir.join(&file), text).expect("spec written");
+    let output = validate(dir.to_str().expect("utf-8 temp dir"), &file);
+    let _ = std::fs::remove_dir_all(&dir);
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_parse_warning_at_the_end_of_input_names_its_position() {
+    let stderr = validate_text(
+        "WarnEof",
+        "---- MODULE WarnEof ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nBad == 1 +\n====\n",
+    );
+    assert!(
+        stderr.contains("found end of input)\n    --> WarnEof.tla:6:5"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_dropped_temporal_part_names_the_specification() {
+    let stderr = validate_text(
+        "WarnTemporal",
+        "---- MODULE WarnTemporal ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nSpec == Init /\\ [][Next]_x /\\ <<Next>>_x\n====\n",
+    );
+    assert!(
+        stderr.contains("dropping\n    --> WarnTemporal.tla:5:1"),
+        "stderr: {stderr}"
+    );
+}
