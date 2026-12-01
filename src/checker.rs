@@ -2654,6 +2654,26 @@ pub fn format_value(val: &Value) -> String {
     }
 }
 
+const VALUE_NOTE_CHARS: usize = 200;
+
+fn format_value_capped(val: &Value) -> String {
+    let text = format_value(val);
+    let Some((cut, _)) = text.char_indices().nth(VALUE_NOTE_CHARS) else {
+        return text;
+    };
+    let (count, unit) = match val {
+        Value::Set(s) => (s.len(), "element"),
+        Value::Fn(f) => (f.len(), "element"),
+        Value::Record(r) => (r.len(), "field"),
+        Value::Tuple(t) => (t.len(), "element"),
+        Value::Str(s) => (s.chars().count(), "character"),
+        _ => (text.chars().count(), "character"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    let kept = text[..cut].trim_end_matches([',', ' ', '@']);
+    format!("{kept}… ({count} {unit}{plural})")
+}
+
 pub fn format_eval_error(err: &EvalError) -> String {
     match err {
         EvalError::NotEnumerable { var, source, .. } => format!(
@@ -2731,7 +2751,7 @@ pub fn eval_error_to_diagnostic(err: &EvalError) -> crate::diagnostic::Diagnosti
             } else {
                 format!("type mismatch: expected {}, got {}", expected, type_name)
             };
-            Diagnostic::error(msg).with_note(format!("value was: {}", format_value(got)))
+            Diagnostic::error(msg).with_note(format!("value was: {}", format_value_capped(got)))
         }
         EvalError::DivisionByZero { .. } => Diagnostic::error("division by zero"),
         EvalError::EmptyChoose { .. } => Diagnostic::error("CHOOSE found no satisfying value")
@@ -3295,6 +3315,52 @@ mod tests {
 
     use super::*;
     use crate::ast::Expr;
+
+    #[test]
+    fn a_large_value_note_is_capped_with_its_size() {
+        let set = Value::set((1..=20_000).map(Value::Int).collect());
+        let note = format_value_capped(&set);
+        assert!(note.starts_with("{1, 2, 3, "), "{note}");
+        assert!(note.ends_with(", 51, 52… (20000 elements)"), "{note}");
+    }
+
+    #[test]
+    fn a_small_value_note_is_printed_whole() {
+        let set = Value::set((1..=3).map(Value::Int).collect());
+        assert_eq!(format_value_capped(&set), "{1, 2, 3}");
+    }
+
+    #[test]
+    fn a_capped_singleton_note_counts_one_element() {
+        let inner = Value::set((1..=3000).map(Value::Int).collect());
+        let note = format_value_capped(&Value::set([inner].into_iter().collect()));
+        assert!(note.ends_with("… (1 element)"), "{note}");
+    }
+
+    #[test]
+    fn a_type_mismatch_note_is_capped() {
+        let error = EvalError::TypeMismatch {
+            expected: "Int",
+            got: Value::set((1..=20_000).map(Value::Int).collect()),
+            context: None,
+            span: None,
+        };
+        let rendered = eval_error_to_diagnostic(&error).render_simple();
+        assert!(rendered.contains("value was: {1, 2, 3, "), "{rendered}");
+        assert!(rendered.contains("… (20000 elements)"), "{rendered}");
+        assert!(rendered.len() < 400, "{} bytes", rendered.len());
+    }
+
+    #[test]
+    fn a_long_string_note_is_cut_on_a_character_boundary() {
+        let text: String = "é".repeat(500);
+        let note = format_value_capped(&Value::Str(text.into()));
+        assert!(note.ends_with("… (500 characters)"), "{note}");
+        assert_eq!(
+            note.chars().count(),
+            VALUE_NOTE_CHARS + "… (500 characters)".chars().count()
+        );
+    }
 
     #[test]
     fn json_output_escapes_control_characters_in_errors() {
