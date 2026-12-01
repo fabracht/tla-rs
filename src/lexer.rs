@@ -410,7 +410,7 @@ const BACKSLASH_OPERATORS: [&str; 58] = [
     "wr",
 ];
 
-const UNICODE_OPERATORS: [(&str, &str); 31] = [
+const UNICODE_OPERATORS: [(&str, &str); 35] = [
     ("≜", "=="),
     ("⇔", "<=>"),
     ("÷", "\\div"),
@@ -442,6 +442,10 @@ const UNICODE_OPERATORS: [(&str, &str); 31] = [
     ("∝", "\\propto"),
     ("⋆", "\\star"),
     ("◯", "\\bigcirc"),
+    ("⪯", "\\preceq"),
+    ("⪰", "\\succeq"),
+    ("●", "\\bullet"),
+    ("‥", ".."),
 ];
 
 pub struct Lexer<'a> {
@@ -503,7 +507,7 @@ impl<'a> Lexer<'a> {
     /// the subscript operator, not the head of the variable name.
     fn underscore_begins_ident(&self) -> bool {
         let before = &self.input[..self.pos];
-        if before.ends_with(']') || before.ends_with(">>") {
+        if before.ends_with(']') || before.ends_with(">>") || before.ends_with('⟩') {
             return false;
         }
         self.input[self.pos..]
@@ -648,6 +652,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn unicode_operator(&mut self) -> Option<Token> {
+        if self.input.as_bytes().get(self.pos).is_none_or(u8::is_ascii) {
+            return None;
+        }
         let (symbol, ascii) = UNICODE_OPERATORS
             .iter()
             .find(|(symbol, _)| self.starts_with(symbol))?;

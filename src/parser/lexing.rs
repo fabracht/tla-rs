@@ -142,7 +142,7 @@ impl Parser {
     }
 
     pub(super) fn column_of(&self, byte_offset: u32) -> u32 {
-        self.source.line_col(byte_offset).1 as u32 - 1
+        self.source.line_char_col(byte_offset).1 as u32 - 1
     }
 
     pub(super) fn line_of(&self, byte_offset: u32) -> u32 {
@@ -161,9 +161,7 @@ impl Parser {
         if self.paren_depth > 0 {
             return false;
         }
-        let col = self.current_column();
-        let line = self.current_line();
-        line != list_line && col != list_col
+        self.current_line() != list_line && self.current_column() != list_col
     }
 
     pub(super) fn peek(&self) -> &Token {

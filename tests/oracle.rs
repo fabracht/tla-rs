@@ -3674,3 +3674,15 @@ fn test_should_pass_unicode_operator_forms() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// Junction-list bullets are aligned by character, so `Init ≜ ∧ ...` with its
+/// bullets under the first, nested `∨ ∧` lists, `0‥2` and `⟨Next⟩_vars` read as
+/// in SANY (#194): TLC 2026.10.03 finds 6 distinct states and no error.
+#[test]
+fn test_should_pass_unicode_layout() {
+    let path = Path::new("test_cases/should_pass/unicode_layout.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 6),
+        other => panic!("got: {other:?}"),
+    }
+}
