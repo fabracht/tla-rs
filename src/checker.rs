@@ -559,7 +559,10 @@ pub fn prepare_spec(
     for module in &spec.extends {
         stdlib::load_module(module, &mut domains);
     }
-    for (k, v) in user_constants {
+    for (k, v) in user_constants
+        .into_iter()
+        .filter(|(name, _)| !spec.theorem_names.contains(name))
+    {
         domains.insert(k, v);
     }
 

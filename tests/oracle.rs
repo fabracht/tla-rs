@@ -3839,3 +3839,13 @@ fn test_should_pass_theorem_not_suggested_as_invariant() {
         "{warning:?}"
     );
 }
+
+/// A cfg `CONSTANT T = v` does not replace a theorem `T` from an extended module,
+/// as in TLC: `Inv == T` holds.
+#[test]
+fn test_should_pass_theorem_constant_ignored() {
+    let path =
+        Path::new("test_cases/should_pass/theorem_constant_ignored/theorem_constant_ignored.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
