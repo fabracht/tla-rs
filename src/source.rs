@@ -62,9 +62,7 @@ impl Source {
     }
 
     fn wide_excess_before(&self, offset: u32) -> u32 {
-        let index = self
-            .wide_chars
-            .partition_point(|&(start, _)| start < offset);
+        let index = self.wide_chars.partition_point(|&(end, _)| end <= offset);
         index
             .checked_sub(1)
             .and_then(|i| self.wide_chars.get(i))
@@ -100,15 +98,17 @@ impl Source {
     }
 }
 
-/// Each non-ASCII character's byte offset with the running total, through that
-/// character, of its UTF-8 bytes beyond its UTF-16 code units.
+/// The byte offset just past each non-ASCII character, with the running total,
+/// through that character, of its UTF-8 bytes beyond its UTF-16 code units. Only
+/// characters that end at or before an offset count toward its column, so the
+/// excess subtracted never exceeds the bytes it covers.
 fn compute_wide_chars(text: &str) -> Vec<(u32, u32)> {
     let mut excess = 0;
     text.char_indices()
         .filter(|(_, c)| !c.is_ascii())
         .map(|(offset, c)| {
             excess += (c.len_utf8() - c.len_utf16()) as u32;
-            (offset as u32, excess)
+            ((offset + c.len_utf8()) as u32, excess)
         })
         .collect()
 }
@@ -168,5 +168,13 @@ mod tests {
         assert_eq!(column("x"), 2);
         assert_eq!(column("/\\"), 3);
         assert_eq!(column("plain"), 0);
+    }
+
+    #[test]
+    fn layout_column_inside_a_multibyte_character_does_not_underflow() {
+        let src = Source::new("test.tla", "≜x");
+        assert_eq!(src.layout_column(0), 0);
+        assert_eq!(src.layout_column(1), 1);
+        assert_eq!(src.layout_column(3), 1);
     }
 }
