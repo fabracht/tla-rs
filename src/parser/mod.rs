@@ -905,6 +905,20 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
+    fn a_theorem_that_does_not_parse_keeps_the_division_warning() {
+        let (_, warnings) = parse_with_warnings(
+            "VARIABLE x\nInit == x = 0\nTHEOREM T == x / 2 = 0 /\\ (Init => \\EE y : y = x)\nHalf == x / 2\nNext == x' = x",
+        )
+        .expect("the spec parses");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.value.contains("integer division")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
     fn a_proof_define_or_let_is_not_a_definition() {
         let spec = parse(
             "VARIABLE x\nInit == x = 0\nTHEOREM T == LET InvL == x = 7 IN InvL\n<1> DEFINE InvX == x = 5\n           TypeOKY == x = 6\n<1>1. LET InvZ == x = 8 IN InvZ\n  OBVIOUS\n<1> QED BY DEF Init\nNext == x' = x",

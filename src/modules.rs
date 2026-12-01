@@ -370,6 +370,9 @@ impl Declarations {
             if let Some(definition) = imports.scoped.get(&link.key) {
                 self.definitions
                     .insert(link.name.clone(), definition.clone());
+                if link.theorem {
+                    self.theorem_names.insert(link.name.clone());
+                }
             }
         }
     }
@@ -434,6 +437,7 @@ struct Link {
     name: Arc<str>,
     key: Arc<str>,
     local: bool,
+    theorem: bool,
 }
 
 /// What a module's unnamed `INSTANCE`s bring in: the names it sees, and the
@@ -571,10 +575,11 @@ impl InstanceResolver {
                 return Ok(None);
             }
         };
-        let (extends, instances, definitions) = (
+        let (extends, instances, definitions, theorem_names) = (
             module.extends.clone(),
             module.instances.clone(),
             module.definitions.clone(),
+            module.theorem_names.clone(),
         );
         let declared = self.declared_with_extends(name, &mut Vec::new());
         loading.push(name.clone());
@@ -601,6 +606,7 @@ impl InstanceResolver {
                 name: op.clone(),
                 key: format!("{name}!{op}#{copy}").into(),
                 local: false,
+                theorem: theorem_names.contains(op),
             })
             .collect();
         let in_scope: Vec<&Link> = inner
@@ -666,6 +672,7 @@ impl InstanceResolver {
                 name: nested.alias.clone()?,
                 key: key.clone(),
                 local: false,
+                theorem: false,
             })
         });
         let links = in_scope

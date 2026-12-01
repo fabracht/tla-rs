@@ -3757,6 +3757,7 @@ fn test_should_error_cfg_names_theorem() {
         "INVARIANT TInv",
         "PROPERTY TLive",
         "PROPERTY TSafe",
+        "CONSTANT N <- TTwo",
     ] {
         let mut spec = parse(&input).expect("spec parses");
         let cfg = parse_cfg(&format!(
@@ -3775,8 +3776,66 @@ fn test_should_error_cfg_names_theorem() {
             panic!("{directive} must be rejected");
         };
         assert!(
-            message.contains("not found in spec"),
+            message.contains("not found in spec") || message.contains("no definition 'TTwo'"),
             "{directive}: {message}"
         );
     }
+}
+
+/// A theorem name cannot be replaced from the cfg either, as in TLC.
+#[test]
+fn test_should_error_cfg_overrides_theorem() {
+    let path = Path::new("test_cases/should_error/cfg_names_theorem.tla");
+    let input = fs::read_to_string(path).unwrap();
+    let spec = parse(&input).expect("spec parses");
+    let cfg = parse_cfg("CONSTANT N = 3\nCONSTANT TTwo <- APos\nSPECIFICATION Spec\n")
+        .expect("cfg parses");
+    let Err(message) = override_operators(&cfg, spec, &input, Some(path), &[]) else {
+        panic!("TTwo <- APos must be rejected");
+    };
+    assert!(
+        message.contains("'TTwo' is neither a CONSTANT"),
+        "{message}"
+    );
+}
+
+/// A theorem of a module brought in by an unnamed `INSTANCE` cannot be named from
+/// the cfg, as in TLC.
+#[test]
+fn test_should_error_cfg_names_instance_theorem() {
+    let path = Path::new(
+        "test_cases/should_error/cfg_names_instance_theorem/cfg_names_instance_theorem.tla",
+    );
+    let mut spec = parse(&fs::read_to_string(path).unwrap()).expect("spec parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut CheckerConfig::default(),
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("INVARIANT MT must be rejected");
+    };
+    assert!(message.contains("'MT' not found in spec"), "{message}");
+}
+
+/// A theorem is not suggested as an unchecked invariant, since the cfg cannot
+/// name it.
+#[test]
+fn test_should_pass_theorem_not_suggested_as_invariant() {
+    let spec = parse(
+        "VARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nTHEOREM Bounded == x \\in 0..2\nInv == x < 3",
+    )
+    .expect("spec parses");
+    let warning =
+        tla_checker::checker::unchecked_predicate_warning(&spec, &CheckerConfig::default());
+    assert!(
+        warning.as_deref().is_none_or(|w| !w.contains("Bounded")),
+        "{warning:?}"
+    );
 }

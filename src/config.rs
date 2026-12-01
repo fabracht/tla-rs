@@ -775,7 +775,7 @@ pub fn override_operators(
         .iter()
         .filter(|(name, _)| {
             !spec.constants.contains(name)
-                && spec.definitions.contains_key(name)
+                && cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
                 && !cfg.substitutions.iter().any(|(other, _)| other == name)
                 && (root.definitions.contains_key(name)
                     || !definition_is_local(&root, name, spec_path))
@@ -796,7 +796,8 @@ pub fn override_operators(
     if replaced.is_empty() {
         return Ok(spec);
     }
-    let arity = |name: &Arc<str>| match spec.definitions.get(name) {
+    let arity = |name: &Arc<str>| match cfg_definition(&spec.definitions, &spec.theorem_names, name)
+    {
         Some((params, _)) => Some(params.len()),
         None => crate::parser::builtin_arity(name),
     };
@@ -810,7 +811,11 @@ pub fn override_operators(
             ));
         };
         let found = match target.as_ref() {
-            "Nat" | "Int" | "BOOLEAN" | "STRING" if !spec.definitions.contains_key(target) => 0,
+            "Nat" | "Int" | "BOOLEAN" | "STRING"
+                if cfg_definition(&spec.definitions, &spec.theorem_names, target).is_none() =>
+            {
+                0
+            }
             _ if spec.constants.contains(target) => {
                 if !root.definitions.contains_key(name)
                     && crate::parser::builtin_arity(name).is_none()
@@ -822,7 +827,7 @@ pub fn override_operators(
                 }
                 0
             }
-            _ => match spec.definitions.get(target) {
+            _ => match cfg_definition(&spec.definitions, &spec.theorem_names, target) {
                 Some((params, _)) => params.len(),
                 None => {
                     return Err(format!(
@@ -955,6 +960,11 @@ pub fn apply_config(
         if cfg.constants.iter().any(|(n, _)| n == name) {
             warnings.push(format!(
                 "CONSTANT '{name}' is both assigned and substituted in cfg file (the substitution '{name} <- {target}' wins)"
+            ));
+        }
+        if spec.theorem_names.contains(target) {
+            return Err(format!(
+                "substitution '{name} <- {target}': no definition '{target}'"
             ));
         }
         domains.remove(name);
@@ -1123,7 +1133,7 @@ pub fn apply_config(
     if let Some(ref sym_name) = cfg.symmetry
         && cli_symmetry.is_empty()
     {
-        match spec.definitions.get(sym_name.as_ref()) {
+        match cfg_definition(&spec.definitions, &spec.theorem_names, sym_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.symmetry_definition = Some((sym_name.clone(), (**expr).clone()));
             }
@@ -1309,9 +1319,6 @@ fn collect_assumptions(expr: &Expr, out: &mut Vec<Expr>) {
     }
 }
 
-/// The body `expr` stands for when it only names another zero-parameter
-/// definition, as the definition of an operator a cfg substitution replaces does,
-/// followed until it names none.
 /// The definition a cfg directive names. As in TLC, a name defined by a named
 /// `ASSUME` or `THEOREM` cannot be named from the cfg.
 fn cfg_definition<'a>(
@@ -1324,6 +1331,9 @@ fn cfg_definition<'a>(
         .filter(|_| !theorem_names.contains(name))
 }
 
+/// The body `expr` stands for when it only names another zero-parameter
+/// definition, as the definition of an operator a cfg substitution replaces does,
+/// followed until it names none.
 fn referenced_definition(expr: &Arc<Expr>, definitions: &crate::ast::DefinitionMap) -> Arc<Expr> {
     let mut body = expr.clone();
     for _ in 0..definitions.len() {

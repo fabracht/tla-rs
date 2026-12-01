@@ -9,4 +9,5 @@ ASSUME APos == N > 0
 THEOREM TInv == x <= N
 THEOREM TLive == Spec => <>(x = N + 1)
 THEOREM TSafe == Spec => [](x < 2)
+THEOREM TTwo == 2
 ====
