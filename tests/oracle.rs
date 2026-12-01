@@ -3761,3 +3761,34 @@ fn test_should_pass_selectseq_primed_test() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// `SortSeq` with a partial order sorts as TLC's insertion sort does: each element
+/// moves left past every earlier one it precedes.
+#[test]
+fn test_should_pass_sortseq_partial_order() {
+    let path = Path::new("test_cases/should_pass/sortseq_partial_order.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A quantifier bound name that matches a parameterized definition (`n` and
+/// `n(k) == x + k`) is not followed into that definition, so the domain `S(2)` is
+/// still constant and `Live` holds, as in TLC.
+#[test]
+fn test_should_pass_bound_name_like_definition() {
+    let path = Path::new("test_cases/should_pass/bound_name_like_definition.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A `SortSeq` comparator with the wrong arity is rejected even when the sequence
+/// is too short for the comparator to be called; SANY rejects it.
+#[test]
+fn test_should_error_sortseq_comparator_arity() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_arity.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
