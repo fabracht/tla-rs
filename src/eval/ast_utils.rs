@@ -473,6 +473,18 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
     )
 }
 
+/// An argument that stands for an operator rather than a value: a `LAMBDA`, an
+/// instance operator `M!Op`, or the name of an operator with parameters. Only
+/// these are substituted into a called operator's body, since a value argument is
+/// already walked where it is passed.
+fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
+    match arg {
+        Expr::Lambda(..) => true,
+        Expr::QualifiedCall(_, _, args) => args.is_empty(),
+        Expr::Var(name) => defs.get(name).is_some_and(|(params, _)| !params.is_empty()),
+        _ => false,
+    }
+}
 /// Whether some subexpression satisfies `leaf`, following zero-argument and
 /// parameterized definitions (each at most once per path), and with
 /// [`LetScope::Resolved`] the operators of enclosing `LET`s where they are called. A
@@ -644,23 +656,36 @@ fn refers_through_defs(
             }
             match defs.get(name) {
                 Some((params, body)) => {
-                    if !visited.insert(name.clone()) {
+                    let operators: Vec<(Arc<str>, Expr)> = if params.len() == args.len() {
+                        params
+                            .iter()
+                            .zip(args)
+                            .filter(|(_, arg)| is_operator_argument(arg, defs))
+                            .map(|(param, arg)| (param.clone(), arg.clone()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let key: Arc<str> = if operators.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}{operators:?}").into()
+                    };
+                    if !visited.insert(key.clone()) {
                         return false;
                     }
-                    let result = if params.len() == args.len() && !params.is_empty() {
-                        let subs: Vec<(Arc<str>, Expr)> =
-                            params.iter().cloned().zip(args.iter().cloned()).collect();
+                    let result = if operators.is_empty() {
+                        refers_through_defs(body, defs, visited, leaf, scope)
+                    } else {
                         refers_through_defs(
-                            &crate::substitution::substitute_expr(body, &subs),
+                            &crate::substitution::substitute_expr(body, &operators),
                             defs,
                             visited,
                             leaf,
                             scope,
                         )
-                    } else {
-                        refers_through_defs(body, defs, visited, leaf, scope)
                     };
-                    visited.remove(name);
+                    visited.remove(&key);
                     result
                 }
                 None => scope.unknown_calls_match,

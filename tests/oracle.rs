@@ -3737,3 +3737,77 @@ fn test_should_pass_operator_parameter_call_doubly_recursive() {
     );
     assert_eq!(reachable_states(path), 3);
 }
+
+/// A primed operator reached through two levels of higher-order calls
+/// (`Apply(Twice, 5)` with `Twice(v) == Apply(Chk, v)`) is seen as primed, so the
+/// inference engine does not evaluate it as a guard: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_nested_operator_argument_prime() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/nested_operator_argument_prime.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A temporal operator reached through nested higher-order calls is inlined into
+/// the property, which is violated, as TLC reports, under both liveness engines.
+#[test]
+fn test_should_violate_nested_operator_argument_temporal() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/nested_operator_argument_temporal.tla",
+    );
+    for engine in [
+        tla_checker::checker::LivenessEngine::Tableau,
+        tla_checker::checker::LivenessEngine::Legacy,
+    ] {
+        let config = CheckerConfig {
+            liveness_engine: engine,
+            ..Default::default()
+        };
+        let result = check_spec_file_with_config(path, config);
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "{engine:?}: {result:?}"
+        );
+    }
+}
+
+/// A state guard reached through nested higher-order calls is seen as reading
+/// the state: the tableau engine reports the property violated, as TLC does, and
+/// the legacy engine refuses the guarded form instead of passing it.
+#[test]
+fn test_should_violate_nested_operator_argument_state() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/nested_operator_argument_state.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the legacy engine must refuse the state-guarded property");
+    };
+    assert!(
+        message.contains("guarded by a condition on the state"),
+        "{message}"
+    );
+}
