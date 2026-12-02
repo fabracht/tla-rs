@@ -516,6 +516,19 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             error: StructuredError::from_eval(&err, Some(source)),
             partial_stats: None,
         },
+        CheckResult::SuccessorError(check, err, ..) => {
+            let mut error = StructuredError::from_eval(&err, Some(source));
+            error.message = format!(
+                "while evaluating {} on a successor: {}",
+                check.description(),
+                error.message
+            );
+            CheckOutcome::Error {
+                phase: ErrorPhase::Next,
+                error,
+                partial_stats: None,
+            }
+        }
         CheckResult::InvariantError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Invariant,
             error: StructuredError::from_eval(&err, Some(source)),

@@ -1187,6 +1187,9 @@ fn main() -> ExitCode {
             CheckResult::NextError(_, trace, actions, _) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
+            CheckResult::SuccessorError(_, _, trace, actions, _) => {
+                Some((trace.as_slice(), actions.as_slice()))
+            }
             CheckResult::InvariantError(_, trace, actions, _) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
@@ -1467,6 +1470,19 @@ fn main() -> ExitCode {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating Init");
             eprintln!("{}", diag.render_colored(&source, &colors));
+            ExitCode::FAILURE
+        }
+        CheckResult::SuccessorError(check, e, trace, actions, _) => {
+            let diag = eval_error_to_diagnostic(&e).with_note(format!(
+                "error occurred while evaluating {} on a successor of Next",
+                check.description()
+            ));
+            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("Trace to the successor:");
+            print!(
+                "{}",
+                format_trace_with_actions(&trace, &actions, &spec.vars)
+            );
             ExitCode::FAILURE
         }
         CheckResult::NextError(e, trace, actions, _) => {

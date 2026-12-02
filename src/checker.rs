@@ -211,6 +211,35 @@ pub struct PropertyStats {
     pub depth_total: BTreeMap<usize, usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuccessorCheck {
+    Constraint,
+    Refinement,
+    View,
+    ActionProperty,
+}
+
+impl SuccessorCheck {
+    /// The cfg directive or mapping the check comes from, as an error note names it.
+    pub fn description(self) -> &'static str {
+        match self {
+            SuccessorCheck::Constraint => "CONSTRAINT",
+            SuccessorCheck::Refinement => "the refinement check (--check-refinement)",
+            SuccessorCheck::View => "VIEW",
+            SuccessorCheck::ActionProperty => "an action PROPERTY",
+        }
+    }
+
+    pub fn json_status(self) -> &'static str {
+        match self {
+            SuccessorCheck::Constraint => "constraint_error",
+            SuccessorCheck::Refinement => "refinement_error",
+            SuccessorCheck::View => "view_error",
+            SuccessorCheck::ActionProperty => "property_error",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum CheckResult {
     Ok(CheckStats),
@@ -221,6 +250,15 @@ pub enum CheckResult {
     Deadlock(Vec<State>, Vec<Option<Arc<str>>>, CheckStats),
     InitError(EvalError),
     NextError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
+    /// An error evaluating a check on a successor `Next` produced; the trace ends
+    /// at that successor.
+    SuccessorError(
+        SuccessorCheck,
+        EvalError,
+        Vec<State>,
+        Vec<Option<Arc<str>>>,
+        Option<String>,
+    ),
     InvariantError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
     LivenessError(LivenessError, CheckStats),
     MaxStatesExceeded(CheckStats),
@@ -1507,10 +1545,19 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         }
                     }
                     Err(e) => {
-                        let (trace, actions) =
+                        let (mut trace, mut actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        trace.push(transition.state.clone());
+                        actions.push(transition.action.clone());
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
+                        let (check, error) = match state_passes_constraints(
+                            &transition.state,
+                            &mut constraint_env,
+                        ) {
+                            Err(constraint_error) => (SuccessorCheck::Constraint, constraint_error),
+                            Ok(_) => (SuccessorCheck::ActionProperty, e),
+                        };
+                        return CheckResult::SuccessorError(check, error, trace, actions, dot);
                     }
                 }
             }
@@ -1574,10 +1621,18 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     continue;
                 }
                 Err(e) => {
-                    let (trace, actions) =
+                    let (mut trace, mut actions) =
                         reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                    trace.push(transition.state.clone());
+                    actions.push(transition.action.clone());
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::NextError(e, trace, actions, dot);
+                    return CheckResult::SuccessorError(
+                        SuccessorCheck::Constraint,
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                    );
                 }
             }
             if let Some(refinement) = &refinement
@@ -1609,10 +1664,18 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         );
                     }
                     Err(e) => {
-                        let (trace, actions) =
+                        let (mut trace, mut actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        trace.push(transition.state.clone());
+                        actions.push(transition.action.clone());
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
+                        return CheckResult::SuccessorError(
+                            SuccessorCheck::Refinement,
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                        );
                     }
                 }
             }
@@ -1621,10 +1684,18 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
                     Ok(inserted) => inserted,
                     Err(e) => {
-                        let (trace, actions) =
+                        let (mut trace, mut actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        trace.push(transition.state.clone());
+                        actions.push(transition.action.clone());
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
+                        return CheckResult::SuccessorError(
+                            SuccessorCheck::View,
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                        );
                     }
                 };
             if collect_edges
@@ -3168,6 +3239,14 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             format!(
                 r#"{{"status": "init_error", "error": {}}}"#,
                 json_string(&format_eval_error(e))
+            )
+        }
+        CheckResult::SuccessorError(check, e, trace, actions, _) => {
+            format!(
+                r#"{{"status": "{}", "error": {}, "trace": {}}}"#,
+                check.json_status(),
+                json_string(&format_eval_error(e)),
+                trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
         CheckResult::NextError(e, trace, actions, _) => {
