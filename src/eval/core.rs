@@ -1276,8 +1276,10 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     n, max
                 )));
             }
-            let perms = permutations(&elements);
-            let result: BTreeSet<Value> = perms.into_iter().map(Value::tuple).collect();
+            let result: BTreeSet<Value> = permutations(&elements)
+                .into_iter()
+                .map(|images| Value::func(elements.iter().cloned().zip(images).collect()))
+                .collect();
             Ok(Value::set(result))
         }
 
