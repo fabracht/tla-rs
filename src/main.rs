@@ -1159,7 +1159,9 @@ fn main() -> ExitCode {
     if config.json_output {
         println!("{}", check_result_to_json(&result, &spec));
         return match &result {
-            CheckResult::Ok(_) | CheckResult::MaxStatesExceeded(_) if config.quick_mode => {
+            CheckResult::Ok(stats) | CheckResult::MaxStatesExceeded(stats)
+                if config.quick_mode && stats.violation_count == 0 =>
+            {
                 ExitCode::SUCCESS
             }
             CheckResult::Ok(stats) if stats.violation_count > 0 => ExitCode::FAILURE,
@@ -1237,21 +1239,7 @@ fn main() -> ExitCode {
                     stats.violation_count, stats.states_explored
                 );
                 println!();
-                if !stats.violations_by_invariant.is_empty() {
-                    println!("  Violations by invariant:");
-                    for (name, count) in &stats.violations_by_invariant {
-                        let name_str = name.as_ref().map(|n| n.as_ref()).unwrap_or("(unnamed)");
-                        println!("    {}: {} violation(s)", name_str, count);
-                    }
-                    println!();
-                }
-                if !stats.violations_by_property.is_empty() {
-                    println!("  Violations by property:");
-                    for (name, count) in &stats.violations_by_property {
-                        println!("    {}: {} violation(s)", name, count);
-                    }
-                    println!();
-                }
+                print_violation_breakdown(&stats);
                 if let Some(first) = stats.property_violation_traces.first() {
                     println!(
                         "  First property violation trace ({}, {} states):",
@@ -1391,6 +1379,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::LivenessViolation(violation, stats) => {
@@ -1416,6 +1408,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::PropertyViolation(violation, stats) => {
@@ -1440,6 +1436,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::Deadlock(trace, actions, stats) => {
@@ -1457,6 +1457,9 @@ fn main() -> ExitCode {
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
             println!();
+            if stats.violation_count > 0 {
+                print_violations_before_end(&stats);
+            }
             println!("Use --allow-deadlock to suppress this error.");
             ExitCode::FAILURE
         }
@@ -1502,6 +1505,10 @@ fn main() -> ExitCode {
                 "The state search completed ({} states) before the error.",
                 stats.states_explored
             );
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::MaxStatesExceeded(stats) => {
@@ -1514,14 +1521,17 @@ fn main() -> ExitCode {
                 println!("  Max depth: {}", stats.max_depth_reached);
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
-                println!("  No invariant violations found in explored states.");
-                println!();
+                print_violations_before_end(&stats);
                 println!("To continue exploration:");
                 println!(
                     "  --max-states {}   Explore more states",
                     config.max_states * 2
                 );
-                ExitCode::SUCCESS
+                if stats.violation_count > 0 {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                }
             } else {
                 println!("State limit reached ({} states)", config.max_states);
                 println!();
@@ -1531,8 +1541,7 @@ fn main() -> ExitCode {
                 println!("  Max depth: {}", stats.max_depth_reached);
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
-                println!("  No invariant violations found in explored states.");
-                println!();
+                print_violations_before_end(&stats);
                 println!("To continue exploration:");
                 println!(
                     "  --max-states {}   Double the limit",
@@ -1553,6 +1562,9 @@ fn main() -> ExitCode {
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
             println!();
+            if stats.violation_count > 0 {
+                print_violations_before_end(&stats);
+            }
             println!("Increase with --max-depth N");
             ExitCode::FAILURE
         }
@@ -1562,6 +1574,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Max depth reached: {}", stats.max_depth_reached);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::NoInitialStates => {
@@ -1654,4 +1670,36 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_violation_breakdown(stats: &CheckStats) {
+    if !stats.violations_by_invariant.is_empty() {
+        println!("  Violations by invariant:");
+        for (name, count) in &stats.violations_by_invariant {
+            let name_str = name.as_ref().map(|n| n.as_ref()).unwrap_or("(unnamed)");
+            println!("    {}: {} violation(s)", name_str, count);
+        }
+        println!();
+    }
+    if !stats.violations_by_property.is_empty() {
+        println!("  Violations by property:");
+        for (name, count) in &stats.violations_by_property {
+            println!("    {}: {} violation(s)", name, count);
+        }
+        println!();
+    }
+}
+
+fn print_violations_before_end(stats: &CheckStats) {
+    if stats.violation_count == 0 {
+        println!("  No invariant violations found in explored states.");
+        println!();
+        return;
+    }
+    println!(
+        "  {} violation(s) found in explored states.",
+        stats.violation_count
+    );
+    println!();
+    print_violation_breakdown(stats);
 }
