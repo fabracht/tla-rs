@@ -1853,7 +1853,7 @@ fn violated_action_property<'a>(
 /// definition is a union of, through zero-parameter definitions (each followed
 /// once), contributes `S`. Any other part of the union (an explicit
 /// permutation, an `IF`, an operator call) is ignored with a warning. As in TLC,
-/// a `Permutations(S)` whose set cannot be evaluated and names a state variable, a set written out with an element no
+/// a part certain to read a state variable (`{x}`, `Permutations({x})`), a set written out with an element no
 /// permutation can be, or a definition that is only empty sets, is an error.
 fn symmetry_of_definition(
     name: &Arc<str>,
@@ -1892,11 +1892,7 @@ fn symmetry_of_definition(
     let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
     if ignored
         .iter()
-        .filter(|part| matches!(part, Expr::Permutations(_)))
-        .any(|part| {
-            vars.iter()
-                .any(|var| crate::eval::expr_references(part, var))
-        })
+        .any(|part| names_state_variable_directly(part, vars))
     {
         return Err(invalid(
             "it must be a constant set of permutations, but it reads a state variable".to_string(),
@@ -1947,6 +1943,21 @@ fn literal_non_function(part: &Expr) -> Option<String> {
             .find(|element| !matches!(element, Value::Fn(_)))
             .map(format_value),
         _ => None,
+    }
+}
+
+/// Whether evaluating `part` is certain to read a state variable: the part, or
+/// the set a `Permutations` part permutes, is a state variable or a set written
+/// out with a state variable as one of its elements.
+fn names_state_variable_directly(part: &Expr, vars: &[Arc<str>]) -> bool {
+    let is_state_variable = |expr: &Expr| matches!(expr, Expr::Var(name) if vars.contains(name));
+    let set_names_state_variable = |set: &Expr| match set {
+        Expr::SetEnum(elements) => elements.iter().any(is_state_variable),
+        other => is_state_variable(other),
+    };
+    match part {
+        Expr::Permutations(set) => set_names_state_variable(set),
+        other => set_names_state_variable(other),
     }
 }
 
