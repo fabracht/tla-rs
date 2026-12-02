@@ -3748,11 +3748,45 @@ fn test_continue_keeps_violations_at_liveness_violation() {
         continue_on_violation: true,
         ..Default::default()
     };
-    match check_spec_file_with_config(path, config) {
-        CheckResult::LivenessViolation(_, stats) => assert_eq!(
-            stats.violations_by_invariant,
-            vec![(Some(Arc::from("InvSafe")), 1)]
+    let result = check_spec_file_with_config(path, config);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+    assert!(
+        continue_json(path, &result).contains(
+            r#""violation_count": 1, "violations_by_invariant": [{"name": "InvSafe", "count": 1}]"#
         ),
-        other => panic!("unexpected result: {other:?}"),
-    }
+        "{}",
+        continue_json(path, &result)
+    );
+}
+
+/// The `--json` result of a search stopped by `--max-depth` lists the violations
+/// recorded before it.
+#[test]
+fn test_continue_keeps_violations_in_json_at_depth_limit() {
+    let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
+    let config = CheckerConfig {
+        continue_on_violation: true,
+        max_depth: 3,
+        ..Default::default()
+    };
+    let result = check_spec_file_with_config(path, config);
+    assert!(
+        matches!(result, CheckResult::MaxDepthExceeded(..)),
+        "got: {result:?}"
+    );
+    assert!(
+        continue_json(path, &result).contains(
+            r#""violation_count": 1, "violations_by_invariant": [{"name": "InvSafe", "count": 1}]"#
+        ),
+        "{}",
+        continue_json(path, &result)
+    );
+}
+
+fn continue_json(path: &Path, result: &CheckResult) -> String {
+    let spec = parse(&fs::read_to_string(path).unwrap()).expect("spec parses");
+    tla_checker::checker::check_result_to_json(result, &spec)
 }
