@@ -3864,3 +3864,17 @@ fn test_refinement_init_checked_outside_constraint() {
         other => panic!("unexpected result: {other:?}"),
     }
 }
+
+/// A line-leading `\/` that continues an infix `\/` begun on the previous line,
+/// outside any junction list, is the same infix disjunction, as in SANY: in an
+/// `IF` condition, an operator body and after parenthesised operands.
+#[test]
+fn test_should_pass_infix_disjunction_continued() {
+    let path = Path::new(
+        "test_cases/should_pass/infix_disjunction_continued/infix_disjunction_continued.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("infix_disjunction_continued.tla should pass, got: {other:?}"),
+    }
+}
