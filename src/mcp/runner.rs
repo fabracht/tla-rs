@@ -262,12 +262,7 @@ pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            return match map_prepare_error(error, &loaded.source) {
-                CheckOutcome::Error { error, .. } => ReplayScenarioOutput::error(error),
-                _ => ReplayScenarioOutput::error(StructuredError::internal(
-                    "spec preparation failed".to_string(),
-                )),
-            };
+            return ReplayScenarioOutput::error(prepare_error_parts(error, &loaded.source).1);
         }
     };
     match execute_scenario_with(&loaded.spec, &scenario, &env, &defs) {
@@ -592,7 +587,16 @@ fn map_liveness_violation(
 }
 
 fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
-    let outcome = match err {
+    let (phase, error) = prepare_error_parts(err, source);
+    CheckOutcome::Error {
+        phase,
+        error,
+        partial_stats: None,
+    }
+}
+
+fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, StructuredError) {
+    match err {
         PrepareSpecError::InstanceError(eval_err) => (
             ErrorPhase::Config,
             StructuredError::from_eval(&eval_err, Some(source)),
@@ -638,11 +642,6 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
         | PrepareSpecError::ConstantSubstitution(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
-    };
-    CheckOutcome::Error {
-        phase: outcome.0,
-        error: outcome.1,
-        partial_stats: None,
     }
 }
 
