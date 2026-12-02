@@ -3698,3 +3698,16 @@ fn test_should_pass_unicode_layout_wide() {
         other => panic!("got: {other:?}"),
     }
 }
+
+/// `Permutations(S)` is the set of functions from `S` onto `S`, as in TLC: a
+/// permutation of model values applies to them (`p[p[a]] = a`), and one of
+/// `{1, 2}` is a sequence. 1 distinct state, as TLC.
+#[test]
+fn test_should_pass_permutations_functions() {
+    let path =
+        Path::new("test_cases/should_pass/permutations_functions/permutations_functions.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("permutations_functions.tla should pass, got: {other:?}"),
+    }
+}
