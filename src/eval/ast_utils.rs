@@ -201,6 +201,7 @@ struct Walk {
     lets: LetScope,
     unknown_calls_match: bool,
     skips_enabled: bool,
+    substitutes_operators: bool,
 }
 
 /// Whether `expr` refers to a primed variable that `ENABLED` does not bind, for a
@@ -216,6 +217,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         &mut visited,
         &is_prime,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: true,
@@ -254,6 +256,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
         &mut visited,
         &is_enabled,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Opaque,
             unknown_calls_match: false,
             skips_enabled: false,
@@ -270,6 +273,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         &mut visited,
         &is_prime,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Opaque,
             unknown_calls_match: true,
             skips_enabled: false,
@@ -334,6 +338,7 @@ fn primes_any(
 ) -> bool {
     let no_defs = Definitions::new();
     let opaque = Walk {
+        substitutes_operators: true,
         lets: LetScope::Opaque,
         unknown_calls_match: false,
         skips_enabled: false,
@@ -394,6 +399,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
         &mut visited,
         &is_state,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: true,
             skips_enabled: false,
@@ -417,6 +423,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
         &mut visited,
         &is_run_dependent,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: false,
@@ -437,6 +444,7 @@ pub(crate) fn refers_through_definitions(
         &mut visited,
         leaf,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: false,
@@ -447,7 +455,7 @@ pub(crate) fn refers_through_definitions(
 /// Whether the definition `name` with body `body` calls itself, directly or
 /// through the definitions it calls, before any operator argument is substituted.
 pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(
+    refers_through_named_definitions(
         body,
         defs,
         &|e| matches!(e, Expr::FnCall(callee, _) if callee == name),
@@ -458,7 +466,27 @@ pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> 
 /// definitions it calls, counting a call of an unknown operator (an operator
 /// parameter) as not temporal.
 pub(crate) fn defines_temporal(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &is_temporal_operator)
+    refers_through_named_definitions(expr, defs, &is_temporal_operator)
+}
+
+fn refers_through_named_definitions(
+    expr: &Expr,
+    defs: &Definitions,
+    leaf: &dyn Fn(&Expr) -> bool,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    refers_through_defs(
+        expr,
+        defs,
+        &mut visited,
+        leaf,
+        Walk {
+            lets: LetScope::Resolved,
+            unknown_calls_match: false,
+            skips_enabled: false,
+            substitutes_operators: false,
+        },
+    )
 }
 
 fn is_temporal_operator(e: &Expr) -> bool {
@@ -484,6 +512,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
         &mut visited,
         &is_temporal_operator,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: true,
             skips_enabled: false,
@@ -699,16 +728,17 @@ fn refers_through_defs(
             }
             match defs.get(name) {
                 Some((params, body)) => {
-                    let operators: Vec<(Arc<str>, Expr)> = if params.len() == args.len() {
-                        params
-                            .iter()
-                            .zip(args)
-                            .filter(|(_, arg)| is_operator_argument(arg, defs))
-                            .map(|(param, arg)| (param.clone(), arg.clone()))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let operators: Vec<(Arc<str>, Expr)> =
+                        if scope.substitutes_operators && params.len() == args.len() {
+                            params
+                                .iter()
+                                .zip(args)
+                                .filter(|(_, arg)| is_operator_argument(arg, defs))
+                                .map(|(param, arg)| (param.clone(), arg.clone()))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                     let key: Arc<str> = if operators.is_empty() {
                         name.clone()
                     } else {

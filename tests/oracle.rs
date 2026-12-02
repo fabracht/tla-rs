@@ -3923,3 +3923,18 @@ fn test_should_violate_recursive_operator_switching_to_state_domain() {
         "{message}"
     );
 }
+
+/// A chain of 22 recursive higher-order operators, each passing its operator to the
+/// next and calling itself with another, is analyzed in linear time: 3 distinct
+/// states, as TLC.
+#[test]
+fn test_should_pass_recursive_operator_chain() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/recursive_operator_chain.tla");
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
