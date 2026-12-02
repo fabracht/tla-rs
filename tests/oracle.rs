@@ -3720,7 +3720,7 @@ fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
         ("symmetry_sequences", "must be permutations"),
         ("symmetry_numbers", "must be permutations"),
-        ("symmetry_variable", "cannot be evaluated without a state"),
+        ("symmetry_variable", "reads a state variable"),
         ("symmetry_empty", "holds no permutation"),
     ] {
         let path = format!("test_cases/should_error/symmetry_invalid/{name}.tla");
@@ -3742,5 +3742,19 @@ fn test_should_pass_symmetry_function_set() {
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
         other => panic!("symmetry_function_set.tla should pass, got: {other:?}"),
+    }
+}
+
+/// SYMMETRY parts TLC accepts stay accepted, even where a function is stored as a
+/// sequence: `Permutations` of an empty constant through an operator (2 states)
+/// and a function on `{1, 2}` (3 states), as TLC.
+#[test]
+fn test_should_pass_symmetry_functions_stored_as_sequences() {
+    for (name, states) in [("symmetry_emptyperm", 2), ("symmetry_one3", 3)] {
+        let path = format!("test_cases/should_pass/symmetry_function_set/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
     }
 }
