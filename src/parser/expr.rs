@@ -85,24 +85,19 @@ impl Parser {
         } else {
             None
         };
-        let mut infix_column = None;
         let mut item_line = self.current_line();
         let mut left = self.parse_or_item(bullet)?;
         while *self.peek() == Token::Or {
             if self.paren_depth == 0 && self.current_line() != item_line {
                 let column = self.current_column();
-                let ends_list = match (bullet, infix_column, self.list_col_stack.last()) {
-                    (Some(bullet), _, _) => column < bullet,
-                    (None, _, Some(&enclosing)) => column <= enclosing,
-                    (None, Some(infix), None) => column != infix,
-                    (None, None, None) => false,
+                let ends_list = match (bullet, self.list_col_stack.last()) {
+                    (Some(bullet), _) => column < bullet,
+                    (None, Some(&enclosing)) => column <= enclosing,
+                    (None, None) => false,
                 };
                 if ends_list {
                     break;
                 }
-            }
-            if bullet.is_none() && infix_column.is_none() {
-                infix_column = Some(self.current_column());
             }
             self.advance();
             let label = self.consume_label();
