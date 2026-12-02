@@ -3711,3 +3711,30 @@ fn test_should_pass_permutations_functions() {
         other => panic!("permutations_functions.tla should pass, got: {other:?}"),
     }
 }
+
+/// Under `--continue`, the violations recorded before the search ends with a
+/// deadlock or a limit are reported with it: `InvSafe` fails at `x = 2` and
+/// `x = 3` before the deadlock at `x = 3`, and at `x = 2` before the state limit.
+#[test]
+fn test_continue_keeps_violations_at_deadlock_and_limit() {
+    let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
+    let expected_by_limit = [(false, usize::MAX, 2usize), (true, 3, 1)];
+    for (allow_deadlock, max_states, violations) in expected_by_limit {
+        let config = CheckerConfig {
+            continue_on_violation: true,
+            allow_deadlock,
+            max_states,
+            ..Default::default()
+        };
+        let stats = match check_spec_file_with_config(path, config) {
+            CheckResult::Deadlock(_, _, stats) if !allow_deadlock => stats,
+            CheckResult::MaxStatesExceeded(stats) if allow_deadlock => stats,
+            other => panic!("unexpected result: {other:?}"),
+        };
+        assert_eq!(stats.violation_count, violations);
+        assert_eq!(
+            stats.violations_by_invariant,
+            vec![(Some(Arc::from("InvSafe")), violations)]
+        );
+    }
+}

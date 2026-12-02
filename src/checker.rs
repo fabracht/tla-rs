@@ -1288,12 +1288,24 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         if stats.states_explored > config.max_states {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::MaxStatesExceeded(stats);
         }
 
         if depth > config.max_depth {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::MaxDepthExceeded(stats);
         }
 
@@ -1302,6 +1314,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::MaxTimeExceeded(stats);
         }
 
@@ -1418,6 +1436,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::Deadlock(trace, actions, stats);
         }
 
@@ -1606,21 +1630,13 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     stats.elapsed_secs = elapsed_secs();
     stats.dot_graph = do_export(&states, &parent, None, &all_edges);
 
-    if config.continue_on_violation {
-        stats.violations_by_invariant = violation_counts_by_inv
-            .iter()
-            .enumerate()
-            .filter(|(_, count)| **count > 0)
-            .map(|(idx, count)| {
-                let count = *count;
-                let name = spec.invariant_names.get(idx).and_then(|n| n.clone());
-                (name, count)
-            })
-            .collect();
-    }
-
+    record_violation_breakdown(
+        &mut stats,
+        &violation_counts_by_inv,
+        &spec.invariant_names,
+        &property_violation_counts,
+    );
     stats.property_stats = property_counters;
-    stats.violations_by_property = property_violation_counts.into_iter().collect();
     stats.properties_checked = properties_checked(spec, config, &stats);
 
     if needs_liveness_check {
@@ -1910,6 +1926,24 @@ fn merged_sets(sets: Vec<BTreeSet<Value>>) -> Vec<BTreeSet<Value>> {
         disjoint.push(overlapping.into_iter().flatten().chain(set).collect());
         disjoint
     })
+}
+
+fn record_violation_breakdown(
+    stats: &mut CheckStats,
+    counts_by_invariant: &[usize],
+    invariant_names: &[Option<Arc<str>>],
+    counts_by_property: &BTreeMap<Arc<str>, usize>,
+) {
+    stats.violations_by_invariant = counts_by_invariant
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count > 0)
+        .map(|(index, count)| (invariant_names.get(index).cloned().flatten(), *count))
+        .collect();
+    stats.violations_by_property = counts_by_property
+        .iter()
+        .map(|(name, count)| (name.clone(), *count))
+        .collect();
 }
 
 fn record_property_violation(
@@ -2967,6 +3001,47 @@ pub fn property_violation_kind_name(kind: PropertyViolationKind) -> &'static str
     }
 }
 
+fn stats_json(stats: &CheckStats) -> String {
+    let mut stat_parts = vec![
+        format!(r#""states_explored": {}"#, stats.states_explored),
+        format!(r#""transitions": {}"#, stats.transitions),
+        format!(r#""max_depth": {}"#, stats.max_depth_reached),
+        format!(r#""elapsed_secs": {:.3}"#, stats.elapsed_secs),
+    ];
+    if stats.violation_count > 0 {
+        stat_parts.push(format!(r#""violation_count": {}"#, stats.violation_count));
+        let by_invariant: Vec<String> = stats
+            .violations_by_invariant
+            .iter()
+            .map(|(name, count)| {
+                let name_json = name
+                    .as_ref()
+                    .map(|n| json_string(n))
+                    .unwrap_or_else(|| "null".to_string());
+                format!(r#"{{"name": {}, "count": {}}}"#, name_json, count)
+            })
+            .collect();
+        stat_parts.push(format!(
+            r#""violations_by_invariant": [{}]"#,
+            by_invariant.join(", ")
+        ));
+        if !stats.violations_by_property.is_empty() {
+            let by_property: Vec<String> = stats
+                .violations_by_property
+                .iter()
+                .map(|(name, count)| {
+                    format!(r#"{{"name": {}, "count": {}}}"#, json_string(name), count)
+                })
+                .collect();
+            stat_parts.push(format!(
+                r#""violations_by_property": [{}]"#,
+                by_property.join(", ")
+            ));
+        }
+    }
+    format!("{{{}}}", stat_parts.join(", "))
+}
+
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
     match result {
         CheckResult::Ok(stats) => {
@@ -2980,45 +3055,7 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             };
             parts.push(format!(r#""status": "{}""#, status));
 
-            let mut stat_parts = Vec::new();
-            stat_parts.push(format!(r#""states_explored": {}"#, stats.states_explored));
-            stat_parts.push(format!(r#""transitions": {}"#, stats.transitions));
-            stat_parts.push(format!(r#""max_depth": {}"#, stats.max_depth_reached));
-            stat_parts.push(format!(r#""elapsed_secs": {:.3}"#, stats.elapsed_secs));
-
-            if stats.violation_count > 0 {
-                stat_parts.push(format!(r#""violation_count": {}"#, stats.violation_count));
-                let by_inv: Vec<String> = stats
-                    .violations_by_invariant
-                    .iter()
-                    .map(|(name, count)| {
-                        let name_json = name
-                            .as_ref()
-                            .map(|n| json_string(n))
-                            .unwrap_or_else(|| "null".to_string());
-                        format!(r#"{{"name": {}, "count": {}}}"#, name_json, count)
-                    })
-                    .collect();
-                stat_parts.push(format!(
-                    r#""violations_by_invariant": [{}]"#,
-                    by_inv.join(", ")
-                ));
-                if !stats.violations_by_property.is_empty() {
-                    let by_property: Vec<String> = stats
-                        .violations_by_property
-                        .iter()
-                        .map(|(name, count)| {
-                            format!(r#"{{"name": {}, "count": {}}}"#, json_string(name), count)
-                        })
-                        .collect();
-                    stat_parts.push(format!(
-                        r#""violations_by_property": [{}]"#,
-                        by_property.join(", ")
-                    ));
-                }
-            }
-
-            parts.push(format!(r#""stats": {{{}}}"#, stat_parts.join(", ")));
+            parts.push(format!(r#""stats": {}"#, stats_json(stats)));
 
             if !stats.property_stats.is_empty() {
                 let props: Vec<String> = stats
@@ -3107,12 +3144,9 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
         }
         CheckResult::Deadlock(trace, actions, stats) => {
             format!(
-                r#"{{"status": "deadlock", "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "deadlock", "trace": {}, "stats": {}}}"#,
                 trace_to_json_with_actions(trace, actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::InitError(e) => {
@@ -3152,29 +3186,20 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
         }
         CheckResult::MaxStatesExceeded(stats) => {
             format!(
-                r#"{{"status": "max_states_exceeded", "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                r#"{{"status": "max_states_exceeded", "stats": {}}}"#,
+                stats_json(stats)
             )
         }
         CheckResult::MaxDepthExceeded(stats) => {
             format!(
-                r#"{{"status": "max_depth_exceeded", "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                r#"{{"status": "max_depth_exceeded", "stats": {}}}"#,
+                stats_json(stats)
             )
         }
         CheckResult::MaxTimeExceeded(stats) => {
             format!(
-                r#"{{"status": "max_time_exceeded", "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                r#"{{"status": "max_time_exceeded", "stats": {}}}"#,
+                stats_json(stats)
             )
         }
         CheckResult::NoInitialStates => r#"{"status": "no_initial_states"}"#.to_string(),
