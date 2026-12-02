@@ -216,6 +216,7 @@ pub enum SuccessorCheck {
     Constraint,
     Refinement,
     View,
+    ActionProperty,
 }
 
 impl SuccessorCheck {
@@ -223,8 +224,9 @@ impl SuccessorCheck {
     pub fn description(self) -> &'static str {
         match self {
             SuccessorCheck::Constraint => "CONSTRAINT",
-            SuccessorCheck::Refinement => "the refinement mapping",
+            SuccessorCheck::Refinement => "the refinement check (--check-refinement)",
             SuccessorCheck::View => "VIEW",
+            SuccessorCheck::ActionProperty => "an action PROPERTY",
         }
     }
 
@@ -233,6 +235,7 @@ impl SuccessorCheck {
             SuccessorCheck::Constraint => "constraint_error",
             SuccessorCheck::Refinement => "refinement_error",
             SuccessorCheck::View => "view_error",
+            SuccessorCheck::ActionProperty => "property_error",
         }
     }
 }
@@ -1542,10 +1545,18 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         }
                     }
                     Err(e) => {
-                        let (trace, actions) =
+                        let (mut trace, mut actions) =
                             reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        trace.push(transition.state.clone());
+                        actions.push(transition.action.clone());
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
+                        return CheckResult::SuccessorError(
+                            SuccessorCheck::ActionProperty,
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                        );
                     }
                 }
             }

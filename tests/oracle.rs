@@ -3791,9 +3791,10 @@ fn continue_json(path: &Path, result: &CheckResult) -> String {
     tla_checker::checker::check_result_to_json(result, &spec)
 }
 
-/// An error evaluating a cfg `CONSTRAINT`, the `--check-refinement` mapping or a
-/// cfg `VIEW` on a successor names that check and ends the trace at the successor
-/// (`x = 4`, where `g[4]` is out of the domain), as TLC's trace does.
+/// An error evaluating a cfg `CONSTRAINT`, the `--check-refinement` check, a cfg
+/// `VIEW` or an action `PROPERTY` on a successor names that check and ends the
+/// trace at the successor (`x = 4`, where `g[4]` is out of the domain). TLC's
+/// trace also ends there, except for `VIEW`, where it stops one state earlier.
 #[test]
 fn test_successor_error_names_the_check() {
     for (name, expected, refinement) in [
@@ -3811,6 +3812,11 @@ fn test_successor_error_names_the_check() {
             "successor_error_refinement",
             tla_checker::checker::SuccessorCheck::Refinement,
             Some(Arc::from("A")),
+        ),
+        (
+            "successor_error_action_property",
+            tla_checker::checker::SuccessorCheck::ActionProperty,
+            None,
         ),
     ] {
         let path = format!("test_cases/should_error/successor_error/{name}.tla");
