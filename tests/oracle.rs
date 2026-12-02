@@ -3698,3 +3698,243 @@ fn test_should_pass_unicode_layout_wide() {
         other => panic!("got: {other:?}"),
     }
 }
+
+fn reachable_states(path: &Path) -> usize {
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => stats.states_explored,
+        other => panic!("{}: {other:?}", path.display()),
+    }
+}
+
+/// A call `T(e)` of an operator parameter inside a recursive operator is
+/// analyzed with the operator passed in, so a constant quantifier domain around a
+/// temporal formula is accepted, as in TLC (#391): 3 distinct states.
+#[test]
+fn test_should_pass_operator_parameter_call_recursive() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_recursive.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// The same through an operator of an extended module, which the parser does not
+/// inline (#391).
+#[test]
+fn test_should_pass_operator_parameter_call_extended() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_extended.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A doubly recursive operator calling its operator parameter is not inlined
+/// into the SPECIFICATION level after level: it is not temporal once its
+/// arguments are in place (#391). TLC finds 3 distinct states.
+#[test]
+fn test_should_pass_operator_parameter_call_doubly_recursive() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_doubly_recursive.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A primed operator reached through two levels of higher-order calls
+/// (`Apply(Twice, 5)` with `Twice(v) == Apply(Chk, v)`) is seen as primed when
+/// `Apply` is entered a second time with another operator, so it is not evaluated
+/// as a guard: 3 distinct states, as TLC. Guards the re-entry rule of the
+/// analysis walker; main already gets this right.
+#[test]
+fn test_should_pass_nested_operator_argument_prime() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/nested_operator_argument_prime.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A temporal operator reached through nested higher-order calls is inlined into
+/// the property, which is violated, as TLC reports, under both liveness engines.
+#[test]
+fn test_should_violate_nested_operator_argument_temporal() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/nested_operator_argument_temporal.tla",
+    );
+    for engine in [
+        tla_checker::checker::LivenessEngine::Tableau,
+        tla_checker::checker::LivenessEngine::Legacy,
+    ] {
+        let config = CheckerConfig {
+            liveness_engine: engine,
+            ..Default::default()
+        };
+        let result = check_spec_file_with_config(path, config);
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "{engine:?}: {result:?}"
+        );
+    }
+}
+
+/// A state guard reached through nested higher-order calls is seen as reading
+/// the state: the tableau engine reports the property violated, as TLC does, and
+/// the legacy engine refuses the guarded form instead of passing it.
+#[test]
+fn test_should_violate_nested_operator_argument_state() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/nested_operator_argument_state.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the legacy engine must refuse the state-guarded property");
+    };
+    assert!(
+        message.contains("guarded by a condition on the state"),
+        "{message}"
+    );
+}
+
+/// An operator argument that grows at every recursion level
+/// (`Grow(LAMBDA y : Pos(T, y), s, k - 1)`) does not make the analysis recurse
+/// without end: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_growing_operator_argument() {
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/growing_operator_argument.tla");
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A recursive operator passing itself nine different operators is analyzed in
+/// linear, not factorial, time: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_many_operator_arguments() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/many_operator_arguments.tla");
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// The same under a SPECIFICATION: the recursive operator is not inlined into the
+/// spec level after level (main does not finish), 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_many_operator_arguments_spec() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/many_operator_arguments_spec.tla",
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// A recursive operator that calls itself with a different operator argument
+/// (`Up(Neg, 1)` recursing as `Up(Pos, k - 1)`) is not taken to read the state:
+/// its set is a constant quantifier domain, as in TLC (3 distinct states).
+#[test]
+fn test_should_pass_recursive_operator_switching_argument() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/recursive_operator_switching_argument.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A recursive operator whose own body is temporal (`Prop(k) == IF k = 0 THEN
+/// []<>(x = 5) ELSE Prop(k - 1)`) is still inlined into the property, which the
+/// legacy liveness engine reports violated, as TLC does.
+#[test]
+fn test_should_violate_recursive_temporal_property() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/recursive_temporal_property.tla",
+    );
+    let config = CheckerConfig {
+        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
+        ..Default::default()
+    };
+    let result = check_spec_file_with_config(path, config);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A recursive operator that switches to an operator reading the state
+/// (`R(ConstOp, 1)` recursing as `R(StateOp, k - 1)`) makes the function built
+/// from it depend on the state, so `f'` is evaluated in the next state: no
+/// violation, 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_recursive_operator_switching_to_state() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/recursive_operator_switching_to_state.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A quantifier domain built by a recursive operator that switches to an operator
+/// reading the state is state-dependent, and is refused as on main.
+#[test]
+fn test_should_violate_recursive_operator_switching_to_state_domain() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/recursive_operator_switching_to_state_domain.tla",
+    );
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("a state-dependent quantifier domain must be refused");
+    };
+    assert!(
+        message.contains("does not depend on the state"),
+        "{message}"
+    );
+}
+
+/// A chain of 22 recursive higher-order operators, each passing its operator to the
+/// next and calling itself with another, is analyzed in linear time: 3 distinct
+/// states, as TLC.
+#[test]
+fn test_should_pass_recursive_operator_chain() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/recursive_operator_chain.tla");
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}

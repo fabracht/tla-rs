@@ -201,6 +201,7 @@ struct Walk {
     lets: LetScope,
     unknown_calls_match: bool,
     skips_enabled: bool,
+    substitutes_operators: bool,
 }
 
 /// Whether `expr` refers to a primed variable that `ENABLED` does not bind, for a
@@ -216,6 +217,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         &mut visited,
         &is_prime,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: true,
@@ -254,6 +256,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
         &mut visited,
         &is_enabled,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Opaque,
             unknown_calls_match: false,
             skips_enabled: false,
@@ -270,6 +273,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         &mut visited,
         &is_prime,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Opaque,
             unknown_calls_match: true,
             skips_enabled: false,
@@ -334,6 +338,7 @@ fn primes_any(
 ) -> bool {
     let no_defs = Definitions::new();
     let opaque = Walk {
+        substitutes_operators: true,
         lets: LetScope::Opaque,
         unknown_calls_match: false,
         skips_enabled: false,
@@ -394,6 +399,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
         &mut visited,
         &is_state,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: true,
             skips_enabled: false,
@@ -417,6 +423,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
         &mut visited,
         &is_run_dependent,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: false,
@@ -437,6 +444,7 @@ pub(crate) fn refers_through_definitions(
         &mut visited,
         leaf,
         Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: false,
@@ -444,28 +452,67 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
-/// Whether `expr` contains a temporal operator, directly or through the definitions
-/// it calls.
-pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
+/// Whether the definition `name` with body `body` calls itself, directly or
+/// through the definitions it calls, before any operator argument is substituted.
+pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> bool {
+    refers_through_named_definitions(
+        body,
+        defs,
+        &|e| matches!(e, Expr::FnCall(callee, _) if callee == name),
+    )
+}
+
+/// Whether `expr` itself contains a temporal operator, directly or through the
+/// definitions it calls, counting a call of an unknown operator (an operator
+/// parameter) as not temporal.
+pub(crate) fn defines_temporal(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_named_definitions(expr, defs, &is_temporal_operator)
+}
+
+fn refers_through_named_definitions(
+    expr: &Expr,
+    defs: &Definitions,
+    leaf: &dyn Fn(&Expr) -> bool,
+) -> bool {
     let mut visited = BTreeSet::new();
-    let is_temporal = |e: &Expr| {
-        matches!(
-            e,
-            Expr::Always(_)
-                | Expr::Eventually(_)
-                | Expr::LeadsTo(_, _)
-                | Expr::WeakFairness(_, _)
-                | Expr::StrongFairness(_, _)
-                | Expr::BoxAction(_, _)
-                | Expr::DiamondAction(_, _)
-        )
-    };
     refers_through_defs(
         expr,
         defs,
         &mut visited,
-        &is_temporal,
+        leaf,
         Walk {
+            lets: LetScope::Resolved,
+            unknown_calls_match: false,
+            skips_enabled: false,
+            substitutes_operators: false,
+        },
+    )
+}
+
+fn is_temporal_operator(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Always(_)
+            | Expr::Eventually(_)
+            | Expr::LeadsTo(_, _)
+            | Expr::WeakFairness(_, _)
+            | Expr::StrongFairness(_, _)
+            | Expr::BoxAction(_, _)
+            | Expr::DiamondAction(_, _)
+    )
+}
+
+/// Whether `expr` contains a temporal operator, directly or through the definitions
+/// it calls.
+pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
+    let mut visited = BTreeSet::new();
+    refers_through_defs(
+        expr,
+        defs,
+        &mut visited,
+        &is_temporal_operator,
+        Walk {
+            substitutes_operators: true,
             lets: LetScope::Resolved,
             unknown_calls_match: true,
             skips_enabled: false,
@@ -473,8 +520,45 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
     )
 }
 
+/// An argument that stands for an operator rather than a value: a `LAMBDA`, an
+/// instance operator `M!Op`, or the name of an operator with parameters. Only
+/// these are substituted into a called operator's body, since a value argument is
+/// already walked where it is passed.
+fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
+    match arg {
+        Expr::Lambda(..) => true,
+        Expr::QualifiedCall(_, _, args) => args.is_empty(),
+        Expr::Var(name) => defs.get(name).is_some_and(|(params, _)| !params.is_empty()),
+        _ => false,
+    }
+}
+
+/// Whether the operator passed as an argument satisfies `leaf` through its own
+/// body: a `LAMBDA` or instance operator is walked as is, a named operator through
+/// its definition, each at most once per path.
+fn refers_through_operator(
+    operator: &Expr,
+    defs: &Definitions,
+    visited: &mut BTreeSet<Arc<str>>,
+    leaf: &dyn Fn(&Expr) -> bool,
+    scope: Walk,
+) -> bool {
+    match operator {
+        Expr::Var(name) => match defs.get(name) {
+            Some((_, body)) if visited.insert(name.clone()) => {
+                let result = refers_through_defs(body, defs, visited, leaf, scope);
+                visited.remove(name);
+                result
+            }
+            _ => false,
+        },
+        _ => refers_through_defs(operator, defs, visited, leaf, scope),
+    }
+}
+
 /// Whether some subexpression satisfies `leaf`, following zero-argument and
-/// parameterized definitions (each at most once per path), and with
+/// parameterized definitions (each name with the same operator arguments at most
+/// once per path), and with
 /// [`LetScope::Resolved`] the operators of enclosing `LET`s where they are called. A
 /// call to an unknown operator counts as satisfying `leaf`.
 fn refers_through_defs(
@@ -643,12 +727,48 @@ fn refers_through_defs(
                 return true;
             }
             match defs.get(name) {
-                Some((_, body)) => {
-                    if !visited.insert(name.clone()) {
+                Some((params, body)) => {
+                    let operators: Vec<(Arc<str>, Expr)> =
+                        if scope.substitutes_operators && params.len() == args.len() {
+                            params
+                                .iter()
+                                .zip(args)
+                                .filter(|(_, arg)| is_operator_argument(arg, defs))
+                                .map(|(param, arg)| (param.clone(), arg.clone()))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    let key: Arc<str> = if operators.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}{operators:?}").into()
+                    };
+                    if visited.contains(&key) {
                         return false;
                     }
-                    let result = refers_through_defs(body, defs, visited, leaf, scope);
-                    visited.remove(name);
+                    if visited.contains(name) && calls_itself(name, body, defs) {
+                        return operators.iter().any(|(_, operator)| {
+                            refers_through_operator(operator, defs, visited, leaf, scope)
+                        });
+                    }
+                    let entered = visited.insert(name.clone());
+                    visited.insert(key.clone());
+                    let result = if operators.is_empty() {
+                        refers_through_defs(body, defs, visited, leaf, scope)
+                    } else {
+                        refers_through_defs(
+                            &crate::substitution::substitute_expr(body, &operators),
+                            defs,
+                            visited,
+                            leaf,
+                            scope,
+                        )
+                    };
+                    visited.remove(&key);
+                    if entered {
+                        visited.remove(name);
+                    }
                     result
                 }
                 None => scope.unknown_calls_match,
