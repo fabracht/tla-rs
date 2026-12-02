@@ -602,6 +602,10 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
         PrepareSpecError::RefinementConfigError(message) => {
             (ErrorPhase::Config, StructuredError::internal(message))
         }
+        PrepareSpecError::InvalidSymmetry(name, reason) => (
+            ErrorPhase::Config,
+            StructuredError::config(format!("SYMMETRY '{name}': {reason}")),
+        ),
         PrepareSpecError::ModuleParse(message) => {
             (ErrorPhase::Parse, StructuredError::parse(message, None))
         }

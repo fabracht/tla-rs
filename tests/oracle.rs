@@ -3711,3 +3711,58 @@ fn test_should_pass_permutations_functions() {
         other => panic!("permutations_functions.tla should pass, got: {other:?}"),
     }
 }
+
+/// A cfg `SYMMETRY` TLC rejects is an error, as in TLC: explicit sequences or
+/// numbers ("The symmetry values must be function records"), a definition reading
+/// a variable, and an empty definition.
+#[test]
+fn test_should_error_invalid_symmetry() {
+    for (name, reason) in [
+        ("symmetry_sequences", "must be permutations"),
+        ("symmetry_numbers", "must be permutations"),
+        ("symmetry_variable", "reads a state variable"),
+        ("symmetry_empty", "holds no permutation"),
+    ] {
+        let path = format!("test_cases/should_error/symmetry_invalid/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(symmetry, message)) => {
+                assert_eq!(symmetry.as_ref(), "Sym", "{name}");
+                assert!(message.contains(reason), "{name}: {message}");
+            }
+            other => panic!("{name}.tla should be refused, got: {other:?}"),
+        }
+    }
+}
+
+/// A `SYMMETRY` that is a constant set of functions but no `Permutations` is
+/// accepted, with a warning and no reduction: 2 distinct states, as TLC.
+#[test]
+fn test_should_pass_symmetry_function_set() {
+    let path = Path::new("test_cases/should_pass/symmetry_function_set/symmetry_function_set.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("symmetry_function_set.tla should pass, got: {other:?}"),
+    }
+}
+
+/// SYMMETRY parts TLC accepts stay accepted, even where a function is stored as a
+/// sequence or reached through an operator: `Permutations` of an empty constant
+/// (2 states) and a function on `{1, 2}` (3 states), as TLC; an operator whose
+/// parameter is named like a variable, and a parameterized instance's operator,
+/// are not taken to read the state (1 state, as main; TLC finds 2, as it applies
+/// no reduction when a part is not a `Permutations`).
+#[test]
+fn test_should_pass_symmetry_functions_stored_as_sequences() {
+    for (name, states) in [
+        ("symmetry_emptyperm", 2),
+        ("symmetry_one3", 3),
+        ("symmetry_parameter_named_variable", 1),
+        ("symmetry_parameterized_instance", 1),
+    ] {
+        let path = format!("test_cases/should_pass/symmetry_function_set/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
