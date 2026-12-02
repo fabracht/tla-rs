@@ -3844,3 +3844,23 @@ fn test_successor_error_names_the_check() {
         }
     }
 }
+
+/// `--check-refinement` checks `A!Init` on an initial state outside the cfg
+/// `CONSTRAINT` too: `x = 5` violates it, as TLC reports.
+#[test]
+fn test_refinement_init_checked_outside_constraint() {
+    let path = Path::new(
+        "test_cases/should_violate/refinement_init_outside_constraint/refinement_init_outside_constraint.tla",
+    );
+    let config = CheckerConfig {
+        check_refinement: Some(Arc::from("A")),
+        ..Default::default()
+    };
+    match check_spec_file_with_config(path, config) {
+        CheckResult::RefinementViolation(violation, _) => {
+            assert!(violation.at_init);
+            assert_eq!(violation.trace[0].values[0], Value::Int(5));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}

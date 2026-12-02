@@ -1152,10 +1152,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 }
             }
         }
-        if !within_constraints {
-            if spec.invariants.is_empty() || !excluded_checked.insert(state.clone()) {
-                continue;
-            }
+        if !within_constraints
+            && !spec.invariants.is_empty()
+            && excluded_checked.insert(state.clone())
+        {
             let violated = match violated_invariants(spec, &state, &base_env, &defs) {
                 Ok(violated) => violated,
                 Err(e) => {
@@ -1186,7 +1186,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     }
                 }
             }
-            continue;
         }
         if let Some(refinement) = &refinement {
             match refinement.init_holds(&state, &spec.vars, &base_env, &defs) {
@@ -1211,6 +1210,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 }
                 Err(e) => return CheckResult::InitError(e),
             }
+        }
+        if !within_constraints {
+            continue;
         }
         let canonical = symmetry.canonicalize(&state).into_owned();
         let (idx, is_new) =
