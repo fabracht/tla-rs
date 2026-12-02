@@ -1626,6 +1626,14 @@ fn main() -> ExitCode {
             eprintln!("{}", diag.render_colored(&source, &colors));
             ExitCode::FAILURE
         }
+        CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(name, reason)) => {
+            eprintln!(
+                "{}",
+                Diagnostic::error(format!("SYMMETRY '{name}': {reason}"))
+                    .render_colored(&source, &colors)
+            );
+            ExitCode::FAILURE
+        }
         CheckResult::PrepareError(PrepareSpecError::NonModelValueSymmetry(name, members)) => {
             let diag = Diagnostic::error(format!(
                 "symmetry set '{}' contains values that are not model values",

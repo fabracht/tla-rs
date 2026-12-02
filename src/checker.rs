@@ -264,6 +264,9 @@ pub enum PrepareSpecError {
     AssumeViolation(usize),
     AssumeError(usize, EvalError),
     NonModelValueSymmetry(Arc<str>, Vec<String>),
+    /// A cfg `SYMMETRY` definition TLC rejects: a part that is not a constant set
+    /// of permutations, or no permutation at all.
+    InvalidSymmetry(Arc<str>, String),
     RefinementConfigError(String),
     /// A liveness property the tableau checker cannot translate.
     LivenessProperty(String),
@@ -1849,8 +1852,9 @@ fn violated_action_property<'a>(
 /// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
 /// definition is a union of, through zero-parameter definitions (each followed
 /// once), contributes `S`. Any other part of the union (an explicit
-/// permutation, an `IF`, an operator call) is ignored with a warning; a
-/// definition with no `Permutations` gives no symmetry.
+/// permutation, an `IF`, an operator call) is ignored with a warning, once it
+/// evaluates to a constant set of functions; as in TLC, a part that does not, or
+/// a definition that is empty, is an error.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
@@ -1859,26 +1863,65 @@ fn symmetry_of_definition(
     quiet: bool,
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
     let mut sets: Vec<BTreeSet<Value>> = Vec::new();
-    let mut ignored = 0usize;
+    let mut ignored: Vec<&Expr> = Vec::new();
+    let mut repeated = 0usize;
     let mut followed: Vec<&Arc<str>> = Vec::new();
     let mut operands = vec![definition];
     while let Some(operand) = operands.pop() {
         match operand {
             Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
             Expr::Var(other) => match defs.get(other) {
-                Some((params, body)) if params.is_empty() && !followed.contains(&other) => {
-                    followed.push(other);
-                    operands.push(body.as_ref());
+                Some((params, body)) if params.is_empty() => {
+                    if followed.contains(&other) {
+                        repeated += 1;
+                    } else {
+                        followed.push(other);
+                        operands.push(body.as_ref());
+                    }
                 }
-                _ => ignored += 1,
+                _ => ignored.push(operand),
             },
             Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
                 Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
-                Ok(_) | Err(_) => ignored += 1,
+                Ok(_) | Err(_) => ignored.push(operand),
             },
-            _ => ignored += 1,
+            _ => ignored.push(operand),
         }
     }
+    let mut permutations_ignored = 0usize;
+    for part in &ignored {
+        let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
+        match eval(part, &mut constants.clone(), defs) {
+            Ok(Value::Set(elements)) => {
+                if let Some(element) = elements.iter().find(|e| !matches!(e, Value::Fn(_))) {
+                    return Err(invalid(format!(
+                        "its values must be permutations, functions on a set of model values, but it contains {}",
+                        format_value(element)
+                    )));
+                }
+                permutations_ignored += elements.len();
+            }
+            Ok(other) => {
+                return Err(invalid(format!(
+                    "it must be a set of permutations, but it is {}",
+                    format_value(&other)
+                )));
+            }
+            Err(error) => {
+                return Err(invalid(format!(
+                    "it must be a constant set of permutations, but it cannot be evaluated without a state: {}",
+                    format_eval_error(&error)
+                )));
+            }
+        }
+    }
+    if sets.is_empty() && permutations_ignored == 0 {
+        return Err(PrepareSpecError::InvalidSymmetry(
+            name.clone(),
+            "it holds no permutation".to_string(),
+        ));
+    }
+    let ignored = ignored.len() + repeated;
     if ignored > 0 && !quiet {
         eprintln!(
             "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
@@ -3216,6 +3259,13 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 r#"{{"status": "non_model_value_symmetry", "constant": {}, "members": [{}]}}"#,
                 json_string(name),
                 quoted.join(", ")
+            )
+        }
+        CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(name, reason)) => {
+            format!(
+                r#"{{"status": "invalid_symmetry", "symmetry": {}, "error": {}}}"#,
+                json_string(name),
+                json_string(reason)
             )
         }
         CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(message)) => {

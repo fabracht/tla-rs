@@ -3711,3 +3711,36 @@ fn test_should_pass_permutations_functions() {
         other => panic!("permutations_functions.tla should pass, got: {other:?}"),
     }
 }
+
+/// A cfg `SYMMETRY` TLC rejects is an error, as in TLC: explicit sequences or
+/// numbers ("The symmetry values must be function records"), a definition reading
+/// a variable, and an empty definition.
+#[test]
+fn test_should_error_invalid_symmetry() {
+    for (name, reason) in [
+        ("symmetry_sequences", "must be permutations"),
+        ("symmetry_numbers", "must be permutations"),
+        ("symmetry_variable", "cannot be evaluated without a state"),
+        ("symmetry_empty", "holds no permutation"),
+    ] {
+        let path = format!("test_cases/should_error/symmetry_invalid/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(symmetry, message)) => {
+                assert_eq!(symmetry.as_ref(), "Sym", "{name}");
+                assert!(message.contains(reason), "{name}: {message}");
+            }
+            other => panic!("{name}.tla should be refused, got: {other:?}"),
+        }
+    }
+}
+
+/// A `SYMMETRY` that is a constant set of functions but no `Permutations` is
+/// accepted, with a warning and no reduction: 2 distinct states, as TLC.
+#[test]
+fn test_should_pass_symmetry_function_set() {
+    let path = Path::new("test_cases/should_pass/symmetry_function_set/symmetry_function_set.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("symmetry_function_set.tla should pass, got: {other:?}"),
+    }
+}
