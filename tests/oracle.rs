@@ -3790,3 +3790,44 @@ fn continue_json(path: &Path, result: &CheckResult) -> String {
     let spec = parse(&fs::read_to_string(path).unwrap()).expect("spec parses");
     tla_checker::checker::check_result_to_json(result, &spec)
 }
+
+/// An error evaluating a cfg `CONSTRAINT`, the `--check-refinement` mapping or a
+/// cfg `VIEW` on a successor names that check and ends the trace at the successor
+/// (`x = 4`, where `g[4]` is out of the domain), as TLC's trace does.
+#[test]
+fn test_successor_error_names_the_check() {
+    for (name, expected, refinement) in [
+        (
+            "successor_error_constraint",
+            tla_checker::checker::SuccessorCheck::Constraint,
+            None,
+        ),
+        (
+            "successor_error_view",
+            tla_checker::checker::SuccessorCheck::View,
+            None,
+        ),
+        (
+            "successor_error_refinement",
+            tla_checker::checker::SuccessorCheck::Refinement,
+            Some(Arc::from("A")),
+        ),
+    ] {
+        let path = format!("test_cases/should_error/successor_error/{name}.tla");
+        let config = CheckerConfig {
+            check_refinement: refinement,
+            ..Default::default()
+        };
+        match check_spec_file_with_config(Path::new(&path), config) {
+            CheckResult::SuccessorError(check, _, trace, _, _) => {
+                assert_eq!(check, expected, "{name}");
+                assert_eq!(
+                    trace.last().map(|state| state.values[0].clone()),
+                    Some(Value::Int(4)),
+                    "{name}"
+                );
+            }
+            other => panic!("{name}: unexpected result {other:?}"),
+        }
+    }
+}
