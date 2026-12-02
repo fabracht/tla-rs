@@ -3749,7 +3749,8 @@ fn test_should_pass_symmetry_function_set() {
 /// sequence or reached through an operator: `Permutations` of an empty constant
 /// (2 states) and a function on `{1, 2}` (3 states), as TLC; an operator whose
 /// parameter is named like a variable, and a parameterized instance's operator,
-/// are not taken to read the state (1 state, as main; TLC finds 2, as it applies
+/// and a variable in a branch never evaluated, are not taken to read the state
+/// (1 state, as main; TLC finds 2, as it applies
 /// no reduction when a part is not a `Permutations`).
 #[test]
 fn test_should_pass_symmetry_functions_stored_as_sequences() {
@@ -3758,6 +3759,7 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
         ("symmetry_one3", 3),
         ("symmetry_parameter_named_variable", 1),
         ("symmetry_parameterized_instance", 1),
+        ("symmetry_untaken_branch", 1),
     ] {
         let path = format!("test_cases/should_pass/symmetry_function_set/{name}.tla");
         match check_spec_file(Path::new(&path)) {

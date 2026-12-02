@@ -1853,7 +1853,7 @@ fn violated_action_property<'a>(
 /// definition is a union of, through zero-parameter definitions (each followed
 /// once), contributes `S`. Any other part of the union (an explicit
 /// permutation, an `IF`, an operator call) is ignored with a warning. As in TLC,
-/// a `Permutations(S)` or written-out set that names a state variable itself, a set written out with an element no
+/// a `Permutations(S)` whose set cannot be evaluated and names a state variable, a set written out with an element no
 /// permutation can be, or a definition that is only empty sets, is an error.
 fn symmetry_of_definition(
     name: &Arc<str>,
@@ -1892,7 +1892,7 @@ fn symmetry_of_definition(
     let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
     if ignored
         .iter()
-        .filter(|part| matches!(part, Expr::Permutations(_) | Expr::SetEnum(_)))
+        .filter(|part| matches!(part, Expr::Permutations(_)))
         .any(|part| {
             vars.iter()
                 .any(|var| crate::eval::expr_references(part, var))
