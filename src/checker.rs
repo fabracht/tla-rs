@@ -1854,7 +1854,8 @@ fn violated_action_property<'a>(
 /// once), contributes `S`. Any other part of the union (an explicit
 /// permutation, an `IF`, an operator call) is ignored with a warning. As in TLC,
 /// a part certain to read a state variable (`{x}`, `Permutations({x})`), a set written out with an element no
-/// permutation can be, or a definition that is only empty sets, is an error.
+/// permutation can be, or a definition that is an empty set (not a union), is an
+/// error.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
@@ -1903,7 +1904,7 @@ fn symmetry_of_definition(
             "its values must be permutations, functions on a set of model values, but it contains {element}"
         )));
     }
-    if sets.is_empty() && repeated == 0 && ignored.iter().all(|part| is_empty_set_literal(part)) {
+    if !matches!(definition, Expr::Union(..)) && is_empty_set_literal(definition) {
         return Err(invalid("it holds no permutation".to_string()));
     }
     let ignored = ignored.len() + repeated;
