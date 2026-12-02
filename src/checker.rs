@@ -1089,6 +1089,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     Ok(Value::Bool(true)) => {}
                     Ok(Value::Bool(false)) => {
                         stats.elapsed_secs = elapsed_secs();
+                        record_violation_breakdown(
+                            &mut stats,
+                            &violation_counts_by_inv,
+                            &spec.invariant_names,
+                            &property_violation_counts,
+                        );
                         return CheckResult::PropertyViolation(
                             PropertyViolation {
                                 property: (*name).clone(),
@@ -1149,6 +1155,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 Ok(true) => {}
                 Ok(false) => {
                     stats.elapsed_secs = elapsed_secs();
+                    record_violation_breakdown(
+                        &mut stats,
+                        &violation_counts_by_inv,
+                        &spec.invariant_names,
+                        &property_violation_counts,
+                    );
                     return CheckResult::RefinementViolation(
                         RefinementViolation {
                             trace: vec![state.clone()],
@@ -1477,6 +1489,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             && let Some(first) = violations.next()
                         {
                             stats.elapsed_secs = elapsed_secs();
+                            record_violation_breakdown(
+                                &mut stats,
+                                &violation_counts_by_inv,
+                                &spec.invariant_names,
+                                &property_violation_counts,
+                            );
                             return CheckResult::PropertyViolation(first, stats);
                         }
                         for violation in violations {
@@ -1574,6 +1592,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         trace.push(transition.state.clone());
                         actions.push(transition.action.clone());
                         stats.elapsed_secs = elapsed_secs();
+                        record_violation_breakdown(
+                            &mut stats,
+                            &violation_counts_by_inv,
+                            &spec.invariant_names,
+                            &property_violation_counts,
+                        );
                         return CheckResult::RefinementViolation(
                             RefinementViolation {
                                 trace,
@@ -3107,39 +3131,30 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .map(|n| json_string(n))
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, "stats": {}}}"#,
                 cex.violated_invariant,
                 inv_name,
                 trace_to_json_with_actions(&cex.trace, &cex.actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::RefinementViolation(violation, stats) => {
             let kind = if violation.at_init { "init" } else { "step" };
             format!(
-                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, "stats": {}}}"#,
                 json_string(&violation.alias),
                 kind,
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::PropertyViolation(violation, stats) => {
             format!(
-                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, "stats": {}}}"#,
                 json_string(&violation.property),
                 property_violation_kind_name(violation.kind),
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::Deadlock(trace, actions, stats) => {
@@ -3175,13 +3190,10 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .as_deref()
                 .map_or("null".to_string(), json_string);
             format!(
-                r#"{{"status": "liveness_error", "property": {}, "error": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "liveness_error", "property": {}, "error": {}, "stats": {}}}"#,
                 property,
                 json_string(&format_eval_error(&error.error)),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::MaxStatesExceeded(stats) => {
@@ -3263,14 +3275,11 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
         }
         CheckResult::LivenessViolation(violation, stats) => {
             format!(
-                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, "stats": {}}}"#,
                 json_string(&violation.property),
                 trace_to_json(&violation.prefix, &spec.vars),
                 trace_to_json(&violation.cycle, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
     }

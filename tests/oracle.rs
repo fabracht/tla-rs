@@ -3738,3 +3738,21 @@ fn test_continue_keeps_violations_at_deadlock_and_limit() {
         );
     }
 }
+
+/// Under `--continue`, an invariant violation recorded before a liveness property
+/// fails is reported with the liveness violation.
+#[test]
+fn test_continue_keeps_violations_at_liveness_violation() {
+    let path = Path::new("test_cases/should_violate/continue_deadlock/continue_liveness.tla");
+    let config = CheckerConfig {
+        continue_on_violation: true,
+        ..Default::default()
+    };
+    match check_spec_file_with_config(path, config) {
+        CheckResult::LivenessViolation(_, stats) => assert_eq!(
+            stats.violations_by_invariant,
+            vec![(Some(Arc::from("InvSafe")), 1)]
+        ),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}

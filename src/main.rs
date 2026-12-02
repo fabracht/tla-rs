@@ -1159,7 +1159,9 @@ fn main() -> ExitCode {
     if config.json_output {
         println!("{}", check_result_to_json(&result, &spec));
         return match &result {
-            CheckResult::Ok(_) | CheckResult::MaxStatesExceeded(_) if config.quick_mode => {
+            CheckResult::Ok(stats) | CheckResult::MaxStatesExceeded(stats)
+                if config.quick_mode && stats.violation_count == 0 =>
+            {
                 ExitCode::SUCCESS
             }
             CheckResult::Ok(stats) if stats.violation_count > 0 => ExitCode::FAILURE,
@@ -1377,6 +1379,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::LivenessViolation(violation, stats) => {
@@ -1402,6 +1408,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::PropertyViolation(violation, stats) => {
@@ -1426,6 +1436,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::Deadlock(trace, actions, stats) => {
@@ -1491,6 +1505,10 @@ fn main() -> ExitCode {
                 "The state search completed ({} states) before the error.",
                 stats.states_explored
             );
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::MaxStatesExceeded(stats) => {
