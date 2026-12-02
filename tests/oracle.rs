@@ -3795,6 +3795,8 @@ fn continue_json(path: &Path, result: &CheckResult) -> String {
 /// `VIEW` or an action `PROPERTY` on a successor names that check and ends the
 /// trace at the successor (`x = 4`, where `g[4]` is out of the domain). TLC's
 /// trace also ends there, except for `VIEW`, where it stops one state earlier.
+/// When the `CONSTRAINT` and an action `PROPERTY` both fail, the `CONSTRAINT` is
+/// named, as TLC evaluates it first.
 #[test]
 fn test_successor_error_names_the_check() {
     for (name, expected, refinement) in [
@@ -3816,6 +3818,11 @@ fn test_successor_error_names_the_check() {
         (
             "successor_error_action_property",
             tla_checker::checker::SuccessorCheck::ActionProperty,
+            None,
+        ),
+        (
+            "successor_error_constraint_and_property",
+            tla_checker::checker::SuccessorCheck::Constraint,
             None,
         ),
     ] {

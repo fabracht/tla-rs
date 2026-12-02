@@ -1550,13 +1550,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         trace.push(transition.state.clone());
                         actions.push(transition.action.clone());
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::SuccessorError(
-                            SuccessorCheck::ActionProperty,
-                            e,
-                            trace,
-                            actions,
-                            dot,
-                        );
+                        let (check, error) = match state_passes_constraints(
+                            &transition.state,
+                            &mut constraint_env,
+                        ) {
+                            Err(constraint_error) => (SuccessorCheck::Constraint, constraint_error),
+                            Ok(_) => (SuccessorCheck::ActionProperty, e),
+                        };
+                        return CheckResult::SuccessorError(check, error, trace, actions, dot);
                     }
                 }
             }
