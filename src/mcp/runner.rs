@@ -13,7 +13,7 @@ use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_with_warnings};
-use crate::scenario::{ScenarioResult, execute_scenario, parse_scenario};
+use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
 
 use super::SCHEMA_VERSION;
 use super::schema::{
@@ -254,7 +254,23 @@ pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
         Err(msg) => return ReplayScenarioOutput::error(StructuredError::parse(msg, None)),
     };
 
-    match execute_scenario(&loaded.spec, &scenario, &loaded.domains) {
+    let (env, defs) = match crate::checker::prepare_spec(
+        &loaded.spec,
+        &loaded.domains,
+        Some(&loaded.spec_path),
+        true,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return match map_prepare_error(error, &loaded.source) {
+                CheckOutcome::Error { error, .. } => ReplayScenarioOutput::error(error),
+                _ => ReplayScenarioOutput::error(StructuredError::internal(
+                    "spec preparation failed".to_string(),
+                )),
+            };
+        }
+    };
+    match execute_scenario_with(&loaded.spec, &scenario, &env, &defs) {
         Ok(result) => scenario_result_to_output(result, &loaded.spec),
         Err(err) => {
             ReplayScenarioOutput::error(StructuredError::from_eval(&err, Some(&loaded.source)))

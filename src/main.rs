@@ -13,7 +13,7 @@ use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, PrepareSpecError,
     PropertyViolationKind, check, check_result_to_json, eval_error_to_diagnostic,
-    format_eval_error, format_trace_with_actions, format_trace_with_diffs,
+    format_eval_error, format_trace_with_actions, format_trace_with_diffs, prepare_spec,
     unchecked_predicate_warning, write_trace_json,
 };
 use tla_checker::config::{
@@ -27,7 +27,7 @@ use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
 use tla_checker::parser::parse_with_warnings;
-use tla_checker::scenario::{execute_scenario, format_scenario_result, parse_scenario};
+use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario};
 
 fn is_likely_subcommand(arg: &str) -> bool {
     ["check", "run", "verify", "parse", "lint", "test"].contains(&arg.to_lowercase().as_str())
@@ -1076,7 +1076,12 @@ fn main() -> ExitCode {
         }
         println!();
 
-        match execute_scenario(&spec, &scenario, &domains) {
+        let (env, defs) =
+            match prepare_spec(&spec, &domains, Some(&PathBuf::from(&spec_path)), false) {
+                Ok(prepared) => prepared,
+                Err(error) => return report_prepare_error(error, &source, &colors),
+            };
+        match execute_scenario_with(&spec, &scenario, &env, &defs) {
             Ok(result) => {
                 let vars_of_interest: Vec<&str> = spec.vars.iter().map(|s| s.as_ref()).collect();
                 println!(
@@ -1624,67 +1629,7 @@ fn main() -> ExitCode {
             eprintln!("{}", diag.render_colored(&source, &colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(PrepareSpecError::InstanceError(e)) => {
-            let diag =
-                eval_error_to_diagnostic(&e).with_note("error occurred while evaluating instance");
-            eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
-        }
-        CheckResult::PrepareError(PrepareSpecError::MissingConstants(missing)) => {
-            let names: Vec<&str> = missing.iter().map(|c| c.as_ref()).collect();
-            let example: String = names
-                .iter()
-                .map(|c| format!("--constant {}=VALUE", c))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let diag = Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
-                .with_help(format!("provide values with {}", example));
-            eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
-        }
-        CheckResult::PrepareError(PrepareSpecError::AssumeViolation(idx)) => {
-            let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
-                .with_note(format!(
-                    "ASSUME constraint {} is not satisfied by current constant values",
-                    idx
-                ))
-                .with_help("check that --constant values satisfy all ASSUME constraints");
-            eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
-        }
-        CheckResult::PrepareError(PrepareSpecError::AssumeError(idx, e)) => {
-            let diag = eval_error_to_diagnostic(&e)
-                .with_note(format!("error occurred while evaluating ASSUME {}", idx));
-            eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
-        }
-        CheckResult::PrepareError(PrepareSpecError::NonModelValueSymmetry(name, members)) => {
-            let diag = Diagnostic::error(format!(
-                "symmetry set '{}' contains values that are not model values",
-                name
-            ))
-            .with_note(format!("not model values: {}", members.join(", ")))
-            .with_help(
-                "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
-                 elements; make them model values in the cfg (CONSTANT S = {a, b}, or \
-                 CONSTANT a = a) rather than numbers or strings"
-                    .to_string(),
-            );
-            eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
-        }
-        CheckResult::PrepareError(
-            PrepareSpecError::RefinementConfigError(message)
-            | PrepareSpecError::ModuleParse(message)
-            | PrepareSpecError::LivenessProperty(message)
-            | PrepareSpecError::ConstantSubstitution(message),
-        ) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(message).render_colored(&source, &colors)
-            );
-            ExitCode::FAILURE
-        }
+        CheckResult::PrepareError(error) => report_prepare_error(error, &source, &colors),
     }
 }
 
@@ -1718,4 +1663,72 @@ fn print_violations_before_end(stats: &CheckStats) {
     );
     println!();
     print_violation_breakdown(stats);
+}
+
+fn report_prepare_error(
+    error: PrepareSpecError,
+    source: &Source,
+    colors: &ColorConfig,
+) -> ExitCode {
+    match error {
+        PrepareSpecError::InstanceError(e) => {
+            let diag =
+                eval_error_to_diagnostic(&e).with_note("error occurred while evaluating instance");
+            eprintln!("{}", diag.render_colored(source, colors));
+            ExitCode::FAILURE
+        }
+        PrepareSpecError::MissingConstants(missing) => {
+            let names: Vec<&str> = missing.iter().map(|c| c.as_ref()).collect();
+            let example: String = names
+                .iter()
+                .map(|c| format!("--constant {}=VALUE", c))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let diag = Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
+                .with_help(format!("provide values with {}", example));
+            eprintln!("{}", diag.render_colored(source, colors));
+            ExitCode::FAILURE
+        }
+        PrepareSpecError::AssumeViolation(idx) => {
+            let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
+                .with_note(format!(
+                    "ASSUME constraint {} is not satisfied by current constant values",
+                    idx
+                ))
+                .with_help("check that --constant values satisfy all ASSUME constraints");
+            eprintln!("{}", diag.render_colored(source, colors));
+            ExitCode::FAILURE
+        }
+        PrepareSpecError::AssumeError(idx, e) => {
+            let diag = eval_error_to_diagnostic(&e)
+                .with_note(format!("error occurred while evaluating ASSUME {}", idx));
+            eprintln!("{}", diag.render_colored(source, colors));
+            ExitCode::FAILURE
+        }
+        PrepareSpecError::NonModelValueSymmetry(name, members) => {
+            let diag = Diagnostic::error(format!(
+                "symmetry set '{}' contains values that are not model values",
+                name
+            ))
+            .with_note(format!("not model values: {}", members.join(", ")))
+            .with_help(
+                "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
+                 elements; make them model values in the cfg (CONSTANT S = {a, b}, or \
+                 CONSTANT a = a) rather than numbers or strings"
+                    .to_string(),
+            );
+            eprintln!("{}", diag.render_colored(source, colors));
+            ExitCode::FAILURE
+        }
+        PrepareSpecError::RefinementConfigError(message)
+        | PrepareSpecError::ModuleParse(message)
+        | PrepareSpecError::LivenessProperty(message)
+        | PrepareSpecError::ConstantSubstitution(message) => {
+            eprintln!(
+                "{}",
+                Diagnostic::error(message).render_colored(source, colors)
+            );
+            ExitCode::FAILURE
+        }
+    }
 }
