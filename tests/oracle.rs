@@ -3190,6 +3190,164 @@ fn test_should_pass_let_in_branch_junction() {
     }
 }
 
+/// An operator argument or a `LET` definition that fails to evaluate is an error
+/// only where it is used (#296), as in TLC: 4 states with no error, where
+/// `7 \div 0` used to stop the check.
+#[test]
+fn test_should_pass_lazy_unused_argument() {
+    let path = Path::new("test_cases/should_pass/lazy_unused_argument.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("lazy_unused_argument.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A failing argument is closed over the caller's bindings before it takes the
+/// parameter's place (#296): the `z` of `1 \div z` is the caller's `\A z`, not
+/// the parameter of the callee's `G(z)`, so the division by zero is reported, as
+/// in TLC.
+#[test]
+fn test_should_error_lazy_argument_not_captured() {
+    let path = Path::new("test_cases/should_error/lazy_argument_not_captured.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div 0 reaches the body, got: {other:?}"),
+    }
+}
+
+/// The arguments that evaluate are evaluated once when another one fails (#296):
+/// the `TLCSet` runs once, as in TLC.
+#[test]
+fn test_should_pass_lazy_argument_side_effect() {
+    let path = Path::new("test_cases/should_pass/lazy_argument_side_effect.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "TLCSet must run once"
+    );
+}
+
+/// An instance call's unused failing argument is not an error either (#296).
+#[test]
+fn test_should_pass_lazy_instance_argument() {
+    let path =
+        Path::new("test_cases/should_pass/lazy_instance_argument/lazy_instance_argument.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "I!Second does not use its first argument"
+    );
+}
+
+/// A deferred argument keeps a primed state variable a name (#296): `6 \div x'`
+/// is evaluated in the next state, where `x' = 0`, as in TLC, not with the
+/// current `x = 1`.
+#[test]
+fn test_should_error_lazy_primed_argument() {
+    let path = Path::new("test_cases/should_error/lazy_primed_argument.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("6 \\div x' is 6 \\div 0, got: {other:?}"),
+    }
+}
+
+/// An undefined name in an unused argument is still an error (#296), as SANY
+/// rejects it wherever it is.
+#[test]
+fn test_should_error_lazy_undefined_argument() {
+    let path = Path::new("test_cases/should_error/lazy_undefined_argument.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("Undefinedd"), "got: {e}")
+        }
+        other => panic!("Undefinedd is not defined, got: {other:?}"),
+    }
+}
+
+/// A failing argument that calls a `LET` operator of the caller is not deferred
+/// (#296): the operator reads the caller's `z` when called, where the callee's
+/// `\A z` would rebind it, so the division by zero is reported now, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_let_operator() {
+    let path = Path::new("test_cases/should_error/lazy_argument_let_operator.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("G(1) divides by the caller's z = 0, got: {other:?}"),
+    }
+}
+
+/// A deferred argument reading a state variable is closed over its value (#296):
+/// the instanced module's `\A x` does not capture the caller's `x`, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_instance_binder() {
+    let path = Path::new(
+        "test_cases/should_error/lazy_argument_instance_binder/lazy_argument_instance_binder.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div x with the caller's x = 0, got: {other:?}"),
+    }
+}
+
+/// A failing argument that calls a `LET` operator of the caller is not deferred
+/// (#296), so the callee's own `LET G` cannot shadow it: the division by zero of
+/// the caller's `G` is reported, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_let_shadowed() {
+    let path = Path::new("test_cases/should_error/lazy_argument_let_shadowed.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("the caller's G divides by 0, got: {other:?}"),
+    }
+}
+
+/// A primed failing argument of an instance call is not deferred (#296): it keeps
+/// the state variable `x` as a name, which the instance's `\A x` would bind.
+#[test]
+fn test_should_error_lazy_primed_instance_binder() {
+    let path = Path::new(
+        "test_cases/should_error/lazy_primed_instance_binder/lazy_primed_instance_binder.tla",
+    );
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div 0 when x' = 1 - x, got: {other:?}"),
+    }
+}
+
+/// A failing primed argument that calls a definition is substituted, as before
+/// (#296): `Half(6 \div x')` is used only when `x' = 1`, so the check passes, as
+/// in TLC, where an error raised at the call would stop it.
+#[test]
+fn test_should_pass_lazy_primed_argument_calls_definition() {
+    let path = Path::new("test_cases/should_pass/lazy_primed_argument_calls_definition.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("Half(6 \\div x') is unused when x' = 0, got: {other:?}"),
+    }
+}
+
+/// The same argument, used by the body, is still an error (#296).
+#[test]
+fn test_should_error_lazy_used_argument() {
+    let path = Path::new("test_cases/should_error/lazy_used_argument.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("7 \\div 0 is used, got: {other:?}"),
+    }
+}
+
 /// A conjunct left of a quantifier body's first token, with no enclosing junction
 /// list, still belongs to the body (#229), as in TLC: 4 states, where `p` used to
 /// be out of scope there.
