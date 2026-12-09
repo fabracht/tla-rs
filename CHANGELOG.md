@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.24.13] - 2026-12-09
+
+### Changed
+
+- `Cargo.lock` is now tracked (#425), so `cargo build --locked` works in a clean checkout and a build of a given revision resolves the same dependency versions. It was listed in `.gitignore`, and `--locked` failed with "cannot create the lock file".
+
 ## [0.24.12] - 2026-12-09
 
 ### Changed
