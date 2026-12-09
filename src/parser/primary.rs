@@ -700,7 +700,15 @@ impl Parser {
     }
 
     pub(super) fn parse_unchanged(&mut self) -> Result<Expr> {
-        if *self.peek() == Token::LAngle {
+        if *self.peek() == Token::LParen {
+            self.advance();
+            self.paren_depth += 1;
+            let operand = self.parse_unchanged();
+            self.paren_depth -= 1;
+            let operand = operand?;
+            self.expect(Token::RParen)?;
+            Ok(operand)
+        } else if *self.peek() == Token::LAngle {
             self.advance();
             let mut vars = Vec::new();
             if *self.peek() != Token::RAngle {

@@ -3878,3 +3878,14 @@ fn test_should_pass_infix_disjunction_continued() {
         other => panic!("infix_disjunction_continued.tla should pass, got: {other:?}"),
     }
 }
+
+/// Parentheses around the operand of `UNCHANGED` and around `[Next]_v` under `[]`
+/// in a `SPECIFICATION` change nothing, as in SANY (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_parenthesized_forms() {
+    let path = Path::new("test_cases/should_pass/parenthesized_forms/parenthesized_forms.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("parenthesized_forms.tla should pass, got: {other:?}"),
+    }
+}

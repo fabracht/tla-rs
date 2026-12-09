@@ -920,6 +920,9 @@ impl Parser {
                     let subscript = self.parse_subscript()?;
                     return Ok(Expr::BoxAction(Box::new(action), Box::new(subscript)));
                 }
+                if let Some(box_action) = self.parse_parenthesized_box_action() {
+                    return Ok(box_action);
+                }
                 let inner = self.parse_unary()?;
                 Ok(Expr::Always(Box::new(inner)))
             }
@@ -930,6 +933,37 @@ impl Parser {
             }
             _ => self.parse_postfix(),
         }
+    }
+
+    fn parse_parenthesized_box_action(&mut self) -> Option<Expr> {
+        let start = self.pos;
+        let outer_depth = self.paren_depth;
+        let mut opened = 0;
+        while *self.peek() == Token::LParen {
+            self.advance();
+            opened += 1;
+        }
+        let parsed = (opened > 0 && *self.peek() == Token::LBracket)
+            .then(|| self.parse_box_action_in_parens(opened))
+            .and_then(Result::ok);
+        self.paren_depth = outer_depth;
+        if parsed.is_none() {
+            self.pos = start;
+        }
+        parsed
+    }
+
+    fn parse_box_action_in_parens(&mut self, opened: u32) -> Result<Expr> {
+        self.paren_depth += opened;
+        self.expect(Token::LBracket)?;
+        let action = self.parse_expr()?;
+        self.expect(Token::RBracket)?;
+        self.expect(Token::Underscore)?;
+        let subscript = self.parse_subscript()?;
+        for _ in 0..opened {
+            self.expect(Token::RParen)?;
+        }
+        Ok(Expr::BoxAction(Box::new(action), Box::new(subscript)))
     }
 
     /// Distribute a prime over an expression: `(x >= 0)'` becomes `x' >= 0`.
