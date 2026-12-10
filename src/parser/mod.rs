@@ -661,6 +661,45 @@ THEN x' = 1 ELSE x' = 2";
         assert_eq!(disjuncts(body), 2, "got {body:?}");
     }
 
+    #[test]
+    fn label_inside_parentheses_labels_the_parenthesized_expression() {
+        let expr = parse_expr("(lbl :: x) >= 0").unwrap();
+        let Expr::Ge(left, _) = &expr else {
+            panic!("expected a comparison, got {expr:?}");
+        };
+        assert!(
+            matches!(left.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {left:?}"
+        );
+    }
+
+    #[test]
+    fn label_on_the_right_operand_of_an_infix_conjunction_is_accepted() {
+        let expr = parse_expr("x < 5 /\\ lbl :: x' = x + 1").unwrap();
+        let Expr::And(_, labeled) = &expr else {
+            panic!("expected a conjunction, got {expr:?}");
+        };
+        assert!(
+            matches!(labeled.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {labeled:?}"
+        );
+    }
+
+    #[test]
+    fn label_with_parameters_is_a_label() {
+        let expr = parse_expr("lbl(i, j) :: x' = 3").unwrap();
+        assert!(
+            matches!(&expr, Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {expr:?}"
+        );
+    }
+
+    #[test]
+    fn operator_call_is_not_taken_for_a_label() {
+        let expr = parse_expr("f(i, j) = 1").unwrap();
+        assert!(matches!(&expr, Expr::Eq(..)), "got {expr:?}");
+    }
+
     fn conjuncts(e: &Expr) -> usize {
         match e {
             Expr::And(l, r) => conjuncts(l) + conjuncts(r),

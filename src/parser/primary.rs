@@ -113,6 +113,10 @@ impl Parser {
 
 impl Parser {
     pub(super) fn parse_primary(&mut self) -> Result<Expr> {
+        if let Some(label) = self.consume_label() {
+            let labeled = self.parse_expr()?;
+            return Ok(super::expr::wrap_with_label(labeled, Some(label)));
+        }
         let span = self.current_span();
         match self.peek().clone() {
             Token::Int(n) => {
