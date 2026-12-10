@@ -1,0 +1,1302 @@
+[
+ {
+  "id": "AS1",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: assume_error: division by zero"
+ },
+ {
+  "id": "AS2",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
+ },
+ {
+  "id": "B2",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: next_error: division by zero"
+ },
+ {
+  "id": "B3",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: sequence index 5 out of bounds (sequence has 2 elements)"
+ },
+ {
+  "id": "BG1",
+  "tlc": "pass 9",
+  "observed": "error",
+  "group": "module BagsExt is not shipped",
+  "reason": "module BagsExt is not shipped: instance_error: module BagsExt not found (no file BagsExt.tla in spec directory)"
+ },
+ {
+  "id": "BG2",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "C2",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "C5",
+  "tlc": "pass 1",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "C7",
+  "tlc": "pass 7200",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: sequence index 0 out of bounds (sequence has 0 elements)"
+ },
+ {
+  "id": "C8",
+  "tlc": "pass 63488",
+  "observed": "timeout",
+  "group": "no result within the time limit",
+  "reason": "no result within the time limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
+ },
+ {
+  "id": "C89Fold",
+  "tlc": "pass 4",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+ },
+ {
+  "id": "C9",
+  "tlc": "pass 73232",
+  "observed": "timeout",
+  "group": "no result within the time limit",
+  "reason": "no result within the time limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
+ },
+ {
+  "id": "CC1",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "cfg syntax not accepted",
+  "reason": "cfg syntax not accepted: error parsing CC1.cfg: expected '|->' after record field, got Some(RBracket)"
+ },
+ {
+  "id": "CMP73B",
+  "tlc": "pass 225",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: `f` is used as a whole value in its own definition"
+ },
+ {
+  "id": "CMP81Fold",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module Functions is not shipped",
+  "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
+ },
+ {
+  "id": "CMP82Sort",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: error: unexpected `*` --> CMP82Sort.tla:14:3 | 13 | Automorphisms(S) == { f \\in [S -> S] : \\A y \\in S : \\E x \\in S : f[x] = y } 14 | f ** g == [x \\in DOMAIN g |-> f[g[x]]] | ^ expected `==`, found `*`"
+ },
+ {
+  "id": "CPOnceArg",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: division by zero"
+ },
+ {
+  "id": "CS91B",
+  "tlc": "pass 1501",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+ },
+ {
+  "id": "DyrReduce1",
+  "tlc": "pass 45",
+  "observed": "error",
+  "group": "module DyadicRationals is not shipped",
+  "reason": "module DyadicRationals is not shipped: instance_error: module DyadicRationals not found (no file DyadicRationals.tla in spec directory)"
+ },
+ {
+  "id": "E4",
+  "tlc": "error",
+  "observed": "pass 4",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "E5",
+  "tlc": "error",
+  "observed": "pass 3",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "FIXDSymViewCommunity",
+  "tlc": "pass 10",
+  "observed": "error",
+  "group": "module SequencesExt is not shipped",
+  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
+ },
+ {
+  "id": "FIXDSymViewOrder",
+  "tlc": "pass 7",
+  "observed": "pass 6",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ },
+ {
+  "id": "FS1",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "module FiniteSetsExt is not shipped",
+  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
+ },
+ {
+  "id": "FZ1",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: assume_error: Head of empty sequence"
+ },
+ {
+  "id": "FZ2",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
+ },
+ {
+  "id": "FZ3",
+  "tlc": "pass 1",
+  "observed": "violation assumption",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: assume_violation:"
+ },
+ {
+  "id": "FZ5",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
+ },
+ {
+  "id": "FzConstConstrFalse",
+  "tlc": "error",
+  "observed": "pass 0",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "FzConstInvFalse",
+  "tlc": "error",
+  "observed": "violation property",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv"
+ },
+ {
+  "id": "FzConstView",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "FzLivePredErrorVerdict",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module FiniteSetsExt is not shipped",
+  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
+ },
+ {
+  "id": "FzViewAPropTrace",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module FiniteSetsExt is not shipped",
+  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
+ },
+ {
+  "id": "FzViewInitInvTrace",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module FiniteSetsExt is not shipped",
+  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
+ },
+ {
+  "id": "IR2",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: Computing initial states... Found 1 initial states Starting exploration (limit: 1000000 states)... Exploring states... thread 'main' (122729) panicked at src/eval/enumerate.rs:101:9: engine emitted a "
+ },
+ {
+  "id": "InPlaceExcept",
+  "tlc": "pass 33792",
+  "observed": "timeout",
+  "group": "no result within the time limit",
+  "reason": "no result within the time limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
+ },
+ {
+  "id": "InstEnabledAlias",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "constant reported missing",
+  "reason": "constant reported missing: missing_constants:"
+ },
+ {
+  "id": "InstNested",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "constant reported missing",
+  "reason": "constant reported missing: missing_constants:"
+ },
+ {
+  "id": "InstOpChoose",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Next': unexpected `\\in` (expected expression, found `\\in`) --> InstOpChoose.tla:14:11 error applying InstOpChoose.cfg: NEXT `Next` is defined, but its definitio"
+ },
+ {
+  "id": "InstOpParam",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: Warning: multiple declarations of `F`; it is declared once --> InstOpParam.tla:16:10 Warning: failed to parse operator 'Inv': unexpected `+` (expected expression, found `+`) --> InstOpParam.tla:79:11 "
+ },
+ {
+  "id": "InstOpSubSelectSeqOk",
+  "tlc": "pass 128",
+  "observed": "error",
+  "group": "constant reported missing",
+  "reason": "constant reported missing: missing_constants:"
+ },
+ {
+  "id": "InstPassOp",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "constant reported missing",
+  "reason": "constant reported missing: missing_constants:"
+ },
+ {
+  "id": "InstPassOpReexport",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: Warning: failed to parse operator 'Read': unexpected `::` (expected `)`, found `::`) --> InstPassOpReexport.tla:10:14 Warning: multiple declarations of `F`; it is declared once --> InstPassOpReexport."
+ },
+ {
+  "id": "K10",
+  "tlc": "error",
+  "observed": "pass 3",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "K12",
+  "tlc": "error",
+  "observed": "pass 3",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "L11",
+  "tlc": "pass 9",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: liveness_violation: Prop"
+ },
+ {
+  "id": "LF11",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "temporal operator reaches the evaluator",
+  "reason": "temporal operator reaches the evaluator: init_error: temporal operator WF_vars (weak fairness) reached eval — it should be inside the spec body (e.g., `Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)`) referenced by cfg SPECIFICATION, where "
+ },
+ {
+  "id": "LF3",
+  "tlc": "error",
+  "observed": "pass 3",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "LF4",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "LF5",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "LF6",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "LF7",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "LI1",
+  "tlc": "pass 2",
+  "observed": "error",
+  "group": "constant reported missing",
+  "reason": "constant reported missing: missing_constants:"
+ },
+ {
+  "id": "LS3",
+  "tlc": "pass 7",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+ },
+ {
+  "id": "LS5",
+  "tlc": "pass 30006",
+  "observed": "limit",
+  "group": "exploration limit reached",
+  "reason": "exploration limit reached: max_depth_exceeded:"
+ },
+ {
+  "id": "LX1",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX11",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX2",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX4",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX5",
+  "tlc": "pass 9",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX6",
+  "tlc": "pass 2",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: init_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX7",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX8",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LX9",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "LZ1",
+  "tlc": "violation deadlock",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: assume_error: division by zero"
+ },
+ {
+  "id": "LZE2",
+  "tlc": "violation property",
+  "observed": "violation deadlock",
+  "group": "violation kind differs",
+  "reason": "violation kind differs: deadlock:"
+ },
+ {
+  "id": "LZI1",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: init_error: division by zero"
+ },
+ {
+  "id": "LZI2",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: init_error: division by zero"
+ },
+ {
+  "id": "LZT1",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "LazySelectedFunction",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "module Functions is not shipped",
+  "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
+ },
+ {
+  "id": "LevelActionConstraint",
+  "tlc": "pass 9",
+  "observed": "pass 3",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ },
+ {
+  "id": "LiveQueue",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: liveness_property_error: PROPERTY 'Prop': TLCGet, RandomElement and the time built-ins are not supported in a temporal formula: their value depends on the run, not on the state"
+ },
+ {
+  "id": "LiveQueueView",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: liveness_property_error: PROPERTY 'Prop': TLCGet, RandomElement and the time built-ins are not supported in a temporal formula: their value depends on the run, not on the state"
+ },
+ {
+  "id": "LiveTraceMatched",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: liveness_property_error: PROPERTY 'TraceMatched': TLCGet, RandomElement and the time built-ins are not supported in a temporal formula: their value depends on the run, not on the st"
+ },
+ {
+  "id": "LiveTraceMatchedFail",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: liveness_property_error: PROPERTY 'TraceMatched': TLCGet, RandomElement and the time built-ins are not supported in a temporal formula: their value depends on the run, not on the st"
+ },
+ {
+  "id": "LzBigRandomSubset",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "module Randomization is not shipped",
+  "reason": "module Randomization is not shipped: instance_error: module Randomization not found (no file Randomization.tla in spec directory)"
+ },
+ {
+  "id": "LzRecCycleInit",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "LzRecCycleNext",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "LzRecTemporal",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "temporal operator reaches the evaluator",
+  "reason": "temporal operator reaches the evaluator: liveness_error: temporal operator <> (eventually) reached eval — wrap it in a definition and reference it via cfg PROPERTY (with --check-liveness), don't use it as a state predicate."
+ },
+ {
+  "id": "LzRecTemporalLoop",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "LzSetAlgebra",
+  "tlc": "pass 2",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "M2",
+  "tlc": "violation assumption",
+  "observed": "pass 4",
+  "group": "miss: TLC reports a violation",
+  "reason": "miss: TLC reports a violation: ok:"
+ },
+ {
+  "id": "M4",
+  "tlc": "violation assumption",
+  "observed": "pass 4",
+  "group": "miss: TLC reports a violation",
+  "reason": "miss: TLC reports a violation: ok:"
+ },
+ {
+  "id": "N1",
+  "tlc": "pass 1",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+ },
+ {
+  "id": "NeonInvOutsideLevel",
+  "tlc": "violation property",
+  "observed": "pass 6",
+  "group": "miss: TLC reports a violation",
+  "reason": "miss: TLC reports a violation: ok:"
+ },
+ {
+  "id": "OvrEntryAnon",
+  "tlc": "pass 6",
+  "observed": "violation assumption",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: assume_violation:"
+ },
+ {
+  "id": "OvrEntryLet",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'WeakOk': unexpected `INSTANCE` (expected expression, found `INSTANCE`) --> OvrEntryLet.tla:8:24 error applying OvrEntryLet.cfg: CONSTANT `WeakOk` is defined, bu"
+ },
+ {
+  "id": "OvrEntryLocal",
+  "tlc": "pass 6",
+  "observed": "violation assumption",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: assume_violation:"
+ },
+ {
+  "id": "OvrEntryM",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: error: unexpected `INSTANCE` --> OvrEntryM.tla:8:47 | 7 | MyOk(v) == v < 2 8 | ASSUME <<Lim, Twice, B!Lim, B!Twice, LET L == INSTANCE OvrEBase IN L!Lim>> = <<40, 80, 40, 80, 40>> | ^^^^^^^^ expected e"
+ },
+ {
+  "id": "OvrEntryMod",
+  "tlc": "pass 3",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "OvrEntryVal",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: error: unexpected `INSTANCE` --> OvrEntryVal.tla:9:45 | 8 | ASSUME <<Lim, Twice, B!Lim, B!Twice>> = <<8, 16, 3, 16>> 9 | ASSUME <<K, TwiceK, C!K, C!TwiceK, LET L == INSTANCE OvrEConst IN L!K>> = <<7, "
+ },
+ {
+  "id": "OvrInstDirect",
+  "tlc": "violation property",
+  "observed": "pass 4",
+  "group": "miss: TLC reports a violation",
+  "reason": "miss: TLC reports a violation: ok:"
+ },
+ {
+  "id": "PC2",
+  "tlc": "violation property",
+  "observed": "timeout",
+  "group": "no result within the time limit",
+  "reason": "no result within the time limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
+ },
+ {
+  "id": "PH1",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module Json is not shipped",
+  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+ },
+ {
+  "id": "PH2",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module SequencesExt is not shipped",
+  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
+ },
+ {
+  "id": "PH3",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module Statistics is not shipped",
+  "reason": "module Statistics is not shipped: instance_error: module Statistics not found (no file Statistics.tla in spec directory)"
+ },
+ {
+  "id": "PH4",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module Combinatorics is not shipped",
+  "reason": "module Combinatorics is not shipped: instance_error: module Combinatorics not found (no file Combinatorics.tla in spec directory)"
+ },
+ {
+  "id": "PH6",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module SequencesExt is not shipped",
+  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
+ },
+ {
+  "id": "PredIntRange",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module DyadicRationals is not shipped",
+  "reason": "module DyadicRationals is not shipped: instance_error: module DyadicRationals not found (no file DyadicRationals.tla in spec directory)"
+ },
+ {
+  "id": "RG1",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "RN2",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "module Randomization is not shipped",
+  "reason": "module Randomization is not shipped: instance_error: module Randomization not found (no file Randomization.tla in spec directory)"
+ },
+ {
+  "id": "RS3",
+  "tlc": "pass 35",
+  "observed": "error",
+  "group": "module CSV is not shipped",
+  "reason": "module CSV is not shipped: instance_error: module CSV not found (no file CSV.tla in spec directory)"
+ },
+ {
+  "id": "RS4",
+  "tlc": "pass 35",
+  "observed": "error",
+  "group": "module CSV is not shipped",
+  "reason": "module CSV is not shipped: instance_error: module CSV not found (no file CSV.tla in spec directory)"
+ },
+ {
+  "id": "RegsAllGet",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: assume_error: type mismatch: expected Int, got Str"
+ },
+ {
+  "id": "ReprChooseOrder",
+  "tlc": "pass 5",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+ },
+ {
+  "id": "ReprEmptyFcn",
+  "tlc": "pass 10",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: sequence index 1 out of bounds (sequence has 0 elements)"
+ },
+ {
+  "id": "ReprExceptEffects",
+  "tlc": "pass 7",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: key [id |-> 7, log |-> <<7>>] not in function domain"
+ },
+ {
+  "id": "ReprMissingPath",
+  "tlc": "pass 10",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: field 'c' not found"
+ },
+ {
+  "id": "SA1",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"spec\""
+ },
+ {
+  "id": "SA2",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"spec\""
+ },
+ {
+  "id": "SA20",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: Any cannot be evaluated directly, only used in membership tests"
+ },
+ {
+  "id": "SA3",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"spec\""
+ },
+ {
+  "id": "SA4",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"spec\""
+ },
+ {
+  "id": "SA5",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: error applying SA5.cfg: SPECIFICATION 'Spec': expected Init /\\ [][Next]_vars form"
+ },
+ {
+  "id": "SJ2",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "module Json is not shipped",
+  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+ },
+ {
+  "id": "SJ3",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "module CSV is not shipped",
+  "reason": "module CSV is not shipped: instance_error: module CSV not found (no file CSV.tla in spec directory)"
+ },
+ {
+  "id": "SJ4",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: assume_error: instance G not found"
+ },
+ {
+  "id": "SM2",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "module Functions is not shipped",
+  "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
+ },
+ {
+  "id": "SM3",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: type mismatch: expected Set, got Sequence"
+ },
+ {
+  "id": "SM5",
+  "tlc": "error",
+  "observed": "pass 2",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "SN10",
+  "tlc": "error",
+  "observed": "violation property",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv"
+ },
+ {
+  "id": "SN11",
+  "tlc": "pass 15",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: error: unexpected `+` --> SN11.tla:14:24 | 13 | ASSUME TLCGetOrDefault(1, \"none\") = 10 14 | ASSUME TLCGetAndSet(2, +, 1, 100) = 100 | ^ expected expression, found `+`"
+ },
+ {
+  "id": "SN12",
+  "tlc": "pass 4",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+ },
+ {
+  "id": "SN13",
+  "tlc": "error",
+  "observed": "pass 4",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "SN21",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "SN22",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "SN3",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: cannot access into this value"
+ },
+ {
+  "id": "SN4",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "SN7",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "SN8",
+  "tlc": "error",
+  "observed": "violation property",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv"
+ },
+ {
+  "id": "SN9",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "ST1",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Init': unexpected `>` (expected expression, found `>`) --> ST1.tla:23:38 error applying ST1.cfg: INIT `Init` is defined, but its definition did not parse: line "
+ },
+ {
+  "id": "STK1",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "STK2",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "STK3",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "SX1",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: Warning: failed to parse operator 'Q': unexpected `::` --> SX1.tla:9:43 Warning: failed to parse operator 'Nest': unexpected `::` --> SX1.tla:19:53 Warning: failed to parse operator 'Inv': unexpected "
+ },
+ {
+  "id": "SYMVFRecBag",
+  "tlc": "pass 1162",
+  "observed": "pass 872",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ },
+ {
+  "id": "SYMVFRecBagSym",
+  "tlc": "pass 17721",
+  "observed": "pass 24364",
+  "group": "state count differs",
+  "reason": "state count differs: ok:",
+  "flaky": true
+ },
+ {
+  "id": "T1",
+  "tlc": "pass 37",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"stats\""
+ },
+ {
+  "id": "T2",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"spec\""
+ },
+ {
+  "id": "TP6",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "temporal operator reaches the evaluator",
+  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
+ },
+ {
+  "id": "TP7",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "temporal operator reaches the evaluator",
+  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
+ },
+ {
+  "id": "TSFCfgOps",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module syntax not accepted",
+  "reason": "module syntax not accepted: error: unexpected `+` --> TSFCfgOps.tla:7:11 | 6 | EXTENDS Naturals, Sequences 7 | CONSTANT _++_, Plus(_, _) | ^ expected definition or declaration, found `+`"
+ },
+ {
+  "id": "TSFNest",
+  "tlc": "pass 5",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: init_error: variable(s) not assigned: y (pass --allow-unassigned-stutter to treat as UNCHANGED)"
+ },
+ {
+  "id": "TSFNestOrder",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+ },
+ {
+  "id": "TSFOpTable",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "cfg syntax not accepted",
+  "reason": "cfg syntax not accepted: error parsing TSFOpTable.cfg: unexpected character: '('"
+ },
+ {
+  "id": "TSFPossible",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "cfg syntax not accepted",
+  "reason": "cfg syntax not accepted: error parsing TSFPossible.cfg: expected directive keyword, got Ident(\"_POSSIBLE\")"
+ },
+ {
+  "id": "TSFPossibleOk",
+  "tlc": "pass 3",
+  "observed": "error",
+  "group": "cfg syntax not accepted",
+  "reason": "cfg syntax not accepted: error parsing TSFPossibleOk.cfg: expected directive keyword, got Ident(\"_POSSIBLE\")"
+ },
+ {
+  "id": "TSFPost",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "cfg syntax not accepted",
+  "reason": "cfg syntax not accepted: error parsing TSFPost.cfg: expected directive keyword, got Ident(\"POSTCONDITIONS\")"
+ },
+ {
+  "id": "TSFPostConst",
+  "tlc": "error",
+  "observed": "pass 4",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "TSFSpecInst",
+  "tlc": "pass 7",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: error applying TSFSpecInst.cfg: SPECIFICATION 'Spec': expected Init /\\ [][Next]_vars form"
+ },
+ {
+  "id": "TSFSpecWrap",
+  "tlc": "pass 12",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: init_error: parameterized instance C not found"
+ },
+ {
+  "id": "TSREnabledInst",
+  "tlc": "pass 2",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: error applying TSREnabledInst.cfg: INVARIANT definition 'Invariant' not found in spec"
+ },
+ {
+  "id": "TSREnabledInst2",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: invariant_error: undefined variable `x'` help: did you mean `x`?"
+ },
+ {
+  "id": "TSREnabledInstExpr",
+  "tlc": "pass 12",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: undefined variable `z'` help: did you mean `z`?"
+ },
+ {
+  "id": "TSRNoInit",
+  "tlc": "pass 0",
+  "observed": "pass 1",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ },
+ {
+  "id": "TSRNoInitTrue",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "TSRPropForallInv",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "temporal operator reaches the evaluator",
+  "reason": "temporal operator reaches the evaluator: invariant_error: temporal operator [] (always) reached eval — it should be part of a spec body resolved via cfg SPECIFICATION, not evaluated as a state expression. Use INVARIANT for state-only safety"
+ },
+ {
+  "id": "TSRSubstTLCGet",
+  "tlc": "error",
+  "observed": "pass 0",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "TSRTautology",
+  "tlc": "error",
+  "observed": "pass 2",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "TSRTautologyForall",
+  "tlc": "error",
+  "observed": "violation property",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: liveness_violation: Other"
+ },
+ {
+  "id": "TSXDnfLimit",
+  "tlc": "error",
+  "observed": "pass 2",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "TSXErrTexts",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "TSXLetTarget",
+  "tlc": "pass 6",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: init_error: undefined variable `a` help: did you mean `Nat`?"
+ },
+ {
+  "id": "TSXLevelPrimed",
+  "tlc": "pass 4",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: Assertion failed: \"Failure pre next-state\""
+ },
+ {
+  "id": "TSXPropParam",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Prop': unexpected `(` (expected `)`, found `(`) --> TSXPropParam.tla:14:14 error applying TSXPropParam.cfg: PROPERTY `Prop` is defined, but its definition did n"
+ },
+ {
+  "id": "TSXPropParam2",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "temporal operator reaches the evaluator",
+  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
+ },
+ {
+  "id": "TSXTLCCache",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "TVShape",
+  "tlc": "pass 37",
+  "observed": "error",
+  "group": "module Json is not shipped",
+  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+ },
+ {
+  "id": "TVShapeBad",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "module Json is not shipped",
+  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+ },
+ {
+  "id": "TraceConstr",
+  "tlc": "pass 27",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "TraceOp",
+  "tlc": "pass 27",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "TraceOpView",
+  "tlc": "pass 8",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "US1",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module SequencesExt is not shipped",
+  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
+ },
+ {
+  "id": "UnionAssignmentComparisonError",
+  "tlc": "error",
+  "observed": "pass 4",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "UnionComparisonError",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok:"
+ },
+ {
+  "id": "UnionTailComparison",
+  "tlc": "error",
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+ },
+ {
+  "id": "V3",
+  "tlc": "pass 2",
+  "observed": "pass 1",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ },
+ {
+  "id": "VG2",
+  "tlc": "pass 1",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: next_error: sequence index 2 out of bounds (sequence has 0 elements)"
+ },
+ {
+  "id": "VL1",
+  "tlc": "pass 2",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: liveness_violation: Live"
+ },
+ {
+  "id": "VL4",
+  "tlc": "violation property",
+  "observed": "pass 1",
+  "group": "miss: TLC reports a violation",
+  "reason": "miss: TLC reports a violation: ok:"
+ },
+ {
+  "id": "VL5",
+  "tlc": "pass 1",
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: liveness_violation: Prop"
+ },
+ {
+  "id": "VR2",
+  "tlc": "pass 688",
+  "observed": "pass 717",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ },
+ {
+  "id": "ViewTracePath",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+ },
+ {
+  "id": "Y1",
+  "tlc": "pass 7894",
+  "observed": "pass 11100",
+  "group": "state count differs",
+  "reason": "state count differs: ok:"
+ }
+]

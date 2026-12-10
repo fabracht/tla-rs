@@ -1,0 +1,3 @@
+-simulate num=3 -deadlock -seed 1
+# deterministic
+# xfail D-37
