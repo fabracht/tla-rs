@@ -9,6 +9,7 @@
 ### Fixed
 
 - A label was accepted only after a junction bullet, or after `/\` and `\/` in a quantifier body or `IF` branch. It is now accepted wherever an expression may start, as in SANY: inside parentheses, `(lbl :: e)` (#422), in `CASE` arms, the parts of `IF` and `LET`, function and operator arguments, and set, tuple and record elements; at the start of a definition body (#420); and on the right operand of an infix operator, `a /\ lbl :: b` (#312). The label covers the rest of the expression it starts.
+- A label on a temporal formula is read through, as in TLC: on a fairness conjunct of the `SPECIFICATION`, `(fair :: WF_vars(Next))`, and on a `PROPERTY` such as `l :: <>P` or `[](l :: <>P)`. A label over `[][Next]_v`, or over an action property `[][A]_v`, is not read through, as TLC does not, and the formula is refused.
 - A label with parameters, `lbl(i) :: e`, which SANY requires under a bound variable, did not parse (#308).
 - A label on a branch of a disjunction under `\E`, `\E i \in S : (a(i) :: A) \/ (b(i) :: B)`, did not name the branch's steps: they were reported as unnamed.
 - With `TLA_ENGINE=inference`, an `Init` with a labelled conjunct found no initial states.

@@ -3926,3 +3926,31 @@ fn test_should_violate_label_with_parameters() {
         "the labeled disjunct is part of Next"
     );
 }
+
+/// A label on a temporal formula is read through, as in TLC: on a fairness conjunct
+/// of the `SPECIFICATION` and on liveness and safety properties. `Reaches` holds only
+/// because the labeled `WF_vars(Next)` is applied (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_labels_on_temporal_formulas() {
+    let path = Path::new(
+        "test_cases/should_pass/labels_on_temporal_formulas/labels_on_temporal_formulas.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("labels_on_temporal_formulas.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A labeled liveness property that does not hold is reported as violated, as TLC
+/// reports it.
+#[test]
+fn test_should_violate_label_on_violated_property() {
+    let path = Path::new(
+        "test_cases/should_violate/label_on_violated_property/label_on_violated_property.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+}
