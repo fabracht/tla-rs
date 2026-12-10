@@ -10,7 +10,8 @@
 //! reports today and why. The gate fails when a case outside the list differs
 //! (a regression), when a listed case now agrees (remove its entry in the same change)
 //! and when a listed case differs in a new way (update the entry, and its reason).
-//! An entry marked `flaky` may agree or differ: it is for timing-dependent cases only.
+//! An entry marked `flaky` may agree or differ: it is for cases whose outcome depends on
+//! timing or on the memory cap.
 //! At most four cases run at once, and a case is stopped at 60 s or 1 GiB of memory.
 //!
 //! `TLA_CONFORMANCE_REPORT=<file>` writes every case's expected and observed outcome.

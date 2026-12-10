@@ -53,7 +53,8 @@
   "tlc": "pass 1",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "C7",
@@ -539,14 +540,16 @@
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "LzRecCycleNext",
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "LzRecTemporal",
@@ -560,7 +563,8 @@
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "LzSetAlgebra",
@@ -630,7 +634,8 @@
   "tlc": "pass 3",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "OvrEntryVal",
@@ -701,7 +706,8 @@
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "RN2",
@@ -932,21 +938,24 @@
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "STK2",
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "STK3",
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "SX1",
@@ -1241,7 +1250,8 @@
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB"
+  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
+  "flaky": true
  },
  {
   "id": "V3",

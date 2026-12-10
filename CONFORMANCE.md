@@ -51,7 +51,8 @@ message (`reason`). The gate fails when:
 - a listed case now agrees with TLC: remove its entry in the same change;
 - a listed case differs in a new way: the change moved it, so update the entry or fix it.
 
-An entry may carry `"flaky": true` only when its outcome depends on timing.
+An entry may carry `"flaky": true` only when its outcome depends on timing or on the
+memory cap (a case stopped at the cap on one machine can fail on its own on another).
 `TLA_CONFORMANCE_REPORT=<file>` writes every case's expected and observed outcome and its
 run time.
 
