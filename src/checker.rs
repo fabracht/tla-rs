@@ -1285,6 +1285,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     }
 
+    let mut kept_diameter: usize = 1;
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.max_depth_reached = stats.max_depth_reached.max(depth);
@@ -1292,7 +1293,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         update_checker_stats(EvalCheckerStats {
             distinct: states.len() as i64,
             level: depth as i64,
-            diameter: stats.max_depth_reached as i64,
+            diameter: kept_diameter as i64,
             queue: queue.len() as i64,
             duration: elapsed_secs_i64(),
             generated: (initial_generated + stats.transitions) as i64,
@@ -1507,11 +1508,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     all_edges[current_idx].push((succ_idx, transition.action.clone()));
                 }
             }
-            if inserted.is_none_or(|(_, is_new)| is_new) && !spec.invariants.is_empty() {
+            if inserted.is_none_or(|(_, is_new)| is_new) {
+                if inserted.is_some() {
+                    kept_diameter = kept_diameter.max(depth + 1);
+                }
                 update_checker_stats(EvalCheckerStats {
                     distinct: states.len() as i64,
                     level: depth as i64 + 1,
-                    diameter: stats.max_depth_reached.max(depth + 1) as i64,
+                    diameter: kept_diameter as i64,
                     queue: queue.len() as i64,
                     duration: elapsed_secs_i64(),
                     generated: (initial_generated + stats.transitions) as i64,
