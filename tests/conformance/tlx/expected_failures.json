@@ -39,14 +39,16 @@
   "tlc": "error",
   "observed": "pass 1",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 440
  },
  {
   "id": "C2",
   "tlc": "error",
   "observed": "pass 1",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 330
  },
  {
   "id": "C5",
@@ -75,8 +77,8 @@
   "id": "C89Fold",
   "tlc": "pass 4",
   "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+  "group": "depends on TLC's value order (documented difference)",
+  "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
   "id": "C9",
@@ -125,8 +127,8 @@
   "id": "CS91B",
   "tlc": "pass 1501",
   "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+  "group": "depends on TLC's value order (documented difference)",
+  "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
   "id": "DyrReduce1",
@@ -140,14 +142,16 @@
   "tlc": "error",
   "observed": "pass 4",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 299
  },
  {
   "id": "E5",
   "tlc": "error",
   "observed": "pass 3",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 335
  },
  {
   "id": "FIXDSymViewCommunity",
@@ -189,7 +193,8 @@
   "tlc": "pass 1",
   "observed": "violation assumption",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:"
+  "reason": "false alarm: TLC passes: assume_violation:",
+  "issue": 445
  },
  {
   "id": "FZ5",
@@ -203,21 +208,24 @@
   "tlc": "error",
   "observed": "pass 0",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 346
  },
  {
   "id": "FzConstInvFalse",
   "tlc": "error",
   "observed": "violation property",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv"
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
+  "issue": 438
  },
  {
   "id": "FzConstView",
   "tlc": "error",
   "observed": "pass 1",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 438
  },
  {
   "id": "FzLivePredErrorVerdict",
@@ -308,22 +316,23 @@
   "id": "K10",
   "tlc": "error",
   "observed": "pass 3",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "group": "runs without INIT or NEXT in the cfg (documented difference)",
+  "reason": "runs without INIT or NEXT in the cfg (documented difference): tla-rs takes the definitions named Init and Next when the cfg names none; TLC reports that the cfg did not specify them"
  },
  {
   "id": "K12",
   "tlc": "error",
   "observed": "pass 3",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "group": "runs without INIT or NEXT in the cfg (documented difference)",
+  "reason": "runs without INIT or NEXT in the cfg (documented difference): tla-rs takes the definitions named Init and Next when the cfg names none; TLC reports that the cfg did not specify them"
  },
  {
   "id": "L11",
   "tlc": "pass 9",
   "observed": "violation property",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Prop"
+  "reason": "false alarm: TLC passes: liveness_violation: Prop",
+  "issue": 434
  },
  {
   "id": "LF11",
@@ -337,35 +346,40 @@
   "tlc": "error",
   "observed": "pass 3",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 436
  },
  {
   "id": "LF4",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 435
  },
  {
   "id": "LF5",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 435
  },
  {
   "id": "LF6",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 435
  },
  {
   "id": "LF7",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 435
  },
  {
   "id": "LI1",
@@ -378,8 +392,8 @@
   "id": "LS3",
   "tlc": "pass 7",
   "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+  "group": "depends on TLC's value order (documented difference)",
+  "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
   "id": "LS5",
@@ -463,7 +477,8 @@
   "tlc": "violation property",
   "observed": "violation deadlock",
   "group": "violation kind differs",
-  "reason": "violation kind differs: deadlock:"
+  "reason": "violation kind differs: deadlock:",
+  "issue": 435
  },
  {
   "id": "LZI1",
@@ -484,7 +499,8 @@
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 435
  },
  {
   "id": "LazySelectedFunction",
@@ -497,8 +513,9 @@
   "id": "LevelActionConstraint",
   "tlc": "pass 9",
   "observed": "pass 3",
-  "group": "state count differs",
-  "reason": "state count differs: ok:"
+  "group": "ACTION_CONSTRAINT is ignored",
+  "reason": "state count differs: ok:",
+  "issue": 232
  },
  {
   "id": "LiveQueue",
@@ -577,36 +594,40 @@
   "id": "M2",
   "tlc": "violation assumption",
   "observed": "pass 4",
-  "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:"
+  "group": "POSTCONDITION is not checked",
+  "reason": "miss: TLC reports a violation: ok:",
+  "issue": 433
  },
  {
   "id": "M4",
   "tlc": "violation assumption",
   "observed": "pass 4",
-  "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:"
+  "group": "POSTCONDITION is not checked",
+  "reason": "miss: TLC reports a violation: ok:",
+  "issue": 433
  },
  {
   "id": "N1",
   "tlc": "pass 1",
   "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+  "group": "depends on TLC's value order (documented difference)",
+  "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
   "id": "NeonInvOutsideLevel",
   "tlc": "violation property",
   "observed": "pass 6",
   "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:"
+  "reason": "miss: TLC reports a violation: ok:",
+  "issue": 265
  },
  {
   "id": "OvrEntryAnon",
   "tlc": "pass 6",
   "observed": "violation assumption",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:"
+  "reason": "false alarm: TLC passes: assume_violation:",
+  "issue": 340
  },
  {
   "id": "OvrEntryLet",
@@ -620,7 +641,8 @@
   "tlc": "pass 6",
   "observed": "violation assumption",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:"
+  "reason": "false alarm: TLC passes: assume_violation:",
+  "issue": 442
  },
  {
   "id": "OvrEntryM",
@@ -649,7 +671,8 @@
   "tlc": "violation property",
   "observed": "pass 4",
   "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:"
+  "reason": "miss: TLC reports a violation: ok:",
+  "issue": 442
  },
  {
   "id": "PC2",
@@ -741,8 +764,8 @@
   "id": "ReprChooseOrder",
   "tlc": "pass 5",
   "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+  "group": "depends on TLC's value order (documented difference)",
+  "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
   "id": "ReprEmptyFcn",
@@ -847,14 +870,16 @@
   "tlc": "error",
   "observed": "pass 2",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 284
  },
  {
   "id": "SN10",
   "tlc": "error",
   "observed": "violation property",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv"
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
+  "issue": 441
  },
  {
   "id": "SN11",
@@ -868,28 +893,32 @@
   "tlc": "pass 4",
   "observed": "violation property",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv"
+  "reason": "false alarm: TLC passes: invariant_violation: Inv",
+  "issue": 440
  },
  {
   "id": "SN13",
   "tlc": "error",
   "observed": "pass 4",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 440
  },
  {
   "id": "SN21",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 284
  },
  {
   "id": "SN22",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 284
  },
  {
   "id": "SN3",
@@ -903,28 +932,32 @@
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 444
  },
  {
   "id": "SN7",
   "tlc": "error",
   "observed": "pass 1",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 284
  },
  {
   "id": "SN8",
   "tlc": "error",
   "observed": "violation property",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv"
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
+  "issue": 284
  },
  {
   "id": "SN9",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 441
  },
  {
   "id": "ST1",
@@ -1026,7 +1059,8 @@
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:"
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "issue": 323
  },
  {
   "id": "TSFOpTable",
@@ -1061,7 +1095,8 @@
   "tlc": "error",
   "observed": "pass 4",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 438
  },
  {
   "id": "TSFSpecInst",
@@ -1103,14 +1138,16 @@
   "tlc": "pass 0",
   "observed": "pass 1",
   "group": "state count differs",
-  "reason": "state count differs: ok:"
+  "reason": "state count differs: ok:",
+  "issue": 443
  },
  {
   "id": "TSRNoInitTrue",
   "tlc": "error",
   "observed": "pass 1",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 438
  },
  {
   "id": "TSRPropForallInv",
@@ -1124,28 +1161,32 @@
   "tlc": "error",
   "observed": "pass 0",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 446
  },
  {
   "id": "TSRTautology",
   "tlc": "error",
   "observed": "pass 2",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 439
  },
  {
   "id": "TSRTautologyForall",
   "tlc": "error",
   "observed": "violation property",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: liveness_violation: Other"
+  "reason": "TLC reports an error, tla-rs reports a violation: liveness_violation: Other",
+  "issue": 439
  },
  {
   "id": "TSXDnfLimit",
   "tlc": "error",
   "observed": "pass 2",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 439
  },
  {
   "id": "TSXErrTexts",
@@ -1236,14 +1277,16 @@
   "tlc": "error",
   "observed": "pass 4",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 284
  },
  {
   "id": "UnionComparisonError",
   "tlc": "error",
   "observed": "pass 1",
   "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:"
+  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "issue": 284
  },
  {
   "id": "UnionTailComparison",
@@ -1272,7 +1315,8 @@
   "tlc": "pass 2",
   "observed": "violation property",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Live"
+  "reason": "false alarm: TLC passes: liveness_violation: Live",
+  "issue": 437
  },
  {
   "id": "VL4",
@@ -1286,7 +1330,8 @@
   "tlc": "pass 1",
   "observed": "violation property",
   "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Prop"
+  "reason": "false alarm: TLC passes: liveness_violation: Prop",
+  "issue": 437
  },
  {
   "id": "VR2",
