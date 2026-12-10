@@ -3954,3 +3954,27 @@ fn test_should_violate_label_on_violated_property() {
         "got: {result:?}"
     );
 }
+
+/// An equality under `=>` assigns its variable when the premise holds, as TLC
+/// evaluates `A => B` in `Init` and `Next`: `A` is evaluated, and `B` assigns only
+/// when it is TRUE (TLC: 2 and 4 distinct states, no error).
+#[test]
+fn test_should_pass_implication_assigns() {
+    let cases = [
+        ("implication_assigns_init", 2),
+        ("implication_assigns_next", 4),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/implication_assigns/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+                other => panic!("{name}, inference engine {use_inference_engine}: {other:?}"),
+            }
+        }
+    }
+}

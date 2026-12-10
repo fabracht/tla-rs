@@ -140,7 +140,7 @@ fn infer_init_candidates(
                 collect(l, env, var, defs, candidates, not_enumerable)?;
                 collect(r, env, var, defs, candidates, not_enumerable)?;
             }
-            Expr::LabeledAction(_, labeled) => {
+            Expr::LabeledAction(_, labeled) | Expr::Implies(_, labeled) => {
                 collect(labeled, env, var, defs, candidates, not_enumerable)?;
             }
             Expr::QualifiedCall(instance_expr, op, args) => {
