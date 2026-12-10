@@ -66,14 +66,33 @@ impl Parser {
     }
 
     pub(super) fn consume_label(&mut self) -> Option<Arc<str>> {
-        if let Token::Ident(name) = self.peek().clone()
-            && *self.peek_n(1) == Token::LabelSep
-        {
-            self.advance();
-            self.advance();
-            return Some(name);
+        let Token::Ident(name) = self.peek().clone() else {
+            return None;
+        };
+        let separator = self.label_separator_offset()?;
+        self.pos += separator + 1;
+        Some(name)
+    }
+
+    fn label_separator_offset(&self) -> Option<usize> {
+        match self.peek_n(1) {
+            Token::LabelSep => Some(1),
+            Token::LParen => {
+                let mut offset = 2;
+                loop {
+                    if !matches!(self.peek_n(offset), Token::Ident(_)) {
+                        return None;
+                    }
+                    match self.peek_n(offset + 1) {
+                        Token::Comma => offset += 2,
+                        Token::RParen => break,
+                        _ => return None,
+                    }
+                }
+                (*self.peek_n(offset + 2) == Token::LabelSep).then_some(offset + 2)
+            }
+            _ => None,
         }
-        None
     }
 
     fn parse_or(&mut self) -> Result<Expr> {

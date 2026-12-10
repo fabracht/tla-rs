@@ -3889,3 +3889,68 @@ fn test_should_pass_parenthesized_forms() {
         other => panic!("parenthesized_forms.tla should pass, got: {other:?}"),
     }
 }
+
+/// A label is accepted wherever an expression may start (#422, #420): after `(`,
+/// in `CASE` arms, `LET` and `IF` parts, arguments, set, tuple and record
+/// elements, and with the parameters a bound variable requires (TLC: 3 distinct
+/// states, holds).
+#[test]
+fn test_should_pass_labels_in_expressions() {
+    let path = Path::new("test_cases/should_pass/labels_in_expressions/labels_in_expressions.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("labels_in_expressions.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A label on the right operand of an infix `/\` (#312): the step is taken, so
+/// `x` reaches 2 and `Inv` is violated, as TLC reports.
+#[test]
+fn test_should_violate_label_on_infix_operand() {
+    let path =
+        Path::new("test_cases/should_violate/label_on_infix_operand/label_on_infix_operand.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the labeled conjunct is part of Next"
+    );
+}
+
+/// A label with parameters, which SANY requires under a bound variable (#308):
+/// the labeled disjunct sets `x` to 3 and `Inv` is violated, as TLC reports.
+#[test]
+fn test_should_violate_label_with_parameters() {
+    let path =
+        Path::new("test_cases/should_violate/label_with_parameters/label_with_parameters.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the labeled disjunct is part of Next"
+    );
+}
+
+/// A label on a temporal formula is read through, as in TLC: on a fairness conjunct
+/// of the `SPECIFICATION` and on liveness and safety properties. `Reaches` holds only
+/// because the labeled `WF_vars(Next)` is applied (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_labels_on_temporal_formulas() {
+    let path = Path::new(
+        "test_cases/should_pass/labels_on_temporal_formulas/labels_on_temporal_formulas.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("labels_on_temporal_formulas.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A labeled liveness property that does not hold is reported as violated, as TLC
+/// reports it.
+#[test]
+fn test_should_violate_label_on_violated_property() {
+    let path = Path::new(
+        "test_cases/should_violate/label_on_violated_property/label_on_violated_property.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+}
