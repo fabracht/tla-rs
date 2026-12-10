@@ -58,13 +58,27 @@ run time.
 
 ## Working a failure
 
-1. Pick a cause group from `expected_failures.json`, not a single case: one fix usually
-   moves several cases.
-2. Open or find the issue for the group, and list the case ids in it.
+1. Work a root cause, not a single case and not a whole `group`: a group is a symptom
+   sorted by error message and can hold several unrelated causes ("state count differs"
+   holds at least four).
+2. Open or find the issue for the root cause, list the case ids in it, and put its number
+   in the `issue` field of those entries.
 3. Fix it. The fix removes the entries of the cases that now agree, and adds a regression
    test of its own under `test_cases/`.
 4. A case TLC gets wrong is not fixed toward TLC: record the evidence in the entry's
    reason.
+
+## Documented differences
+
+Cases in the group "depends on TLC's value order" pass in TLC only because the spec
+asserts which element `CHOOSE` picks. TLC orders strings and model values by when it
+first created them (cfg, then module tokens, then run-time strings in evaluation order);
+tla-rs orders them by value. TLA+ allows either pick, and reproducing TLC's order would
+tie tla-rs to TLC's evaluation order. They stay listed and are not raid work.
+
+Cases in the group "runs without INIT or NEXT in the cfg" are errors in TLC because the
+cfg names no initial predicate or next-state relation; tla-rs takes the definitions named
+`Init` and `Next`. That is a tla-rs feature and stays.
 
 ## Adding a corpus
 
