@@ -4139,9 +4139,9 @@ fn test_dot_export_of_violation_at_generation() {
 /// `TLCGet("generated")` counts the initial states and every successor generated so
 /// far, the one being checked included, as in TLC; an initial-state predicate of a
 /// `PROPERTY` reads `TLCGet("level") = 1`; a `CONSTRAINT` reads the stats of the last
-/// generated state whether or not the spec has invariants; and `TLCGet("diameter")`
-/// grows only with states kept within the `CONSTRAINT` (TLC: 6, 4, 2 and 3 distinct
-/// states, holds).
+/// generated state whether or not the spec has invariants, and `TLCGet("level")` as
+/// the level of the state it constrains; and `TLCGet("diameter")` grows only with
+/// states kept within the `CONSTRAINT` (TLC: 6, 4, 2, 3 and 12 distinct states, holds).
 #[test]
 fn test_generated_and_initial_property_level_as_in_tlc() {
     let cases = [
@@ -4149,6 +4149,7 @@ fn test_generated_and_initial_property_level_as_in_tlc() {
         ("initial_property_level", 4),
         ("constraint_reads_generation_stats", 2),
         ("diameter_outside_constraint", 3),
+        ("constraint_reads_state_level", 12),
     ];
     for (name, states) in cases {
         let path = format!("test_cases/should_pass/check_on_generation/{name}.tla");

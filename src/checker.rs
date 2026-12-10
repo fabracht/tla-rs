@@ -1158,6 +1158,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     let mut initial_generated: usize = 0;
     for state in initial {
         initial_generated += 1;
+        set_checker_level(1);
         let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
             Ok(passes) => passes,
             Err(e) => return CheckResult::InitError(e),
@@ -1447,21 +1448,24 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     actions.push(transition.action.clone());
                     (trace, actions)
                 };
+            set_checker_level(depth as i64 + 1);
             let within_constraints =
-                match state_passes_constraints(&transition.state, &mut constraint_env) {
-                    Ok(passes) => passes,
-                    Err(e) => {
-                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
-                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::SuccessorError(
-                            SuccessorCheck::Constraint,
-                            e,
-                            trace,
-                            actions,
-                            dot,
-                        );
-                    }
-                };
+                state_passes_constraints(&transition.state, &mut constraint_env);
+            set_checker_level(depth as i64);
+            let within_constraints = match within_constraints {
+                Ok(passes) => passes,
+                Err(e) => {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                    return CheckResult::SuccessorError(
+                        SuccessorCheck::Constraint,
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                    );
+                }
+            };
             let inserted = if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
