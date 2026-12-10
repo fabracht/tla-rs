@@ -3968,6 +3968,7 @@ fn test_should_pass_list_continued_by_infix() {
         ("nested_and_list", 2),
         ("and_at_or_bullet", 2),
         ("or_left_of_or_bullet", 3),
+        ("else_branch", 10),
     ];
     for (name, states) in cases {
         let path =
@@ -3976,5 +3977,20 @@ fn test_should_pass_list_continued_by_infix() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}: {other:?}"),
         }
+    }
+}
+
+/// A list continued by `/\` and then `\/`, or by `\/` whose operand goes on with
+/// `/\`, mixes the two operators without parentheses; SANY rejects both layouts with
+/// a precedence conflict.
+#[test]
+fn test_should_error_list_continued_mixed_junctions() {
+    for (name, line) in [("and_then_or", 8), ("or_then_and_operand", 8)] {
+        let path = format!("test_cases/should_error/list_continued_mixed_junctions/{name}.tla");
+        let message = format!("{:?}", check_spec_file(Path::new(&path)));
+        assert!(
+            message.contains(&format!("line {line}")) && message.contains("precedence conflict"),
+            "{name}: {message}"
+        );
     }
 }

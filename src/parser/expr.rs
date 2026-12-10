@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::ast::{Expr, Value};
 use crate::lexer::Token;
 
-use super::error::Result;
+use super::error::{ParseError, Result};
 use super::lexing::Parser;
 
 impl Parser {
@@ -264,26 +264,42 @@ impl Parser {
         bullet: u32,
         continues_or: bool,
     ) -> Result<Expr> {
+        let mut chain: Option<Token> = None;
         while self.paren_depth == 0
             && self.current_column() <= bullet
             && !self.at_enclosing_bullet()
         {
-            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek() {
+            let operator = self.peek().clone();
+            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match operator {
                 Token::And => Expr::And,
                 Token::Or if continues_or => Expr::Or,
                 _ => break,
             };
-            let is_or = *self.peek() == Token::Or;
+            if chain.as_ref().is_some_and(|taken| *taken != operator) {
+                return Err(self.junction_conflict());
+            }
             self.advance();
             let label = self.consume_label();
-            let right = if is_or {
-                self.parse_and()?
-            } else {
-                self.parse_and_conjunct(None)?
+            let right = match operator {
+                Token::Or if *self.peek() == Token::And => self.parse_and()?,
+                Token::Or => {
+                    let disjunct = self.parse_comparison()?;
+                    if *self.peek() == Token::And && !self.at_enclosing_bullet() {
+                        return Err(self.junction_conflict());
+                    }
+                    disjunct
+                }
+                _ => self.parse_and_conjunct(None)?,
             };
             list = combine(Box::new(list), Box::new(wrap_with_label(right, label)));
+            chain = Some(operator);
         }
         Ok(list)
+    }
+
+    fn junction_conflict(&self) -> ParseError {
+        ParseError::new("precedence conflict between `/\\` and `\\/`: parenthesize")
+            .with_span(self.current_span())
     }
 
     pub(super) fn parse_single_expr(&mut self) -> Result<Expr> {
