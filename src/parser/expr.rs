@@ -125,7 +125,10 @@ impl Parser {
             let right = wrap_with_label(right, label);
             left = Expr::Or(Box::new(left), Box::new(right));
         }
-        Ok(left)
+        match bullet {
+            Some(column) => self.continue_list_by_infix(left, column, true),
+            None => Ok(left),
+        }
     }
 
     fn parse_or_item(&mut self, bullet: Option<u32>) -> Result<Expr> {
@@ -244,7 +247,43 @@ impl Parser {
                 _ => break,
             }
         }
-        Ok(left)
+        match list_anchor {
+            Some((bullet, _)) if bulleted => self.continue_list_by_infix(left, bullet, false),
+            _ => Ok(left),
+        }
+    }
+
+    /// A `/\` or `\/` at or left of a finished junction list's bullet, but right of
+    /// any enclosing bullet, continues the expression as an infix operator whose
+    /// left operand is the whole list, as in SANY. A `\/` is taken here only after a
+    /// `\/` list (`continues_or`); after a `/\` list the disjunction it starts is
+    /// parsed by the enclosing `parse_or`.
+    fn continue_list_by_infix(
+        &mut self,
+        mut list: Expr,
+        bullet: u32,
+        continues_or: bool,
+    ) -> Result<Expr> {
+        while self.paren_depth == 0
+            && self.current_column() <= bullet
+            && !self.at_enclosing_bullet()
+        {
+            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek() {
+                Token::And => Expr::And,
+                Token::Or if continues_or => Expr::Or,
+                _ => break,
+            };
+            let is_or = *self.peek() == Token::Or;
+            self.advance();
+            let label = self.consume_label();
+            let right = if is_or {
+                self.parse_and()?
+            } else {
+                self.parse_and_conjunct(None)?
+            };
+            list = combine(Box::new(list), Box::new(wrap_with_label(right, label)));
+        }
+        Ok(list)
     }
 
     pub(super) fn parse_single_expr(&mut self) -> Result<Expr> {
@@ -289,7 +328,7 @@ impl Parser {
                 let right = wrap_with_label(self.parse_bullet_item(anchor_col)?, label);
                 left = Expr::And(Box::new(left), Box::new(right));
             }
-            return Ok(left);
+            return self.continue_list_by_infix(left, anchor_col, false);
         }
 
         let mut left = self.parse_comparison()?;

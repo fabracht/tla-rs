@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A line-leading `/\` or `\/` at or left of a junction list's bullet, but right of any enclosing bullet, was a parse error where SANY continues the expression with it as an infix operator applied to the whole list (#301). This covers a list in an `IF` branch followed by `/\` (``unexpected `/\` (expected `ELSE`)``), a nested `/\` list in a junction-list item, a `/\` at the column of a `\/` list's bullet, and a `\/` left of a `\/` list's bullet.
+
 ## [0.24.13] - 2026-12-09
 
 ### Changed

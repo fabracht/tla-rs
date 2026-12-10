@@ -3954,3 +3954,27 @@ fn test_should_violate_label_on_violated_property() {
         "got: {result:?}"
     );
 }
+
+/// A line-leading `/\` or `\/` at or left of a junction list's bullet, but right of
+/// any enclosing bullet, continues the expression as an infix operator applied to
+/// the whole list, as in SANY: after a list in an `IF` branch, in a junction-list
+/// item, and after a `\/` list (TLC: the distinct state counts below, no error).
+#[test]
+fn test_should_pass_list_continued_by_infix() {
+    let cases = [
+        ("if_branch_and", 3),
+        ("if_branch_in_and_item", 4),
+        ("and_list_in_or_item", 2),
+        ("nested_and_list", 2),
+        ("and_at_or_bullet", 2),
+        ("or_left_of_or_bullet", 3),
+    ];
+    for (name, states) in cases {
+        let path =
+            format!("test_cases/should_pass/list_continued_by_infix/list_continued_{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
