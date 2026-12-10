@@ -3713,12 +3713,13 @@ fn test_should_pass_permutations_functions() {
 }
 
 /// Under `--continue`, the violations recorded before the search ends with a
-/// deadlock or a limit are reported with it: `InvSafe` fails at `x = 2` and
-/// `x = 3` before the deadlock at `x = 3`, and at `x = 2` before the state limit.
+/// deadlock or a limit are reported with it: `InvSafe` fails at `x = 2` and at
+/// `x = 3`, checked when generated, before the deadlock at `x = 3` and before the
+/// state limit stops the search ahead of exploring `x = 3`.
 #[test]
 fn test_continue_keeps_violations_at_deadlock_and_limit() {
     let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
-    let expected_by_limit = [(false, usize::MAX, 2usize), (true, 3, 1)];
+    let expected_by_limit = [(false, usize::MAX, 2usize), (true, 3, 2)];
     for (allow_deadlock, max_states, violations) in expected_by_limit {
         let config = CheckerConfig {
             continue_on_violation: true,
@@ -3763,7 +3764,8 @@ fn test_continue_keeps_violations_at_liveness_violation() {
 }
 
 /// The `--json` result of a search stopped by `--max-depth` lists the violations
-/// recorded before it.
+/// recorded before it: `x = 2` and `x = 3`, checked when generated, before the
+/// search reaches depth 4.
 #[test]
 fn test_continue_keeps_violations_in_json_at_depth_limit() {
     let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
@@ -3779,7 +3781,7 @@ fn test_continue_keeps_violations_in_json_at_depth_limit() {
     );
     assert!(
         continue_json(path, &result).contains(
-            r#""violation_count": 1, "violations_by_invariant": [{"name": "InvSafe", "count": 1}]"#
+            r#""violation_count": 2, "violations_by_invariant": [{"name": "InvSafe", "count": 2}]"#
         ),
         "{}",
         continue_json(path, &result)
@@ -3953,4 +3955,137 @@ fn test_should_violate_label_on_violated_property() {
         matches!(result, CheckResult::LivenessViolation(..)),
         "got: {result:?}"
     );
+}
+
+fn generation_case(name: &str) -> String {
+    format!("test_cases/should_violate/check_on_generation/{name}.tla")
+}
+
+fn last_x(trace: &[tla_checker::ast::State]) -> Value {
+    trace
+        .last()
+        .map(|state| state.values[0].clone())
+        .expect("trace has a state")
+}
+
+/// A state's invariants are checked when the state is generated, as in TLC: the
+/// successor `x = 1` breaks `Inv` before the successor `x = 2` breaks the action
+/// property, so TLC reports `Inv`.
+#[test]
+fn test_invariant_checked_before_action_property() {
+    let path = generation_case("invariant_before_action_property");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.violated_invariant, 0);
+            assert_eq!(last_x(&cex.trace), Value::Int(1));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// `x = 2` is generated, and breaks `InvA`, before the deeper `x = 10` outside the
+/// `CONSTRAINT` breaks `InvB` (TLC: `InvA`, trace `0 -> 2`).
+#[test]
+fn test_invariants_checked_in_generation_order() {
+    let path = generation_case("generation_order");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.violated_invariant, 0);
+            assert_eq!(cex.trace.len(), 2);
+            assert_eq!(last_x(&cex.trace), Value::Int(2));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// A state outside the `CONSTRAINT` is checked every time a transition reaches it:
+/// `x = 2` is reached from both initial states, two violations under `--continue`
+/// as in TLC `-continue`.
+#[test]
+fn test_state_outside_constraint_checked_on_every_transition() {
+    let path = generation_case("outside_constraint_each_time");
+    let config = CheckerConfig {
+        continue_on_violation: true,
+        ..Default::default()
+    };
+    match check_spec_file_with_config(Path::new(&path), config) {
+        CheckResult::Ok(stats) => assert_eq!(stats.violation_count, 2),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// `x = 7` is outside the `CONSTRAINT`: generated at level 2 it satisfies `Inv`, generated
+/// again at level 4 it violates it (TLC: violated, trace of 4 states).
+#[test]
+fn test_state_outside_constraint_rechecked_at_its_level() {
+    let path = generation_case("outside_constraint_level");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.trace.len(), 4);
+            assert_eq!(last_x(&cex.trace), Value::Int(7));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// The `CONSTRAINT` is evaluated on a successor before the action properties: `h[4]`
+/// fails before `[][x' < 4]_x` is violated, as in TLC.
+#[test]
+fn test_constraint_evaluated_before_action_property() {
+    let path = generation_case("constraint_before_action_property");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::SuccessorError(check, _, trace, _, _) => {
+            assert_eq!(check, tla_checker::checker::SuccessorCheck::Constraint);
+            assert_eq!(last_x(&trace), Value::Int(4));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// An initial state's invariants are checked before the refinement's `Init`: `x = 5`
+/// violates both, TLC reports the invariant.
+#[test]
+fn test_invariant_checked_before_refinement_init() {
+    let path = generation_case("invariant_before_refinement_init");
+    let config = CheckerConfig {
+        check_refinement: Some(Arc::from("A")),
+        ..Default::default()
+    };
+    match check_spec_file_with_config(Path::new(&path), config) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.trace.len(), 1);
+            assert_eq!(last_x(&cex.trace), Value::Int(5));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// `--check-refinement` checks a step to a successor outside the `CONSTRAINT` too:
+/// `1 -> 3` is not an abstract step (TLC: the action property is violated).
+#[test]
+fn test_refinement_step_checked_outside_constraint() {
+    let path = generation_case("refinement_step_outside_constraint");
+    let config = CheckerConfig {
+        check_refinement: Some(Arc::from("A")),
+        ..Default::default()
+    };
+    match check_spec_file_with_config(Path::new(&path), config) {
+        CheckResult::RefinementViolation(violation, _) => {
+            assert!(!violation.at_init);
+            assert_eq!(last_x(&violation.trace), Value::Int(3));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// An invariant reads `TLCGet("distinct")` and `TLCGet("level")` as they stand when
+/// its state is generated, as in TLC: the states found so far, the new one included,
+/// and the state's own level (TLC: 8 distinct states, holds).
+#[test]
+fn test_invariant_reads_the_stats_at_generation() {
+    let path = Path::new("test_cases/should_pass/check_on_generation/generation_stats.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 8),
+        other => panic!("unexpected result: {other:?}"),
+    }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A state's invariants are checked when the state is generated, as in TLC, instead of when it is taken off the queue (#265). A state outside the `CONSTRAINT` is checked every time a step reaches it: an invariant that reads `TLCGet("level")` is evaluated at every level the state is reached at, where a violation was missed, and under `--continue` each step into it counts, as in TLC `-continue`. When several checks fail, the one TLC reports is reported: on a successor the `CONSTRAINT` is evaluated first, then the invariants, then the action properties and the refinement step; on an initial state the invariants come before the initial-state predicates of a `PROPERTY` and the refinement's `Init`. `TLCGet("distinct")` and `TLCGet("level")` in an invariant read the values as they stand when its state is generated, as in TLC. A violation in a state generated just past `--max-states` or `--max-depth` is reported, where the limit was reported before.
+- `--check-refinement` checks a step into a state outside the `CONSTRAINT`, where a violation TLC reports was missed.
+
 ## [0.24.13] - 2026-12-09
 
 ### Changed
