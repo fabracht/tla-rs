@@ -3954,3 +3954,20 @@ fn test_should_violate_label_on_violated_property() {
         "got: {result:?}"
     );
 }
+
+/// `<<A>>_v` is an action, an `A` step that changes `v`, wherever an action may
+/// appear: in `Next` and under `ENABLED` (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_angle_action_next() {
+    let path = Path::new("test_cases/should_pass/angle_action_next/angle_action_next.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+            other => panic!("inference engine {use_inference_engine}: {other:?}"),
+        }
+    }
+}

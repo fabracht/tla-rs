@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `<<A>>_v` used as an action, in `Next` or an action it calls, was an error, "temporal operator <<A>>_v (diamond action) reached eval" (#188). It is now the action `A /\ v' # v`, as in TLC, in both engines and under `ENABLED`.
+
 ## [0.24.13] - 2026-12-09
 
 ### Changed
