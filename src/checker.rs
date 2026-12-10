@@ -1085,12 +1085,84 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         base_env.clone()
     };
 
+    let reconstruct_trace = |state_idx: usize,
+                             states: &IndexSet<State>,
+                             parent: &[Option<usize>],
+                             parent_action: &[Option<Arc<str>>]|
+     -> (Vec<State>, Vec<Option<Arc<str>>>) {
+        let mut trace = Vec::new();
+        let mut actions = Vec::new();
+        let mut idx = Some(state_idx);
+        while let Some(i) = idx {
+            let Some(state) = states.get_index(i) else {
+                break;
+            };
+            trace.push(state.clone());
+            actions.push(parent_action[i].clone());
+            idx = parent[i];
+        }
+        trace.reverse();
+        actions.reverse();
+        (trace, actions)
+    };
+
+    let do_export = |states: &IndexSet<State>,
+                     parent: &[Option<usize>],
+                     error_state: Option<usize>,
+                     all_edges: &[EdgeList]|
+     -> Option<String> {
+        let trace_path: Vec<usize> = if let Some(idx) = error_state {
+            let mut path = Vec::new();
+            let mut current = Some(idx);
+            while let Some(i) = current {
+                path.push(i);
+                current = parent[i];
+            }
+            path.reverse();
+            path
+        } else {
+            Vec::new()
+        };
+        let dot_ctx = DotExport {
+            states,
+            parents: parent,
+            vars: &spec.vars,
+            error_state,
+            all_edges,
+            trace_path: &trace_path,
+            mode: config.dot_mode,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ref path) = config.export_dot_path {
+            match File::create(path) {
+                Ok(file) => {
+                    let mut writer = BufWriter::new(file);
+                    if let Err(e) = export_dot(&dot_ctx, &mut writer) {
+                        eprintln!("  Failed to write DOT export: {}", e);
+                    } else {
+                        eprintln!("  Exported state graph to {}", path.display());
+                    }
+                }
+                Err(e) => eprintln!("  Failed to create DOT file: {}", e),
+            }
+        }
+        if config.export_dot_string {
+            let mut buf = Vec::new();
+            if export_dot(&dot_ctx, &mut buf).is_ok() {
+                return String::from_utf8(buf).ok();
+            }
+        }
+        None
+    };
+
+    let mut initial_generated: usize = 0;
     for state in initial {
+        initial_generated += 1;
         let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
             Ok(passes) => passes,
             Err(e) => return CheckResult::InitError(e),
         };
-        let is_new = if within_constraints {
+        let (stored_idx, is_new) = if within_constraints {
             let canonical = symmetry.canonicalize(&state).into_owned();
             let (idx, is_new) =
                 match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
@@ -1105,9 +1177,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 }
                 queue.push_back((idx, 1));
             }
-            is_new
+            (Some(idx), is_new)
         } else {
-            true
+            (None, true)
         };
         if !is_new {
             continue;
@@ -1118,19 +1190,21 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             diameter: 1,
             queue: queue.len() as i64,
             duration: elapsed_secs_i64(),
-            generated: stats.transitions as i64,
+            generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated = violated_invariants(spec, &state, &base_env, &defs);
-        set_checker_level(0);
+        let violated =
+            violated_invariants(spec, &state, &base_env, &defs, config.continue_on_violation);
         let violated = match violated {
             Ok(violated) => violated,
             Err(e) => {
-                return CheckResult::InvariantError(e, vec![state.clone()], vec![None], None);
+                let dot = do_export(&states, &parent, stored_idx, &all_edges);
+                return CheckResult::InvariantError(e, vec![state.clone()], vec![None], dot);
             }
         };
         if let Some(&first) = violated.first() {
             if !config.continue_on_violation {
                 stats.elapsed_secs = elapsed_secs();
+                stats.dot_graph = do_export(&states, &parent, stored_idx, &all_edges);
                 return CheckResult::InvariantViolation(
                     Counterexample {
                         trace: vec![state.clone()],
@@ -1211,76 +1285,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     }
 
-    let reconstruct_trace = |state_idx: usize,
-                             states: &IndexSet<State>,
-                             parent: &[Option<usize>],
-                             parent_action: &[Option<Arc<str>>]|
-     -> (Vec<State>, Vec<Option<Arc<str>>>) {
-        let mut trace = Vec::new();
-        let mut actions = Vec::new();
-        let mut idx = Some(state_idx);
-        while let Some(i) = idx {
-            let Some(state) = states.get_index(i) else {
-                break;
-            };
-            trace.push(state.clone());
-            actions.push(parent_action[i].clone());
-            idx = parent[i];
-        }
-        trace.reverse();
-        actions.reverse();
-        (trace, actions)
-    };
-
-    let do_export = |states: &IndexSet<State>,
-                     parent: &[Option<usize>],
-                     error_state: Option<usize>,
-                     all_edges: &[EdgeList]|
-     -> Option<String> {
-        let trace_path: Vec<usize> = if let Some(idx) = error_state {
-            let mut path = Vec::new();
-            let mut current = Some(idx);
-            while let Some(i) = current {
-                path.push(i);
-                current = parent[i];
-            }
-            path.reverse();
-            path
-        } else {
-            Vec::new()
-        };
-        let dot_ctx = DotExport {
-            states,
-            parents: parent,
-            vars: &spec.vars,
-            error_state,
-            all_edges,
-            trace_path: &trace_path,
-            mode: config.dot_mode,
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(ref path) = config.export_dot_path {
-            match File::create(path) {
-                Ok(file) => {
-                    let mut writer = BufWriter::new(file);
-                    if let Err(e) = export_dot(&dot_ctx, &mut writer) {
-                        eprintln!("  Failed to write DOT export: {}", e);
-                    } else {
-                        eprintln!("  Exported state graph to {}", path.display());
-                    }
-                }
-                Err(e) => eprintln!("  Failed to create DOT file: {}", e),
-            }
-        }
-        if config.export_dot_string {
-            let mut buf = Vec::new();
-            if export_dot(&dot_ctx, &mut buf).is_ok() {
-                return String::from_utf8(buf).ok();
-            }
-        }
-        None
-    };
-
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.max_depth_reached = stats.max_depth_reached.max(depth);
@@ -1291,7 +1295,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             diameter: stats.max_depth_reached as i64,
             queue: queue.len() as i64,
             duration: elapsed_secs_i64(),
-            generated: stats.transitions as i64,
+            generated: (initial_generated + stats.transitions) as i64,
         });
 
         let should_report = matches!(stats.states_explored, 1 | 10 | 100)
@@ -1482,13 +1486,26 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 }
                 None
             };
-            if let Some((succ_idx, true)) = inserted {
-                parent.push(Some(current_idx));
-                parent_action.push(transition.action.clone());
-                if collect_edges {
-                    all_edges.push(Vec::new());
+            if let Some((succ_idx, is_new)) = inserted {
+                if is_new {
+                    parent.push(Some(current_idx));
+                    parent_action.push(transition.action.clone());
+                    if collect_edges {
+                        all_edges.push(Vec::new());
+                    }
                 }
-                queue.push_back((succ_idx, depth + 1));
+                if collect_edges {
+                    if states
+                        .get_index(succ_idx)
+                        .is_some_and(|stored| *stored != transition.state)
+                    {
+                        renamed_successors.insert(
+                            (current_idx, all_edges[current_idx].len()),
+                            transition.state.clone(),
+                        );
+                    }
+                    all_edges[current_idx].push((succ_idx, transition.action.clone()));
+                }
             }
             if inserted.is_none_or(|(_, is_new)| is_new) && !spec.invariants.is_empty() {
                 update_checker_stats(EvalCheckerStats {
@@ -1497,9 +1514,15 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     diameter: stats.max_depth_reached.max(depth + 1) as i64,
                     queue: queue.len() as i64,
                     duration: elapsed_secs_i64(),
-                    generated: stats.transitions as i64,
+                    generated: (initial_generated + stats.transitions) as i64,
                 });
-                let violated = violated_invariants(spec, &transition.state, &base_env, &defs);
+                let violated = violated_invariants(
+                    spec,
+                    &transition.state,
+                    &base_env,
+                    &defs,
+                    config.continue_on_violation,
+                );
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
                 let violated = match violated {
@@ -1625,20 +1648,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     }
                 }
             }
-            let Some((succ_idx, _)) = inserted else {
-                continue;
-            };
-            if collect_edges {
-                if states
-                    .get_index(succ_idx)
-                    .is_some_and(|stored| *stored != transition.state)
-                {
-                    renamed_successors.insert(
-                        (current_idx, all_edges[current_idx].len()),
-                        transition.state.clone(),
-                    );
-                }
-                all_edges[current_idx].push((succ_idx, transition.action));
+            if let Some((succ_idx, true)) = inserted {
+                queue.push_back((succ_idx, depth + 1));
             }
         }
     }
@@ -1717,6 +1728,7 @@ fn violated_invariants(
     state: &State,
     base_env: &Env,
     defs: &Definitions,
+    all: bool,
 ) -> Result<Vec<usize>, EvalError> {
     if spec.invariants.is_empty() {
         return Ok(Vec::new());
@@ -1730,7 +1742,12 @@ fn violated_invariants(
     for (idx, invariant) in spec.invariants.iter().enumerate() {
         match eval_with_context(invariant, &mut env, defs, &ctx)? {
             Value::Bool(true) => {}
-            Value::Bool(false) => violated.push(idx),
+            Value::Bool(false) => {
+                violated.push(idx);
+                if !all {
+                    break;
+                }
+            }
             other => {
                 return Err(EvalError::type_mismatch_ctx(
                     "Bool",

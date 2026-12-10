@@ -4078,14 +4078,75 @@ fn test_refinement_step_checked_outside_constraint() {
     }
 }
 
-/// An invariant reads `TLCGet("distinct")` and `TLCGet("level")` as they stand when
-/// its state is generated, as in TLC: the states found so far, the new one included,
-/// and the state's own level (TLC: 8 distinct states, holds).
+/// An invariant reads `TLCGet("distinct")`, `TLCGet("level")` and `TLCGet("queue")` as
+/// they stand when its state is generated, as in TLC: the states found so far, the new
+/// one included, the state's own level, and the queue without a new successor but with
+/// a new initial state (TLC: 8 distinct states, holds).
 #[test]
 fn test_invariant_reads_the_stats_at_generation() {
     let path = Path::new("test_cases/should_pass/check_on_generation/generation_stats.tla");
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 8),
         other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// The first violated invariant stops the check before a later invariant is
+/// evaluated: `InvA` fails at `x = 2`, where `InvB` is not a boolean (TLC: `InvA`).
+#[test]
+fn test_violated_invariant_reported_before_a_later_invariant_error() {
+    let path = generation_case("violation_before_invariant_error");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.violated_invariant, 0);
+            assert_eq!(last_x(&cex.trace), Value::Int(2));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// The DOT export of a violation found when its state is generated marks that state
+/// and keeps the edge into it: on an initial state (`x = 5`) and on a successor
+/// (`x = 2`, reached from `x = 1`).
+#[test]
+fn test_dot_export_of_violation_at_generation() {
+    let cases = [
+        ("invariant_before_refinement_init", "x=5", None),
+        ("generation_order", "x=2", Some("s0 -> s2")),
+    ];
+    for (name, error_label, edge) in cases {
+        let path = generation_case(name);
+        let config = CheckerConfig {
+            export_dot_string: true,
+            ..Default::default()
+        };
+        let stats = match check_spec_file_with_config(Path::new(&path), config) {
+            CheckResult::InvariantViolation(_, stats) => stats,
+            other => panic!("{name}: unexpected result: {other:?}"),
+        };
+        let dot = stats.dot_graph.expect("DOT graph exported");
+        let error_line = dot
+            .lines()
+            .find(|line| line.contains(error_label))
+            .unwrap_or_else(|| panic!("{name}: no node {error_label} in {dot}"));
+        assert!(error_line.contains("color=red"), "{name}: {error_line}");
+        if let Some(edge) = edge {
+            assert!(dot.contains(edge), "{name}: no edge {edge} in {dot}");
+        }
+    }
+}
+
+/// `TLCGet("generated")` counts the initial states and every successor generated so
+/// far, the one being checked included, as in TLC; and an initial-state predicate
+/// of a `PROPERTY` reads `TLCGet("level") = 1` (TLC: 6 and 4 distinct states, holds).
+#[test]
+fn test_generated_and_initial_property_level_as_in_tlc() {
+    let cases = [("generation_generated", 6), ("initial_property_level", 4)];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/check_on_generation/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}: unexpected result: {other:?}"),
+        }
     }
 }
