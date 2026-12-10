@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- An equality under `=>` in `Init` or `Next` did not assign its variable, so `(x = 1 => y = "a")` left `y` unassigned and the check stopped with "undefined variable" (#290). `A => B` is now evaluated as TLC does: `A` is evaluated, and when it holds `B` is explored with its assignments, otherwise the conjunct holds. `TLA_ENGINE=inference` still finds no initial states for such an `Init`.
+
 ## [0.24.13] - 2026-12-09
 
 ### Changed
