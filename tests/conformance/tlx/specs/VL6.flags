@@ -1,0 +1,2 @@
+-simulate num=3 -depth 10
+# xfail D-37

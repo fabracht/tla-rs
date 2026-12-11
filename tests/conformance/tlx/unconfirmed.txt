@@ -1,0 +1,15 @@
+AP1 local TLC 2026.10.03 exits 150, record says 0
+CausalOrderTLC local TLC 2026.10.03 exits 10, record says 0
+ErrNatives local TLC 2026.10.03 exits 150, record says 0
+FS2 local TLC 2026.10.03 exits 150, record says 10
+FS3 local TLC 2026.10.03 exits 150, record says 10
+FS4 local TLC 2026.10.03 exits 150, record says 10
+NeonCommunityOps local TLC 2026.10.03 exits 150, record says 0
+SJ1 local TLC 2026.10.03 exits 255, record says 0
+SM1 local TLC 2026.10.03 exits 150, record says 0
+TSRCdotAfter local TLC 2026.10.03 exits 75, record says 12
+TSRCdotChained local TLC 2026.10.03 exits 75, record says 0
+TSRCdotFrame local TLC 2026.10.03 exits 75, record says 0
+TSRCdotFrameFixed local TLC 2026.10.03 exits 75, record says 0
+TSRCdotProp local TLC 2026.10.03 exits 75, record says 12
+TSXKSubset local TLC 2026.10.03 exits 10, record says 0
