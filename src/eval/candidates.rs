@@ -287,7 +287,9 @@ fn candidate_sources_independent(expr: &Expr, defs: &Definitions) -> bool {
         Expr::Let(_, binding, body) => {
             !contains_prime_ref(binding, defs) && candidate_sources_independent(body, defs)
         }
-        Expr::LabeledAction(_, action) => candidate_sources_independent(action, defs),
+        Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => {
+            candidate_sources_independent(action, defs)
+        }
         Expr::FnCall(name, args) => {
             args.iter().all(|a| !contains_prime_ref(a, defs))
                 && match defs.get(name) {
@@ -512,7 +514,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
             }
         }
 
-        Expr::LabeledAction(_, action) => {
+        Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => {
             collect_candidates_impl(action, env, defs, target, expanding)?;
         }
 
