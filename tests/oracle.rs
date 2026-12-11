@@ -4213,16 +4213,23 @@ fn test_continue_counts_the_first_violated_invariant_per_state() {
     }
 }
 
-/// A violation found on a generated state reports the depth of that state
-/// (TLC: "The depth of the complete state graph search is 5").
+/// A violation found on a generated state reports the depth of that state, and a
+/// state outside the `CONSTRAINT` does not deepen the search (TLC: "The depth of
+/// the complete state graph search is" 5, 3 and 5).
 #[test]
 fn test_violation_reports_the_depth_of_the_violating_state() {
-    let path = generation_case("violation_depth");
-    match check_spec_file(Path::new(&path)) {
-        CheckResult::InvariantViolation(cex, stats) => {
-            assert_eq!(cex.trace.len(), 5);
-            assert_eq!(stats.max_depth_reached, 5);
-        }
-        other => panic!("unexpected result: {other:?}"),
+    let cases = [
+        ("violation_depth", 5),
+        ("violation_depth_outside_constraint", 3),
+        ("violation_depth_action_property", 5),
+    ];
+    for (name, depth) in cases {
+        let path = generation_case(name);
+        let stats = match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantViolation(_, stats) => stats,
+            CheckResult::PropertyViolation(_, stats) => stats,
+            other => panic!("{name}: unexpected result: {other:?}"),
+        };
+        assert_eq!(stats.max_depth_reached, depth, "{name}");
     }
 }
