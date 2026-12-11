@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `a % b` with `b <= 0` gave a value where TLC stops (#189). It is now TLC's error, "The second argument of % should be a positive number, but instead it is: b"; `\div` keeps accepting a negative divisor, as in TLC.
+- `TLCGet(i)` for an index `TLCSet` never set gave FALSE where TLC stops (#193). It is now an error. Each check, `--sweep` run and scenario or demo replay starts with no `TLCSet` values, before its ASSUMEs are evaluated, so one run no longer reads a value an earlier run stored.
 - `ASSUME Name == e` and `THEOREM Name == e` (also `LEMMA`, `COROLLARY`) did not define `Name`, so a later use failed with `undefined variable` (#214, #234). Both now define it, as in SANY; as in TLC, a cfg directive cannot name it. A definition or theorem body that fails to parse inside parentheses no longer turns off junction-list alignment for the rest of the module.
 - An operator passed to a higher-order operator (`KeepN(LAMBDA n : n < 3, S, 1)` calling `T(e)`) was not seen when analyzing the callee, so a constant quantifier domain built with it was rejected as state-dependent, and a doubly recursive such operator under `SPECIFICATION` hung (#391). The callee is now analyzed with its operator arguments substituted.
 - `SelectSeq` and `SortSeq` took only a `LAMBDA` as their operator argument (#212). They now take an operator name, an operator parameter, a `LET` operator or an instance operator too, as TLC does. `SortSeq` sorts as TLC does (an insertion sort), and a comparator that fails, or is not an order, no longer gives a wrong result or a panic. A test or comparator with the wrong arity is an error even on an empty sequence.

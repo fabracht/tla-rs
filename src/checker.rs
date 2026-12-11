@@ -768,6 +768,7 @@ pub fn liveness_property_error(
 }
 
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
+    crate::eval::reset_tlc_state();
     crate::eval::with_state_vars(&spec.vars, || check_with_state_vars(spec, domains, config))
 }
 

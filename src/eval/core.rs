@@ -491,8 +491,10 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::Mod(l, r) => {
             let lv = eval_int(l, env, defs)?;
             let rv = eval_int(r, env, defs)?;
-            if rv == 0 {
-                return Err(EvalError::division_by_zero());
+            if rv <= 0 {
+                return Err(EvalError::domain_error(format!(
+                    "The second argument of % should be a positive number, but instead it is: {rv}"
+                )));
             }
             Ok(Value::Int(floor_mod(lv, rv)))
         }
@@ -1506,11 +1508,11 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             let key = eval(idx_expr, env, defs)?;
             match key {
                 Value::Int(idx) => TLC_STATE.with(|state| {
-                    Ok(state
-                        .borrow()
-                        .get(&idx)
-                        .cloned()
-                        .unwrap_or(Value::Bool(false)))
+                    state.borrow().get(&idx).cloned().ok_or_else(|| {
+                        EvalError::domain_error(format!(
+                            "TLCGet({idx}): no value was set at index {idx} with TLCSet"
+                        ))
+                    })
                 }),
                 Value::Str(s) => CHECKER_STATS.with(|stats| {
                     let stats = stats.borrow();

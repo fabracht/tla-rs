@@ -254,6 +254,7 @@ pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
         Err(msg) => return ReplayScenarioOutput::error(StructuredError::parse(msg, None)),
     };
 
+    crate::eval::reset_tlc_state();
     let (env, defs) = match crate::checker::prepare_spec(
         &loaded.spec,
         &loaded.domains,

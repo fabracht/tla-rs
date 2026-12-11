@@ -40,7 +40,7 @@ Cross-checked against:
 | `*` | | Multiplication |
 | `/` | | Integer division (aliased to `\div`; warns once — in TLA+ `/` is real division from the Reals module, which TLC cannot evaluate and tla-rs does not support; use `\div`) |
 | `\div` | | Integer division |
-| `%` | | Modulo; the result has the sign of the divisor (`(-7) % 2 = 1`); see [Known Differences from TLC](#known-differences-from-tlc) for a negative divisor |
+| `%` | | Modulo; the divisor must be positive, as in TLC (`(-7) % 2 = 1`; `7 % 0` and `7 % (-2)` are errors) |
 | `^` | | Exponentiation |
 | `..` | | Integer range |
 | `\b` | | Binary literals (`\b1010` = 10) |
@@ -157,7 +157,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Permutations(S)` | All permutations of set (max 10 elements by default; `--max-permutations`) |
 | `SortSeq(s, cmp)` | Sort sequence with comparator (`LAMBDA` or any operator, as for `SelectSeq`), in TLC's insertion order; a comparator error is reported |
 | `RandomElement(S)` | Random element from set (deterministic with seed) |
-| `TLCGet(i)` | Get the value `TLCSet` stored at index i (FALSE when none was stored, where TLC errors), or a statistic by string key (below) |
+| `TLCGet(i)` | Get the value `TLCSet` stored at index i (an error when none was stored, as in TLC), or a statistic by string key (below) |
 | `TLCSet(i, v)` | Set TLC state value at index i |
 | `Any` | Special constant where `v \in Any` for all v |
 | `TLCEval(v)` | Force eager evaluation (no-op in tla-rs) |
@@ -383,9 +383,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 |-------|--------|-----|
 | `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE with no warning, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101` | Infinite sets |
 | `a / b` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate |
-| `7 % (-2)` | `-1` (the result has the sign of the divisor); [#189](https://github.com/fabracht/tla-rs/issues/189) | Error: the second argument of `%` must be positive |
 | `"" = <<>>` | FALSE; [#191](https://github.com/fabracht/tla-rs/issues/191) | Error: equality of a string with a non-string |
-| `TLCGet(i)` for an index never set | FALSE; [#193](https://github.com/fabracht/tla-rs/issues/193) | Error |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
 | `a ** b == a * b` (user-defined infix operator) | The module fails to parse; [#186](https://github.com/fabracht/tla-rs/issues/186) | Supported |
