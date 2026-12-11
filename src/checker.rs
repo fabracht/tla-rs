@@ -52,7 +52,8 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
-    pub action_constraints: Vec<Arc<str>>,
+    /// The cfg `ACTION_CONSTRAINT`s: a transition that falsifies one is not taken.
+    pub action_constraints: Vec<Expr>,
     /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
     /// naming convention.
     pub cfg_invariants: bool,
@@ -214,6 +215,7 @@ pub struct PropertyStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuccessorCheck {
     Constraint,
+    ActionConstraint,
     Refinement,
     View,
     ActionProperty,
@@ -224,6 +226,7 @@ impl SuccessorCheck {
     pub fn description(self) -> &'static str {
         match self {
             SuccessorCheck::Constraint => "CONSTRAINT",
+            SuccessorCheck::ActionConstraint => "ACTION_CONSTRAINT",
             SuccessorCheck::Refinement => "the refinement check (--check-refinement)",
             SuccessorCheck::View => "VIEW",
             SuccessorCheck::ActionProperty => "an action PROPERTY",
@@ -233,6 +236,7 @@ impl SuccessorCheck {
     pub fn json_status(self) -> &'static str {
         match self {
             SuccessorCheck::Constraint => "constraint_error",
+            SuccessorCheck::ActionConstraint => "constraint_error",
             SuccessorCheck::Refinement => "refinement_error",
             SuccessorCheck::View => "view_error",
             SuccessorCheck::ActionProperty => "property_error",
@@ -1467,20 +1471,27 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 generated: (initial_generated + stats.transitions) as i64,
             });
             let within_constraints =
-                state_passes_constraints(&transition.state, &mut constraint_env);
+                state_passes_constraints(&transition.state, &mut constraint_env)
+                    .map_err(|e| (SuccessorCheck::Constraint, e))
+                    .and_then(|passes| match passes {
+                        true => passes_action_constraints(
+                            &config.action_constraints,
+                            &mut env,
+                            &primed_vars,
+                            &transition.state,
+                            &defs,
+                            &ctx,
+                        )
+                        .map_err(|e| (SuccessorCheck::ActionConstraint, e)),
+                        false => Ok(false),
+                    });
             set_checker_level(depth as i64);
             let within_constraints = match within_constraints {
                 Ok(passes) => passes,
-                Err(e) => {
+                Err((check, e)) => {
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::SuccessorError(
-                        SuccessorCheck::Constraint,
-                        e,
-                        trace,
-                        actions,
-                        dot,
-                    );
+                    return CheckResult::SuccessorError(check, e, trace, actions, dot);
                 }
             };
             let inserted = if within_constraints {
@@ -1928,6 +1939,36 @@ fn violated_action_property<'a>(
         }
     }
     Ok(violated)
+}
+
+/// Whether the transition to `successor` satisfies every `ACTION_CONSTRAINT`;
+/// `env` holds the current state and gets the successor bound to the primed names.
+fn passes_action_constraints(
+    constraints: &[Expr],
+    env: &mut Env,
+    primed_vars: &[Arc<str>],
+    successor: &State,
+    defs: &Definitions,
+    ctx: &EvalContext,
+) -> Result<bool, EvalError> {
+    if constraints.is_empty() {
+        return Ok(true);
+    }
+    bind_state(env, primed_vars, successor);
+    for constraint in constraints {
+        match eval_with_context(constraint, env, defs, ctx)? {
+            Value::Bool(true) => {}
+            Value::Bool(false) => return Ok(false),
+            other => {
+                return Err(EvalError::type_mismatch_ctx(
+                    "Bool",
+                    other,
+                    "ACTION_CONSTRAINT",
+                ));
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
