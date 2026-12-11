@@ -4182,6 +4182,214 @@ fn test_should_pass_unicode_layout_wide() {
     }
 }
 
+/// `ASSUME Name == e` and `THEOREM`/`LEMMA`/`COROLLARY Name == e` define `Name`
+/// as `e`, as in SANY (#214, #234). A theorem followed by a proof, and one
+/// stated as `ASSUME ... PROVE`, are still read. A theorem named like an
+/// invariant is not checked as one. TLC finds 2 distinct states.
+#[test]
+fn test_should_pass_named_assume_theorem() {
+    let path = Path::new("test_cases/should_pass/named_assume_theorem.tla");
+    let spec = parse(&fs::read_to_string(path).unwrap()).unwrap();
+    assert!(
+        !spec
+            .invariant_names
+            .iter()
+            .flatten()
+            .any(|n| n.as_ref() == "InvT"),
+        "{:?}",
+        spec.invariant_names
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// A theorem body that fails to parse inside parentheses does not leave the
+/// parser treating the rest of the module as parenthesized: `Inv`'s bullets keep
+/// their alignment, and `Inv` is violated as in TLC.
+#[test]
+fn test_should_violate_theorem_paren_failure() {
+    let path = Path::new("test_cases/should_violate/theorem_paren_failure.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// The same for an ordinary definition that fails to parse inside parentheses.
+#[test]
+fn test_should_violate_definition_paren_failure() {
+    let path = Path::new("test_cases/should_violate/definition_paren_failure.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A cfg directive cannot name a named `ASSUME` or `THEOREM`, as in TLC, though
+/// expressions can use those names.
+#[test]
+fn test_should_error_cfg_names_theorem() {
+    let path = Path::new("test_cases/should_error/cfg_names_theorem.tla");
+    let input = fs::read_to_string(path).unwrap();
+    for directive in [
+        "INVARIANT APos",
+        "INVARIANT TInv",
+        "PROPERTY TLive",
+        "PROPERTY TSafe",
+        "CONSTANT N <- TTwo",
+    ] {
+        let mut spec = parse(&input).expect("spec parses");
+        let cfg = parse_cfg(&format!(
+            "CONSTANT N = 3\nSPECIFICATION Spec\n{directive}\n"
+        ))
+        .expect("cfg parses");
+        let Err(message) = apply_config(
+            &cfg,
+            &mut spec,
+            &mut Env::new(),
+            &mut CheckerConfig::default(),
+            &[],
+            &[],
+            false,
+        ) else {
+            panic!("{directive} must be rejected");
+        };
+        assert!(
+            message.contains("not found in spec") || message.contains("no definition 'TTwo'"),
+            "{directive}: {message}"
+        );
+    }
+}
+
+/// A theorem name cannot be replaced from the cfg either, as in TLC.
+#[test]
+fn test_should_error_cfg_overrides_theorem() {
+    let path = Path::new("test_cases/should_error/cfg_names_theorem.tla");
+    let input = fs::read_to_string(path).unwrap();
+    let spec = parse(&input).expect("spec parses");
+    let cfg = parse_cfg("CONSTANT N = 3\nCONSTANT TTwo <- APos\nSPECIFICATION Spec\n")
+        .expect("cfg parses");
+    let Err(message) = override_operators(&cfg, spec, &input, Some(path), &[]) else {
+        panic!("TTwo <- APos must be rejected");
+    };
+    assert!(
+        message.contains("'TTwo' is neither a CONSTANT"),
+        "{message}"
+    );
+}
+
+/// A theorem of a module brought in by an unnamed `INSTANCE` cannot be named from
+/// the cfg, as in TLC.
+#[test]
+fn test_should_error_cfg_names_instance_theorem() {
+    let path = Path::new(
+        "test_cases/should_error/cfg_names_instance_theorem/cfg_names_instance_theorem.tla",
+    );
+    let mut spec = parse(&fs::read_to_string(path).unwrap()).expect("spec parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut CheckerConfig::default(),
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("INVARIANT MT must be rejected");
+    };
+    assert!(message.contains("'MT' not found in spec"), "{message}");
+}
+
+/// A theorem is not suggested as an unchecked invariant, since the cfg cannot
+/// name it.
+#[test]
+fn test_should_pass_theorem_not_suggested_as_invariant() {
+    let spec = parse(
+        "VARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nTHEOREM Bounded == x \\in 0..2\nInv == x < 3",
+    )
+    .expect("spec parses");
+    let warning =
+        tla_checker::checker::unchecked_predicate_warning(&spec, &CheckerConfig::default());
+    assert!(
+        warning.as_deref().is_none_or(|w| !w.contains("Bounded")),
+        "{warning:?}"
+    );
+}
+
+/// A cfg `CONSTANT T = v` does not replace a theorem `T` from an extended module,
+/// as in TLC: `Inv == T` holds.
+#[test]
+fn test_should_pass_theorem_constant_ignored() {
+    let path =
+        Path::new("test_cases/should_pass/theorem_constant_ignored/theorem_constant_ignored.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A theorem of an inline submodule does not hide the enclosing module's constant
+/// of the same name, which takes its cfg value: SANY and TLC accept the spec.
+#[test]
+fn test_should_pass_theorem_in_submodule() {
+    let path = Path::new("test_cases/should_pass/theorem_in_submodule.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A theorem of an inline submodule does not hide an ordinary definition of the
+/// same name in the enclosing module: the cfg value `Bound = 1` overrides the
+/// outer `Bound`, and `Inv` is violated, as in TLC.
+#[test]
+fn test_should_violate_theorem_redefined_after_submodule() {
+    let path = Path::new("test_cases/should_violate/theorem_redefined_after_submodule.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// The cfg can name the enclosing module's `Inv` even though an inline submodule
+/// has a theorem `Inv`: `Inv` is checked and violated, as in TLC.
+#[test]
+fn test_should_violate_theorem_redefined_invariant() {
+    let path = Path::new("test_cases/should_violate/theorem_redefined_invariant.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A theorem of an inline submodule does not hide a name declared outside it: a
+/// definition of the root over a theorem name of a module it extends or instances
+/// is the one the cfg names, and a recursive operator or a named instance declared
+/// after a submodule theorem of the same name replaces it. TLC reports each
+/// invariant violated.
+#[test]
+fn test_should_violate_theorem_name_reused() {
+    for name in [
+        "theorem_extended",
+        "theorem_extended_substituted",
+        "theorem_instanced",
+        "theorem_redefined_recursive",
+        "theorem_redefined_instance",
+    ] {
+        let path = format!("test_cases/should_violate/theorem_name_reused/{name}.tla");
+        let result = check_spec_file(Path::new(&path));
+        assert!(
+            matches!(result, CheckResult::InvariantViolation(..)),
+            "{name}: {result:?}"
+        );
+    }
+}
+
 fn reachable_states(path: &Path) -> usize {
     match check_spec_file(path) {
         CheckResult::Ok(stats) => stats.states_explored,

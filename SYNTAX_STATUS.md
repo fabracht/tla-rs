@@ -198,7 +198,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `EXTENDS` | Import module |
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
-| `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE |
+| `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
 | `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
 | `I == INSTANCE M WITH p <- e` | Named instantiation, in the root, in a module it extends, or in an instanced module (one per instance of that module, with its `WITH` applied); `I!Op` reaches every definition of M, those M gets through `EXTENDS` and unnamed `INSTANCE` included |
@@ -307,7 +307,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ## Not Implemented ✗
 
 ### Proof Constructs
-- `THEOREM`, `LEMMA`, `COROLLARY` - Parsed and skipped
+- `THEOREM`, `LEMMA`, `COROLLARY` - `THEOREM Name == e` defines `Name` for expressions (as in SANY), but a cfg directive cannot name it (as in TLC); the proof and unnamed theorems are skipped
 - `PROOF`, `BY`, `QED` - Parsed and skipped
 - Proof steps (`<1>1.`, etc.) - Parsed and skipped
 

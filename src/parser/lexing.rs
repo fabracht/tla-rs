@@ -55,6 +55,7 @@ pub struct Parser {
     /// to the overridden definition is left as a call of `Op`, not inlined, and
     /// renamed to `Def` once the module is parsed, where it is not bound.
     pub(super) operator_overrides: super::OperatorOverrides,
+    pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
     /// The name in the module's `MODULE` header.
     pub(super) module_name: Option<Arc<str>>,
 }
@@ -127,6 +128,7 @@ impl Parser {
             warned_slash: false,
             user_infix_ops: BTreeSet::new(),
             operator_overrides: BTreeMap::new(),
+            theorem_names: std::collections::BTreeSet::new(),
             module_name: super::module_name(input),
         })
     }

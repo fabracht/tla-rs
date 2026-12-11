@@ -479,6 +479,9 @@ pub struct Spec {
     /// declared constant). The modules are parsed with every use of `Op` referring to
     /// `Def`, so they must be parsed again when these change.
     pub operator_overrides: crate::parser::OperatorOverrides,
+    /// Names defined by a named `ASSUME` or `THEOREM` (`THEOREM T == e`). They can
+    /// be used in expressions, but, as in TLC, a cfg directive cannot name them.
+    pub theorem_names: BTreeSet<Arc<str>>,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

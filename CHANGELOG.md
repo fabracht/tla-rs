@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `ASSUME Name == e` and `THEOREM Name == e` (also `LEMMA`, `COROLLARY`) did not define `Name`, so a later use failed with `undefined variable` (#214, #234). Both now define it, as in SANY; as in TLC, a cfg directive cannot name it. A definition or theorem body that fails to parse inside parentheses no longer turns off junction-list alignment for the rest of the module.
 - An operator passed to a higher-order operator (`KeepN(LAMBDA n : n < 3, S, 1)` calling `T(e)`) was not seen when analyzing the callee, so a constant quantifier domain built with it was rejected as state-dependent, and a doubly recursive such operator under `SPECIFICATION` hung (#391). The callee is now analyzed with its operator arguments substituted.
 - `SelectSeq` and `SortSeq` took only a `LAMBDA` as their operator argument (#212). They now take an operator name, an operator parameter, a `LET` operator or an instance operator too, as TLC does. `SortSeq` sorts as TLC does (an insertion sort), and a comparator that fails, or is not an order, no longer gives a wrong result or a panic. A test or comparator with the wrong arity is an error even on an empty sequence.
 - A module without its closing `====` line was accepted, so a truncated file was checked as if it were whole (#282). It is now an error, "the module is not closed: expected a ==== line before the end of the file", as SANY rejects it. A `====` after other text on its line ends the module, as in SANY (#341), and the rest of a module header line is read as module text.
