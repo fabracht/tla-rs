@@ -855,15 +855,10 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             Err(EvalError::empty_choose())
         }
 
-        Expr::ChooseUnbounded(var, body) => {
-            match try_eval_unbounded_choose(var, body, env, defs)? {
-                Some(v) => Ok(v),
-                None => Err(EvalError::domain_error(format!(
-                    "unbounded CHOOSE {} : P only supports `{} \\notin S` and `{} = e` patterns",
-                    var, var, var
-                ))),
-            }
-        }
+        Expr::ChooseUnbounded(var, _) => Err(EvalError::domain_error(format!(
+            "attempted to evaluate the unbounded CHOOSE {var} : ..., which TLC does not evaluate: \
+             bound it (CHOOSE {var} \\in S : ...) or override its definition with a model value in the cfg"
+        ))),
 
         Expr::FnApp(f, arg) => {
             if let Expr::Lambda(params, body) = f.as_ref() {
@@ -1385,8 +1380,21 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     n, max
                 )));
             }
-            let perms = permutations(&elements);
-            let result: BTreeSet<Value> = perms.into_iter().map(Value::tuple).collect();
+            let is_sequence_domain = elements
+                .iter()
+                .zip(1i64..)
+                .all(|(element, index)| *element == Value::Int(index));
+            let is_record_domain = elements.iter().all(|e| matches!(e, Value::Str(_)));
+            let result: BTreeSet<Value> = permutations(&elements)
+                .into_iter()
+                .map(|images| match (is_sequence_domain, is_record_domain) {
+                    (true, _) => Value::tuple(images),
+                    (false, true) => Value::func(elements.iter().cloned().zip(images).collect()),
+                    (false, false) => {
+                        Value::Fn(Arc::new(elements.iter().cloned().zip(images).collect()))
+                    }
+                })
+                .collect();
             Ok(Value::set(result))
         }
 
@@ -2094,32 +2102,4 @@ fn instance_definitions(
         crate::ast::instance_key(alias, op),
         super::with_instance_definitions(defs, alias, &instance_defs),
     )))
-}
-
-fn try_eval_unbounded_choose(
-    var: &Arc<str>,
-    body: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Option<Value>> {
-    use super::ast_utils::{expr_is_var, expr_references};
-    match body {
-        Expr::NotIn(lhs, set_expr) if expr_is_var(lhs, var) => {
-            let excluded = eval_set(set_expr, env, defs)?;
-            for i in 0..10_000 {
-                let candidate = Value::Str(format!("MODEL_VALUE_{}", i).into());
-                if !excluded.contains(&candidate) {
-                    return Ok(Some(candidate));
-                }
-            }
-            Ok(None)
-        }
-        Expr::Eq(lhs, rhs) if expr_is_var(lhs, var) && !expr_references(rhs, var) => {
-            Ok(Some(eval(rhs, env, defs)?))
-        }
-        Expr::Eq(lhs, rhs) if expr_is_var(rhs, var) && !expr_references(lhs, var) => {
-            Ok(Some(eval(lhs, env, defs)?))
-        }
-        _ => Ok(None),
-    }
 }

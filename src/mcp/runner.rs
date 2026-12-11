@@ -13,7 +13,7 @@ use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_with_warnings};
-use crate::scenario::{ScenarioResult, execute_scenario, parse_scenario};
+use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
 
 use super::SCHEMA_VERSION;
 use super::schema::{
@@ -36,12 +36,33 @@ pub struct LoadedSpec {
     pub warnings: Vec<ParseWarning>,
 }
 
+pub struct FailedLoad {
+    pub error: StructuredError,
+    pub warnings: Vec<ParseWarning>,
+}
+
+impl From<StructuredError> for FailedLoad {
+    fn from(error: StructuredError) -> Self {
+        Self {
+            error,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+struct ConfiguredSpec {
+    spec: Spec,
+    domains: Env,
+    checker_config: CheckerConfig,
+    warnings: Vec<String>,
+}
+
 pub fn prepare(
     spec_path: &str,
     config_path: Option<&str>,
     user_constants: &BTreeMap<String, String>,
     liveness_engine: LivenessEngine,
-) -> Result<LoadedSpec, StructuredError> {
+) -> Result<LoadedSpec, FailedLoad> {
     crate::intern::clear();
     let path = PathBuf::from(spec_path);
     let contents = fs::read_to_string(&path)
@@ -54,23 +75,62 @@ pub fn prepare(
             .and_then(|s| (!s.is_empty()).then(|| SourceSpan::from_span(s, &source)));
         StructuredError::parse(err.message.clone(), span)
     })?;
-    crate::modules::merge_extended_declarations(&mut spec, &path)
-        .map_err(|message| StructuredError::parse(message, None))?;
     let mut warnings: Vec<ParseWarning> = parser_warnings
         .iter()
         .map(|w| ParseWarning::from_spanned(w, &source))
-        .chain(
-            spec.unparsed_extended_definitions()
-                .map(|unparsed| ParseWarning {
-                    message: unparsed.to_string(),
-                    span: None,
-                }),
-        )
         .collect();
+    if let Err(message) = crate::modules::merge_extended_declarations(&mut spec, &path) {
+        return Err(FailedLoad {
+            error: StructuredError::parse(message, None),
+            warnings,
+        });
+    }
+    warnings.extend(
+        spec.unparsed_extended_definitions()
+            .map(|unparsed| ParseWarning {
+                message: unparsed.to_string(),
+                span: None,
+            }),
+    );
 
+    match configure(
+        spec,
+        &contents,
+        &path,
+        config_path,
+        user_constants,
+        liveness_engine,
+    ) {
+        Ok(configured) => {
+            warnings.extend(configured.warnings.into_iter().map(|message| ParseWarning {
+                message,
+                span: None,
+            }));
+            Ok(LoadedSpec {
+                spec: configured.spec,
+                source,
+                domains: configured.domains,
+                spec_path: path,
+                checker_config: configured.checker_config,
+                warnings,
+            })
+        }
+        Err(error) => Err(FailedLoad { error, warnings }),
+    }
+}
+
+fn configure(
+    mut spec: Spec,
+    contents: &str,
+    path: &Path,
+    config_path: Option<&str>,
+    user_constants: &BTreeMap<String, String>,
+    liveness_engine: LivenessEngine,
+) -> Result<ConfiguredSpec, StructuredError> {
+    let mut warnings = Vec::new();
     let mut domains = Env::new();
     let mut checker_config = CheckerConfig {
-        spec_path: Some(path.clone()),
+        spec_path: Some(path.to_path_buf()),
         quiet: true,
         liveness_engine,
         ..CheckerConfig::default()
@@ -89,7 +149,7 @@ pub fn prepare(
         })
         .collect::<Result<_, _>>()?;
 
-    let auto_cfg = Path::new(&path).with_extension("cfg");
+    let auto_cfg = path.with_extension("cfg");
     let cfg_path: Option<PathBuf> = match config_path {
         Some(p) => Some(PathBuf::from(p)),
         None if auto_cfg.exists() => Some(auto_cfg),
@@ -102,9 +162,9 @@ pub fn prepare(
         })?;
         let cfg_parsed = parse_cfg(&cfg_contents)
             .map_err(|e| StructuredError::config(format!("cfg parse error: {}", e)))?;
-        spec = override_operators(&cfg_parsed, spec, &contents, Some(&path))
+        spec = override_operators(&cfg_parsed, spec, contents, Some(path), &cli_constants)
             .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
-        let cfg_warnings = apply_config(
+        warnings = apply_config(
             &cfg_parsed,
             &mut spec,
             &mut domains,
@@ -114,21 +174,15 @@ pub fn prepare(
             false,
         )
         .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
-        warnings.extend(cfg_warnings.into_iter().map(|message| ParseWarning {
-            message,
-            span: None,
-        }));
     }
 
     for (name, value) in cli_constants {
         domains.insert(name, value);
     }
 
-    Ok(LoadedSpec {
+    Ok(ConfiguredSpec {
         spec,
-        source,
         domains,
-        spec_path: path,
         checker_config,
         warnings,
     })
@@ -148,18 +202,27 @@ pub fn validate_spec(input: &ValidateSpecInput) -> ValidateSpecOutput {
         &input.constants,
         liveness_engine(input.liveness_engine),
     ) {
-        Ok(loaded) => match crate::checker::liveness_property_error(
+        Ok(loaded) => match crate::checker::unimported_standard_operator(
             &loaded.spec,
-            &loaded.domains,
-            &loaded.checker_config,
+            &loaded.spec.definitions,
+            Some(std::path::Path::new(&input.spec_path)),
         ) {
-            Some(message) => ValidateSpecOutput::error(StructuredError::config(message)),
-            None => ValidateSpecOutput::ok(
-                summarize_spec(&loaded.spec, &loaded.domains),
-                loaded.warnings,
-            ),
+            Some(message) => ValidateSpecOutput::error(StructuredError::parse(message, None))
+                .with_warnings(loaded.warnings),
+            None => match crate::checker::liveness_property_error(
+                &loaded.spec,
+                &loaded.domains,
+                &loaded.checker_config,
+            ) {
+                Some(message) => ValidateSpecOutput::error(StructuredError::config(message))
+                    .with_warnings(loaded.warnings),
+                None => ValidateSpecOutput::ok(
+                    summarize_spec(&loaded.spec, &loaded.domains),
+                    loaded.warnings,
+                ),
+            },
         },
-        Err(err) => ValidateSpecOutput::error(err),
+        Err(failed) => ValidateSpecOutput::error(failed.error).with_warnings(failed.warnings),
     }
 }
 
@@ -171,7 +234,7 @@ pub fn list_invariants(input: &ListInvariantsInput) -> ListInvariantsOutput {
         liveness_engine(input.liveness_engine),
     ) {
         Ok(loaded) => ListInvariantsOutput::ok(invariant_summaries(&loaded.spec), loaded.warnings),
-        Err(err) => ListInvariantsOutput::error(err),
+        Err(failed) => ListInvariantsOutput::error(failed.error).with_warnings(failed.warnings),
     }
 }
 
@@ -183,7 +246,7 @@ pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
         liveness_engine(input.liveness_engine),
     ) {
         Ok(loaded) => loaded,
-        Err(err) => return ReplayScenarioOutput::error(err),
+        Err(failed) => return ReplayScenarioOutput::error(failed.error),
     };
 
     let scenario = match parse_scenario(&input.scenario) {
@@ -191,7 +254,18 @@ pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
         Err(msg) => return ReplayScenarioOutput::error(StructuredError::parse(msg, None)),
     };
 
-    match execute_scenario(&loaded.spec, &scenario, &loaded.domains) {
+    let (env, defs) = match crate::checker::prepare_spec(
+        &loaded.spec,
+        &loaded.domains,
+        Some(&loaded.spec_path),
+        true,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return ReplayScenarioOutput::error(prepare_error_parts(error, &loaded.source).1);
+        }
+    };
+    match execute_scenario_with(&loaded.spec, &scenario, &env, &defs) {
         Ok(result) => scenario_result_to_output(result, &loaded.spec),
         Err(err) => {
             ReplayScenarioOutput::error(StructuredError::from_eval(&err, Some(&loaded.source)))
@@ -232,12 +306,13 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
         liveness_engine(input.liveness_engine),
     ) {
         Ok(loaded) => loaded,
-        Err(err) => {
+        Err(failed) => {
             return CheckSpecOutput::new(CheckOutcome::Error {
-                phase: error_phase_for(&err.kind),
-                error: err,
+                phase: error_phase_for(&failed.error.kind),
+                error: failed.error,
                 partial_stats: None,
-            });
+            })
+            .with_warnings(failed.warnings);
         }
     };
 
@@ -287,7 +362,8 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
                         span,
                     ),
                     partial_stats: None,
-                });
+                })
+                .with_warnings(loaded.warnings);
             }
         }
     }
@@ -451,6 +527,19 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             error: StructuredError::from_eval(&err, Some(source)),
             partial_stats: None,
         },
+        CheckResult::SuccessorError(check, err, ..) => {
+            let mut error = StructuredError::from_eval(&err, Some(source));
+            error.message = format!(
+                "while evaluating {} on a successor: {}",
+                check.description(),
+                error.message
+            );
+            CheckOutcome::Error {
+                phase: ErrorPhase::Next,
+                error,
+                partial_stats: None,
+            }
+        }
         CheckResult::InvariantError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Invariant,
             error: StructuredError::from_eval(&err, Some(source)),
@@ -498,7 +587,16 @@ fn map_liveness_violation(
 }
 
 fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
-    let outcome = match err {
+    let (phase, error) = prepare_error_parts(err, source);
+    CheckOutcome::Error {
+        phase,
+        error,
+        partial_stats: None,
+    }
+}
+
+fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, StructuredError) {
+    match err {
         PrepareSpecError::InstanceError(eval_err) => (
             ErrorPhase::Config,
             StructuredError::from_eval(&eval_err, Some(source)),
@@ -544,11 +642,6 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
         | PrepareSpecError::ConstantSubstitution(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
-    };
-    CheckOutcome::Error {
-        phase: outcome.0,
-        error: outcome.1,
-        partial_stats: None,
     }
 }
 
@@ -656,7 +749,11 @@ fn summarize_spec(spec: &Spec, domains: &Env) -> SpecSummary {
         invariants: invariant_summaries(spec),
         has_init: spec.init.is_some(),
         has_next: spec.next.is_some(),
-        definition_count: spec.definitions.len(),
+        definition_count: spec
+            .definitions
+            .keys()
+            .filter(|name| !crate::config::is_value_definition(name))
+            .count(),
     }
 }
 

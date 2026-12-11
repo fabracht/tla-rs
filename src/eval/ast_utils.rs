@@ -122,7 +122,7 @@ pub(crate) fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Opti
 /// `\\E x \\in S : A \\/ B` is `(\\E x \\in S : A) \\/ (\\E x \\in S : B)`. Splitting it
 /// keeps each branch's own action label instead of attributing every
 /// transition to the enclosing definition.
-fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<Expr>> {
+fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<(Expr, Option<Arc<str>>)>> {
     let Expr::Exists(var, domain, body) = expr else {
         return None;
     };
@@ -133,8 +133,10 @@ fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<Expr>> {
     Some(
         branches
             .into_iter()
-            .map(|(branch, _)| {
-                Expr::Exists(var.clone(), domain.clone(), Box::new(branch.into_owned()))
+            .map(|(branch, label)| {
+                let quantified =
+                    Expr::Exists(var.clone(), domain.clone(), Box::new(branch.into_owned()));
+                (quantified, label)
             })
             .collect(),
     )
@@ -158,13 +160,7 @@ pub(crate) fn collect_disjuncts_with_labels<'a>(
         Expr::Exists(_, _, _) => match distribute_exists(expr, defs) {
             Some(branches) => branches
                 .into_iter()
-                .map(|branch| {
-                    let label = match &branch {
-                        Expr::Exists(_, _, body) => infer_action_name(body, defs),
-                        other => infer_action_name(other, defs),
-                    };
-                    (Cow::Owned(branch), label)
-                })
+                .map(|(branch, label)| (Cow::Owned(branch), label))
                 .collect(),
             None => vec![(Cow::Borrowed(expr), infer_action_name(expr, defs))],
         },
@@ -726,10 +722,6 @@ pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {
         }
         _ => vec![expr],
     }
-}
-
-pub(crate) fn expr_is_var(expr: &Expr, name: &Arc<str>) -> bool {
-    matches!(expr, Expr::Var(n) if n == name)
 }
 
 pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {

@@ -66,14 +66,33 @@ impl Parser {
     }
 
     pub(super) fn consume_label(&mut self) -> Option<Arc<str>> {
-        if let Token::Ident(name) = self.peek().clone()
-            && *self.peek_n(1) == Token::LabelSep
-        {
-            self.advance();
-            self.advance();
-            return Some(name);
+        let Token::Ident(name) = self.peek().clone() else {
+            return None;
+        };
+        let separator = self.label_separator_offset()?;
+        self.pos += separator + 1;
+        Some(name)
+    }
+
+    fn label_separator_offset(&self) -> Option<usize> {
+        match self.peek_n(1) {
+            Token::LabelSep => Some(1),
+            Token::LParen => {
+                let mut offset = 2;
+                loop {
+                    if !matches!(self.peek_n(offset), Token::Ident(_)) {
+                        return None;
+                    }
+                    match self.peek_n(offset + 1) {
+                        Token::Comma => offset += 2,
+                        Token::RParen => break,
+                        _ => return None,
+                    }
+                }
+                (*self.peek_n(offset + 2) == Token::LabelSep).then_some(offset + 2)
+            }
+            _ => None,
         }
-        None
     }
 
     fn parse_or(&mut self) -> Result<Expr> {
@@ -85,24 +104,19 @@ impl Parser {
         } else {
             None
         };
-        let mut infix_column = None;
         let mut item_line = self.current_line();
         let mut left = self.parse_or_item(bullet)?;
         while *self.peek() == Token::Or {
             if self.paren_depth == 0 && self.current_line() != item_line {
                 let column = self.current_column();
-                let ends_list = match (bullet, infix_column, self.list_col_stack.last()) {
-                    (Some(bullet), _, _) => column < bullet,
-                    (None, _, Some(&enclosing)) => column <= enclosing,
-                    (None, Some(infix), None) => column != infix,
-                    (None, None, None) => false,
+                let ends_list = match (bullet, self.list_col_stack.last()) {
+                    (Some(bullet), _) => column < bullet,
+                    (None, Some(&enclosing)) => column <= enclosing,
+                    (None, None) => false,
                 };
                 if ends_list {
                     break;
                 }
-            }
-            if bullet.is_none() && infix_column.is_none() {
-                infix_column = Some(self.current_column());
             }
             self.advance();
             let label = self.consume_label();
@@ -925,6 +939,9 @@ impl Parser {
                     let subscript = self.parse_subscript()?;
                     return Ok(Expr::BoxAction(Box::new(action), Box::new(subscript)));
                 }
+                if let Some(box_action) = self.parse_parenthesized_box_action() {
+                    return Ok(box_action);
+                }
                 let inner = self.parse_unary()?;
                 Ok(Expr::Always(Box::new(inner)))
             }
@@ -935,6 +952,37 @@ impl Parser {
             }
             _ => self.parse_postfix(),
         }
+    }
+
+    fn parse_parenthesized_box_action(&mut self) -> Option<Expr> {
+        let start = self.pos;
+        let outer_depth = self.paren_depth;
+        let mut opened = 0;
+        while *self.peek() == Token::LParen {
+            self.advance();
+            opened += 1;
+        }
+        let parsed = (opened > 0 && *self.peek() == Token::LBracket)
+            .then(|| self.parse_box_action_in_parens(opened))
+            .and_then(Result::ok);
+        self.paren_depth = outer_depth;
+        if parsed.is_none() {
+            self.pos = start;
+        }
+        parsed
+    }
+
+    fn parse_box_action_in_parens(&mut self, opened: u32) -> Result<Expr> {
+        self.paren_depth += opened;
+        self.expect(Token::LBracket)?;
+        let action = self.parse_expr()?;
+        self.expect(Token::RBracket)?;
+        self.expect(Token::Underscore)?;
+        let subscript = self.parse_subscript()?;
+        for _ in 0..opened {
+            self.expect(Token::RParen)?;
+        }
+        Ok(Expr::BoxAction(Box::new(action), Box::new(subscript)))
     }
 
     /// Distribute a prime over an expression: `(x >= 0)'` becomes `x' >= 0`.
@@ -1219,37 +1267,39 @@ impl Parser {
                     expr = Expr::ReflexiveTransitiveClosure(Box::new(expr));
                 }
                 Token::Bang => {
-                    self.advance();
-                    let op_name = self.expect_ident()?;
-                    let mut args = Vec::new();
-                    if *self.peek() == Token::LParen {
-                        self.advance();
-                        if *self.peek() != Token::RParen {
-                            args.push(self.parse_expr()?);
-                            while *self.peek() == Token::Comma {
-                                self.advance();
-                                args.push(self.parse_expr()?);
-                            }
-                        }
-                        self.expect(Token::RParen)?;
-                    }
-                    let instance = match expr {
-                        Expr::QualifiedCall(outer, nested, nested_args)
-                            if nested_args.is_empty() =>
-                        {
-                            match *outer {
-                                Expr::Var(outer) => Expr::Var(format!("{outer}!{nested}").into()),
-                                other => Expr::QualifiedCall(Box::new(other), nested, nested_args),
-                            }
-                        }
-                        other => other,
-                    };
-                    expr = Expr::QualifiedCall(Box::new(instance), op_name, args);
+                    expr = self.parse_qualified_suffix(expr)?;
                 }
                 _ => break,
             }
         }
         Ok(expr)
+    }
+
+    pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
+        self.expect(Token::Bang)?;
+        let op_name = self.expect_ident()?;
+        let mut args = Vec::new();
+        if *self.peek() == Token::LParen {
+            self.advance();
+            if *self.peek() != Token::RParen {
+                args.push(self.parse_expr()?);
+                while *self.peek() == Token::Comma {
+                    self.advance();
+                    args.push(self.parse_expr()?);
+                }
+            }
+            self.expect(Token::RParen)?;
+        }
+        let instance = match expr {
+            Expr::QualifiedCall(outer, nested, nested_args) if nested_args.is_empty() => {
+                match *outer {
+                    Expr::Var(outer) => Expr::Var(format!("{outer}!{nested}").into()),
+                    other => Expr::QualifiedCall(Box::new(other), nested, nested_args),
+                }
+            }
+            other => other,
+        };
+        Ok(Expr::QualifiedCall(Box::new(instance), op_name, args))
     }
 }
 

@@ -62,6 +62,10 @@ impl ValidateSpecOutput {
             error: Some(error),
         }
     }
+
+    pub fn with_warnings(self, warnings: Vec<ParseWarning>) -> Self {
+        Self { warnings, ..self }
+    }
 }
 
 #[derive(Serialize, JsonSchema, Debug, Clone)]
@@ -73,11 +77,8 @@ pub struct ParseWarning {
 
 impl ParseWarning {
     pub fn from_spanned(spanned: &crate::span::Spanned<String>, source: &Source) -> Self {
-        let span = if spanned.span.is_empty() {
-            None
-        } else {
-            Some(SourceSpan::from_span(spanned.span, source))
-        };
+        let span = (spanned.span != crate::span::Span::default())
+            .then(|| SourceSpan::from_span(spanned.span, source));
         Self {
             message: spanned.value.clone(),
             span,
@@ -154,6 +155,10 @@ impl ListInvariantsOutput {
             warnings: Vec::new(),
             error: Some(error),
         }
+    }
+
+    pub fn with_warnings(self, warnings: Vec<ParseWarning>) -> Self {
+        Self { warnings, ..self }
     }
 }
 
