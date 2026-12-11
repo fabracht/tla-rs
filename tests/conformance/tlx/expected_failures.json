@@ -497,9 +497,9 @@
  {
   "id": "LZT1",
   "tlc": "error",
-  "observed": "violation deadlock",
+  "observed": "violation property",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
   "issue": 435
  },
  {
@@ -612,14 +612,6 @@
   "observed": "violation property",
   "group": "depends on TLC's value order (documented difference)",
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
- },
- {
-  "id": "NeonInvOutsideLevel",
-  "tlc": "violation property",
-  "observed": "pass 6",
-  "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:",
-  "issue": 265
  },
  {
   "id": "OvrEntryAnon",
