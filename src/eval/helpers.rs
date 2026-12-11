@@ -1,4 +1,5 @@
 use super::Definitions;
+use super::bounded_integers::{contains_member, note_enumeration};
 use super::core::eval;
 use super::error::{EvalError, Result};
 use crate::ast::{Env, Expr, IntDomain, Value};
@@ -172,7 +173,7 @@ pub(crate) fn is_non_enumerable_set_expr(
 /// set of integers, or a set whose membership is decided from its expression
 /// without enumerating it.
 pub(crate) enum ResolvedDomain {
-    Concrete(BTreeSet<Value>),
+    Concrete(Arc<BTreeSet<Value>>),
     Infinite(IntDomain),
     Symbolic,
 }
@@ -183,7 +184,7 @@ impl ResolvedDomain {
             return Ok(ResolvedDomain::Symbolic);
         }
         match eval(expr, env, defs)? {
-            Value::Set(s) => Ok(ResolvedDomain::Concrete(Arc::unwrap_or_clone(s))),
+            Value::Set(s) => Ok(ResolvedDomain::Concrete(s)),
             Value::IntSet(domain) => Ok(ResolvedDomain::Infinite(domain)),
             other => Err(EvalError::type_mismatch("Set", other)),
         }
@@ -198,7 +199,7 @@ impl ResolvedDomain {
         defs: &Definitions,
     ) -> Result<bool> {
         match self {
-            ResolvedDomain::Concrete(s) => Ok(s.contains(val)),
+            ResolvedDomain::Concrete(s) => Ok(contains_member(s, val)),
             ResolvedDomain::Infinite(domain) => Ok(domain.contains(val)),
             ResolvedDomain::Symbolic => in_set_symbolic(val, expr, env, defs),
         }
@@ -288,7 +289,7 @@ pub(crate) fn in_set_symbolic(
             _ => Ok(false),
         },
         _ => match eval(set_expr, env, defs)? {
-            Value::Set(s) => Ok(s.contains(val)),
+            Value::Set(s) => Ok(contains_member(&s, val)),
             Value::IntSet(d) => Ok(d.contains(val)),
             other => Err(EvalError::type_mismatch("Set", other)),
         },
@@ -297,7 +298,10 @@ pub(crate) fn in_set_symbolic(
 
 pub(crate) fn eval_set(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<BTreeSet<Value>> {
     match eval(expr, env, defs)? {
-        Value::Set(s) => Ok(Arc::unwrap_or_clone(s)),
+        Value::Set(s) => {
+            note_enumeration(&s);
+            Ok(Arc::unwrap_or_clone(s))
+        }
         Value::IntSet(d) => Err(EvalError::domain_error(format!(
             "cannot enumerate the infinite set {}",
             d.name()

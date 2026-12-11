@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Without `--symbolic-integers`, `Nat` is `0..100` and `Int` is `-100..100`, so `1000 \in Nat` was FALSE with no sign of why, a false invariant violation where TLC passes (#226). A run now warns once, on stderr (also with `--json`) and in the MCP `check_spec` warnings, when a test `x \in Nat` or `x \in Int` (also `\notin`, `\subseteq`, and through a definition such as `S == Nat`) is FALSE only because the integer `x` is outside the bound, and once when `Nat` or `Int` is enumerated (a quantifier, `CHOOSE` or set construction over it), where TLC reports an error. Both point at `--symbolic-integers` (cfg `SYMBOLIC_INTEGERS TRUE`). Verdicts and state counts do not change.
+
 ### Fixed
 
 - `a % b` with `b <= 0` gave a value where TLC stops (#189). It is now TLC's error, "The second argument of % should be a positive number, but instead it is: b"; `\div` keeps accepting a negative divisor, as in TLC.

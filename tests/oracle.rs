@@ -3013,6 +3013,97 @@ fn test_should_pass_symbolic_nat_via_cfg_directive() {
     );
 }
 
+fn bounded_integer_warnings_after(
+    path: &str,
+    symbolic_integers: bool,
+) -> (CheckResult, Vec<String>) {
+    let config = CheckerConfig {
+        allow_deadlock: true,
+        symbolic_integers,
+        ..Default::default()
+    };
+    let result = check_spec_file_with_config(Path::new(path), config);
+    (result, tla_checker::eval::bounded_integer_warnings())
+}
+
+fn assert_one_bounded_integer_warning(warnings: &[String], expected: &str) {
+    assert_eq!(warnings.len(), 1, "expected one warning, got: {warnings:?}");
+    assert!(
+        warnings[0].contains(expected) && warnings[0].contains("--symbolic-integers"),
+        "expected a warning about {expected}, got: {warnings:?}"
+    );
+}
+
+#[test]
+fn test_bounded_nat_membership_warns_once() {
+    let (result, warnings) = bounded_integer_warnings_after(
+        "test_cases/should_violate/bounded_nat_membership.tla",
+        false,
+    );
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+    assert_one_bounded_integer_warning(&warnings, "1000 \\in Nat was FALSE");
+}
+
+#[test]
+fn test_bounded_nat_membership_does_not_warn_with_symbolic_integers() {
+    let (result, warnings) = bounded_integer_warnings_after(
+        "test_cases/should_violate/bounded_nat_membership.tla",
+        true,
+    );
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+    assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
+#[test]
+fn test_bounded_nat_reached_through_a_definition_warns_once() {
+    let (result, warnings) = bounded_integer_warnings_after(
+        "test_cases/should_violate/bounded_nat_through_definition.tla",
+        false,
+    );
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+    assert_one_bounded_integer_warning(&warnings, "150 \\in Nat was FALSE");
+}
+
+#[test]
+fn test_bounded_int_notin_warns_once() {
+    let (result, warnings) =
+        bounded_integer_warnings_after("test_cases/should_pass/bounded_int_notin.tla", false);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+    assert_one_bounded_integer_warning(&warnings, "-120 \\in Int was FALSE");
+}
+
+#[test]
+fn test_bounded_nat_subseteq_warns_once() {
+    let (result, warnings) =
+        bounded_integer_warnings_after("test_cases/should_pass/bounded_nat_subseteq.tla", false);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+    assert_one_bounded_integer_warning(&warnings, "200 \\in Nat was FALSE");
+}
+
+#[test]
+fn test_bounded_nat_quantifier_warns_once() {
+    let (result, warnings) =
+        bounded_integer_warnings_after("test_cases/should_pass/bounded_nat_quantifier.tla", false);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+    assert_one_bounded_integer_warning(&warnings, "Nat was enumerated as 0..100");
+}
+
+#[test]
+fn test_in_bound_and_non_integer_membership_does_not_warn() {
+    let (result, warnings) = bounded_integer_warnings_after(
+        "test_cases/should_pass/bounded_integers_in_bound.tla",
+        false,
+    );
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+    assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
 #[test]
 fn test_should_pass_prime_defined_op() {
     // `NonNegative'` must distribute the prime to `x' >= 0`; a regression that
