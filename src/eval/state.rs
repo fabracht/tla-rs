@@ -157,6 +157,7 @@ pub(crate) fn angle_action_enabled_in(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
+    let before = super::eval(subscript, env, defs)?;
     let successors: Vec<(State, Vec<usize>)> = if super::walk::walk_enabled() {
         super::walk::walk_action_successors(action, env, vars, primed_vars, defs)?
     } else {
@@ -165,7 +166,6 @@ pub(crate) fn angle_action_enabled_in(
             .map(|transition| (transition.state, Vec::new()))
             .collect()
     };
-    let before = super::eval(subscript, env, defs)?;
     for (successor, unassigned) in &successors {
         for (index, (var, val)) in vars.iter().zip(&successor.values).enumerate() {
             if unassigned.contains(&index) {

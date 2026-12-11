@@ -8,4 +8,5 @@ Flip == <<x = 2 /\ y' = 1 - y /\ x' = x>>_x
 Next == Step \/ Stay \/ Flip
 Inv == x <= 2
 EnabledInv == (ENABLED Next) = (x < 2)
+StepEnabledInv == (ENABLED Step) = (x < 2) /\ ~ENABLED Flip
 ====
