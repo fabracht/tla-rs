@@ -426,6 +426,14 @@ pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
 }
 
+pub fn infix_display(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        format!("\\{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// A liveness obligation named after the definition it came from: a cfg `PROPERTY`,
 /// or (legacy, without a cfg that defines the behavior) a `*Spec` definition whose
 /// temporal conjuncts are checked instead of assumed.

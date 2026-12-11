@@ -133,6 +133,50 @@ fn test_should_pass_user_infix_ops() {
     );
 }
 
+#[test]
+fn test_should_pass_symbol_infix_ops() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_ops.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("symbol_infix_ops.tla should pass with 2 states, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_overrides() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_overrides.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("symbol_infix_overrides.tla should pass with 1 state, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_violate_symbol_infix_invariant() {
+    let path = Path::new("test_cases/should_violate/symbol_infix_invariant.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantViolation(cex, _) => {
+            let x = cex.trace.last().and_then(|s| s.values.first());
+            assert_eq!(x, Some(&Value::Int(1)));
+        }
+        other => panic!("symbol_infix_invariant.tla should violate at x = 1, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_symbol_infix_undefined() {
+    let path = Path::new("test_cases/should_error/symbol_infix_undefined.tla");
+    match check_spec_file(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(
+                e.to_string().contains("undefined custom operator: --"),
+                "got: {e}"
+            )
+        }
+        other => panic!("symbol_infix_undefined.tla must fail on `--`, got: {other:?}"),
+    }
+}
+
 /// Differential corpus for the continuation-passing walker. Each of
 /// these is a next-state relation where a primed variable's value depends on
 /// another primed variable, an operator argument, an IF, or a chain — the shapes

@@ -30,6 +30,8 @@ impl Parser {
             Token::BagAdd => Some(Arc::from("oplus")),
             Token::BagSub => Some(Arc::from("ominus")),
             Token::Concat => Some(Arc::from("o")),
+            Token::ColonGt => Some(Arc::from(":>")),
+            Token::AtAt => Some(Arc::from("@@")),
             _ => None,
         }
     }
@@ -425,7 +427,7 @@ impl Parser {
         self.pos = name_pos + 1;
         let definition = match infix {
             Some((symbol, rhs)) => {
-                let shown: Arc<str> = format!("\\{symbol}").into();
+                let shown: Arc<str> = crate::ast::infix_display(&symbol).into();
                 let label = format!("infix operator '{shown}'");
                 let body = self.unparsed(&shown, &label, name_span, error);
                 Definition::Infix { symbol, rhs, body }

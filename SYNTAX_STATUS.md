@@ -315,7 +315,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 | Feature | Description |
 |---------|-------------|
 | Unbounded `\E` / `\A` | `\E x : P` / `\A x : P` without domain (the universe cannot be enumerated). Unbounded `CHOOSE` is supported for the `x \notin S` and `x = e` patterns. |
-| User-defined infix operators | A definition such as `a ** b == a * b` or `a ++ b == a + b` makes the whole module fail to parse ("unexpected `*`"). Defining a predefined backslash operator such as `a \prec b == a < b` works. [#186](https://github.com/fabracht/tla-rs/issues/186) |
+| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`), with SANY's precedence; inside a `LET` they do not parse ([#261](https://github.com/fabracht/tla-rs/issues/261)). |
 | Temporal quantifiers | `\EE x : F` and `\AA x : F` do not parse. |
 | `-+->` | The "while-plus" operator does not parse. |
 
@@ -388,7 +388,6 @@ Current behavior where tla-rs and TLC disagree on the same input:
 | `TLCGet(i)` for an index never set | FALSE; [#193](https://github.com/fabracht/tla-rs/issues/193) | Error |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
-| `a ** b == a * b` (user-defined infix operator) | The module fails to parse; [#186](https://github.com/fabracht/tla-rs/issues/186) | Supported |
 | cfg `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
 | Liveness under `SYMMETRY` | Checked on the graph expanded by the symmetry group (TLC's verdict without `SYMMETRY`) | Unsound for liveness (TLC warns) |
 

@@ -1062,7 +1062,7 @@ THEN x' = 1 ELSE x' = 2";
 
     #[test]
     fn a_body_that_stops_before_the_next_definition_is_recorded() {
-        let (spec, bad) = unparsed("VARIABLE x\nBad == x $$ 1\nInit == x = 0", "Bad");
+        let (spec, bad) = unparsed("VARIABLE x\nBad == x ] 1\nInit == x = 0", "Bad");
         assert_eq!((bad.line, bad.column), (2, 10));
         assert!(spec.init.is_some());
     }
