@@ -302,6 +302,9 @@ pub enum PrepareSpecError {
     AssumeViolation(usize),
     AssumeError(usize, EvalError),
     NonModelValueSymmetry(Arc<str>, Vec<String>),
+    /// A cfg `SYMMETRY` definition TLC rejects: a part that is not a constant set
+    /// of permutations, or no permutation at all.
+    InvalidSymmetry(Arc<str>, String),
     RefinementConfigError(String),
     /// A liveness property the tableau checker cannot translate.
     LivenessProperty(String),
@@ -810,7 +813,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     }
     if let Some((name, definition)) = &config.symmetry_definition {
-        match symmetry_of_definition(name, definition, &domains, &defs, config.quiet) {
+        match symmetry_of_definition(name, definition, &domains, &defs, &spec.vars, config.quiet) {
             Ok(Some(sets)) => symmetric_sets.extend(sets),
             Ok(None) => {}
             Err(error) => return CheckResult::PrepareError(error),
@@ -1930,36 +1933,62 @@ fn violated_action_property<'a>(
 /// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
 /// definition is a union of, through zero-parameter definitions (each followed
 /// once), contributes `S`. Any other part of the union (an explicit
-/// permutation, an `IF`, an operator call) is ignored with a warning; a
-/// definition with no `Permutations` gives no symmetry.
+/// permutation, an `IF`, an operator call) is ignored with a warning. As in TLC,
+/// a part certain to read a state variable (`{x}`, `Permutations({x})`), a set written out with an element no
+/// permutation can be, or a definition that is an empty set (not a union), is an
+/// error.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
     constants: &Env,
     defs: &Definitions,
+    vars: &[Arc<str>],
     quiet: bool,
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
     let mut sets: Vec<BTreeSet<Value>> = Vec::new();
-    let mut ignored = 0usize;
+    let mut ignored: Vec<&Expr> = Vec::new();
+    let mut repeated = 0usize;
     let mut followed: Vec<&Arc<str>> = Vec::new();
     let mut operands = vec![definition];
     while let Some(operand) = operands.pop() {
         match operand {
             Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
             Expr::Var(other) => match defs.get(other) {
-                Some((params, body)) if params.is_empty() && !followed.contains(&other) => {
-                    followed.push(other);
-                    operands.push(body.as_ref());
+                Some((params, body)) if params.is_empty() => {
+                    if followed.contains(&other) {
+                        repeated += 1;
+                    } else {
+                        followed.push(other);
+                        operands.push(body.as_ref());
+                    }
                 }
-                _ => ignored += 1,
+                _ => ignored.push(operand),
             },
             Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
                 Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
-                Ok(_) | Err(_) => ignored += 1,
+                Ok(_) | Err(_) => ignored.push(operand),
             },
-            _ => ignored += 1,
+            _ => ignored.push(operand),
         }
     }
+    let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
+    if ignored
+        .iter()
+        .any(|part| names_state_variable_directly(part, vars))
+    {
+        return Err(invalid(
+            "it must be a constant set of permutations, but it reads a state variable".to_string(),
+        ));
+    }
+    if let Some(element) = ignored.iter().find_map(|part| literal_non_function(part)) {
+        return Err(invalid(format!(
+            "its values must be permutations, functions on a set of model values, but it contains {element}"
+        )));
+    }
+    if !matches!(definition, Expr::Union(..)) && is_empty_set_literal(definition) {
+        return Err(invalid("it holds no permutation".to_string()));
+    }
+    let ignored = ignored.len() + repeated;
     if ignored > 0 && !quiet {
         eprintln!(
             "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
@@ -1978,6 +2007,48 @@ fn symmetry_of_definition(
         ));
     }
     Ok((!sets.is_empty()).then_some(sets))
+}
+
+/// The first element of a set written out (`{<<a, b>>, 1}`) that is written as a
+/// value no permutation can be: a number, string, boolean, tuple, record or set.
+fn literal_non_function(part: &Expr) -> Option<String> {
+    match part {
+        Expr::SetEnum(elements) => elements.iter().find_map(|element| match element {
+            Expr::TupleLit(_) => Some("a tuple".to_string()),
+            Expr::RecordLit(_) => Some("a record".to_string()),
+            Expr::SetEnum(_) => Some("a set".to_string()),
+            Expr::Lit(value) if !matches!(value, Value::Fn(_)) => Some(format_value(value)),
+            _ => None,
+        }),
+        Expr::Lit(Value::Set(elements)) => elements
+            .iter()
+            .find(|element| !matches!(element, Value::Fn(_)))
+            .map(format_value),
+        _ => None,
+    }
+}
+
+/// Whether evaluating `part` is certain to read a state variable: the part, or
+/// the set a `Permutations` part permutes, is a state variable or a set written
+/// out with a state variable as one of its elements.
+fn names_state_variable_directly(part: &Expr, vars: &[Arc<str>]) -> bool {
+    let is_state_variable = |expr: &Expr| matches!(expr, Expr::Var(name) if vars.contains(name));
+    let set_names_state_variable = |set: &Expr| match set {
+        Expr::SetEnum(elements) => elements.iter().any(is_state_variable),
+        other => is_state_variable(other),
+    };
+    match part {
+        Expr::Permutations(set) => set_names_state_variable(set),
+        other => set_names_state_variable(other),
+    }
+}
+
+fn is_empty_set_literal(part: &Expr) -> bool {
+    match part {
+        Expr::SetEnum(elements) => elements.is_empty(),
+        Expr::Lit(Value::Set(elements)) => elements.is_empty(),
+        _ => false,
+    }
 }
 
 /// `sets` with every two that share an element joined, until none do: the
@@ -3302,6 +3373,13 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 r#"{{"status": "non_model_value_symmetry", "constant": {}, "members": [{}]}}"#,
                 json_string(name),
                 quoted.join(", ")
+            )
+        }
+        CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(name, reason)) => {
+            format!(
+                r#"{{"status": "invalid_symmetry", "symmetry": {}, "error": {}}}"#,
+                json_string(name),
+                json_string(reason)
             )
         }
         CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(message)) => {
