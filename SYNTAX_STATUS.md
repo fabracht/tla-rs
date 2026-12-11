@@ -238,7 +238,7 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 | `SF_v(A)` | | Strong fairness | ✓ A fairness assumption in a `SPECIFICATION`; an obligation inside a `PROPERTY` |
 | `ENABLED A` | | Action enabled | ✓ In invariants, properties, liveness checking and the next-state relation |
 | `[A]_v` | | Box action | ✓ As an action (`A \/ UNCHANGED v`), e.g. under `ENABLED`; `[][A]_v` is the temporal form |
-| `<<A>>_v` | | Diamond action | ✓ Under `ENABLED` and in temporal properties; as an action of the next-state relation it is an error (TLC accepts it) |
+| `<<A>>_v` | | Diamond action | ✓ An `A` step that changes `v`: in the next-state relation, under `ENABLED` and in temporal properties |
 | `\cdot` | | Action composition | Parsed, errors if evaluated |
 
 The subscript `v` of `WF_v`, `SF_v`, `[A]_v` and `<<A>>_v` may be a variable, a definition, or any parenthesized expression, tuple or record: `WF_<<x, y>>(A)`, `[A]_(x + y)`, `[A]_[a |-> x]`.
@@ -353,9 +353,12 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 | ⁺ | `^+` |
 | □ | `[]` |
 | ◇ | `<>` |
+| ⟨ ⟩ | `<< >>` |
+| ÷ | `\div` |
+| ≜ | `==` |
 
 ### Not Supported
-`⟨ ⟩` (for `<< >>`), `÷` (for `\div`) and `≜` (for `==`) fail with "unexpected character"; TLC accepts them. `⟺` and `∖` are rejected too, as TLC also rejects them.
+`⟺` and `∖` are rejected, as TLC also rejects them.
 
 ---
 
@@ -367,7 +370,7 @@ Everything listed under **Fully Implemented** above parses and evaluates, with t
 - `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
 - `Nat` and `Int` are bounded unless symbolic integers are enabled.
 - `Seq(S)` and `STRING` support membership only.
-- `<<A>>_v` and the temporal operators cannot be evaluated as actions.
+- The temporal operators cannot be evaluated as actions.
 - The constructs listed under **Not Implemented** and the Unicode forms under **Not Supported** are not available.
 
 ---
@@ -385,9 +388,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 | `TLCGet(i)` for an index never set | FALSE; [#193](https://github.com/fabracht/tla-rs/issues/193) | Error |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
-| `Next == <<A>>_v` | Error: `<<A>>_v` cannot be evaluated as an action; [#188](https://github.com/fabracht/tla-rs/issues/188) | Checked as the action `A /\ v' # v` |
 | `a ** b == a * b` (user-defined infix operator) | The module fails to parse; [#186](https://github.com/fabracht/tla-rs/issues/186) | Supported |
-| `⟨1, 2⟩`, `1 ÷ 1`, `Op ≜ e` | Error: unexpected character; [#194](https://github.com/fabracht/tla-rs/issues/194) | Supported |
 | cfg `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
 | Liveness under `SYMMETRY` | Checked on the graph expanded by the symmetry group (TLC's verdict without `SYMMETRY`) | Unsound for liveness (TLC warns) |
 

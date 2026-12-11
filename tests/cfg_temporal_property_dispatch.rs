@@ -796,3 +796,21 @@ fn tableau_engine_drops_fairness_from_legacy_spec_formulas() {
         other => panic!("each process is driven to 2 by its own WF; got {other:?}"),
     }
 }
+
+#[test]
+fn cfg_angle_action_in_next_is_not_dropped() {
+    let spec_src = "---- MODULE M ----\n\
+        EXTENDS Naturals\n\
+        VARIABLE x\n\
+        Init == x = 0\n\
+        Next == <<x < 2 /\\ x' = x + 1>>_x\n\
+        Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
+        Live == <>(x = 2)\n\
+        ====\n";
+    let cfg_src = "SPECIFICATION Spec\nPROPERTY Live\n";
+    let (_, warnings) = apply(spec_src, cfg_src);
+    assert!(
+        !warnings.iter().any(|w| w.contains("dropping")),
+        "<<A>>_v inside [Next]_v is an action, not a dropped temporal operator, got {warnings:?}"
+    );
+}

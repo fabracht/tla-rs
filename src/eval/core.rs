@@ -20,7 +20,7 @@ use super::recursive::{
 };
 use crate::ast::{Env, Expr, Value};
 use crate::checker::format_value;
-use crate::substitution::substitute_expr;
+use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1731,9 +1731,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             "temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate.",
         )),
 
-        Expr::DiamondAction(_, _) => Err(EvalError::domain_error(
-            "temporal operator <<A>>_v (diamond action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate.",
-        )),
+        Expr::DiamondAction(action, subscript) => {
+            eval(&angle_action_step(action, subscript), env, defs)
+        }
 
         Expr::EnabledOp(action) => {
             let Some(vars) = super::global_state::state_vars_in_scope() else {
