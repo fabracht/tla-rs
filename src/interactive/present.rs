@@ -292,6 +292,7 @@ fn prepare_variant(dir: &Path, beat: &Beat, variant: &Variant) -> Result<Prepare
     let config = variant.config.as_ref().map(|c| dir.join(c));
     let prepared =
         prepare_from_path(&spec_path, config.as_deref(), &constants).map_err(|e| e.to_string())?;
+    crate::eval::reset_tlc_state();
     let (env, defs) = prepare_spec(
         &prepared.spec,
         &prepared.domains,

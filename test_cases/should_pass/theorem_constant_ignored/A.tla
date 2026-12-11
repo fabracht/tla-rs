@@ -1,0 +1,4 @@
+---- MODULE A ----
+THEOREM T == TRUE
+ASSUME AA == TRUE
+====
