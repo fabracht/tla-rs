@@ -2021,3 +2021,29 @@ fn validate_spec_gives_a_span_to_warnings_at_end_of_input_and_on_temporal_parts(
     assert_eq!(line_of("end of input"), Some(7), "{:?}", out.warnings);
     assert_eq!(line_of("dropping"), Some(5), "{:?}", out.warnings);
 }
+
+#[test]
+fn replay_scenario_evaluates_assumes_first() {
+    let replay = |name: &str, scenario: &str| {
+        runner::replay_scenario(&ReplayScenarioInput {
+            spec_path: format!("test_cases/scenario_assume/{name}.tla"),
+            scenario: scenario.to_string(),
+            constants: BTreeMap::new(),
+            config_path: None,
+            liveness_engine: None,
+        })
+    };
+    let refused = replay("scenario_assume_false", "step: x' = 1\n");
+    assert!(
+        matches!(refused.status, ScenarioStatus::Error),
+        "a false ASSUME must stop the replay, got {:?}",
+        refused.status
+    );
+    let replayed = replay("scenario_assume_tlcset", "step: x' = 9\n");
+    assert!(
+        matches!(replayed.status, ScenarioStatus::Ok),
+        "the ASSUME's TLCSet must have run, got {:?}",
+        replayed.status
+    );
+    assert_eq!(replayed.trace[1].state.vars.get("x").unwrap().display, "9");
+}

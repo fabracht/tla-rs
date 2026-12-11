@@ -1372,6 +1372,7 @@ fn resolve_specification(
                 ));
             }
         };
+    let expr_clone = crate::ast::without_conjunct_labels(&expr_clone);
     let inlined =
         crate::ast::inline_temporal_definitions(&expr_clone, &spec.vars, &spec.definitions);
     let mut next_relations = Vec::new();
@@ -2358,5 +2359,41 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("expected Init /\\"));
+    }
+
+    fn specification_fairness(spec_body: &str) -> Result<usize, String> {
+        let module = format!(
+            "---- MODULE M ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nSpec == {spec_body}\n===="
+        );
+        let mut spec = crate::parser::parse(&module).unwrap();
+        let cfg = parse_cfg("SPECIFICATION Spec").unwrap();
+        apply_config(
+            &cfg,
+            &mut spec,
+            &mut Env::new(),
+            &mut CheckerConfig::default(),
+            &[],
+            &[],
+            false,
+        )
+        .map(|_| spec.fairness.len())
+    }
+
+    #[test]
+    fn label_on_a_fairness_conjunct_of_the_specification_is_read_through() {
+        let fairness =
+            specification_fairness("Init /\\ [][Next]_x /\\ (fair :: WF_x(Next))").unwrap();
+        assert_eq!(fairness, 1);
+    }
+
+    #[test]
+    fn label_over_the_next_state_relation_is_not_read_through() {
+        for body in [
+            "Init /\\ (step :: [][Next]_x)",
+            "whole :: Init /\\ [][Next]_x",
+        ] {
+            let error = specification_fairness(body).unwrap_err();
+            assert!(error.contains("expected Init /\\"), "{body}: {error}");
+        }
     }
 }

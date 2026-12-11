@@ -350,14 +350,17 @@ struct Declarations {
 impl Declarations {
     fn add(&mut self, vars: &[Arc<str>], constants: &[Arc<str>], definitions: &DefinitionMap) {
         for (name, definition) in definitions {
+            self.theorem_names.remove(name);
             self.definitions.insert(name.clone(), definition.clone());
         }
         for var in vars {
+            self.theorem_names.remove(var);
             if !self.vars.contains(var) {
                 self.vars.push(var.clone());
             }
         }
         for constant in constants {
+            self.theorem_names.remove(constant);
             if !self.constants.contains(constant) {
                 self.constants.push(constant.clone());
             }
@@ -372,6 +375,8 @@ impl Declarations {
                     .insert(link.name.clone(), definition.clone());
                 if link.theorem {
                     self.theorem_names.insert(link.name.clone());
+                } else {
+                    self.theorem_names.remove(&link.name);
                 }
             }
         }
