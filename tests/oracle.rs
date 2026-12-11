@@ -4070,7 +4070,7 @@ fn test_should_pass_symmetry_function_set() {
 /// parameterized instance's operator, an untaken branch) does not refuse the
 /// definition: 1 state, where TLC finds 2 as it applies no reduction when a part
 /// is not a `Permutations` (#411). A variable passed to an operator that ignores
-/// it does not either: 2 states, where TLC reduces to 1 (#277).
+/// it is not read: the definition is applied, 1 state, as TLC.
 #[test]
 fn test_should_pass_symmetry_functions_stored_as_sequences() {
     for (name, states) in [
@@ -4079,7 +4079,7 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
         ("symmetry_parameter_named_variable", 1),
         ("symmetry_parameterized_instance", 1),
         ("symmetry_untaken_branch", 1),
-        ("symmetry_unused_argument", 2),
+        ("symmetry_unused_argument", 1),
         ("symmetry_empty_union", 2),
     ] {
         let path = format!("test_cases/should_pass/symmetry_function_set/{name}.tla");
