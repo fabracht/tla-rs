@@ -3981,9 +3981,9 @@ fn test_should_pass_list_continued_by_infix() {
 }
 
 /// A list continued by `/\` and then `\/`, or by `\/` whose operand goes on with
-/// `/\` (a bulleted `/\` operand included, in a definition or an `IF` branch), mixes
-/// the two operators without parentheses; SANY rejects these layouts with a
-/// precedence conflict.
+/// `/\` (a bulleted `/\` operand included, in a definition or an `IF` branch, and
+/// the `/\` list right of an infix `\/`), mixes the two operators without
+/// parentheses; SANY rejects these layouts with a precedence conflict.
 #[test]
 fn test_should_error_list_continued_mixed_junctions() {
     let cases = [
@@ -3993,6 +3993,8 @@ fn test_should_error_list_continued_mixed_junctions() {
         ("or_operand_list_then_and", 9),
         ("if_branch_or_operand_list_then_and", 8),
         ("if_branch_and_then_or", 7),
+        ("infix_or_and_list_then_and", 10),
+        ("line_leading_or_and_list_then_and", 11),
     ];
     for (name, line) in cases {
         let path = format!("test_cases/should_error/list_continued_mixed_junctions/{name}.tla");

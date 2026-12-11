@@ -121,7 +121,16 @@ impl Parser {
             self.advance();
             let label = self.consume_label();
             item_line = self.current_line();
-            let right = self.parse_or_item(bullet)?;
+            let right = match bullet {
+                None if *self.peek() == Token::And => {
+                    let list = self.parse_and_list(false)?;
+                    if *self.peek() == Token::And && !self.at_enclosing_bullet() {
+                        return Err(self.junction_conflict());
+                    }
+                    list
+                }
+                _ => self.parse_or_item(bullet)?,
+            };
             let right = wrap_with_label(right, label);
             left = Expr::Or(Box::new(left), Box::new(right));
         }
