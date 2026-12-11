@@ -4141,7 +4141,9 @@ fn test_dot_export_of_violation_at_generation() {
 /// `PROPERTY` reads `TLCGet("level") = 1`; a `CONSTRAINT` reads the stats of the last
 /// generated state whether or not the spec has invariants, and `TLCGet("level")` as
 /// the level of the state it constrains; and `TLCGet("diameter")` grows only with
-/// states kept within the `CONSTRAINT` (TLC: 6, 4, 2, 3 and 12 distinct states, holds).
+/// states kept within the `CONSTRAINT`. A `CONSTRAINT` reads `generated` with its own
+/// state counted, the queue as it stands, and a diameter of at least 1 (TLC: 6, 4, 2,
+/// 3, 12, 2, 5 and 3 distinct states, holds).
 #[test]
 fn test_generated_and_initial_property_level_as_in_tlc() {
     let cases = [
@@ -4150,6 +4152,9 @@ fn test_generated_and_initial_property_level_as_in_tlc() {
         ("constraint_reads_generation_stats", 2),
         ("diameter_outside_constraint", 3),
         ("constraint_reads_state_level", 12),
+        ("constraint_reads_generated", 2),
+        ("constraint_reads_queue", 5),
+        ("constraint_reads_diameter", 3),
     ];
     for (name, states) in cases {
         let path = format!("test_cases/should_pass/check_on_generation/{name}.tla");
@@ -4157,5 +4162,67 @@ fn test_generated_and_initial_property_level_as_in_tlc() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}: unexpected result: {other:?}"),
         }
+    }
+}
+
+/// An action property reads `TLCGet("generated")` with the step being checked counted,
+/// also on a step into a state already seen (TLC: `Prop` violated on the step 1 -> 0).
+#[test]
+fn test_action_property_reads_generated_on_a_seen_state() {
+    let path = generation_case("action_property_reads_generated");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::PropertyViolation(violation, _) => {
+            assert_eq!(violation.trace.len(), 3, "{violation:?}");
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// With `--continue`, a state counts once, for the first invariant it violates, as
+/// TLC `-continue` reports it (TLC: `InvA` once; `InvA` once and `InvB` twice).
+#[test]
+fn test_continue_counts_the_first_violated_invariant_per_state() {
+    let cases = [
+        ("continue_first_violation", 1, vec![("InvA", 1)]),
+        (
+            "continue_first_violation_outside_constraint",
+            3,
+            vec![("InvA", 1), ("InvB", 2)],
+        ),
+    ];
+    for (name, total, by_invariant) in cases {
+        let path = generation_case(name);
+        let config = CheckerConfig {
+            continue_on_violation: true,
+            allow_deadlock: true,
+            ..Default::default()
+        };
+        let stats = match check_spec_file_with_config(Path::new(&path), config) {
+            CheckResult::Ok(stats) => stats,
+            other => panic!("{name}: unexpected result: {other:?}"),
+        };
+        assert_eq!(stats.violation_count, total, "{name}");
+        for (invariant, count) in by_invariant {
+            let recorded = stats
+                .violations_by_invariant
+                .iter()
+                .find(|(n, _)| n.as_deref() == Some(invariant))
+                .map(|(_, c)| *c);
+            assert_eq!(recorded, Some(count), "{name}: {invariant}");
+        }
+    }
+}
+
+/// A violation found on a generated state reports the depth of that state
+/// (TLC: "The depth of the complete state graph search is 5").
+#[test]
+fn test_violation_reports_the_depth_of_the_violating_state() {
+    let path = generation_case("violation_depth");
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::InvariantViolation(cex, stats) => {
+            assert_eq!(cex.trace.len(), 5);
+            assert_eq!(stats.max_depth_reached, 5);
+        }
+        other => panic!("unexpected result: {other:?}"),
     }
 }

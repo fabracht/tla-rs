@@ -1156,9 +1156,17 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     };
 
     let mut initial_generated: usize = 0;
+    let mut kept_diameter: usize = 1;
     for state in initial {
         initial_generated += 1;
-        set_checker_level(1);
+        update_checker_stats(EvalCheckerStats {
+            distinct: states.len() as i64,
+            level: 1,
+            diameter: kept_diameter as i64,
+            queue: queue.len() as i64,
+            duration: elapsed_secs_i64(),
+            generated: initial_generated as i64,
+        });
         let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
             Ok(passes) => passes,
             Err(e) => return CheckResult::InitError(e),
@@ -1193,8 +1201,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             duration: elapsed_secs_i64(),
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated =
-            violated_invariants(spec, &state, &base_env, &defs, config.continue_on_violation);
+        let violated = first_violated_invariant(spec, &state, &base_env, &defs);
         let violated = match violated {
             Ok(violated) => violated,
             Err(e) => {
@@ -1202,9 +1209,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 return CheckResult::InvariantError(e, vec![state.clone()], vec![None], dot);
             }
         };
-        if let Some(&first) = violated.first() {
+        if let Some(first) = violated {
             if !config.continue_on_violation {
                 stats.elapsed_secs = elapsed_secs();
+                stats.max_depth_reached = stats.max_depth_reached.max(1);
                 stats.dot_graph = do_export(&states, &parent, stored_idx, &all_edges);
                 return CheckResult::InvariantViolation(
                     Counterexample {
@@ -1215,10 +1223,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     stats,
                 );
             }
-            record_invariant_violations(
+            record_invariant_violation(
                 &mut stats,
                 &mut violation_counts_by_inv,
-                &violated,
+                first,
                 std::slice::from_ref(&state),
                 &[None],
                 max_violation_traces,
@@ -1286,7 +1294,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     }
 
-    let mut kept_diameter: usize = 1;
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.max_depth_reached = stats.max_depth_reached.max(depth);
@@ -1448,7 +1455,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     actions.push(transition.action.clone());
                     (trace, actions)
                 };
-            set_checker_level(depth as i64 + 1);
+            update_checker_stats(EvalCheckerStats {
+                distinct: states.len() as i64,
+                level: depth as i64 + 1,
+                diameter: kept_diameter as i64,
+                queue: queue.len() as i64,
+                duration: elapsed_secs_i64(),
+                generated: (initial_generated + stats.transitions) as i64,
+            });
             let within_constraints =
                 state_passes_constraints(&transition.state, &mut constraint_env);
             set_checker_level(depth as i64);
@@ -1524,13 +1538,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     duration: elapsed_secs_i64(),
                     generated: (initial_generated + stats.transitions) as i64,
                 });
-                let violated = violated_invariants(
-                    spec,
-                    &transition.state,
-                    &base_env,
-                    &defs,
-                    config.continue_on_violation,
-                );
+                let violated = first_violated_invariant(spec, &transition.state, &base_env, &defs);
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
                 let violated = match violated {
@@ -1541,10 +1549,11 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         return CheckResult::InvariantError(e, trace, actions, dot);
                     }
                 };
-                if let Some(&first) = violated.first() {
+                if let Some(first) = violated {
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     if !config.continue_on_violation {
                         stats.elapsed_secs = elapsed_secs();
+                        stats.max_depth_reached = stats.max_depth_reached.max(depth + 1);
                         stats.dot_graph = do_export(&states, &parent, error_state, &all_edges);
                         return CheckResult::InvariantViolation(
                             Counterexample {
@@ -1555,10 +1564,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             stats,
                         );
                     }
-                    record_invariant_violations(
+                    record_invariant_violation(
                         &mut stats,
                         &mut violation_counts_by_inv,
-                        &violated,
+                        first,
                         &trace,
                         &actions,
                         max_violation_traces,
@@ -1708,54 +1717,46 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     CheckResult::Ok(stats)
 }
 
-fn record_invariant_violations(
+fn record_invariant_violation(
     stats: &mut CheckStats,
     counts: &mut [usize],
-    violated: &[usize],
+    violated: usize,
     trace: &[State],
     actions: &[Option<Arc<str>>],
     max_traces: usize,
 ) {
-    for &idx in violated {
-        counts[idx] += 1;
-        stats.violation_count += 1;
-        if stats.violation_traces.len() < max_traces {
-            stats.violation_traces.push(Counterexample {
-                trace: trace.to_vec(),
-                actions: actions.to_vec(),
-                violated_invariant: idx,
-            });
-        }
+    counts[violated] += 1;
+    stats.violation_count += 1;
+    if stats.violation_traces.len() < max_traces {
+        stats.violation_traces.push(Counterexample {
+            trace: trace.to_vec(),
+            actions: actions.to_vec(),
+            violated_invariant: violated,
+        });
     }
 }
 
-/// Every invariant a state violates. TLC checks a state's invariants when the state
-/// is generated: a new state once, a state outside the `CONSTRAINT` every time.
-fn violated_invariants(
+/// The first invariant a state violates, in declaration order. TLC checks a state's
+/// invariants when the state is generated: a new state once, a state outside the
+/// `CONSTRAINT` every time, and reports only the first one it violates.
+fn first_violated_invariant(
     spec: &Spec,
     state: &State,
     base_env: &Env,
     defs: &Definitions,
-    all: bool,
-) -> Result<Vec<usize>, EvalError> {
+) -> Result<Option<usize>, EvalError> {
     if spec.invariants.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let mut env = base_env.clone();
     bind_state(&mut env, &spec.vars, state);
     let ctx = EvalContext {
         state_vars: spec.vars.clone(),
     };
-    let mut violated = Vec::new();
     for (idx, invariant) in spec.invariants.iter().enumerate() {
         match eval_with_context(invariant, &mut env, defs, &ctx)? {
             Value::Bool(true) => {}
-            Value::Bool(false) => {
-                violated.push(idx);
-                if !all {
-                    break;
-                }
-            }
+            Value::Bool(false) => return Ok(Some(idx)),
             other => {
                 return Err(EvalError::type_mismatch_ctx(
                     "Bool",
@@ -1765,7 +1766,7 @@ fn violated_invariants(
             }
         }
     }
-    Ok(violated)
+    Ok(None)
 }
 
 struct ActionPropertyCheck {
