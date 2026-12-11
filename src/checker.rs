@@ -1553,7 +1553,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     if !config.continue_on_violation {
                         stats.elapsed_secs = elapsed_secs();
-                        if inserted.is_some() {
+                        if inserted.is_some_and(|(_, is_new)| is_new) {
                             stats.max_depth_reached = stats.max_depth_reached.max(depth + 1);
                         }
                         stats.dot_graph = do_export(&states, &parent, error_state, &all_edges);
@@ -1605,7 +1605,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                                 &spec.invariant_names,
                                 &property_violation_counts,
                             );
-                            if inserted.is_some() {
+                            if inserted.is_some_and(|(_, is_new)| is_new) {
                                 stats.max_depth_reached = stats.max_depth_reached.max(depth + 1);
                             }
                             return CheckResult::PropertyViolation(first, stats);
@@ -1647,7 +1647,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             &spec.invariant_names,
                             &property_violation_counts,
                         );
-                        if inserted.is_some() {
+                        if inserted.is_some_and(|(_, is_new)| is_new) {
                             stats.max_depth_reached = stats.max_depth_reached.max(depth + 1);
                         }
                         return CheckResult::RefinementViolation(

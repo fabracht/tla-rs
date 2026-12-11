@@ -4214,14 +4214,16 @@ fn test_continue_counts_the_first_violated_invariant_per_state() {
 }
 
 /// A violation found on a generated state reports the depth of that state, and a
-/// state outside the `CONSTRAINT` does not deepen the search (TLC: "The depth of
-/// the complete state graph search is" 5, 3 and 5).
+/// state outside the `CONSTRAINT` or a step back to a state already seen does not
+/// deepen the search (TLC: "The depth of the complete state graph search is" 5,
+/// 3, 5 and 3).
 #[test]
 fn test_violation_reports_the_depth_of_the_violating_state() {
     let cases = [
         ("violation_depth", 5),
         ("violation_depth_outside_constraint", 3),
         ("violation_depth_action_property", 5),
+        ("violation_depth_seen_state", 3),
     ];
     for (name, depth) in cases {
         let path = generation_case(name);
