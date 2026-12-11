@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::ast::{Expr, Value};
 use crate::lexer::Token;
 
-use super::error::Result;
+use super::error::{ParseError, Result};
 use super::lexing::Parser;
 
 impl Parser {
@@ -121,11 +121,23 @@ impl Parser {
             self.advance();
             let label = self.consume_label();
             item_line = self.current_line();
-            let right = self.parse_or_item(bullet)?;
+            let right = match bullet {
+                None if *self.peek() == Token::And => {
+                    let list = self.parse_and_list(false)?;
+                    if *self.peek() == Token::And && !self.at_enclosing_bullet() {
+                        return Err(self.junction_conflict());
+                    }
+                    list
+                }
+                _ => self.parse_or_item(bullet)?,
+            };
             let right = wrap_with_label(right, label);
             left = Expr::Or(Box::new(left), Box::new(right));
         }
-        Ok(left)
+        match bullet {
+            Some(column) => self.continue_list_by_infix(left, column, true),
+            None => Ok(left),
+        }
     }
 
     fn parse_or_item(&mut self, bullet: Option<u32>) -> Result<Expr> {
@@ -198,6 +210,10 @@ impl Parser {
     }
 
     fn parse_and(&mut self) -> Result<Expr> {
+        self.parse_and_list(true)
+    }
+
+    fn parse_and_list(&mut self, continued_by_infix: bool) -> Result<Expr> {
         let mut list_anchor = None;
         if *self.peek() == Token::And {
             list_anchor = Some((self.current_column(), self.current_line()));
@@ -244,7 +260,67 @@ impl Parser {
                 _ => break,
             }
         }
-        Ok(left)
+        match list_anchor {
+            Some((bullet, _)) if bulleted && continued_by_infix => {
+                self.continue_list_by_infix(left, bullet, false)
+            }
+            _ => Ok(left),
+        }
+    }
+
+    /// A `/\` or `\/` at or left of a finished junction list's bullet, but right of
+    /// any enclosing bullet, continues the expression as an infix operator whose
+    /// left operand is the whole list, as in SANY. A `\/` is taken here only after a
+    /// `\/` list (`continues_or`); after a `/\` list the disjunction it starts is
+    /// parsed by the enclosing `parse_or`.
+    fn continue_list_by_infix(
+        &mut self,
+        mut list: Expr,
+        bullet: u32,
+        continues_or: bool,
+    ) -> Result<Expr> {
+        let mut chain: Option<Token> = None;
+        while self.paren_depth == 0
+            && self.current_column() <= bullet
+            && !self.at_enclosing_bullet()
+        {
+            let operator = self.peek().clone();
+            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match operator {
+                Token::And => Expr::And,
+                Token::Or if continues_or => Expr::Or,
+                _ => break,
+            };
+            if chain.as_ref().is_some_and(|taken| *taken != operator) {
+                return Err(self.junction_conflict());
+            }
+            self.advance();
+            let label = self.consume_label();
+            let mut right = match operator {
+                Token::Or if *self.peek() == Token::And => self.parse_and_list(false)?,
+                Token::Or => self.parse_comparison()?,
+                _ => self.parse_and_conjunct(None)?,
+            };
+            while *self.peek() == Token::ActionCompose {
+                self.advance();
+                let composed = self.parse_and_conjunct(None)?;
+                right = Expr::ActionCompose(Box::new(right), Box::new(composed));
+            }
+            let mixed = match operator {
+                Token::Or => Token::And,
+                _ => Token::Or,
+            };
+            if *self.peek() == mixed && !self.at_enclosing_bullet() {
+                return Err(self.junction_conflict());
+            }
+            list = combine(Box::new(list), Box::new(wrap_with_label(right, label)));
+            chain = Some(operator);
+        }
+        Ok(list)
+    }
+
+    fn junction_conflict(&self) -> ParseError {
+        ParseError::new("precedence conflict between `/\\` and `\\/`: parenthesize")
+            .with_span(self.current_span())
     }
 
     pub(super) fn parse_single_expr(&mut self) -> Result<Expr> {
@@ -264,6 +340,13 @@ impl Parser {
             self.advance();
             let right = match self.consume_label() {
                 Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
+                None if *self.peek() == Token::And => {
+                    let list = self.parse_single_and_list(false)?;
+                    if *self.peek() == Token::And && !self.at_enclosing_bullet() {
+                        return Err(self.junction_conflict());
+                    }
+                    list
+                }
                 None => self.parse_single_and()?,
             };
             left = Expr::Or(Box::new(left), Box::new(right));
@@ -272,6 +355,10 @@ impl Parser {
     }
 
     fn parse_single_and(&mut self) -> Result<Expr> {
+        self.parse_single_and_list(true)
+    }
+
+    fn parse_single_and_list(&mut self, continued_by_infix: bool) -> Result<Expr> {
         if *self.peek() == Token::And {
             let anchor_col = self.current_column();
             self.advance();
@@ -289,7 +376,10 @@ impl Parser {
                 let right = wrap_with_label(self.parse_bullet_item(anchor_col)?, label);
                 left = Expr::And(Box::new(left), Box::new(right));
             }
-            return Ok(left);
+            if !continued_by_infix {
+                return Ok(left);
+            }
+            return self.continue_list_by_infix(left, anchor_col, false);
         }
 
         let mut left = self.parse_comparison()?;
