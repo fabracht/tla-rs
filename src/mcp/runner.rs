@@ -635,6 +635,10 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
         PrepareSpecError::RefinementConfigError(message) => {
             (ErrorPhase::Config, StructuredError::internal(message))
         }
+        PrepareSpecError::InvalidSymmetry(name, reason) => (
+            ErrorPhase::Config,
+            StructuredError::config(format!("SYMMETRY '{name}': {reason}")),
+        ),
         PrepareSpecError::ModuleParse(message) => {
             (ErrorPhase::Parse, StructuredError::parse(message, None))
         }
