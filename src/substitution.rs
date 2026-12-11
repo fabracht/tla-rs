@@ -99,6 +99,17 @@ pub(crate) fn primed_application(call: &Expr) -> Expr {
     )
 }
 
+/// `<<A>>_v` as an action: an `A` step that changes `v`.
+pub(crate) fn angle_action_step(action: &Expr, subscript: &Expr) -> Expr {
+    Expr::And(
+        Box::new(action.clone()),
+        Box::new(Expr::Neq(
+            Box::new(primed_application(subscript)),
+            Box::new(subscript.clone()),
+        )),
+    )
+}
+
 fn prime_expr(expr: &Expr) -> Expr {
     let p = |e: &Expr| Box::new(prime_expr(e));
     match expr {

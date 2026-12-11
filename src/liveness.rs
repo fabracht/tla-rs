@@ -630,7 +630,6 @@ impl<'a> Bindings<'a> {
         let enabled = crate::eval::angle_action_enabled_in(
             action,
             subscript,
-            state,
             self.vars,
             &self.primed,
             &mut self.env,
