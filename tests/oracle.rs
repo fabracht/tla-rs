@@ -3746,15 +3746,14 @@ fn test_should_pass_symmetry_function_set() {
     }
 }
 
-/// SYMMETRY parts TLC accepts stay accepted, even where a function is stored as a
-/// sequence or reached through an operator: `Permutations` of an empty constant
-/// (2 states) and a function on `{1, 2}` (3 states), as TLC; an operator whose
-/// parameter is named like a variable, and a parameterized instance's operator,
-/// a variable in a branch never evaluated, and one passed to an operator that does
-/// not use it (2 states, as main), are not taken to read the state, and a union of
-/// empty sets only warns (2 states, as TLC)
-/// (1 state, as main; TLC finds 2, as it applies
-/// no reduction when a part is not a `Permutations`).
+/// SYMMETRY parts TLC accepts stay accepted, with the state counts of main: a
+/// function stored as a sequence (`Permutations` of an empty constant, 2 states;
+/// a function on `{1, 2}`, 3 states) and a union of empty sets (2 states) as TLC.
+/// A variable that is not certainly read (an operator parameter named like it, a
+/// parameterized instance's operator, an untaken branch) does not refuse the
+/// definition: 1 state, where TLC finds 2 as it applies no reduction when a part
+/// is not a `Permutations` (#411). A variable passed to an operator that ignores
+/// it does not either: 2 states, where TLC reduces to 1 (#277).
 #[test]
 fn test_should_pass_symmetry_functions_stored_as_sequences() {
     for (name, states) in [
