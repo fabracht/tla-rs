@@ -195,12 +195,29 @@ enum LetScope {
 /// check for primes free in a formula: `ENABLED A` binds the primes of `A`. That
 /// walk substitutes operator arguments and `LET` definitions into the expressions
 /// using them, so an action passed to `ENABLED` through either is skipped too; the
-/// arguments of a recursive call are walked as they are.
+/// arguments of a recursive call are walked as they are. With `skips_deferred`, a
+/// deferred argument's definition ([`is_deferred_definition`]) is not entered: it
+/// was walked when it was made, and holds no prime and no call of a definition
+/// other than an earlier deferred one, so walking it again only repeats work.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     lets: LetScope,
     unknown_calls_match: bool,
     skips_enabled: bool,
+    skips_deferred: bool,
+}
+
+const DEFERRED_MARK: &str = "$deferred";
+
+/// The base of the name of the definition holding the deferred argument of
+/// `param`.
+pub(crate) fn deferred_definition_base(param: &str) -> Arc<str> {
+    Arc::from(format!("{param}{DEFERRED_MARK}"))
+}
+
+/// Whether `name` is a definition made for a deferred argument.
+fn is_deferred_definition(name: &str) -> bool {
+    name.contains(DEFERRED_MARK)
 }
 
 /// Whether `expr` refers to a primed variable that `ENABLED` does not bind, for a
@@ -219,6 +236,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: true,
+            skips_deferred: false,
         },
     )
 }
@@ -257,6 +275,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
             lets: LetScope::Opaque,
             unknown_calls_match: false,
             skips_enabled: false,
+            skips_deferred: false,
         },
     )
 }
@@ -273,6 +292,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             lets: LetScope::Opaque,
             unknown_calls_match: true,
             skips_enabled: false,
+            skips_deferred: true,
         },
     )
 }
@@ -338,6 +358,7 @@ fn primes_any(
         lets: LetScope::Opaque,
         unknown_calls_match: false,
         skips_enabled: false,
+        skips_deferred: false,
     };
     let is_param = |name: &Arc<str>| params.contains(name);
     let mentions = |e: &Expr| {
@@ -399,6 +420,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
             lets: LetScope::Resolved,
             unknown_calls_match: true,
             skips_enabled: false,
+            skips_deferred: false,
         },
     )
 }
@@ -422,6 +444,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: false,
+            skips_deferred: false,
         },
     )
 }
@@ -442,6 +465,7 @@ pub(crate) fn refers_through_definitions(
             lets: LetScope::Resolved,
             unknown_calls_match: false,
             skips_enabled: false,
+            skips_deferred: true,
         },
     )
 }
@@ -471,6 +495,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
             lets: LetScope::Resolved,
             unknown_calls_match: true,
             skips_enabled: false,
+            skips_deferred: false,
         },
     )
 }
@@ -492,6 +517,7 @@ fn refers_through_defs(
     match expr {
         Expr::Prime(_) | Expr::Unchanged(_) => false,
         Expr::EnabledOp(_) if scope.skips_enabled => false,
+        Expr::Var(name) if scope.skips_deferred && is_deferred_definition(name) => false,
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() => {
                 if !visited.insert(name.clone()) {
