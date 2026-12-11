@@ -254,7 +254,7 @@ Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 - `Nat` is `0..100` and `Int` is `-100..100` unless symbolic integers are on (`--symbolic-integers` or cfg `SYMBOLIC_INTEGERS TRUE`), in which case they are `IntSet` values: membership works, enumeration is an error.
 - Membership in `SUBSET S`, `[S -> T]`, `Seq(S)`, record sets and set operations over them is decided symbolically without enumerating the set (`helpers::in_set_symbolic`).
 - `SUBSET`, `Permutations` and `SubBag` refuse to enumerate past configurable caps (`--max-powerset`, `--max-permutations`, `--max-subbag`).
-- Unbounded `CHOOSE x : x \notin S` yields a fresh value, and `CHOOSE x : x = e` yields `e`; other unbounded `CHOOSE` forms are errors.
+- An unbounded `CHOOSE` (`CHOOSE x : P`) is an error, as in TLC. A definition such as `NoVal == CHOOSE v : v \notin S` is replaced in the cfg by a model value (`CONSTANT NoVal = NoVal`).
 - Recursive functions (`f[x \in S] == ...`) are evaluated over their whole domain with memoization; the function being defined is found through a thread-local stack of active definitions.
 - `eval` grows the stack on demand (`stacker`, 512 KiB red zone, 8 MiB segments) so deeply nested specs do not overflow.
 

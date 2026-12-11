@@ -216,6 +216,51 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_of_a_parenthesized_operand_is_the_operand_unchanged() {
+        for source in [
+            "UNCHANGED (<<x, y>>)",
+            "UNCHANGED ((<<x, y>>))",
+            "UNCHANGED (x)",
+        ] {
+            let bare = source.replace(['(', ')'], "");
+            assert_eq!(
+                format!("{:?}", parse_expr(source).unwrap()),
+                format!("{:?}", parse_expr(&bare).unwrap()),
+                "{source}"
+            );
+        }
+        assert!(matches!(
+            parse_expr("UNCHANGED (f[1])").unwrap(),
+            Expr::Eq(_, _)
+        ));
+        assert!(parse_expr("UNCHANGED (<<x, y>>").is_err());
+    }
+
+    #[test]
+    fn always_of_a_parenthesized_box_action_is_the_box_action() {
+        let bare = format!("{:?}", parse_expr("[][x' > x]_<<x, y>>").unwrap());
+        for source in [
+            "[]([x' > x]_<<x, y>>)",
+            "[]([x' > x]_(<<x, y>>))",
+            "[](([x' > x]_<<x, y>>))",
+        ] {
+            let parsed = parse_expr(source).unwrap();
+            assert!(matches!(parsed, Expr::BoxAction(_, _)), "{source}");
+            assert_eq!(format!("{parsed:?}"), bare, "{source}");
+        }
+        let conjunction = parse_expr("x = 0 /\\ []([x' > x]_x) /\\ y = 0").unwrap();
+        assert!(
+            matches!(&conjunction, Expr::And(left, _) if matches!(left.as_ref(), Expr::And(_, action) if matches!(action.as_ref(), Expr::BoxAction(_, _)))),
+            "{conjunction:?}"
+        );
+        assert!(matches!(
+            parse_expr("[]([f EXCEPT ![1] = 2] = f)").unwrap(),
+            Expr::Always(_)
+        ));
+        assert!(matches!(parse_expr("[](x > 0)").unwrap(), Expr::Always(_)));
+    }
+
+    #[test]
     fn parse_if_then_else() {
         let expr = parse_expr("IF x > 0 THEN x ELSE 0").unwrap();
         assert!(matches!(expr, Expr::If(_, _, _)));
@@ -537,6 +582,122 @@ THEN /\ x' = 1
      /\ lbl :: y' = 1
 ELSE UNCHANGED x";
         assert_eq!(then_branch_conjuncts(input), 2);
+    }
+
+    #[test]
+    fn label_on_a_disjunct_that_continues_an_else_branch() {
+        let input = r"IF x = 0 THEN x' = 1 ELSE x' = 0
+     \/ lbl :: x' = 3";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, _, else_branch) = &expr else {
+            panic!("the disjunct continues the ELSE branch, got {expr:?}");
+        };
+        let Expr::Or(_, labeled) = else_branch.as_ref() else {
+            panic!("expected two disjuncts, got {else_branch:?}");
+        };
+        assert!(
+            matches!(labeled.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {labeled:?}"
+        );
+    }
+
+    #[test]
+    fn quantifier_in_a_bulleted_if_condition_ends_at_the_next_bullet() {
+        let input = r"IF /\ \A i \in {} : FALSE
+   /\ FALSE
+THEN x' = 1 ELSE x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(cond, _, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::And(first, _) = cond.as_ref() else {
+            panic!("expected a two-item condition, got {cond:?}");
+        };
+        assert!(matches!(first.as_ref(), Expr::Forall(..)), "got {first:?}");
+    }
+
+    #[test]
+    fn conjunct_left_of_a_bulleted_if_condition_continues_it() {
+        let input = r"IF /\ x < 2
+   /\ y = 0
+ /\ z = 0
+THEN x' = 1 ELSE x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(cond, _, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        assert_eq!(conjuncts(cond), 3, "got {cond:?}");
+    }
+
+    #[test]
+    fn implication_after_a_continued_if_condition_takes_the_whole_condition() {
+        let input = r"IF /\ x < 2
+   /\ y = 0
+ /\ TRUE => FALSE
+THEN x' = 1 ELSE x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(cond, _, _) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::Implies(left, _) = cond.as_ref() else {
+            panic!("=> takes the whole condition, got {cond:?}");
+        };
+        assert_eq!(conjuncts(left), 3, "got {left:?}");
+    }
+
+    #[test]
+    fn label_after_an_infix_conjunction_covers_the_rest_of_the_branch() {
+        let input = r"IF x = 0 THEN x' = 1 ELSE FALSE /\ lbl :: FALSE \/ x' = 2";
+        let expr = parse_expr(input).unwrap();
+        let Expr::If(_, _, else_branch) = &expr else {
+            panic!("expected IF, got {expr:?}");
+        };
+        let Expr::And(_, labeled) = else_branch.as_ref() else {
+            panic!("expected FALSE /\\ (labeled), got {else_branch:?}");
+        };
+        let Expr::LabeledAction(_, body) = labeled.as_ref() else {
+            panic!("expected the label, got {labeled:?}");
+        };
+        assert_eq!(disjuncts(body), 2, "got {body:?}");
+    }
+
+    #[test]
+    fn label_inside_parentheses_labels_the_parenthesized_expression() {
+        let expr = parse_expr("(lbl :: x) >= 0").unwrap();
+        let Expr::Ge(left, _) = &expr else {
+            panic!("expected a comparison, got {expr:?}");
+        };
+        assert!(
+            matches!(left.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {left:?}"
+        );
+    }
+
+    #[test]
+    fn label_on_the_right_operand_of_an_infix_conjunction_is_accepted() {
+        let expr = parse_expr("x < 5 /\\ lbl :: x' = x + 1").unwrap();
+        let Expr::And(_, labeled) = &expr else {
+            panic!("expected a conjunction, got {expr:?}");
+        };
+        assert!(
+            matches!(labeled.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {labeled:?}"
+        );
+    }
+
+    #[test]
+    fn label_with_parameters_is_a_label() {
+        let expr = parse_expr("lbl(i, j) :: x' = 3").unwrap();
+        assert!(
+            matches!(&expr, Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {expr:?}"
+        );
+    }
+
+    #[test]
+    fn operator_call_is_not_taken_for_a_label() {
+        let expr = parse_expr("f(i, j) = 1").unwrap();
+        assert!(matches!(&expr, Expr::Eq(..)), "got {expr:?}");
     }
 
     fn conjuncts(e: &Expr) -> usize {
@@ -957,7 +1118,7 @@ ELSE UNCHANGED x";
 
     #[test]
     fn a_separator_mentioning_module_does_not_open_one() {
-        let spec = parse("---- MODULE M ----\nVARIABLE x\n---- helpers used by MODULE M ----\nInit == x = 0\n====\nnot TLA+\n")
+        let spec = parse("---- MODULE M ----\nVARIABLE x\n---- (* helpers used by MODULE M *) ----\nInit == x = 0\n====\nnot TLA+\n")
             .expect("text after ==== is ignored");
         assert!(spec.init.is_some());
     }

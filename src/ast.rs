@@ -702,6 +702,40 @@ fn distribute_exists(var: &Arc<str>, domain: &Expr, body: &Expr) -> Option<Expr>
     }
 }
 
+pub(crate) fn labels_temporal_formula(expr: &Expr) -> bool {
+    has_temporal_operator(expr) && !has_box_action(expr)
+}
+
+fn has_box_action(expr: &Expr) -> bool {
+    match expr {
+        Expr::BoxAction(_, _) => true,
+        Expr::And(l, r)
+        | Expr::Or(l, r)
+        | Expr::Implies(l, r)
+        | Expr::Equiv(l, r)
+        | Expr::LeadsTo(l, r) => has_box_action(l) || has_box_action(r),
+        Expr::Not(e) | Expr::LabeledAction(_, e) | Expr::Always(e) | Expr::Eventually(e) => {
+            has_box_action(e)
+        }
+        Expr::If(c, t, e) => has_box_action(c) || has_box_action(t) || has_box_action(e),
+        Expr::Forall(_, _, body) | Expr::Exists(_, _, body) => has_box_action(body),
+        _ => false,
+    }
+}
+
+pub(crate) fn without_conjunct_labels(expr: &Expr) -> Expr {
+    match expr {
+        Expr::And(l, r) => Expr::And(
+            Box::new(without_conjunct_labels(l)),
+            Box::new(without_conjunct_labels(r)),
+        ),
+        Expr::LabeledAction(_, labeled) if labels_temporal_formula(labeled) => {
+            without_conjunct_labels(labeled)
+        }
+        other => other.clone(),
+    }
+}
+
 pub(crate) fn has_temporal_operator(expr: &Expr) -> bool {
     match expr {
         Expr::Always(_)
@@ -839,6 +873,11 @@ impl Normalizer<'_> {
         depth: usize,
     ) -> Expr {
         let recurse = |e: &Expr, bound: &mut Vec<Arc<str>>| self.normalize(e, locals, bound, depth);
+        if let Expr::LabeledAction(_, labeled) = expr
+            && labels_temporal_formula(labeled)
+        {
+            return recurse(labeled, bound);
+        }
         if self.mode == Classification::Syntactic {
             let rebuilt = match expr {
                 Expr::Implies(l, r) => Some(Expr::Implies(

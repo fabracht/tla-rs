@@ -13,7 +13,7 @@ use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, PrepareSpecError,
     PropertyViolationKind, check, check_result_to_json, eval_error_to_diagnostic,
-    format_eval_error, format_trace_with_actions, format_trace_with_diffs,
+    format_eval_error, format_trace_with_actions, format_trace_with_diffs, prepare_spec,
     unchecked_predicate_warning, write_trace_json,
 };
 use tla_checker::config::{
@@ -27,7 +27,7 @@ use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
 use tla_checker::parser::parse_with_warnings;
-use tla_checker::scenario::{execute_scenario, format_scenario_result, parse_scenario};
+use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario};
 
 fn is_likely_subcommand(arg: &str) -> bool {
     ["check", "run", "verify", "parse", "lint", "test"].contains(&arg.to_lowercase().as_str())
@@ -288,6 +288,40 @@ fn run_sweep(
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn print_spec_header(spec_path: &str, spec: &Spec) {
+    println!("Checking spec: {}", spec_path);
+    if !spec.extends.is_empty() {
+        println!(
+            "  Extends: {}",
+            spec.extends
+                .iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    println!(
+        "  Variables: {}",
+        spec.vars
+            .iter()
+            .map(|s| s.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !spec.constants.is_empty() {
+        println!(
+            "  Constants: {}",
+            spec.constants
+                .iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    println!("  Invariants: {}", spec.invariants.len());
+    println!();
 }
 
 fn missing_value(args: &[String], i: usize) -> bool {
@@ -818,8 +852,9 @@ fn main() -> ExitCode {
         Ok((s, warnings)) => {
             for warning in &warnings {
                 eprintln!("  Warning: {}", warning.value);
-                if !warning.span.is_empty() {
-                    eprintln!("    at offset {}..{}", warning.span.start, warning.span.end);
+                if warning.span != tla_checker::span::Span::default() {
+                    let (line, column) = source.line_char_col(warning.span.start);
+                    eprintln!("    --> {spec_path}:{line}:{column}");
                 }
             }
             s
@@ -868,6 +903,7 @@ fn main() -> ExitCode {
         }
     });
 
+    let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
         let cfg_input = match fs::read_to_string(cfg_file) {
             Ok(s) => s,
@@ -883,7 +919,21 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        spec = match override_operators(&tlc_cfg, spec, &input, Some(Path::new(&spec_path))) {
+        override_constants = tlc_cfg
+            .substitutions
+            .iter()
+            .filter(|(name, target)| {
+                !spec.constants.contains(name) && spec.constants.contains(target)
+            })
+            .map(|(_, target)| target.clone())
+            .collect();
+        spec = match override_operators(
+            &tlc_cfg,
+            spec,
+            &input,
+            Some(Path::new(&spec_path)),
+            &constants,
+        ) {
             Ok(spec) => spec,
             Err(e) => {
                 eprintln!("error applying {}: {}", cfg_file.display(), e);
@@ -910,7 +960,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        if config.verbosity >= 2 {
+        if config.verbosity >= 2 && !config.json_output {
             println!("  Config: {}", cfg_file.display());
         }
     }
@@ -932,15 +982,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    config.spec_path = Some(PathBuf::from(&spec_path));
+
     if validate_only {
         println!("Validating spec: {}", spec_path);
         println!();
 
         let mut has_issues = false;
 
-        if spec.vars.is_empty() {
+        if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
             eprintln!("  Warning: no VARIABLES declared");
             has_issues = true;
+        } else if spec.vars.is_empty() {
+            println!("  Variables: none (a constant module, checked by its ASSUMEs)");
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
@@ -961,14 +1015,27 @@ fn main() -> ExitCode {
         }
 
         println!("  Invariants: {} detected", spec.invariants.len());
-        println!("  Definitions: {} declared", spec.definitions.len());
+        println!(
+            "  Definitions: {} declared",
+            spec.definitions
+                .keys()
+                .filter(|name| !tla_checker::config::is_value_definition(name))
+                .count()
+        );
 
         for unparsed in &unparsed_definitions {
             eprintln!("  Parse error: {unparsed}");
             has_issues = true;
         }
+        if let Some(message) = tla_checker::checker::unimported_standard_operator(
+            &spec,
+            &spec.definitions,
+            Some(Path::new(&spec_path)),
+        ) {
+            eprintln!("  Parse error: {message}");
+            has_issues = true;
+        }
 
-        config.spec_path = Some(PathBuf::from(&spec_path));
         if let Some(message) =
             tla_checker::checker::liveness_property_error(&spec, &domains, &config)
         {
@@ -991,6 +1058,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if (scenario_input.is_some() || replay_path.is_some() || interactive_mode)
+        && !config.action_constraints.is_empty()
+    {
+        eprintln!(
+            "  Warning: ACTION_CONSTRAINT is not applied in scenario, replay or interactive mode, ignoring"
+        );
+    }
+
     if let Some(scenario_text) = scenario_input {
         println!("Scenario exploration: {}", spec_path);
         println!();
@@ -1009,7 +1084,12 @@ fn main() -> ExitCode {
         }
         println!();
 
-        match execute_scenario(&spec, &scenario, &domains) {
+        let (env, defs) =
+            match prepare_spec(&spec, &domains, Some(&PathBuf::from(&spec_path)), false) {
+                Ok(prepared) => prepared,
+                Err(error) => return report_prepare_error(error, &source, &colors),
+            };
+        match execute_scenario_with(&spec, &scenario, &env, &defs) {
             Ok(result) => {
                 let vars_of_interest: Vec<&str> = spec.vars.iter().map(|s| s.as_ref()).collect();
                 println!(
@@ -1050,45 +1130,27 @@ fn main() -> ExitCode {
         }
     }
 
-    println!("Checking spec: {}", spec_path);
-    if !spec.extends.is_empty() {
-        println!(
-            "  Extends: {}",
-            spec.extends
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+    if !config.json_output {
+        print_spec_header(&spec_path, &spec);
     }
-    println!(
-        "  Variables: {}",
-        spec.vars
-            .iter()
-            .map(|s| s.as_ref())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    if !spec.constants.is_empty() {
-        println!(
-            "  Constants: {}",
-            spec.constants
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    println!("  Invariants: {}", spec.invariants.len());
-    println!();
-
-    config.spec_path = Some(PathBuf::from(&spec_path));
 
     if config.dot_mode != DotMode::default() && config.export_dot_path.is_none() {
         eprintln!("warning: --dot-mode has no effect without --export-dot");
     }
 
     if let Some((sweep_name, sweep_values)) = sweep {
+        if !spec.constants.contains(&sweep_name) && spec.definitions.contains_key(&sweep_name) {
+            eprintln!(
+                "--sweep {sweep_name}: '{sweep_name}' is a definition, not a declared CONSTANT; a sweep varies a declared constant"
+            );
+            return ExitCode::FAILURE;
+        }
+        if override_constants.contains(&sweep_name) {
+            eprintln!(
+                "--sweep {sweep_name}: the cfg replaces an operator by '{sweep_name}', whose value is fixed when the cfg is applied; run once per value with -c {sweep_name}=VALUE"
+            );
+            return ExitCode::FAILURE;
+        }
         return run_sweep(&spec, &domains, &config, &sweep_name, &sweep_values);
     }
 
@@ -1110,7 +1172,9 @@ fn main() -> ExitCode {
     if config.json_output {
         println!("{}", check_result_to_json(&result, &spec));
         return match &result {
-            CheckResult::Ok(_) | CheckResult::MaxStatesExceeded(_) if config.quick_mode => {
+            CheckResult::Ok(stats) | CheckResult::MaxStatesExceeded(stats)
+                if config.quick_mode && stats.violation_count == 0 =>
+            {
                 ExitCode::SUCCESS
             }
             CheckResult::Ok(stats) if stats.violation_count > 0 => ExitCode::FAILURE,
@@ -1134,6 +1198,9 @@ fn main() -> ExitCode {
                 Some((violation.trace.as_slice(), violation.actions.as_slice()))
             }
             CheckResult::NextError(_, trace, actions, _) => {
+                Some((trace.as_slice(), actions.as_slice()))
+            }
+            CheckResult::SuccessorError(_, _, trace, actions, _) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
             CheckResult::InvariantError(_, trace, actions, _) => {
@@ -1188,21 +1255,7 @@ fn main() -> ExitCode {
                     stats.violation_count, stats.states_explored
                 );
                 println!();
-                if !stats.violations_by_invariant.is_empty() {
-                    println!("  Violations by invariant:");
-                    for (name, count) in &stats.violations_by_invariant {
-                        let name_str = name.as_ref().map(|n| n.as_ref()).unwrap_or("(unnamed)");
-                        println!("    {}: {} violation(s)", name_str, count);
-                    }
-                    println!();
-                }
-                if !stats.violations_by_property.is_empty() {
-                    println!("  Violations by property:");
-                    for (name, count) in &stats.violations_by_property {
-                        println!("    {}: {} violation(s)", name, count);
-                    }
-                    println!();
-                }
+                print_violation_breakdown(&stats);
                 if let Some(first) = stats.property_violation_traces.first() {
                     println!(
                         "  First property violation trace ({}, {} states):",
@@ -1342,6 +1395,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::LivenessViolation(violation, stats) => {
@@ -1367,6 +1424,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::PropertyViolation(violation, stats) => {
@@ -1391,6 +1452,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::Deadlock(trace, actions, stats) => {
@@ -1408,6 +1473,9 @@ fn main() -> ExitCode {
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
             println!();
+            if stats.violation_count > 0 {
+                print_violations_before_end(&stats);
+            }
             println!("Use --allow-deadlock to suppress this error.");
             ExitCode::FAILURE
         }
@@ -1415,6 +1483,19 @@ fn main() -> ExitCode {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating Init");
             eprintln!("{}", diag.render_colored(&source, &colors));
+            ExitCode::FAILURE
+        }
+        CheckResult::SuccessorError(check, e, trace, actions, _) => {
+            let diag = eval_error_to_diagnostic(&e).with_note(format!(
+                "error occurred while evaluating {} on a successor of Next",
+                check.description()
+            ));
+            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("Trace to the successor:");
+            print!(
+                "{}",
+                format_trace_with_actions(&trace, &actions, &spec.vars)
+            );
             ExitCode::FAILURE
         }
         CheckResult::NextError(e, trace, actions, _) => {
@@ -1453,6 +1534,10 @@ fn main() -> ExitCode {
                 "The state search completed ({} states) before the error.",
                 stats.states_explored
             );
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::MaxStatesExceeded(stats) => {
@@ -1465,14 +1550,17 @@ fn main() -> ExitCode {
                 println!("  Max depth: {}", stats.max_depth_reached);
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
-                println!("  No invariant violations found in explored states.");
-                println!();
+                print_violations_before_end(&stats);
                 println!("To continue exploration:");
                 println!(
                     "  --max-states {}   Explore more states",
                     config.max_states * 2
                 );
-                ExitCode::SUCCESS
+                if stats.violation_count > 0 {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                }
             } else {
                 println!("State limit reached ({} states)", config.max_states);
                 println!();
@@ -1482,8 +1570,7 @@ fn main() -> ExitCode {
                 println!("  Max depth: {}", stats.max_depth_reached);
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
-                println!("  No invariant violations found in explored states.");
-                println!();
+                print_violations_before_end(&stats);
                 println!("To continue exploration:");
                 println!(
                     "  --max-states {}   Double the limit",
@@ -1504,6 +1591,9 @@ fn main() -> ExitCode {
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
             println!();
+            if stats.violation_count > 0 {
+                print_violations_before_end(&stats);
+            }
             println!("Increase with --max-depth N");
             ExitCode::FAILURE
         }
@@ -1513,6 +1603,10 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Max depth reached: {}", stats.max_depth_reached);
+            if stats.violation_count > 0 {
+                println!();
+                print_violations_before_end(&stats);
+            }
             ExitCode::FAILURE
         }
         CheckResult::NoInitialStates => {
@@ -1543,13 +1637,55 @@ fn main() -> ExitCode {
             eprintln!("{}", diag.render_colored(&source, &colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(PrepareSpecError::InstanceError(e)) => {
+        CheckResult::PrepareError(error) => report_prepare_error(error, &source, &colors),
+    }
+}
+
+fn print_violation_breakdown(stats: &CheckStats) {
+    if !stats.violations_by_invariant.is_empty() {
+        println!("  Violations by invariant:");
+        for (name, count) in &stats.violations_by_invariant {
+            let name_str = name.as_ref().map(|n| n.as_ref()).unwrap_or("(unnamed)");
+            println!("    {}: {} violation(s)", name_str, count);
+        }
+        println!();
+    }
+    if !stats.violations_by_property.is_empty() {
+        println!("  Violations by property:");
+        for (name, count) in &stats.violations_by_property {
+            println!("    {}: {} violation(s)", name, count);
+        }
+        println!();
+    }
+}
+
+fn print_violations_before_end(stats: &CheckStats) {
+    if stats.violation_count == 0 {
+        println!("  No invariant violations found in explored states.");
+        println!();
+        return;
+    }
+    println!(
+        "  {} violation(s) found in explored states.",
+        stats.violation_count
+    );
+    println!();
+    print_violation_breakdown(stats);
+}
+
+fn report_prepare_error(
+    error: PrepareSpecError,
+    source: &Source,
+    colors: &ColorConfig,
+) -> ExitCode {
+    match error {
+        PrepareSpecError::InstanceError(e) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating instance");
-            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("{}", diag.render_colored(source, colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(PrepareSpecError::MissingConstants(missing)) => {
+        PrepareSpecError::MissingConstants(missing) => {
             let names: Vec<&str> = missing.iter().map(|c| c.as_ref()).collect();
             let example: String = names
                 .iter()
@@ -1558,26 +1694,26 @@ fn main() -> ExitCode {
                 .join(" ");
             let diag = Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
                 .with_help(format!("provide values with {}", example));
-            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("{}", diag.render_colored(source, colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(PrepareSpecError::AssumeViolation(idx)) => {
+        PrepareSpecError::AssumeViolation(idx) => {
             let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
                 .with_note(format!(
                     "ASSUME constraint {} is not satisfied by current constant values",
                     idx
                 ))
                 .with_help("check that --constant values satisfy all ASSUME constraints");
-            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("{}", diag.render_colored(source, colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(PrepareSpecError::AssumeError(idx, e)) => {
+        PrepareSpecError::AssumeError(idx, e) => {
             let diag = eval_error_to_diagnostic(&e)
                 .with_note(format!("error occurred while evaluating ASSUME {}", idx));
-            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("{}", diag.render_colored(source, colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(PrepareSpecError::NonModelValueSymmetry(name, members)) => {
+        PrepareSpecError::NonModelValueSymmetry(name, members) => {
             let diag = Diagnostic::error(format!(
                 "symmetry set '{}' contains values that are not model values",
                 name
@@ -1589,18 +1725,16 @@ fn main() -> ExitCode {
                  CONSTANT a = a) rather than numbers or strings"
                     .to_string(),
             );
-            eprintln!("{}", diag.render_colored(&source, &colors));
+            eprintln!("{}", diag.render_colored(source, colors));
             ExitCode::FAILURE
         }
-        CheckResult::PrepareError(
-            PrepareSpecError::RefinementConfigError(message)
-            | PrepareSpecError::ModuleParse(message)
-            | PrepareSpecError::LivenessProperty(message)
-            | PrepareSpecError::ConstantSubstitution(message),
-        ) => {
+        PrepareSpecError::RefinementConfigError(message)
+        | PrepareSpecError::ModuleParse(message)
+        | PrepareSpecError::LivenessProperty(message)
+        | PrepareSpecError::ConstantSubstitution(message) => {
             eprintln!(
                 "{}",
-                Diagnostic::error(message).render_colored(&source, &colors)
+                Diagnostic::error(message).render_colored(source, colors)
             );
             ExitCode::FAILURE
         }

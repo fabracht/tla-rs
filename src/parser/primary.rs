@@ -113,6 +113,10 @@ impl Parser {
 
 impl Parser {
     pub(super) fn parse_primary(&mut self) -> Result<Expr> {
+        if let Some(label) = self.consume_label() {
+            let labeled = self.parse_expr()?;
+            return Ok(super::expr::wrap_with_label(labeled, Some(label)));
+        }
         let span = self.current_span();
         match self.peek().clone() {
             Token::Int(n) => {
@@ -700,7 +704,15 @@ impl Parser {
     }
 
     pub(super) fn parse_unchanged(&mut self) -> Result<Expr> {
-        if *self.peek() == Token::LAngle {
+        if *self.peek() == Token::LParen {
+            self.advance();
+            self.paren_depth += 1;
+            let operand = self.parse_unchanged();
+            self.paren_depth -= 1;
+            let operand = operand?;
+            self.expect(Token::RParen)?;
+            Ok(operand)
+        } else if *self.peek() == Token::LAngle {
             self.advance();
             let mut vars = Vec::new();
             if *self.peek() != Token::RAngle {
@@ -714,7 +726,51 @@ impl Parser {
             Ok(Expr::Unchanged(vars))
         } else {
             let var = self.expect_ident()?;
-            Ok(Expr::Unchanged(vec![var]))
+            let mut operand = match self.peek() {
+                Token::LBracket | Token::Dot | Token::Bang => Expr::Var(var),
+                Token::LParen => {
+                    self.advance();
+                    let mut args = vec![self.parse_expr()?];
+                    while *self.peek() == Token::Comma {
+                        self.advance();
+                        args.push(self.parse_expr()?);
+                    }
+                    self.expect(Token::RParen)?;
+                    if self.overrides_here(&var) {
+                        Expr::FnCall(var, args)
+                    } else {
+                        self.apply_operator(var, args)?
+                    }
+                }
+                _ => return Ok(Expr::Unchanged(vec![var])),
+            };
+            loop {
+                match self.peek() {
+                    Token::LBracket => {
+                        self.advance();
+                        let index = self.parse_arguments()?;
+                        self.expect(Token::RBracket)?;
+                        operand = Expr::FnApp(Box::new(operand), Box::new(index));
+                    }
+                    Token::Dot => {
+                        self.advance();
+                        let field = self.expect_ident()?;
+                        operand = Expr::RecordAccess(Box::new(operand), field);
+                    }
+                    Token::Bang => {
+                        operand = self.parse_qualified_suffix(operand)?;
+                    }
+                    _ => break,
+                }
+            }
+            if *self.peek() == Token::Prime {
+                return Err(ParseError::new(
+                    "UNCHANGED applies to an expression of the current state; it cannot be primed",
+                )
+                .with_span(self.current_span()));
+            }
+            let primed = self.prime_distribute(&operand, &mut Vec::new());
+            Ok(Expr::Eq(Box::new(primed), Box::new(operand)))
         }
     }
 
@@ -794,18 +850,7 @@ impl Parser {
     }
 
     pub(super) fn parse_if(&mut self) -> Result<Expr> {
-        let cond = if *self.peek() == Token::And {
-            self.advance();
-            let mut left = self.parse_comparison()?;
-            while *self.peek() == Token::And {
-                self.advance();
-                let right = self.parse_comparison()?;
-                left = Expr::And(Box::new(left), Box::new(right));
-            }
-            left
-        } else {
-            self.parse_expr()?
-        };
+        let cond = self.parse_if_condition()?;
         self.expect(Token::Then)?;
         let then_br = self.parse_single_expr()?;
         self.expect(Token::Else)?;

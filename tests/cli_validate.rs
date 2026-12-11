@@ -43,3 +43,93 @@ fn validate_reports_a_definition_the_cfg_overrides() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn validate_reports_a_finite_sets_operator_used_without_extends_finitesets() {
+    let output = validate(
+        "test_cases/should_error",
+        "cardinality_without_finitesets.tla",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Unknown operator `Cardinality`"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn validate_warns_on_a_constant_module_that_check_rejects() {
+    let output = validate(
+        "test_cases/should_error/constant_module_user_bags",
+        "constant_module_user_bags.tla",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "the user's Bags.tla makes it a user module: stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stderr.contains("no VARIABLES declared"), "stderr: {stderr}");
+}
+
+#[test]
+fn validate_accepts_a_constant_module_that_check_passes() {
+    let output = validate(
+        "test_cases/should_pass/constant_module",
+        "constant_module.tla",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Variables: none (a constant module, checked by its ASSUMEs)"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn a_parse_warning_names_its_file_line_and_column() {
+    let output = validate("test_cases/should_error", "definition_parse_error.tla");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "failed to parse operator 'Bad': unexpected `|->` (expected `]`, found `|->`)\n    --> definition_parse_error.tla:5:13"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("at offset"), "stderr: {stderr}");
+}
+
+fn validate_text(name: &str, text: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("tla_cli_validate_{name}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = format!("{name}.tla");
+    std::fs::write(dir.join(&file), text).expect("spec written");
+    let output = validate(dir.to_str().expect("utf-8 temp dir"), &file);
+    let _ = std::fs::remove_dir_all(&dir);
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_parse_warning_at_the_end_of_input_names_its_position() {
+    let stderr = validate_text(
+        "WarnEof",
+        "---- MODULE WarnEof ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nBad == 1 +\n====\n",
+    );
+    assert!(
+        stderr.contains("found end of input)\n    --> WarnEof.tla:6:5"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_dropped_temporal_part_names_the_specification() {
+    let stderr = validate_text(
+        "WarnTemporal",
+        "---- MODULE WarnTemporal ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nSpec == Init /\\ [][Next]_x /\\ <<Next>>_x\n====\n",
+    );
+    assert!(
+        stderr.contains("dropping\n    --> WarnTemporal.tla:5:1"),
+        "stderr: {stderr}"
+    );
+}

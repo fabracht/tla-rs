@@ -1,5 +1,75 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A cfg `ACTION_CONSTRAINT` was ignored with a warning, so transitions TLC does not take were explored (#232). It is now evaluated on every transition, after the `CONSTRAINT`, with the successor bound to the primed variables; a successor whose transition falsifies it is handled as one outside the `CONSTRAINT`, as in TLC: checked against invariants and action properties, not explored, not a deadlock, and counted only for `WF`/`SF` enabledness. An error in it names the `ACTION_CONSTRAINT` and shows the successor. Scenario, replay and interactive modes do not apply it and warn.
+- A line-leading `/\` or `\/` at or left of a junction list's bullet, but right of any enclosing bullet, was a parse error where SANY continues the expression with it as an infix operator applied to the whole list (#301). This covers a list in an `IF` branch followed by `/\` (``unexpected `/\` (expected `ELSE`)``), a nested `/\` list in a junction-list item, a `/\` at the column of a `\/` list's bullet, and a `\/` left of a `\/` list's bullet. An `ELSE` branch list followed by `/\` left of its bullet took the `/\` outside the `IF`, a wrong result; it now extends the branch, as in SANY. A continuation that mixes `/\` and `\/` without parentheses is a precedence-conflict error, as in SANY.
+- A state's invariants are checked when the state is generated, as in TLC, instead of when it is taken off the queue (#265). A state outside the `CONSTRAINT` is checked every time a step reaches it: an invariant that reads `TLCGet("level")` is evaluated at every level the state is reached at, where a violation was missed, and under `--continue` each step into it counts, as in TLC `-continue`. When several checks fail, the one TLC reports is reported: on a successor the `CONSTRAINT` is evaluated first, then the invariants, then the action properties and the refinement step; on an initial state the invariants come before the initial-state predicates of a `PROPERTY` and the refinement's `Init`. `TLCGet("distinct")`, `TLCGet("level")` and `TLCGet("queue")` in an invariant read the values as they stand when its state is generated, as in TLC. `TLCGet("generated")` counts the initial states too, `TLCGet("diameter")` grows only with states within the `CONSTRAINT`, a `CONSTRAINT` and an action property read the stats as they stand when their state is generated (`generated` counting it, the current queue, `level` of the state constrained), whether or not the spec has invariants, and an initial-state predicate of a `PROPERTY` reads `TLCGet("level") = 1`, as in TLC. A violation in a state generated just past `--max-states` or `--max-depth` is reported, where the limit was reported before, and a violation reports the depth of the deepest state kept so far, as TLC does: the violating state's when it is new, not when it is outside the `CONSTRAINT` or already seen. Under `--continue`, a state that violates several invariants counts once, for the first, as in TLC `-continue`.
+- `--check-refinement` checks a step into a state outside the `CONSTRAINT`, where a violation TLC reports was missed.
+- An equality under `=>` in `Init` or `Next` did not assign its variable, so `(x = 1 => y = "a")` left `y` unassigned and the check stopped with "undefined variable" (#290). `A => B` is now evaluated as TLC does: `A` is evaluated, and when it holds `B` is explored with its assignments, otherwise the conjunct holds. `TLA_ENGINE=inference` still finds no initial states for such an `Init`.
+
+## [0.24.13] - 2026-12-09
+
+### Changed
+
+- `Cargo.lock` is now tracked (#425), so `cargo build --locked` works in a clean checkout and a build of a given revision resolves the same dependency versions. It was listed in `.gitignore`, and `--locked` failed with "cannot create the lock file".
+
+### Fixed
+
+- A label was accepted only after a junction bullet, or after `/\` and `\/` in a quantifier body or `IF` branch. It is now accepted wherever an expression may start, as in SANY: inside parentheses, `(lbl :: e)` (#422), in `CASE` arms, the parts of `IF` and `LET`, function and operator arguments, and set, tuple and record elements; at the start of a definition body (#420); and on the right operand of an infix operator, `a /\ lbl :: b` (#312). The label covers the rest of the expression it starts.
+- A label on a temporal formula is read through, as in TLC: on a fairness conjunct of the `SPECIFICATION`, `(fair :: WF_vars(Next))`, and on a `PROPERTY` such as `l :: <>P` or `[](l :: <>P)`. A label over `[][Next]_v`, or over an action property `[][A]_v`, is not read through, as TLC does not, and the formula is refused.
+- A label with parameters, `lbl(i) :: e`, which SANY requires under a bound variable, did not parse (#308).
+- A label on a branch of a disjunction under `\E`, `\E i \in S : (a(i) :: A) \/ (b(i) :: B)`, did not name the branch's steps: they were reported as unnamed.
+- With `TLA_ENGINE=inference`, an `Init` with a labelled conjunct found no initial states.
+
+## [0.24.12] - 2026-12-09
+
+### Changed
+
+- An unbounded `CHOOSE x : P` is now an error, "attempted to evaluate the unbounded CHOOSE", as in TLC (#190). `CHOOSE v : v \notin S` used to give a fresh model value and `CHOOSE v : v = e` gave `e`. The usual idiom works the TLC way: a cfg `CONSTANT NoVal = NoVal` for a definition `NoVal == CHOOSE v : v \notin S` replaces the definition with the model value, so the `CHOOSE` is never evaluated. A cfg `Name = value` for a definition that is not a declared constant is now an operator override, as in TLC, where it had no effect before; `-c Name=value` and the MCP and wasm constants do the same and win over the cfg. A value for the definition named by `VIEW` is rejected, and `--sweep` of a definition is an error instead of being ignored. `test_cases/official/Paxos.cfg` gets `CONSTANT None = None`, the line TLC needs for that spec.
+- `Cardinality` and `IsFiniteSet` are an error when the spec does not import `FiniteSets` through `EXTENDS`, a module it extends or an unnamed `INSTANCE` (#192): "Unknown operator `Cardinality`: it is defined in the standard module FiniteSets, which the spec does not extend", as SANY reports. `EXTENDS TLC`, `Bags` or `Sequences` does not export them. The check also runs in `--validate` and MCP `validate_spec`.
+- `Permutations(S)` is the set of functions from `S` onto `S`, as in TLC, instead of a set of sequences (#263), so `p[a]` applies a permutation to a model value. A permutation of `1..n` is still the sequence it equals. A cfg `SYMMETRY` is read from the definition, so symmetry reduction is unchanged. `Permutations` of 10 model values, the size cap, takes about twice the time and memory it did.
+- A cfg `SYMMETRY Sym` is read as TLC reads it (#247): `Sym` may be `Permutations(S)` or a union of them, through other definitions too, with each `S` evaluated once the modules are loaded. Before, only a literal `Permutations(C)` of a set constant was applied and any other form was ignored with a warning. Two sets with an element in common are one symmetric set. A part of the union that is not a `Permutations` is ignored with a warning, as in TLC.
+- `tla --validate` fails, with exit 1, on a module holding a definition that did not parse, and lists each one with its file, line and column (#185). It reported "Validation passed" before. MCP `validate_spec` now also warns about such a definition in an `EXTENDS`ed module.
+- A block comment still open at the end of the file is a lexer error, "unterminated comment", as SANY reports it; the rest of the file was silently skipped before. Prose after a `----` separator on its line is read as module text and is an error, as in SANY, where it was silently dropped.
+- An evaluation error in a `CONSTRAINT`, `VIEW`, refinement mapping or action `PROPERTY` evaluated on a successor names that check instead of `Next`, and the trace ends at the successor (#271). `--json` reports it as `constraint_error`, `view_error`, `refinement_error` or `property_error`, where it was `next_error`.
+- With `continue_on_violation`, MCP `check_spec` returns `invariant_violation` with the first recorded trace, or `property_violation`, where it returned `ok` (#196), as the CLI's `--continue --json` does.
+- `--scenario` and MCP `replay_scenario` prepare the spec as a check does before replaying (#294): the `ASSUME`s are evaluated, so a false one stops the replay and a `TLCSet` in one has run, an unassigned constant is reported as missing, and `INSTANCE`, cfg `<-` substitutions and `BOOLEAN` work in a replay.
+
+### Fixed
+
+Parser and lexer:
+
+- `UNCHANGED (y)` and `UNCHANGED (<<x, y>>)` did not parse, and `Spec == Init /\ []([Next]_vars)` was refused as a `SPECIFICATION` (#250). The operand of `UNCHANGED` may now be in parentheses, and a parenthesised `[A]_v` under `[]` is read as `[][A]_v`.
+- `UNCHANGED f[i]` and `UNCHANGED r.a` failed with "undefined variable `f'`" (#255), and `UNCHANGED M!vars`, `UNCHANGED P(1)!vars` and `UNCHANGED Op(a)` did not parse (#211). Each is now `e' = e`, as in TLC. A tuple holding such an operand, `UNCHANGED <<f[1], x>>`, still does not parse (#357).
+- `(ENABLED A)'` was read by priming `A` (#249). It is now `ENABLED A` evaluated in the next state, as in TLC.
+- Text before the line that opens the module, such as a source link or prose, made the spec fail to parse (#204). The lexer now starts at the first line of at least four dashes followed by `MODULE`, as SANY does. An indented `---- MODULE` header and an indented `====` are accepted.
+- Block comments nest, as in SANY (#203): `(* outer (* inner *) still comment *)` is one comment. A `====` inside the outer comment could end the module early before.
+- A `----` separator is recognised anywhere between tokens, and the rest of its line is read (#350, #351). Before, `---- Next == x' = x` lost `Next`, and an indented separator was read as four minus signs. `====` ends a module anywhere between tokens.
+- The remaining Unicode operator forms are lexed as their ASCII spellings (#194): `≜`, `⇔`, `÷`, `⟨ ⟩`, `↝`, `←`, `∘`, `‥` and the user-definable infix operators (`≺`, `⊗`, `⊔`, `≈` and the rest). Junction-list columns are counted in UTF-16 code units, as SANY counts them, so bullets aligned after `≜` or under `∨ ∧` parse, and `⟨Next⟩_vars` takes its subscript.
+- A `LET` in an item of an `IF` branch's junction list ran past the next bullet (#206): `THEN /\ s' = LET k == 1 IN e` followed by `/\ n' = n + 1` was read with the second bullet inside the `LET` body. Items of such a list are now whole expressions that end at the next bullet, which also fixes an infix `/\`, `=>` or `<=>` inside an item, a line-leading `\/` continuing an item, and a label on a later item.
+- A quantifier body or `IF` branch ended at an operator on a later line left of its first token even with no enclosing junction list, leaving the bound variable out of scope in the rest (#229, #201). It now ends only at the bullet of an enclosing junction list, as in SANY. An `IF` condition written as a `/\` list is a junction list.
+- A line-leading `\/` after an operand, outside any junction list, ended the disjunction unless it sat in the column of the first `\/` (#183), so `IF n = 1 \/ n = 2` followed by `\/ n = 3 THEN` failed. It now continues the disjunction.
+
+Instances and cfg:
+
+- In `I == INSTANCE M WITH c <- Foo`, where the instancing module and `M` both define `Foo`, `c` read `M`'s `Foo` when the parser had not inlined the caller's: a definition from `EXTENDS`, a `RECURSIVE` operator or a function definition (#245, #242). An argument of an instance's operator, `I!Set(Foo)`, had the same fault. In the same path: `UNCHANGED y` with `y` substituted by an expression is `e' = e`, a `WITH` substitution is no longer captured by an instanced operator's parameters, an instanced module's infix operator no longer collides with an identifier of the same name, and a parameterized instance's arguments that read state are substituted as expressions, so `P(s)!Step` steps `s`.
+- A cfg operator override whose right side is a declared constant, `CONSTANT Base <- N`, failed with "no definition 'N'" (#281). `Base` now takes `N`'s value, as in TLC, for a definition of the root or of a module it extends, and for a built-in. A `VIEW`, `INIT` or `NEXT` replaced by a constant is rejected with TLC's message.
+- A constant module (no `VARIABLE`, `Init` or `Next`) failed with "missing Init definition" (#215). It is now checked by its `ASSUME`s and reports no error with 0 states when they hold, as in TLC, when it has no invariant, `PROPERTY`, constraint, `SYMMETRY` or `VIEW` and extends no user module.
+- `--check-refinement A` did not check `A!Init` on an initial state outside the cfg `CONSTRAINT` (#273), so a spec whose excluded initial state breaks the abstract `Init` passed. It is now a refinement violation, as in TLC.
+
+Output and reporting:
+
+- `--json` printed the human header before the JSON object, so stdout was not valid JSON (#291). The header, and the `Config:` line of `-v`, are left out under `--json`.
+- `--trace-json` wrote `"action": null` for every step (#198). Each step now carries its action, a refinement violation's trace is written, and an evaluation error's trace names its steps in `--trace-json`, `--json` and the CLI.
+- Under `--continue` and `continue_on_violation`, the violation counts were dropped when the search ended at a deadlock or at a state, depth or time limit (#280). Every `--json` `stats` object now carries `violation_count`, `violations_by_invariant` and `violations_by_property`, the text messages list them, MCP `violations` is filled, and `--quick` exits with failure when violations were found.
+- A parse warning gave its location as a byte offset, `at offset 95..98` (#217). It now reads `--> file:line:column`, counted in characters. A definition that runs into the end of input and the warnings for dropped temporal parts of a `*Spec` now have a location, in MCP output too.
+- MCP `validate_spec`, `list_invariants` and `check_spec` dropped the parse warnings when applying the cfg failed (#303). They are returned with the error.
+- A definition used as a cfg `CONSTRAINT` or `VIEW` was listed among the predicates "that may have been intended as invariants" (#200), and with a cfg `INVARIANT` list the warning advised an `Inv` prefix, which does not make the definition checked (#197); it now says to list it under `INVARIANT`. A non-boolean invariant reported "expected Bool, got Bool" (#195) and now reports the value's type.
+- The `value was:` note of a type mismatch printed the whole value, 129 KB for a set of 20,000 elements (#292). It is cut at 200 characters, followed by the value's size.
+
 ## [0.24.11] - 2026-10-24
 
 ### Fixed
