@@ -79,3 +79,23 @@ fn labels_with_parameters_name_the_branches_of_a_quantified_disjunction() {
         );
     }
 }
+
+/// `<<A>>_v` as a disjunct of `Next` takes the name of `A`, as `[A]_v` does.
+const ANGLE_ACTIONS: &str = r#"---- MODULE angle_labels ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Inc == x < 3 /\ x' = x + 1 /\ y' = y
+Toggle == y' = 1 - y /\ x' = x
+Next == <<Inc>>_x \/ <<Toggle>>_y
+===="#;
+
+#[test]
+fn angle_action_disjuncts_take_the_name_of_their_action() {
+    for use_inference_engine in [false, true] {
+        assert_eq!(
+            labels(ANGLE_ACTIONS, use_inference_engine),
+            BTreeSet::from(["Inc".to_string(), "Toggle".to_string()])
+        );
+    }
+}

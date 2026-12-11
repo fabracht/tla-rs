@@ -4460,3 +4460,67 @@ fn test_should_pass_implication_assigns() {
         }
     }
 }
+
+/// `<<A>>_v` is an action, an `A` step that changes `v`, wherever an action may
+/// appear: in `Next` and under `ENABLED` (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_angle_action_next() {
+    let path = Path::new("test_cases/should_pass/angle_action_next/angle_action_next.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+            other => panic!("inference engine {use_inference_engine}: {other:?}"),
+        }
+    }
+}
+
+/// `WF_vars(A)` with an `A` that leaves a variable of `vars` unassigned is an
+/// error under both engines, as in TLC, which fails evaluating `vars` on the
+/// successor.
+#[test]
+fn test_should_error_fairness_subscript_on_unassigned_variable() {
+    let path = Path::new("test_cases/should_error/liveness_error.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::LivenessError(error, _) => assert!(
+                error.error.to_string().contains("leaves y unassigned"),
+                "inference engine {use_inference_engine}: {}",
+                error.error
+            ),
+            other => panic!("inference engine {use_inference_engine}: {other:?}"),
+        }
+    }
+}
+
+/// `<<A>>_v` whose subscript is an operator parameter or a `LET` name primes the
+/// expression the name stands for, in fairness, action properties and `ENABLED`;
+/// and `WF` of an action that is not a disjunct of `Next` is checked under the
+/// inference engine too (TLC: 6 and 2 distinct states, no error).
+#[test]
+fn test_should_pass_angle_action_bound_subscript_and_fairness_outside_next() {
+    let cases = [
+        ("angle_action_bound_subscript", 6),
+        ("fairness_outside_next", 2),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/angle_action_next/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+                other => panic!("{name}, inference engine {use_inference_engine}: {other:?}"),
+            }
+        }
+    }
+}

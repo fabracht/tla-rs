@@ -28,7 +28,7 @@ use super::helpers::{
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::intern::primed_name;
-use crate::substitution::substitute_expr;
+use crate::substitution::{angle_action_step, substitute_expr};
 
 thread_local! {
     static USE_INFERENCE_ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -397,6 +397,9 @@ fn walk_inner(
             _ => walk_bool(node, cont, env, ctx, run),
         },
         Expr::LabeledAction(label, inner) => walk_named(label.clone(), inner, cont, env, ctx, run),
+        Expr::DiamondAction(action, subscript) => {
+            walk(&angle_action_step(action, subscript), cont, env, ctx, run)
+        }
 
         Expr::QualifiedCall(instance_expr, op, args) => {
             walk_qualified_call(instance_expr, op, args, cont, env, ctx, run)
