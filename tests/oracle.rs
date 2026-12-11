@@ -3318,7 +3318,7 @@ fn test_should_error_evaluations_tlc_rejects() {
     ] {
         let path = format!("test_cases/should_error/{name}.tla");
         match check_spec_file(Path::new(&path)) {
-            CheckResult::InvariantError(error, _, _) => {
+            CheckResult::InvariantError(error, ..) => {
                 let text = format!("{error:?}");
                 assert!(text.contains(message), "{name}: {text}");
             }
