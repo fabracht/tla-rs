@@ -4337,6 +4337,28 @@ fn test_should_pass_angle_action_next() {
     }
 }
 
+/// `WF_vars(A)` with an `A` that leaves a variable of `vars` unassigned is an
+/// error under both engines, as in TLC, which fails evaluating `vars` on the
+/// successor.
+#[test]
+fn test_should_error_fairness_subscript_on_unassigned_variable() {
+    let path = Path::new("test_cases/should_error/liveness_error.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::LivenessError(error, _) => assert!(
+                error.error.to_string().contains("leaves y unassigned"),
+                "inference engine {use_inference_engine}: {}",
+                error.error
+            ),
+            other => panic!("inference engine {use_inference_engine}: {other:?}"),
+        }
+    }
+}
+
 /// `<<A>>_v` whose subscript is an operator parameter or a `LET` name primes the
 /// expression the name stands for, in fairness, action properties and `ENABLED`;
 /// and `WF` of an action that is not a disjunct of `Next` is checked under the

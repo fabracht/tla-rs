@@ -100,6 +100,9 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
         Expr::Exists(_, _, body) => {
             infer_action_name(body, defs).or_else(|| match_def_body(expr, defs))
         }
+        Expr::DiamondAction(action, _) => {
+            infer_action_name(action, defs).or_else(|| match_def_body(expr, defs))
+        }
         _ => match_def_body(expr, defs),
     }
 }
@@ -168,6 +171,7 @@ pub(crate) fn collect_disjuncts_with_labels<'a>(
             let label = infer_name_from_let_chain(expr, defs);
             vec![(Cow::Borrowed(expr), label)]
         }
+        Expr::DiamondAction(_, _) => vec![(Cow::Borrowed(expr), infer_action_name(expr, defs))],
         _ => vec![(Cow::Borrowed(expr), match_def_body(expr, defs))],
     }
 }
