@@ -3202,6 +3202,30 @@ fn test_should_pass_lazy_unused_argument() {
     }
 }
 
+/// Deferred arguments that build on each other through recursion or `LET` are
+/// checked without walking every earlier deferred argument again (#296): a chain
+/// 1000 levels deep, and 40 levels that each use the previous one twice, pass as
+/// in TLC (1 state, no error), where that walk overflowed the stack and took time
+/// exponential in the levels.
+#[test]
+fn test_should_pass_lazy_deferred_chain_and_shared() {
+    for name in ["lazy_deferred_chain", "lazy_deferred_shared"] {
+        let check = std::thread::spawn(move || {
+            let path = format!("test_cases/should_pass/{name}.tla");
+            matches!(
+                check_spec_file(Path::new(&path)),
+                CheckResult::Ok(stats) if stats.states_explored == 1
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !check.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(check.is_finished(), "{name}: still running after 60s");
+        assert!(matches!(check.join(), Ok(true)), "{name}");
+    }
+}
+
 /// A failing argument is closed over the caller's bindings before it takes the
 /// parameter's place (#296): the `z` of `1 \div z` is the caller's `\A z`, not
 /// the parameter of the callee's `G(z)`, so the division by zero is reported, as

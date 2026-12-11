@@ -192,7 +192,8 @@ fn with_deferred_definitions(
             Expr::Var(name) => name,
             expr => {
                 let extended = extended.get_or_insert_with(|| defs.clone());
-                let fresh = crate::substitution::fresh_name(&param, |name| {
+                let base = super::ast_utils::deferred_definition_base(&param);
+                let fresh = crate::substitution::fresh_name(&base, |name| {
                     extended.contains_key(name) || env.contains_key(name)
                 });
                 extended.insert(fresh.clone(), (Vec::new(), Arc::new(expr)));
