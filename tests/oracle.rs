@@ -3981,11 +3981,20 @@ fn test_should_pass_list_continued_by_infix() {
 }
 
 /// A list continued by `/\` and then `\/`, or by `\/` whose operand goes on with
-/// `/\`, mixes the two operators without parentheses; SANY rejects both layouts with
-/// a precedence conflict.
+/// `/\` (a bulleted `/\` operand included, in a definition or an `IF` branch), mixes
+/// the two operators without parentheses; SANY rejects these layouts with a
+/// precedence conflict.
 #[test]
 fn test_should_error_list_continued_mixed_junctions() {
-    for (name, line) in [("and_then_or", 8), ("or_then_and_operand", 8)] {
+    let cases = [
+        ("and_then_or", 8),
+        ("or_then_and_operand", 8),
+        ("and_list_then_or", 8),
+        ("or_operand_list_then_and", 9),
+        ("if_branch_or_operand_list_then_and", 8),
+        ("if_branch_and_then_or", 7),
+    ];
+    for (name, line) in cases {
         let path = format!("test_cases/should_error/list_continued_mixed_junctions/{name}.tla");
         let message = format!("{:?}", check_spec_file(Path::new(&path)));
         assert!(
