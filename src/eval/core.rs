@@ -27,6 +27,34 @@ use std::sync::Arc;
 pub(crate) const STACK_RED_ZONE: usize = 512 * 1024;
 pub(crate) const STACK_GROWTH: usize = 8 * 1024 * 1024;
 
+/// `items` sorted as TLC's `SortSeq` sorts them: an insertion sort that moves
+/// each element left past every earlier one it precedes, stopping at the first
+/// error. A comparator that is not an order gives TLC's result too.
+fn insertion_sort(
+    items: Vec<Value>,
+    precedes: &mut dyn FnMut(&Value, &Value) -> Result<bool>,
+) -> Result<Vec<Value>> {
+    let mut sorted: Vec<Value> = Vec::with_capacity(items.len());
+    for item in items {
+        let mut index = sorted.len();
+        while index > 0 && precedes(&item, &sorted[index - 1])? {
+            index -= 1;
+        }
+        sorted.insert(index, item);
+    }
+    Ok(sorted)
+}
+/// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
+/// built-in such as `SelectSeq` applies its operator argument.
+fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
+    match operator {
+        Expr::Var(name) => Some(Expr::FnCall(name.clone(), args)),
+        Expr::QualifiedCall(instance, name, instance_args) if instance_args.is_empty() => {
+            Some(Expr::QualifiedCall(instance.clone(), name.clone(), args))
+        }
+        _ => None,
+    }
+}
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs))
 }
@@ -112,6 +140,145 @@ fn eval_substituted(
 ) -> Result<Value> {
     let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args.iter().cloned()).collect();
     eval(&substitute_expr(body, &subs), env, defs)
+}
+
+/// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
+/// environment. An argument that fails to evaluate is put in place of its
+/// parameter ([`deferred_argument`]), so its error is raised only where the body
+/// uses it, as in TLC; the others are bound to their values, each evaluated once.
+fn eval_call<A: std::borrow::Borrow<Expr>>(
+    body: &Expr,
+    params: &[Arc<str>],
+    args: &[A],
+    env: &mut Env,
+    arg_defs: &Definitions,
+    body_defs: &Definitions,
+    in_instance: bool,
+) -> Result<Value> {
+    let mut arg_vals = Vec::with_capacity(params.len());
+    let mut deferred = Vec::new();
+    for (param, arg) in params.iter().zip(args) {
+        let arg_expr = arg.borrow();
+        match eval(arg_expr, env, arg_defs) {
+            Ok(value) => arg_vals.push((param.clone(), value)),
+            Err(e) if super::ast_utils::contains_prime_ref(arg_expr, arg_defs) => {
+                if in_instance {
+                    return Err(e);
+                }
+                let owned: Vec<Expr> = args.iter().map(|arg| arg.borrow().clone()).collect();
+                return eval_substituted(body, params, &owned, env, body_defs);
+            }
+            Err(e) => match deferred_argument(&e, arg_expr, env, arg_defs) {
+                Some(lazy) => deferred.push((param.clone(), lazy)),
+                None => return Err(e),
+            },
+        }
+    }
+    let deferred_body;
+    let deferred_defs;
+    let (body, body_defs) = if deferred.is_empty() {
+        (body, body_defs)
+    } else {
+        let (renamed, defs) = with_deferred_definitions(body, deferred, env, body_defs);
+        deferred_body = renamed;
+        deferred_defs = defs;
+        (&deferred_body, deferred_defs.as_ref().unwrap_or(body_defs))
+    };
+    let mut prevs = Vec::with_capacity(arg_vals.len());
+    for (param, val) in arg_vals {
+        prevs.push((param.clone(), env.insert(param, val)));
+    }
+    let result = eval(body, env, body_defs);
+    for (param, prev) in prevs {
+        match prev {
+            Some(old) => {
+                env.insert(param, old);
+            }
+            None => {
+                env.remove(&param);
+            }
+        }
+    }
+    result
+}
+
+/// `body` with each deferred parameter renamed to a fresh zero-parameter
+/// definition holding its deferred expression, and `defs` with those definitions:
+/// the expression is shared by every use. A deferred expression that is already
+/// a name (the previous level's definition, through recursion) is used as it is,
+/// so `defs` is extended only for a new expression.
+fn with_deferred_definitions(
+    body: &Expr,
+    deferred: Vec<(Arc<str>, Expr)>,
+    env: &Env,
+    defs: &Definitions,
+) -> (Expr, Option<Definitions>) {
+    let mut extended: Option<Definitions> = None;
+    let mut renames = Vec::with_capacity(deferred.len());
+    for (param, expr) in deferred {
+        let name = match expr {
+            Expr::Var(name) => name,
+            expr => {
+                let extended = extended.get_or_insert_with(|| defs.clone());
+                let base = super::ast_utils::deferred_definition_base(&param);
+                let fresh = crate::substitution::fresh_name(&base, |name| {
+                    extended.contains_key(name) || env.contains_key(name)
+                });
+                extended.insert(fresh.clone(), (Vec::new(), Arc::new(expr)));
+                fresh
+            }
+        };
+        renames.push((param, Expr::Var(name)));
+    }
+    (substitute_expr(body, &renames), extended)
+}
+
+/// The unprimed operator argument or `LET` definition `expr`, which raised
+/// `error`, as an expression to put in place of its parameter, so it is evaluated
+/// only where it is used, as in TLC. Every name the environment binds is replaced
+/// by its value, so no binder of the body can capture it. `None`, to raise the
+/// error now, for an undefined name other than a primed or state variable (SANY
+/// rejects it wherever it is), for `expr` reading `@` (it would refer to an
+/// `EXCEPT` of the body), and for `expr` calling a definition (a caller's `LET`
+/// operator is looked up by name and reads names when called, so the body could
+/// shadow or rebind them). A failing primed argument is substituted as before
+/// ([`eval_call`]).
+fn deferred_argument(
+    error: &EvalError,
+    expr: &Expr,
+    env: &Env,
+    defs: &Definitions,
+) -> Option<Expr> {
+    let state_vars = super::global_state::state_vars_in_scope();
+    let undefined_name = match error {
+        EvalError::UndefinedVar { name, .. } => {
+            !name.ends_with('\'') && !state_vars.as_ref().is_some_and(|vars| vars.contains(name))
+        }
+        _ => false,
+    };
+    if undefined_name || super::ast_utils::expr_contains(expr, &Expr::OldValue) {
+        return None;
+    }
+    let closed = closed_over(expr, env);
+    let calls_definition = |node: &Expr| match node {
+        Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name) && !name.contains('$'),
+        Expr::QualifiedCall(..) | Expr::CustomOp(..) => true,
+        _ => false,
+    };
+    if super::ast_utils::refers_through_definitions(&closed, defs, &calls_definition) {
+        return None;
+    }
+    Some(closed)
+}
+
+/// `expr` with every unprimed name the environment binds replaced by its value.
+fn closed_over(expr: &Expr, env: &Env) -> Expr {
+    let bound: Vec<(Arc<str>, Expr)> = env
+        .iter()
+        .filter(|(name, _)| !name.ends_with('\''))
+        .map(|(name, value)| (name.clone(), Expr::Lit(value.clone())))
+        .collect();
+    substitute_expr(expr, &bound)
 }
 
 /// `evaluate` run as `Op'` for an operator `Op` without parameters, in the next
@@ -863,32 +1030,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 {
                     return eval_substituted(body, params, args, env, defs);
                 }
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg_expr in args {
-                    match eval(arg_expr, env, defs) {
-                        Ok(value) => arg_vals.push(value),
-                        Err(_) if super::ast_utils::contains_prime_ref(arg_expr, defs) => {
-                            return eval_substituted(body, params, args, env, defs);
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                let mut prevs = Vec::with_capacity(params.len());
-                for (param, val) in params.iter().zip(arg_vals) {
-                    prevs.push((param.clone(), env.insert(param.clone(), val)));
-                }
-                let result = eval(body, env, defs);
-                for (param, prev) in prevs {
-                    match prev {
-                        Some(old) => {
-                            env.insert(param, old);
-                        }
-                        None => {
-                            env.remove(&param);
-                        }
-                    }
-                }
-                result
+                eval_call(body, params, args, env, defs, defs, false)
             } else {
                 Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
             }
@@ -934,24 +1076,15 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     let args = [(**left).clone(), (**right).clone()];
                     return eval_substituted(body, params, &args, env, defs);
                 }
-                let lv = eval(left, env, defs)?;
-                let rv = eval(right, env, defs)?;
-                let mut prevs = Vec::with_capacity(2);
-                for (param, val) in params.iter().zip([lv, rv]) {
-                    prevs.push((param.clone(), env.insert(param.clone(), val)));
-                }
-                let result = eval(body, env, defs);
-                for (param, prev) in prevs {
-                    match prev {
-                        Some(old) => {
-                            env.insert(param, old);
-                        }
-                        None => {
-                            env.remove(&param);
-                        }
-                    }
-                }
-                result
+                eval_call(
+                    body,
+                    params,
+                    &[left.as_ref(), right.as_ref()],
+                    env,
+                    defs,
+                    defs,
+                    false,
+                )
             } else {
                 Err(EvalError::domain_error(format!(
                     "undefined custom operator: \\{}",
@@ -1189,16 +1322,20 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SelectSeq(seq, test) => {
+            let arity = match test.as_ref() {
+                Expr::Lambda(params, _) => Some(params.len()),
+                Expr::Var(name) => defs.get(name).map(|(params, _)| params.len()),
+                _ => None,
+            };
+            if let Some(arity) = arity.filter(|&arity| arity != 1) {
+                return Err(EvalError::domain_error(format!(
+                    "SelectSeq test expects 1 parameter, got {arity}"
+                )));
+            }
             let tv = eval_tuple(seq, env, defs)?;
             let mut result = Vec::new();
             for elem in tv {
                 let keep = if let Expr::Lambda(params, body) = test.as_ref() {
-                    if params.len() != 1 {
-                        return Err(EvalError::domain_error(format!(
-                            "SelectSeq test expects 1 parameter, got {}",
-                            params.len()
-                        )));
-                    }
                     let prev = env.insert(params[0].clone(), elem.clone());
                     let b = eval_bool(body, env, defs)?;
                     match prev {
@@ -1211,9 +1348,13 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     }
                     b
                 } else {
-                    return Err(EvalError::domain_error(
-                        "SelectSeq test must be a LAMBDA expression",
-                    ));
+                    let call =
+                        operator_call(test, vec![Expr::Lit(elem.clone())]).ok_or_else(|| {
+                            EvalError::domain_error(
+                                "SelectSeq test must be an operator name or a LAMBDA expression",
+                            )
+                        })?;
+                    eval_bool(&call, env, defs)?
                 };
                 if keep {
                     result.push(elem);
@@ -1295,32 +1436,46 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SortSeq(seq_expr, cmp_expr) => {
-            let tv = eval_tuple(seq_expr, env, defs)?;
-            let mut result = tv;
-            if let Expr::Lambda(params, body) = cmp_expr.as_ref() {
-                if params.len() != 2 {
+            match cmp_expr.as_ref() {
+                Expr::Lambda(params, _) if params.len() != 2 => {
                     return Err(EvalError::domain_error(
                         "SortSeq comparator must take exactly 2 arguments",
                     ));
                 }
-                let param_a = &params[0];
-                let param_b = &params[1];
-                let mut local = env.clone();
-                result.sort_by(|a, b| {
-                    local.insert(param_a.clone(), a.clone());
-                    local.insert(param_b.clone(), b.clone());
-                    match eval_bool(body, &mut local, defs) {
-                        Ok(true) => std::cmp::Ordering::Less,
-                        Ok(false) => std::cmp::Ordering::Greater,
-                        Err(_) => std::cmp::Ordering::Equal,
-                    }
-                });
-            } else {
-                return Err(EvalError::domain_error(
-                    "SortSeq comparator must be a LAMBDA expression",
-                ));
+                Expr::Lambda(..) => {}
+                Expr::Var(name) if defs.get(name).is_some_and(|(params, _)| params.len() != 2) => {
+                    return Err(EvalError::domain_error(
+                        "SortSeq comparator must take exactly 2 arguments",
+                    ));
+                }
+                other if operator_call(other, Vec::new()).is_none() => {
+                    return Err(EvalError::domain_error(
+                        "SortSeq comparator must be an operator name or a LAMBDA expression",
+                    ));
+                }
+                _ => {}
             }
-            Ok(Value::tuple(result))
+            let elements = eval_tuple(seq_expr, env, defs)?;
+            let mut local = env.clone();
+            let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
+                match cmp_expr.as_ref() {
+                    Expr::Lambda(params, body) => {
+                        local.insert(params[0].clone(), a.clone());
+                        local.insert(params[1].clone(), b.clone());
+                        eval_bool(body, &mut local, defs)
+                    }
+                    _ => match operator_call(
+                        cmp_expr,
+                        vec![Expr::Lit(a.clone()), Expr::Lit(b.clone())],
+                    ) {
+                        Some(call) => eval_bool(&call, &mut local, defs),
+                        None => Err(EvalError::domain_error(
+                            "SortSeq comparator must be an operator name or a LAMBDA expression",
+                        )),
+                    },
+                }
+            };
+            Ok(Value::tuple(insertion_sort(elements, &mut precedes)?))
         }
 
         Expr::PrintT(val) => {
@@ -1382,8 +1537,17 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::TLCSet(idx_expr, val_expr) => {
-            let idx = eval_int(idx_expr, env, defs)?;
+            let index = eval(idx_expr, env, defs)?;
             let val = eval(val_expr, env, defs)?;
+            let idx = match index {
+                Value::Int(idx) => idx,
+                other => {
+                    return Err(EvalError::domain_error(format!(
+                        "The first argument of TLCSet should be a nonnegative integer, but instead it is: {}",
+                        crate::checker::format_value(&other)
+                    )));
+                }
+            };
             TLC_STATE.with(|state| {
                 state.borrow_mut().insert(idx, val);
             });
@@ -1665,7 +1829,18 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
                         return eval_substituted(body, bound, binding_arg, env, defs);
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => match deferred_argument(&e, binding, env, defs) {
+                        Some(lazy) => {
+                            let (renamed, extended) = with_deferred_definitions(
+                                body,
+                                vec![(var.clone(), lazy)],
+                                env,
+                                defs,
+                            );
+                            return eval(&renamed, env, extended.as_ref().unwrap_or(defs));
+                        }
+                        None => return Err(e),
+                    },
                 };
                 let prev = env.insert(var.clone(), val);
                 let result = eval(body, env, defs);
@@ -1795,26 +1970,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     return function_value(Some(op), &definition, env, &merged_defs);
                 }
 
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg_expr in args {
-                    arg_vals.push(eval(arg_expr, env, defs)?);
-                }
-                let mut prevs = Vec::with_capacity(params.len());
-                for (param, val) in params.iter().zip(arg_vals) {
-                    prevs.push((param.clone(), env.insert(param.clone(), val)));
-                }
-                let result = eval(body, env, &merged_defs);
-                for (param, prev) in prevs {
-                    match prev {
-                        Some(old) => {
-                            env.insert(param, old);
-                        }
-                        None => {
-                            env.remove(&param);
-                        }
-                    }
-                }
-                result
+                eval_call(body, params, args, env, defs, &merged_defs, true)
             }),
             Expr::FnCall(instance_name, instance_args) => {
                 PARAMETERIZED_INSTANCES.with(|inst_ref| {
@@ -1862,26 +2018,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                         return eval_substituted(body, params, args, env, &merged_defs);
                     }
 
-                    let mut arg_vals = Vec::with_capacity(args.len());
-                    for arg_expr in args {
-                        arg_vals.push(eval(arg_expr, env, defs)?);
-                    }
-                    let mut prevs = Vec::with_capacity(params.len());
-                    for (param, val) in params.iter().zip(arg_vals) {
-                        prevs.push((param.clone(), env.insert(param.clone(), val)));
-                    }
-                    let result = eval(body, env, &merged_defs);
-                    for (param, prev) in prevs {
-                        match prev {
-                            Some(old) => {
-                                env.insert(param, old);
-                            }
-                            None => {
-                                env.remove(&param);
-                            }
-                        }
-                    }
-                    result
+                    eval_call(body, params, args, env, defs, &merged_defs, true)
                 })
             }
             Expr::Unparsed(unparsed) => Err(EvalError::unparsed(unparsed)),

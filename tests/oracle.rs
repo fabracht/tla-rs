@@ -3027,6 +3027,40 @@ fn test_should_pass_prime_defined_op() {
 }
 
 #[test]
+fn test_should_pass_action_constraint() {
+    for (name, states) in [("action_constraint", 7), ("action_constraint_deadlock", 4)] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// `--check-refinement` checks every generated transition, as TLC checks the
+/// refinement's `[][Next]_v` as an implied action: the `x' = x + 3` step leaves
+/// the model through an `ACTION_CONSTRAINT` or a `CONSTRAINT`, and is still no
+/// abstract step.
+#[test]
+fn test_refinement_checks_transitions_outside_constraints() {
+    for name in ["refinement_outside_action", "refinement_outside_constraint"] {
+        let path = format!("test_cases/should_violate/{name}/{name}.tla");
+        let config = CheckerConfig {
+            allow_deadlock: true,
+            check_refinement: Some("A".into()),
+            ..Default::default()
+        };
+        assert!(
+            matches!(
+                check_spec_file_with_config(Path::new(&path), config),
+                CheckResult::RefinementViolation(..)
+            ),
+            "{name} must be caught as a refinement violation"
+        );
+    }
+}
+
+#[test]
 fn test_should_pass_instance_infix_names_and_variable_arguments() {
     for (name, states) in [
         ("instance_infix_names", 3),
@@ -3048,6 +3082,124 @@ fn test_should_violate_parameterized_instance_variable() {
     assert!(
         matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
         "P(a)!Step must step the variable a"
+    );
+}
+
+/// As in TLC, a successor's `CONSTRAINT` is evaluated before the
+/// `ACTION_CONSTRAINT`, and the action constraint only when the state
+/// constraint holds: `f[x']` is never applied outside `f`'s domain here, while
+/// `g[x]` is, and its error is reported.
+#[test]
+fn test_constraint_before_action_constraint() {
+    let path = Path::new("test_cases/should_pass/constraint_order/constraint_order.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("constraint_order.tla should pass, got: {other:?}"),
+    }
+    let path =
+        Path::new("test_cases/should_error/constraint_order_error/constraint_order_error.tla");
+    assert!(
+        matches!(
+            check_spec_file(path),
+            CheckResult::SuccessorError(tla_checker::checker::SuccessorCheck::Constraint, ..)
+        ),
+        "g[4] in the CONSTRAINT must be reported"
+    );
+}
+
+/// A successor outside the `CONSTRAINT` that breaks both an invariant and the
+/// refinement is reported for the invariant, as TLC checks invariants before
+/// implied actions.
+#[test]
+fn test_refinement_after_invariant_on_excluded_successor() {
+    let path = Path::new(
+        "test_cases/should_violate/refinement_after_invariant/refinement_after_invariant.tla",
+    );
+    let config = CheckerConfig {
+        allow_deadlock: true,
+        check_refinement: Some("A".into()),
+        ..Default::default()
+    };
+    assert!(
+        matches!(
+            check_spec_file_with_config(path, config),
+            CheckResult::InvariantViolation(..)
+        ),
+        "the invariant must be reported before the refinement"
+    );
+}
+
+/// On a transition outside the constraints, the constraints and the successor's
+/// invariants are evaluated before the `PROPERTY` action parts, as in TLC: the
+/// invariant is reported, and an `ACTION_CONSTRAINT` that cannot be evaluated is
+/// reported as such.
+#[test]
+fn test_constraints_and_invariants_before_action_properties() {
+    let path = Path::new(
+        "test_cases/should_violate/invariant_before_action_property/invariant_before_action_property.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the invariant must be reported before the action property"
+    );
+    let path =
+        Path::new("test_cases/should_error/action_constraint_error/action_constraint_error.tla");
+    assert!(
+        matches!(
+            check_spec_file(path),
+            CheckResult::SuccessorError(tla_checker::checker::SuccessorCheck::ActionConstraint, ..)
+        ),
+        "f[2] in the ACTION_CONSTRAINT must be reported"
+    );
+}
+
+/// A successor's `CONSTRAINT` and, when it is outside the constraints, its
+/// invariants are evaluated at the successor's level, as in TLC:
+/// `TLCGet("level")` is one more than that of the state it comes from.
+#[test]
+fn test_successor_level_in_constraints_and_excluded_invariants() {
+    let path = Path::new("test_cases/should_pass/constraint_level/constraint_level.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("constraint_level.tla should pass, got: {other:?}"),
+    }
+    let path = Path::new(
+        "test_cases/should_violate/excluded_successor_level/excluded_successor_level.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "TLCGet(\"level\") <= 3 must fail at the excluded successor of level 4"
+    );
+    let path = Path::new(
+        "test_cases/should_violate/excluded_successor_every_level/excluded_successor_every_level.tla",
+    );
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "x = 99 reached again at level 3 must be checked again"
+    );
+}
+
+#[test]
+fn test_should_error_action_constraint_definition_did_not_parse() {
+    let mut spec = parse(
+        "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x < 0 /\\ x' = x + 1\nAC == x' \\in {1, 2, }",
+    )
+    .expect("spec parses");
+    let cfg = parse_cfg("INIT Init\nNEXT Next\nACTION_CONSTRAINT AC\n").expect("cfg parses");
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut CheckerConfig::default(),
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("ACTION_CONSTRAINT AC must report why AC did not parse");
+    };
+    assert!(
+        message.contains("ACTION_CONSTRAINT `AC` is defined, but its definition did not parse"),
+        "{message}"
     );
 }
 
@@ -3187,6 +3339,188 @@ fn test_should_pass_let_in_branch_junction() {
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
         other => panic!("let_in_branch_junction.tla should pass, got: {other:?}"),
+    }
+}
+
+/// An operator argument or a `LET` definition that fails to evaluate is an error
+/// only where it is used (#296), as in TLC: 4 states with no error, where
+/// `7 \div 0` used to stop the check.
+#[test]
+fn test_should_pass_lazy_unused_argument() {
+    let path = Path::new("test_cases/should_pass/lazy_unused_argument.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("lazy_unused_argument.tla should pass, got: {other:?}"),
+    }
+}
+
+/// Deferred arguments that build on each other through recursion or `LET` are
+/// checked without walking every earlier deferred argument again (#296): a chain
+/// 1000 levels deep, and 40 levels that each use the previous one twice, pass as
+/// in TLC (1 state, no error), where that walk overflowed the stack and took time
+/// exponential in the levels.
+#[test]
+fn test_should_pass_lazy_deferred_chain_and_shared() {
+    for name in ["lazy_deferred_chain", "lazy_deferred_shared"] {
+        let check = std::thread::spawn(move || {
+            let path = format!("test_cases/should_pass/{name}.tla");
+            matches!(
+                check_spec_file(Path::new(&path)),
+                CheckResult::Ok(stats) if stats.states_explored == 1
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !check.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(check.is_finished(), "{name}: still running after 60s");
+        assert!(matches!(check.join(), Ok(true)), "{name}");
+    }
+}
+
+/// A failing argument is closed over the caller's bindings before it takes the
+/// parameter's place (#296): the `z` of `1 \div z` is the caller's `\A z`, not
+/// the parameter of the callee's `G(z)`, so the division by zero is reported, as
+/// in TLC.
+#[test]
+fn test_should_error_lazy_argument_not_captured() {
+    let path = Path::new("test_cases/should_error/lazy_argument_not_captured.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div 0 reaches the body, got: {other:?}"),
+    }
+}
+
+/// The arguments that evaluate are evaluated once when another one fails (#296):
+/// the `TLCSet` runs once, as in TLC.
+#[test]
+fn test_should_pass_lazy_argument_side_effect() {
+    let path = Path::new("test_cases/should_pass/lazy_argument_side_effect.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "TLCSet must run once"
+    );
+}
+
+/// An instance call's unused failing argument is not an error either (#296).
+#[test]
+fn test_should_pass_lazy_instance_argument() {
+    let path =
+        Path::new("test_cases/should_pass/lazy_instance_argument/lazy_instance_argument.tla");
+    assert!(
+        matches!(check_spec_file_allow_deadlock(path), CheckResult::Ok(_)),
+        "I!Second does not use its first argument"
+    );
+}
+
+/// A deferred argument keeps a primed state variable a name (#296): `6 \div x'`
+/// is evaluated in the next state, where `x' = 0`, as in TLC, not with the
+/// current `x = 1`.
+#[test]
+fn test_should_error_lazy_primed_argument() {
+    let path = Path::new("test_cases/should_error/lazy_primed_argument.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("6 \\div x' is 6 \\div 0, got: {other:?}"),
+    }
+}
+
+/// An undefined name in an unused argument is still an error (#296), as SANY
+/// rejects it wherever it is.
+#[test]
+fn test_should_error_lazy_undefined_argument() {
+    let path = Path::new("test_cases/should_error/lazy_undefined_argument.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("Undefinedd"), "got: {e}")
+        }
+        other => panic!("Undefinedd is not defined, got: {other:?}"),
+    }
+}
+
+/// A failing argument that calls a `LET` operator of the caller is not deferred
+/// (#296): the operator reads the caller's `z` when called, where the callee's
+/// `\A z` would rebind it, so the division by zero is reported now, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_let_operator() {
+    let path = Path::new("test_cases/should_error/lazy_argument_let_operator.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("G(1) divides by the caller's z = 0, got: {other:?}"),
+    }
+}
+
+/// A deferred argument reading a state variable is closed over its value (#296):
+/// the instanced module's `\A x` does not capture the caller's `x`, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_instance_binder() {
+    let path = Path::new(
+        "test_cases/should_error/lazy_argument_instance_binder/lazy_argument_instance_binder.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div x with the caller's x = 0, got: {other:?}"),
+    }
+}
+
+/// A failing argument that calls a `LET` operator of the caller is not deferred
+/// (#296), so the callee's own `LET G` cannot shadow it: the division by zero of
+/// the caller's `G` is reported, as in TLC.
+#[test]
+fn test_should_error_lazy_argument_let_shadowed() {
+    let path = Path::new("test_cases/should_error/lazy_argument_let_shadowed.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("the caller's G divides by 0, got: {other:?}"),
+    }
+}
+
+/// A primed failing argument of an instance call is not deferred (#296): it keeps
+/// the state variable `x` as a name, which the instance's `\A x` would bind.
+#[test]
+fn test_should_error_lazy_primed_instance_binder() {
+    let path = Path::new(
+        "test_cases/should_error/lazy_primed_instance_binder/lazy_primed_instance_binder.tla",
+    );
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("1 \\div 0 when x' = 1 - x, got: {other:?}"),
+    }
+}
+
+/// A failing primed argument that calls a definition is substituted, as before
+/// (#296): `Half(6 \div x')` is used only when `x' = 1`, so the check passes, as
+/// in TLC, where an error raised at the call would stop it.
+#[test]
+fn test_should_pass_lazy_primed_argument_calls_definition() {
+    let path = Path::new("test_cases/should_pass/lazy_primed_argument_calls_definition.tla");
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("Half(6 \\div x') is unused when x' = 0, got: {other:?}"),
+    }
+}
+
+/// The same argument, used by the body, is still an error (#296).
+#[test]
+fn test_should_error_lazy_used_argument() {
+    let path = Path::new("test_cases/should_error/lazy_used_argument.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("division by zero"), "got: {e}")
+        }
+        other => panic!("7 \\div 0 is used, got: {other:?}"),
     }
 }
 
@@ -3548,6 +3882,155 @@ fn test_should_error_constant_override_next() {
     );
 }
 
+/// A module without its closing `====` line is a parse error, as in SANY, so a
+/// truncated file is not checked as if it were whole (#282).
+#[test]
+fn test_should_error_no_closing_line() {
+    let path = Path::new("test_cases/should_error/no_closing_line.tla");
+    let input = fs::read_to_string(path).expect("failed to read spec file");
+    let error = match parse(&input) {
+        Ok(_) => panic!("a module without ==== must not parse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("the module is not closed"),
+        "{}",
+        error.message
+    );
+}
+
+/// A `====` after other text on its line ends the module, as in SANY (#341):
+/// `InvSmall == x < 1 ====` defines `InvSmall`, which is violated at `x = 1`.
+#[test]
+fn test_should_violate_closing_line_after_text() {
+    let path = Path::new("test_cases/should_violate/closing_line_after_text.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "InvSmall must be checked and violated"
+    );
+}
+
+/// In a module without its `====` line, an earlier syntax error is reported
+/// first, as SANY reports the first error in the file (#282).
+#[test]
+fn test_should_error_no_closing_line_after_a_syntax_error() {
+    let input = "---- MODULE M ----\nVARIABLE x\nInit == x = ) 0\nNext == x' = x\n";
+    let error = match parse(input) {
+        Ok(_) => panic!("a module without ==== must not parse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("unexpected `)`"),
+        "{}",
+        error.message
+    );
+}
+
+/// In a module without its `====` line, a warning that is not a parse failure
+/// (here the `/` integer-division warning) does not replace the "not closed"
+/// error (#282).
+#[test]
+fn test_should_error_no_closing_line_with_a_warning() {
+    let input = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = (7 / 2) - x\n";
+    let error = match parse(input) {
+        Ok(_) => panic!("a module without ==== must not parse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("the module is not closed"),
+        "{}",
+        error.message
+    );
+}
+
+/// A `====` after a separator's dashes on the same line closes the module, as
+/// in SANY (#282).
+#[test]
+fn test_should_pass_closing_line_after_separator_dashes() {
+    let input = "---- MODULE M ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\n---- ====\n";
+    assert!(parse(input).is_ok());
+}
+
+/// An untaken disjunct's side effect does not happen: `TLCSet(1, 5)` in
+/// `x = 0 \/ TLCSet(1, 5)` is never evaluated, so `TLCGet(1)` stays 0, as in
+/// TLC (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An untaken disjunct's side effect in an unnamed action does not happen: no
+/// false violation of `TLCGet(1) = 0` (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect_unnamed() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_unnamed.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A variable assigned only at an index (`f'[1] = 1`) is not yet assigned, so
+/// the disjunction that assigns its other index is still walked: 3 states.
+/// Indexed primed assignment is a walker extension (TLC rejects the spec), so
+/// this is asserted only under the walker engine.
+#[test]
+fn test_should_pass_indexed_assignment_then_disjunction() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new("test_cases/should_pass/indexed_assignment_then_disjunction.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// `TLCSet` with an index that is not an integer is an error with TLC's
+/// message.
+#[test]
+fn test_should_error_tlcset_string_index() {
+    let path = Path::new("test_cases/should_error/tlcset_string_index.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::InitError(error) if error.to_string().contains("should be a nonnegative integer")),
+        "got: {result:?}"
+    );
+}
+
+/// An untaken disjunct's side effect under `\E` does not happen once every
+/// variable is assigned: no false violation of `TLCGet(1) = 0` (#345).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect_exists() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_exists.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A call into a parameterized instance keeps its sub-action labels once every
+/// variable is assigned: the walker still names the transitions `I.GoA` and
+/// `I.GoB` (#345). Labels are the walker's, so this is asserted only under
+/// the walker engine.
+#[test]
+fn test_should_pass_parameterized_instance_labels() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new(
+        "test_cases/should_pass/parameterized_instance_labels/parameterized_instance_labels.tla",
+    );
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => {
+            let labels = format!("{:?}", stats.transitions_by_action);
+            assert!(
+                labels.contains("I.GoA") && labels.contains("I.GoB"),
+                "{labels}"
+            );
+        }
+        other => panic!("got: {other:?}"),
+    }
+}
+
 /// `UNCHANGED e` for an expression `e` is `e' = e`, as in TLC (#255):
 /// `UNCHANGED f[i]` keeps index `i` and lets the other flip, so `f` reaches
 /// `<<1, 1>>`.
@@ -3907,6 +4390,442 @@ fn test_should_violate_theorem_name_reused() {
     }
 }
 
+fn reachable_states(path: &Path) -> usize {
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => stats.states_explored,
+        other => panic!("{}: {other:?}", path.display()),
+    }
+}
+
+/// A call `T(e)` of an operator parameter inside a recursive operator is
+/// analyzed with the operator passed in, so a constant quantifier domain around a
+/// temporal formula is accepted, as in TLC (#391): 3 distinct states.
+#[test]
+fn test_should_pass_operator_parameter_call_recursive() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_recursive.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// The same through an operator of an extended module, which the parser does not
+/// inline (#391).
+#[test]
+fn test_should_pass_operator_parameter_call_extended() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_extended.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A doubly recursive operator calling its operator parameter is not inlined
+/// into the SPECIFICATION level after level: it is not temporal once its
+/// arguments are in place (#391). TLC finds 3 distinct states.
+#[test]
+fn test_should_pass_operator_parameter_call_doubly_recursive() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/operator_parameter_call_doubly_recursive.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A primed operator reached through two levels of higher-order calls
+/// (`Apply(Twice, 5)` with `Twice(v) == Apply(Chk, v)`) is seen as primed when
+/// `Apply` is entered a second time with another operator, so it is not evaluated
+/// as a guard: 3 distinct states, as TLC. Guards the re-entry rule of the
+/// analysis walker; main already gets this right.
+#[test]
+fn test_should_pass_nested_operator_argument_prime() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/nested_operator_argument_prime.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A temporal operator reached through nested higher-order calls is inlined into
+/// the property, which is violated, as TLC reports, under both liveness engines.
+#[test]
+fn test_should_violate_nested_operator_argument_temporal() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/nested_operator_argument_temporal.tla",
+    );
+    for engine in [
+        tla_checker::checker::LivenessEngine::Tableau,
+        tla_checker::checker::LivenessEngine::Legacy,
+    ] {
+        let config = CheckerConfig {
+            liveness_engine: engine,
+            ..Default::default()
+        };
+        let result = check_spec_file_with_config(path, config);
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "{engine:?}: {result:?}"
+        );
+    }
+}
+
+/// A state guard reached through nested higher-order calls is seen as reading
+/// the state: the tableau engine reports the property violated, as TLC does, and
+/// the legacy engine refuses the guarded form instead of passing it.
+#[test]
+fn test_should_violate_nested_operator_argument_state() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/nested_operator_argument_state.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the legacy engine must refuse the state-guarded property");
+    };
+    assert!(
+        message.contains("guarded by a condition on the state"),
+        "{message}"
+    );
+}
+
+/// An operator argument that grows at every recursion level
+/// (`Grow(LAMBDA y : Pos(T, y), s, k - 1)`) does not make the analysis recurse
+/// without end: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_growing_operator_argument() {
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/growing_operator_argument.tla");
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A recursive operator passing itself nine different operators is analyzed in
+/// linear, not factorial, time: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_many_operator_arguments() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/many_operator_arguments.tla");
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// The same under a SPECIFICATION: the recursive operator is not inlined into the
+/// spec level after level (main does not finish), 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_many_operator_arguments_spec() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/many_operator_arguments_spec.tla",
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// A recursive operator that calls itself with a different operator argument
+/// (`Up(Neg, 1)` recursing as `Up(Pos, k - 1)`) is not taken to read the state:
+/// its set is a constant quantifier domain, as in TLC (3 distinct states).
+#[test]
+fn test_should_pass_recursive_operator_switching_argument() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/recursive_operator_switching_argument.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A recursive operator whose own body is temporal (`Prop(k) == IF k = 0 THEN
+/// []<>(x = 5) ELSE Prop(k - 1)`) is still inlined into the property, which the
+/// legacy liveness engine reports violated, as TLC does.
+#[test]
+fn test_should_violate_recursive_temporal_property() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/recursive_temporal_property.tla",
+    );
+    let config = CheckerConfig {
+        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
+        ..Default::default()
+    };
+    let result = check_spec_file_with_config(path, config);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A recursive operator that switches to an operator reading the state
+/// (`R(ConstOp, 1)` recursing as `R(StateOp, k - 1)`) makes the function built
+/// from it depend on the state, so `f'` is evaluated in the next state: no
+/// violation, 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_recursive_operator_switching_to_state() {
+    let path = Path::new(
+        "test_cases/should_pass/operator_parameter_call/recursive_operator_switching_to_state.tla",
+    );
+    assert_eq!(reachable_states(path), 3);
+}
+
+/// A quantifier domain built by a recursive operator that switches to an operator
+/// reading the state is state-dependent, and is refused as on main.
+#[test]
+fn test_should_violate_recursive_operator_switching_to_state_domain() {
+    let path = Path::new(
+        "test_cases/should_violate/operator_parameter_call/recursive_operator_switching_to_state_domain.tla",
+    );
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("a state-dependent quantifier domain must be refused");
+    };
+    assert!(
+        message.contains("does not depend on the state"),
+        "{message}"
+    );
+}
+
+/// A chain of 22 recursive higher-order operators, each passing its operator to the
+/// next and calling itself with another, is analyzed in linear time: 3 distinct
+/// states, as TLC.
+#[test]
+fn test_should_pass_recursive_operator_chain() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path =
+        Path::new("test_cases/should_pass/operator_parameter_call/recursive_operator_chain.tla");
+    let started = std::time::Instant::now();
+    assert_eq!(reachable_states(path), 3);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// Two different `LET` operators named `H`, each passed to the same higher-order
+/// operator, are analyzed separately: `f`, which reads the state through the inner
+/// `H`, is not taken as a constant function, so `f'[0]` is evaluated in the next
+/// state. TLC reports the first invariant violated and passes the second.
+#[test]
+fn test_let_operators_named_alike() {
+    let violating = Path::new(
+        "test_cases/should_violate/operator_parameter_call/let_operators_named_alike.tla",
+    );
+    let result = check_spec_file(violating);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+    let passing =
+        Path::new("test_cases/should_pass/operator_parameter_call/let_operators_named_alike.tla");
+    assert_eq!(reachable_states(passing), 3);
+}
+
+/// A chain of 20 operators, each passing the previous one to a higher-order
+/// operator in two branches, is analyzed in linear time, as a module definition or
+/// as a `LET` operator: 3 distinct states, as TLC.
+#[test]
+fn test_should_pass_operator_argument_fan_out() {
+    for name in ["operator_argument_fan_out", "let_operator_argument_fan_out"] {
+        let path = format!("test_cases/should_pass/operator_parameter_call/{name}.tla");
+        let started = std::time::Instant::now();
+        assert_eq!(reachable_states(Path::new(&path)), 3, "{name}");
+        assert!(
+            started.elapsed().as_secs() < 2,
+            "{name}: {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+/// `SelectSeq(s, Test)` takes its test as an operator name, an operator
+/// parameter, an instance operator `M!Odd`, a `LET` operator or a `LAMBDA`, as in
+/// TLC (#212): every invariant holds.
+#[test]
+fn test_should_pass_selectseq_named_test() {
+    let path = Path::new("test_cases/should_pass/selectseq_named_test/selectseq_named_test.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// `SortSeq(s, Op)` takes its comparator as an operator name or an operator
+/// parameter as well as a `LAMBDA`, as in TLC.
+#[test]
+fn test_should_pass_sortseq_named_comparator() {
+    let path = Path::new("test_cases/should_pass/sortseq_named_comparator.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An error in a `SortSeq` comparator is reported, as in TLC, rather than
+/// treated as "equal" and dropped.
+#[test]
+fn test_should_error_sortseq_comparator_error() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_error.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SortSeq` comparator that fails only on a later pair is reported, as in TLC,
+/// instead of aborting the sort with a panic.
+#[test]
+fn test_should_error_sortseq_comparator_error_later() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_error_later.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SortSeq` comparator that is not an order still gives a sequence, as in TLC,
+/// instead of a panic.
+#[test]
+fn test_should_pass_sortseq_not_an_order() {
+    let path = Path::new("test_cases/should_pass/sortseq_not_an_order.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A named `SelectSeq` test that reads a primed variable is seen by both engines:
+/// TLC finds 4 distinct states.
+#[test]
+fn test_should_pass_selectseq_primed_test() {
+    let path = Path::new("test_cases/should_pass/selectseq_primed_test.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// `SortSeq` with a partial order sorts as TLC's insertion sort does: each element
+/// moves left past every earlier one it precedes.
+#[test]
+fn test_should_pass_sortseq_partial_order() {
+    let path = Path::new("test_cases/should_pass/sortseq_partial_order.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A quantifier bound name that matches a parameterized definition (`n` and
+/// `n(k) == x + k`) is not followed into that definition, so the domain `S(2)` is
+/// still constant and `Live` holds, as in TLC.
+#[test]
+fn test_should_pass_bound_name_like_definition() {
+    let path = Path::new("test_cases/should_pass/bound_name_like_definition.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An operator parameter passed to `SelectSeq` or `SortSeq` reads no state and is
+/// not temporal: a quantifier domain built from one is constant, and a recursive
+/// operator using one is not inlined into the specification. TLC passes each spec.
+#[test]
+fn test_should_pass_seq_operator_parameter() {
+    for name in [
+        "selectseq_parameter_in_domain",
+        "selectseq_named_parameter_in_domain",
+        "selectseq_extended_parameter_in_domain",
+        "sortseq_parameter_in_domain",
+        "selectseq_parameter_in_specification",
+        "sortseq_parameter_in_specification",
+    ] {
+        let path = format!("test_cases/should_pass/seq_operator_parameter/{name}.tla");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = check_spec_file(Path::new(&path));
+            let passed = matches!(result, CheckResult::Ok(_));
+            sender.send((passed, format!("{result:?}"))).ok();
+        });
+        match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok((passed, result)) => assert!(passed, "{name}: {result}"),
+            Err(_) => panic!("{name}: no result within 60s"),
+        }
+    }
+}
+
+/// A `SortSeq` comparator with the wrong arity is rejected even when the sequence
+/// is too short for the comparator to be called; SANY rejects it.
+#[test]
+fn test_should_error_sortseq_comparator_arity() {
+    let path = Path::new("test_cases/should_error/sortseq_comparator_arity.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// A `SelectSeq` test with the wrong arity is rejected even on an empty sequence,
+/// where it is never applied; SANY rejects it.
+#[test]
+fn test_should_error_selectseq_test_arity() {
+    let path = Path::new("test_cases/should_error/selectseq_test_arity.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantError(..)),
+        "got: {result:?}"
+    );
+}
+
+/// The `SortSeq` comparator's arity is checked before the sequence is evaluated,
+/// so the arity error is reported first, as SANY reports it.
+#[test]
+fn test_should_error_sortseq_arity_before_sequence() {
+    let path = Path::new("test_cases/should_error/sortseq_arity_before_sequence.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantError(error, ..) => {
+            let message = error.to_string();
+            assert!(message.contains("exactly 2 arguments"), "{message}");
+        }
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// A primed test passed through a recursive higher-order operator to `SelectSeq`
+/// stays primed for both engines, so the step to `x = 2` is taken and `Inv` is
+/// violated, as in TLC.
+#[test]
+fn test_should_violate_selectseq_primed_test_recursive() {
+    let path = Path::new("test_cases/should_violate/selectseq_primed_test_recursive.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::InvariantViolation(..)),
+        "got: {result:?}"
+    );
+}
+
 /// `Permutations(S)` is the set of functions from `S` onto `S`, as in TLC: a
 /// permutation of model values applies to them (`p[p[a]] = a`), and one of
 /// `{1, 2}` is a sequence. 1 distinct state, as TLC.
@@ -4096,7 +5015,7 @@ fn test_should_pass_symmetry_function_set() {
 /// parameterized instance's operator, an untaken branch) does not refuse the
 /// definition: 1 state, where TLC finds 2 as it applies no reduction when a part
 /// is not a `Permutations` (#411). A variable passed to an operator that ignores
-/// it does not either: 2 states, where TLC reduces to 1 (#277).
+/// it is not read: the definition is applied, 1 state, as TLC.
 #[test]
 fn test_should_pass_symmetry_functions_stored_as_sequences() {
     for (name, states) in [
@@ -4105,7 +5024,7 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
         ("symmetry_parameter_named_variable", 1),
         ("symmetry_parameterized_instance", 1),
         ("symmetry_untaken_branch", 1),
-        ("symmetry_unused_argument", 2),
+        ("symmetry_unused_argument", 1),
         ("symmetry_empty_union", 2),
     ] {
         let path = format!("test_cases/should_pass/symmetry_function_set/{name}.tla");

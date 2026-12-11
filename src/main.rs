@@ -1058,6 +1058,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if (scenario_input.is_some() || replay_path.is_some() || interactive_mode)
+        && !config.action_constraints.is_empty()
+    {
+        eprintln!(
+            "  Warning: ACTION_CONSTRAINT is not applied in scenario, replay or interactive mode, ignoring"
+        );
+    }
+
     if let Some(scenario_text) = scenario_input {
         println!("Scenario exploration: {}", spec_path);
         println!();

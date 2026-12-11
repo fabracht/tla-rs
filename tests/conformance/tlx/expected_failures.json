@@ -117,13 +117,6 @@
   "reason": "module syntax not accepted: error: unexpected `*` --> CMP82Sort.tla:14:3 | 13 | Automorphisms(S) == { f \\in [S -> S] : \\A y \\in S : \\E x \\in S : f[x] = y } 14 | f ** g == [x \\in DOMAIN g |-> f[g[x]]] | ^ expected `==`, found `*`"
  },
  {
-  "id": "CPOnceArg",
-  "tlc": "pass 5",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: division by zero"
- },
- {
   "id": "CS91B",
   "tlc": "pass 1501",
   "observed": "violation property",
@@ -180,13 +173,6 @@
   "observed": "error",
   "group": "evaluation error where TLC reports a violation",
   "reason": "evaluation error where TLC reports a violation: assume_error: Head of empty sequence"
- },
- {
-  "id": "FZ2",
-  "tlc": "pass 3",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
  },
  {
   "id": "FZ3",
@@ -1207,13 +1193,6 @@
   "observed": "error",
   "group": "cfg directive not applied as TLC applies it",
   "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Prop': unexpected `(` (expected `)`, found `(`) --> TSXPropParam.tla:14:14 error applying TSXPropParam.cfg: PROPERTY `Prop` is defined, but its definition did n"
- },
- {
-  "id": "TSXPropParam2",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
  },
  {
   "id": "TSXTLCCache",
