@@ -433,6 +433,14 @@ fn walk_inner(
             }
         }
 
+        Expr::Implies(premise, conclusion) => {
+            if eval_bool(premise, env, ctx.defs)? {
+                walk(conclusion, cont, env, ctx, run)
+            } else {
+                advance(cont, env, ctx, run)
+            }
+        }
+
         Expr::Case(branches) => {
             for (guard, body) in branches {
                 if eval_bool(guard, env, ctx.defs)? {
