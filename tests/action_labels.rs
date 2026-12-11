@@ -61,3 +61,21 @@ fn top_level_disjunction_labels_are_unchanged() {
         BTreeSet::from(["StepA".to_string(), "StepB".to_string()])
     );
 }
+
+const LABELED_BRANCHES: &str = r#"---- MODULE labeled ----
+VARIABLES pc
+Procs == {1, 2}
+Init == pc = [p \in Procs |-> "A"]
+Next == \E p \in Procs : (forward(p) :: pc[p] = "A" /\ pc' = [pc EXCEPT ![p] = "B"])
+                       \/ (back(p) :: pc[p] = "B" /\ pc' = [pc EXCEPT ![p] = "A"])
+===="#;
+
+#[test]
+fn labels_with_parameters_name_the_branches_of_a_quantified_disjunction() {
+    for use_inference_engine in [false, true] {
+        assert_eq!(
+            labels(LABELED_BRANCHES, use_inference_engine),
+            BTreeSet::from(["back".to_string(), "forward".to_string()])
+        );
+    }
+}

@@ -410,6 +410,44 @@ const BACKSLASH_OPERATORS: [&str; 58] = [
     "wr",
 ];
 
+const UNICODE_OPERATORS: [(&str, &str); 35] = [
+    ("≜", "=="),
+    ("⇔", "<=>"),
+    ("÷", "\\div"),
+    ("⟨", "<<"),
+    ("⟩", ">>"),
+    ("↝", "~>"),
+    ("←", "<-"),
+    ("∘", "\\o"),
+    ("⊙", "\\odot"),
+    ("⊘", "\\oslash"),
+    ("⊗", "\\otimes"),
+    ("≺", "\\prec"),
+    ("≻", "\\succ"),
+    ("⊏", "\\sqsubset"),
+    ("⊐", "\\sqsupset"),
+    ("⊒", "\\sqsupseteq"),
+    ("⊔", "\\sqcup"),
+    ("⊓", "\\sqcap"),
+    ("⊎", "\\uplus"),
+    ("≀", "\\wr"),
+    ("≪", "\\ll"),
+    ("≫", "\\gg"),
+    ("∼", "\\sim"),
+    ("≃", "\\simeq"),
+    ("≈", "\\approx"),
+    ("≍", "\\asymp"),
+    ("≅", "\\cong"),
+    ("≐", "\\doteq"),
+    ("∝", "\\propto"),
+    ("⋆", "\\star"),
+    ("◯", "\\bigcirc"),
+    ("⪯", "\\preceq"),
+    ("⪰", "\\succeq"),
+    ("●", "\\bullet"),
+    ("‥", ".."),
+];
+
 pub struct Lexer<'a> {
     input: &'a str,
     pos: usize,
@@ -488,7 +526,7 @@ impl<'a> Lexer<'a> {
     /// the subscript operator, not the head of the variable name.
     fn underscore_begins_ident(&self) -> bool {
         let before = &self.input[..self.pos];
-        if before.ends_with(']') || before.ends_with(">>") {
+        if before.ends_with(']') || before.ends_with(">>") || before.ends_with('⟩') {
             return false;
         }
         self.input[self.pos..]
@@ -573,32 +611,25 @@ impl<'a> Lexer<'a> {
                 if depth > 0 {
                     return Err(LexError::new("unterminated comment", opener));
                 }
-            } else if self.at_line_start() && self.peek_char() == Some('-') {
-                let start = self.pos;
+            } else if self.starts_with("----") {
+                let line_start = self.at_line_start();
                 while self.peek_char() == Some('-') {
                     self.advance();
                 }
-                let line_end = self.input[self.pos..]
-                    .find('\n')
-                    .map_or(self.input.len(), |end| self.pos + end);
-                let opens_module =
-                    self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE");
-                let at_column_0 = start == 0 || self.input[..start].ends_with('\n');
-                let closes_after = self.input[self.pos..line_end]
-                    .trim_start()
-                    .starts_with("====");
-                if self.pos - start >= 4 && (opens_module || at_column_0) {
-                    if opens_module {
-                        self.open_modules += 1;
-                        self.header_modules += 1;
-                        self.pos = header_end(&self.input[self.pos..line_end])
-                            .map_or(line_end, |end| self.pos + end);
-                    } else if !closes_after {
-                        self.pos = line_end;
-                    }
-                } else {
-                    self.pos = start;
-                    break;
+                let module_line_end = line_start
+                    .then(|| {
+                        self.input[self.pos..]
+                            .find('\n')
+                            .map_or(self.input.len(), |end| self.pos + end)
+                    })
+                    .filter(|&line_end| {
+                        self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE")
+                    });
+                if let Some(line_end) = module_line_end {
+                    self.open_modules += 1;
+                    self.header_modules += 1;
+                    self.pos = header_end(&self.input[self.pos..line_end])
+                        .map_or(line_end, |end| self.pos + end);
                 }
             } else if (self.at_line_start() && self.peek_char() == Some('='))
                 || self.starts_with("====")
@@ -640,6 +671,18 @@ impl<'a> Lexer<'a> {
 
     fn starts_with(&self, s: &str) -> bool {
         self.input[self.pos..].starts_with(s)
+    }
+
+    fn unicode_operator(&mut self) -> Option<Token> {
+        if self.input.as_bytes().get(self.pos).is_none_or(u8::is_ascii) {
+            return None;
+        }
+        let (symbol, ascii) = UNICODE_OPERATORS
+            .iter()
+            .find(|(symbol, _)| self.starts_with(symbol))?;
+        let token = Lexer::new(ascii).next_token_inner().ok()?;
+        self.pos += symbol.len();
+        Some(token)
     }
 
     fn backslash_operator(&mut self) -> Option<Token> {
@@ -698,6 +741,10 @@ impl<'a> Lexer<'a> {
                 Some(error) => Err(error.message),
                 None => Ok(Token::Eof),
             };
+        }
+
+        if let Some(token) = self.unicode_operator() {
+            return Ok(token);
         }
 
         if self.consume("<=>") || self.consume("≡") {
@@ -1168,6 +1215,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn next_token_inner(&mut self) -> Result<Token, LexError> {
+        if let Some(token) = self.unicode_operator() {
+            return Ok(token);
+        }
         if self.consume("<=>") || self.consume("≡") {
             return Ok(Token::Equiv);
         }
@@ -1714,6 +1764,10 @@ mod tests {
                 .tokenize()
                 .is_ok()
         );
+        assert_eq!(
+            Lexer::new("---- MODULE M ---- ----\nx == 1\n====\n").tokenize(),
+            Lexer::new("---- MODULE M ----\nx == 1\n====\n").tokenize()
+        );
     }
 
     #[test]
@@ -1730,12 +1784,38 @@ mod tests {
     }
 
     #[test]
+    fn a_unicode_operator_lexes_as_its_ascii_form() {
+        for (symbol, ascii) in UNICODE_OPERATORS {
+            let unicode = Lexer::new(&format!("a {symbol} b")).tokenize();
+            let expected = Lexer::new(&format!("a {ascii} b")).tokenize();
+            assert_eq!(unicode, expected, "{symbol} vs {ascii}");
+            assert!(unicode.is_ok(), "{symbol}: {unicode:?}");
+        }
+    }
+
+    #[test]
     fn a_long_line_lexes_in_linear_time() {
         let elements: Vec<String> = (0..200_000).map(|n| n.to_string()).collect();
         let input = format!("S == <<{}>>", elements.join(", "));
         let started = std::time::Instant::now();
         let tokens = Lexer::new(&input).tokenize().unwrap();
         assert_eq!(tokens.len(), 2 * elements.len() + 4);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn fewer_than_four_dashes_do_not_open_a_module() {
+        let tokens = Lexer::new("x == 1\n- MODULE M\n").tokenize().unwrap();
+        assert_eq!(tokens[3], Token::Minus, "{tokens:?}");
+        assert_eq!(tokens[4], Token::Module, "{tokens:?}");
+    }
+
+    #[test]
+    fn separators_on_one_line_lex_in_linear_time() {
+        let input = format!("Inv == TRUE {}", "---- ".repeat(200_000));
+        let started = std::time::Instant::now();
+        let tokens = Lexer::new(&input).tokenize().unwrap();
+        assert_eq!(tokens.len(), 4);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 

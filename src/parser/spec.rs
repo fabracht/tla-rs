@@ -169,7 +169,7 @@ impl Parser {
                             };
                             let is_zero_arg = params.is_none();
                             if is_zero_arg && name.ends_with("Spec") {
-                                self.extract_fairness_and_liveness(&name, &body);
+                                self.extract_fairness_and_liveness(&name, name_span, &body);
                                 self.definitions.insert(name, body);
                                 continue;
                             }
@@ -461,7 +461,12 @@ impl Parser {
         Some(params)
     }
 
-    fn extract_fairness_and_liveness(&mut self, name: &Arc<str>, expr: &Expr) {
+    fn extract_fairness_and_liveness(
+        &mut self,
+        name: &Arc<str>,
+        name_span: crate::span::Span,
+        expr: &Expr,
+    ) {
         let mut liveness = Vec::new();
         let mut warnings = Vec::new();
         crate::ast::collect_temporal(
@@ -478,10 +483,8 @@ impl Parser {
                 from_specification: true,
             }));
         for warning in warnings {
-            self.warnings.push(crate::span::Spanned::new(
-                warning,
-                crate::span::Span::default(),
-            ));
+            self.warnings
+                .push(crate::span::Spanned::new(warning, name_span));
         }
     }
 

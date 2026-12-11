@@ -1874,3 +1874,176 @@ fn validate_spec_warns_about_a_definition_of_an_extended_module_that_did_not_par
         "got: {warnings:?}"
     );
 }
+
+const CFG_ERROR_SPEC: &str = "test_cases/should_error/cfg_error_warnings/cfg_error_warnings.tla";
+
+fn names_every_unparsed_definition(warnings: &[tla_checker::mcp::schema::ParseWarning]) -> bool {
+    ["Init", "InvBad", "Live"].iter().all(|name| {
+        warnings.iter().any(|w| {
+            w.message.contains(&format!(
+                "`{name}` is defined, but its definition did not parse"
+            )) || w
+                .message
+                .contains(&format!("failed to parse operator '{name}'"))
+        })
+    })
+}
+
+#[test]
+fn validate_spec_keeps_the_parse_warnings_when_the_cfg_fails() {
+    let out = runner::validate_spec(&ValidateSpecInput {
+        spec_path: CFG_ERROR_SPEC.to_string(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    assert!(matches!(out.status, ValidationStatus::Error));
+    let error = out
+        .error
+        .as_ref()
+        .map(|e| e.message.clone())
+        .unwrap_or_default();
+    assert!(error.contains("cfg apply error"), "{error}");
+    assert!(
+        names_every_unparsed_definition(&out.warnings),
+        "got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn list_invariants_keeps_the_parse_warnings_when_the_cfg_fails() {
+    let out = runner::list_invariants(&ListInvariantsInput {
+        spec_path: CFG_ERROR_SPEC.to_string(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    assert!(matches!(out.status, ValidationStatus::Error));
+    assert!(
+        names_every_unparsed_definition(&out.warnings),
+        "got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn check_spec_keeps_the_parse_warnings_when_the_cfg_fails() {
+    let out = runner::check_spec(&CheckSpecInput {
+        spec_path: CFG_ERROR_SPEC.to_string(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    });
+    assert!(
+        matches!(out.outcome, CheckOutcome::Error { .. }),
+        "got: {:?}",
+        out.outcome
+    );
+    assert!(
+        names_every_unparsed_definition(&out.warnings),
+        "got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn check_spec_keeps_the_parse_warnings_when_the_state_constraint_fails() {
+    let path = std::env::temp_dir().join("tla_mcp_constraint_warn_spec.tla");
+    std::fs::write(
+        &path,
+        "---- MODULE ConstraintWarn ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nBad == x +++ ))\n====\n",
+    )
+    .unwrap();
+    let out = runner::check_spec(&CheckSpecInput {
+        spec_path: path.to_string_lossy().into_owned(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: Some(true),
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: Some("x +++ ))".to_string()),
+        liveness_engine: None,
+        config_path: None,
+    });
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        matches!(out.outcome, CheckOutcome::Error { .. }),
+        "got: {:?}",
+        out.outcome
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.message.contains("failed to parse operator 'Bad'")),
+        "got: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn validate_spec_gives_a_span_to_warnings_at_end_of_input_and_on_temporal_parts() {
+    let path = std::env::temp_dir().join("tla_mcp_warning_spans.tla");
+    std::fs::write(
+        &path,
+        "---- MODULE WarnSpans ----\nVARIABLE x\nInit == x = 0\nNext == x' = x\nSpec == Init /\\ [][Next]_x /\\ <<Next>>_x\nBad == 1 +\n====\n",
+    )
+    .unwrap();
+    let out = runner::validate_spec(&ValidateSpecInput {
+        spec_path: path.to_string_lossy().into_owned(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    let _ = std::fs::remove_file(&path);
+    let line_of = |needle: &str| {
+        out.warnings
+            .iter()
+            .find(|w| w.message.contains(needle))
+            .and_then(|w| w.span.as_ref())
+            .map(|span| span.start_line)
+    };
+    assert_eq!(line_of("end of input"), Some(7), "{:?}", out.warnings);
+    assert_eq!(line_of("dropping"), Some(5), "{:?}", out.warnings);
+}
+
+#[test]
+fn replay_scenario_evaluates_assumes_first() {
+    let replay = |name: &str, scenario: &str| {
+        runner::replay_scenario(&ReplayScenarioInput {
+            spec_path: format!("test_cases/scenario_assume/{name}.tla"),
+            scenario: scenario.to_string(),
+            constants: BTreeMap::new(),
+            config_path: None,
+            liveness_engine: None,
+        })
+    };
+    let refused = replay("scenario_assume_false", "step: x' = 1\n");
+    assert!(
+        matches!(refused.status, ScenarioStatus::Error),
+        "a false ASSUME must stop the replay, got {:?}",
+        refused.status
+    );
+    let replayed = replay("scenario_assume_tlcset", "step: x' = 9\n");
+    assert!(
+        matches!(replayed.status, ScenarioStatus::Ok),
+        "the ASSUME's TLCSet must have run, got {:?}",
+        replayed.status
+    );
+    assert_eq!(replayed.trace[1].state.vars.get("x").unwrap().display, "9");
+}
