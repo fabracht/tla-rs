@@ -114,7 +114,7 @@ Cross-checked against:
 | `Append(s, e)` | Append element |
 | `\o` | Concatenation (disambiguated from octal by context) |
 | `SubSeq(s, m, n)` | Subsequence |
-| `SelectSeq(s, Test)` | Filter sequence by predicate |
+| `SelectSeq(s, Test)` | Filter sequence by predicate (`Test` a `LAMBDA`, operator name, operator parameter, `LET` operator or instance operator) |
 | `Seq(S)` | Set of all sequences (membership tests only, not enumerable) |
 
 As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements are UTF-16 code units: `Len("abc") = 3`, `"ab" \o "c" = "abc"`, `SubSeq("abcd", 2, 3) = "bc"`, `Tail("abc") = "bc"`, `Len("😀") = 2`. `Head`, `Append` and indexing (`"abc"[1]`) reject a string, as TLC does.
@@ -155,7 +155,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `SystemTime` | Current time in ms since epoch (a tla-rs built-in, not defined in TLC.tla) |
 | `JavaTime` | Not supported: evaluating it is an error (use `SystemTime`) |
 | `Permutations(S)` | All permutations of set (max 10 elements by default; `--max-permutations`) |
-| `SortSeq(s, cmp)` | Sort sequence with comparator LAMBDA |
+| `SortSeq(s, cmp)` | Sort sequence with comparator (`LAMBDA` or any operator, as for `SelectSeq`), in TLC's insertion order; a comparator error is reported |
 | `RandomElement(S)` | Random element from set (deterministic with seed) |
 | `TLCGet(i)` | Get the value `TLCSet` stored at index i (an error when none was stored, as in TLC), or a statistic by string key (below) |
 | `TLCSet(i, v)` | Set TLC state value at index i |
@@ -198,7 +198,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `EXTENDS` | Import module |
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
-| `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE |
+| `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
 | `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
 | `I == INSTANCE M WITH p <- e` | Named instantiation, in the root, in a module it extends, or in an instanced module (one per instance of that module, with its `WITH` applied); `I!Op` reaches every definition of M, those M gets through `EXTENDS` and unnamed `INSTANCE` included |
@@ -307,7 +307,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ## Not Implemented ✗
 
 ### Proof Constructs
-- `THEOREM`, `LEMMA`, `COROLLARY` - Parsed and skipped
+- `THEOREM`, `LEMMA`, `COROLLARY` - `THEOREM Name == e` defines `Name` for expressions (as in SANY), but a cfg directive cannot name it (as in TLC); the proof and unnamed theorems are skipped
 - `PROOF`, `BY`, `QED` - Parsed and skipped
 - Proof steps (`<1>1.`, etc.) - Parsed and skipped
 

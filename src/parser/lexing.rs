@@ -9,6 +9,8 @@ use crate::span::{Span, Spanned};
 use super::error::{ParseError, Result};
 
 pub struct Parser {
+    pub(super) unclosed_module: Option<ParseError>,
+    pub(super) first_definition_error: Option<ParseError>,
     pub(super) tokens: Vec<Spanned<Token>>,
     pub(super) pos: usize,
     pub(super) paren_depth: u32,
@@ -53,6 +55,7 @@ pub struct Parser {
     /// to the overridden definition is left as a call of `Op`, not inlined, and
     /// renamed to `Def` once the module is parsed, where it is not bound.
     pub(super) operator_overrides: super::OperatorOverrides,
+    pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
     /// The name in the module's `MODULE` header.
     pub(super) module_name: Option<Arc<str>>,
 }
@@ -101,6 +104,8 @@ impl Parser {
         let mut lexer = Lexer::new(input);
         let tokens = lexer.tokenize_spanned()?;
         Ok(Self {
+            unclosed_module: lexer.unclosed_module().map(ParseError::from),
+            first_definition_error: None,
             tokens,
             pos: 0,
             source: Source::new("", input),
@@ -123,6 +128,7 @@ impl Parser {
             warned_slash: false,
             user_infix_ops: BTreeSet::new(),
             operator_overrides: BTreeMap::new(),
+            theorem_names: std::collections::BTreeSet::new(),
             module_name: super::module_name(input),
         })
     }

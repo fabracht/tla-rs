@@ -42,6 +42,9 @@ impl Parser {
         let mut invariant_names = Vec::new();
 
         while *self.peek() != Token::Eof {
+            self.paren_depth = 0;
+            self.list_col_stack.clear();
+            self.let_scope.clear();
             match self.peek() {
                 Token::Module => {
                     self.advance();
@@ -56,34 +59,65 @@ impl Parser {
                 Token::Variables => {
                     self.advance();
                     let declared = self.parse_declared_names(&vars, true)?;
+                    self.forget_theorems(&declared);
                     vars.extend(declared);
                 }
                 Token::Constants => {
                     self.advance();
                     let declared = self.parse_declared_names(&vars, false)?;
+                    self.forget_theorems(&declared);
                     self.constants.extend(declared);
                 }
                 Token::Assume => {
                     self.advance();
-                    if let Token::Ident(_) = self.peek() {
-                        let start = self.pos;
+                    if let Token::Ident(name) = self.peek().clone()
+                        && *self.peek_n(1) == Token::EqEq
+                    {
                         self.advance();
-                        if *self.peek() == Token::EqEq {
-                            self.advance();
-                            let expr = self.parse_expr()?;
+                        self.advance();
+                        let expr = self.parse_expr()?;
+                        if self.constants.contains(&name) || vars.contains(&name) {
                             self.assumes.push(expr);
                             continue;
                         }
-                        self.pos = start;
+                        self.theorem_names.insert(name.clone());
+                        self.definitions.insert(name, expr.clone());
+                        self.assumes.push(expr);
+                        continue;
                     }
                     let expr = self.parse_expr()?;
                     self.assumes.push(expr);
                 }
                 Token::Theorem | Token::Lemma => {
                     self.advance();
-                    if matches!(self.peek(), Token::Ident(_)) && *self.peek_n(1) == Token::EqEq {
+                    if let Token::Ident(name) = self.peek().clone()
+                        && *self.peek_n(1) == Token::EqEq
+                        && !self.constants.contains(&name)
+                        && !vars.contains(&name)
+                    {
                         self.advance();
                         self.advance();
+                        let start = self.pos;
+                        let warnings = self.warnings.len();
+                        let warned_slash = self.warned_slash;
+                        match self.parse_expr() {
+                            Ok(expr)
+                                if self.at_unit_start()
+                                    || matches!(self.peek(), Token::Ident(word) if word.as_ref() == "PROOF") =>
+                            {
+                                self.theorem_names.insert(name.clone());
+                                self.definitions.insert(name, expr);
+                                if !self.at_unit_start() {
+                                    self.skip_to_next_definition();
+                                }
+                                continue;
+                            }
+                            _ => {
+                                self.pos = start;
+                                self.warnings.truncate(warnings);
+                                self.warned_slash = warned_slash;
+                            }
+                        }
                     }
                     self.skip_to_next_definition();
                 }
@@ -145,6 +179,9 @@ impl Parser {
                             self.recover_definition(&name, name_pos, name_span, infix, error)
                         }
                     };
+                    if self.theorem_names.remove(&name) {
+                        self.definitions.remove(&name);
+                    }
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {
                             self.user_infix_ops.insert(symbol.clone());
@@ -315,7 +352,19 @@ impl Parser {
             temporal_assumptions: Vec::new(),
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
+            theorem_names: self.theorem_names.clone(),
         })
+    }
+
+    /// Drops the theorems named like `declared`, constants or variables a module
+    /// declares: a theorem of an inline submodule is not in scope in its enclosing
+    /// module, where the declared name refers to the constant or variable.
+    fn forget_theorems(&mut self, declared: &[Arc<str>]) {
+        for name in declared {
+            if self.theorem_names.remove(name) {
+                self.definitions.remove(name);
+            }
+        }
     }
 
     fn parse_infix_definition(&mut self, symbol: Arc<str>, column: u32) -> Result<Definition> {
@@ -394,6 +443,11 @@ impl Parser {
         let span = error.span.unwrap_or(name_span);
         let (line, column) = self.source.line_char_col(span.start);
         let message = error.to_string();
+        if self.first_definition_error.is_none() {
+            self.first_definition_error = Some(
+                ParseError::new(format!("failed to parse {label}: {message}")).with_span(span),
+            );
+        }
         self.warnings.push(crate::span::Spanned::new(
             format!("failed to parse {label}: {message}"),
             span,

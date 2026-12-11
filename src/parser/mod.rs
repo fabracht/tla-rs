@@ -50,8 +50,7 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
 }
 
 pub fn parse(input: &str) -> Result<Spec> {
-    let mut parser = Parser::new(input)?;
-    parser.parse_spec()
+    parse_with_warnings(input).map(|(spec, _)| spec)
 }
 
 pub fn parse_with_warnings(input: &str) -> Result<(Spec, Vec<Spanned<String>>)> {
@@ -68,6 +67,9 @@ pub fn parse_with_overrides(
     parser.operator_overrides = overrides.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
+    if let Some(unclosed) = parser.unclosed_module.take() {
+        return Err(parser.first_definition_error.take().unwrap_or(unclosed));
+    }
     Ok((spec, warnings))
 }
 
@@ -977,15 +979,29 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
-    fn a_theorem_name_is_not_a_definition() {
+    fn a_theorem_name_is_a_definition_but_not_an_invariant() {
         let spec = parse(
             "VARIABLE x\nInit == x = 0\nLEMMA TypeOKInductive == ASSUME NEW y \\in {0, 1} PROVE y \\in {0, 1}\nTHEOREM InvT == x = x\nNext == x' = x",
         )
         .expect("the spec parses");
         assert!(!spec.definitions.contains_key("TypeOKInductive"));
-        assert!(!spec.definitions.contains_key("InvT"));
+        assert!(spec.definitions.contains_key("InvT"));
         assert!(spec.invariants.is_empty());
         assert!(spec.next.is_some());
+    }
+
+    #[test]
+    fn a_theorem_that_does_not_parse_keeps_the_division_warning() {
+        let (_, warnings) = parse_with_warnings(
+            "VARIABLE x\nInit == x = 0\nTHEOREM T == x / 2 = 0 /\\ (Init => \\EE y : y = x)\nHalf == x / 2\nNext == x' = x",
+        )
+        .expect("the spec parses");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.value.contains("integer division")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

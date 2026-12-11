@@ -1195,13 +1195,6 @@
   "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Prop': unexpected `(` (expected `)`, found `(`) --> TSXPropParam.tla:14:14 error applying TSXPropParam.cfg: PROPERTY `Prop` is defined, but its definition did n"
  },
  {
-  "id": "TSXPropParam2",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
- },
- {
   "id": "TSXTLCCache",
   "tlc": "pass 1",
   "observed": "error",
