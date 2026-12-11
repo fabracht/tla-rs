@@ -216,6 +216,51 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_of_a_parenthesized_operand_is_the_operand_unchanged() {
+        for source in [
+            "UNCHANGED (<<x, y>>)",
+            "UNCHANGED ((<<x, y>>))",
+            "UNCHANGED (x)",
+        ] {
+            let bare = source.replace(['(', ')'], "");
+            assert_eq!(
+                format!("{:?}", parse_expr(source).unwrap()),
+                format!("{:?}", parse_expr(&bare).unwrap()),
+                "{source}"
+            );
+        }
+        assert!(matches!(
+            parse_expr("UNCHANGED (f[1])").unwrap(),
+            Expr::Eq(_, _)
+        ));
+        assert!(parse_expr("UNCHANGED (<<x, y>>").is_err());
+    }
+
+    #[test]
+    fn always_of_a_parenthesized_box_action_is_the_box_action() {
+        let bare = format!("{:?}", parse_expr("[][x' > x]_<<x, y>>").unwrap());
+        for source in [
+            "[]([x' > x]_<<x, y>>)",
+            "[]([x' > x]_(<<x, y>>))",
+            "[](([x' > x]_<<x, y>>))",
+        ] {
+            let parsed = parse_expr(source).unwrap();
+            assert!(matches!(parsed, Expr::BoxAction(_, _)), "{source}");
+            assert_eq!(format!("{parsed:?}"), bare, "{source}");
+        }
+        let conjunction = parse_expr("x = 0 /\\ []([x' > x]_x) /\\ y = 0").unwrap();
+        assert!(
+            matches!(&conjunction, Expr::And(left, _) if matches!(left.as_ref(), Expr::And(_, action) if matches!(action.as_ref(), Expr::BoxAction(_, _)))),
+            "{conjunction:?}"
+        );
+        assert!(matches!(
+            parse_expr("[]([f EXCEPT ![1] = 2] = f)").unwrap(),
+            Expr::Always(_)
+        ));
+        assert!(matches!(parse_expr("[](x > 0)").unwrap(), Expr::Always(_)));
+    }
+
+    #[test]
     fn parse_if_then_else() {
         let expr = parse_expr("IF x > 0 THEN x ELSE 0").unwrap();
         assert!(matches!(expr, Expr::If(_, _, _)));
@@ -614,6 +659,45 @@ THEN x' = 1 ELSE x' = 2";
             panic!("expected the label, got {labeled:?}");
         };
         assert_eq!(disjuncts(body), 2, "got {body:?}");
+    }
+
+    #[test]
+    fn label_inside_parentheses_labels_the_parenthesized_expression() {
+        let expr = parse_expr("(lbl :: x) >= 0").unwrap();
+        let Expr::Ge(left, _) = &expr else {
+            panic!("expected a comparison, got {expr:?}");
+        };
+        assert!(
+            matches!(left.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {left:?}"
+        );
+    }
+
+    #[test]
+    fn label_on_the_right_operand_of_an_infix_conjunction_is_accepted() {
+        let expr = parse_expr("x < 5 /\\ lbl :: x' = x + 1").unwrap();
+        let Expr::And(_, labeled) = &expr else {
+            panic!("expected a conjunction, got {expr:?}");
+        };
+        assert!(
+            matches!(labeled.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {labeled:?}"
+        );
+    }
+
+    #[test]
+    fn label_with_parameters_is_a_label() {
+        let expr = parse_expr("lbl(i, j) :: x' = 3").unwrap();
+        assert!(
+            matches!(&expr, Expr::LabeledAction(name, _) if name.as_ref() == "lbl"),
+            "got {expr:?}"
+        );
+    }
+
+    #[test]
+    fn operator_call_is_not_taken_for_a_label() {
+        let expr = parse_expr("f(i, j) = 1").unwrap();
+        assert!(matches!(&expr, Expr::Eq(..)), "got {expr:?}");
     }
 
     fn conjuncts(e: &Expr) -> usize {

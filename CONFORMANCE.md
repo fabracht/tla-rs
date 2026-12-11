@@ -1,0 +1,93 @@
+# TLC conformance
+
+tla-rs is checked against TLC mechanically: every conformance case carries the outcome a
+real TLC run produced, and a test fails when tla-rs stops agreeing with it. A change is
+correct when the gate says so, not when its author believes so.
+
+## Authority
+
+1. TLC with `-workers 1` decides. Its recorded output is the expected result.
+2. Where tla-rs differs from TLC on purpose (sound liveness under `SYMMETRY`, running
+   without `INIT`/`NEXT` in the cfg), the case stays in the expected failures with that
+   reason. It is never deleted to make the count look better.
+3. A recorded TLC answer counts only once a local TLC has reproduced it
+   (`scripts/conformance-oracle.sh`). Cases it did not reproduce are listed in the
+   corpus's `unconfirmed.txt` and are not run.
+
+## What is compared
+
+| TLC result | Compared |
+|---|---|
+| exit 0 | pass, and the number of distinct states |
+| exit 10 | assumption violation |
+| exit 11 | deadlock |
+| exit 12 or 13 | property violation (invariant, action, initial-state or temporal) |
+| any other exit | error (the class of the error is not compared) |
+
+Not compared yet: the name of the violated property, the search depth and the length of
+the counterexample.
+
+## Corpora
+
+| Corpus | Where | Cases | Source |
+|---|---|---|---|
+| `tlx` | `tests/conformance/tlx` | 429 run, 15 unconfirmed | the `tests/specs` suite of tlaplus-x/tlx at commit `722968e` (MIT, `tests/conformance/tlx/LICENSE`), with its TLC 2026.10.02 outputs |
+
+The liveness corpus (`tests/liveness_corpus`, `tests/liveness_oracle.rs`) follows the same
+rules with its own manifest.
+
+A case is `specs/<id>.tla` with `specs/<id>.cfg` and the TLC record `specs/tlc/<id>.out`.
+A `specs/<id>.flags` file holds TLC flags; only `-deadlock` is supported, and a case with
+any other flag is not run.
+
+## The gate
+
+`cargo test --test conformance` runs the built `tla` binary on every case, four at a time,
+each stopped at 60 s or 1 GiB of memory. `expected_failures.json` lists every case that
+differs from TLC, with what tla-rs reports (`observed`), its cause group (`group`) and the
+message (`reason`). The gate fails when:
+
+- a case outside the list differs from TLC: a regression;
+- a listed case now agrees with TLC: remove its entry in the same change;
+- a listed case differs in a new way: the change moved it, so update the entry or fix it.
+
+An entry may carry `"flaky": true` only when its outcome depends on timing or on the
+memory cap (a case stopped at the cap on one machine can fail on its own on another).
+`TLA_CONFORMANCE_REPORT=<file>` writes every case's expected and observed outcome and its
+run time.
+
+## Working a failure
+
+1. Work a root cause, not a single case and not a whole `group`: a group is a symptom
+   sorted by error message and can hold several unrelated causes ("state count differs"
+   holds at least four).
+2. Open or find the issue for the root cause, list the case ids in it, and put its number
+   in the `issue` field of those entries.
+3. Fix it. The fix removes the entries of the cases that now agree, and adds a regression
+   test of its own under `test_cases/`.
+4. A case TLC gets wrong is not fixed toward TLC: record the evidence in the entry's
+   reason.
+
+## Documented differences
+
+Cases in the group "depends on TLC's value order" pass in TLC only because the spec
+asserts which element `CHOOSE` picks. TLC orders strings and model values by when it
+first created them (cfg, then module tokens, then run-time strings in evaluation order);
+tla-rs orders them by value. TLA+ allows either pick, and reproducing TLC's order would
+tie tla-rs to TLC's evaluation order. They stay listed and are not raid work.
+
+Cases in the group "runs without INIT or NEXT in the cfg" are errors in TLC because the
+cfg names no initial predicate or next-state relation; tla-rs takes the definitions named
+`Init` and `Next`. That is a tla-rs feature and stays.
+
+## Adding a corpus
+
+1. Put the specs, cfgs and TLC outputs under `tests/conformance/<name>/specs`, with the
+   source's license.
+2. Run `scripts/conformance-oracle.sh <name>` with a local TLC; move what it does not
+   reproduce to `unconfirmed.txt`.
+3. Run the gate with `TLA_CONFORMANCE_REPORT` and write `expected_failures.json` from it.
+4. Add a `#[test]` for the corpus in `tests/conformance.rs` and a row to the table above.
+
+Candidates, in order: the FuzzTLA stock preset, tlaplus/Examples, TLC's own regression
+suite.

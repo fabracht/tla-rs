@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,7 +16,7 @@ use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, expr_contains, expr_references, init_states, make_primed_names,
-    next_states, update_checker_stats,
+    next_states, set_checker_level, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -211,6 +211,35 @@ pub struct PropertyStats {
     pub depth_total: BTreeMap<usize, usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuccessorCheck {
+    Constraint,
+    Refinement,
+    View,
+    ActionProperty,
+}
+
+impl SuccessorCheck {
+    /// The cfg directive or mapping the check comes from, as an error note names it.
+    pub fn description(self) -> &'static str {
+        match self {
+            SuccessorCheck::Constraint => "CONSTRAINT",
+            SuccessorCheck::Refinement => "the refinement check (--check-refinement)",
+            SuccessorCheck::View => "VIEW",
+            SuccessorCheck::ActionProperty => "an action PROPERTY",
+        }
+    }
+
+    pub fn json_status(self) -> &'static str {
+        match self {
+            SuccessorCheck::Constraint => "constraint_error",
+            SuccessorCheck::Refinement => "refinement_error",
+            SuccessorCheck::View => "view_error",
+            SuccessorCheck::ActionProperty => "property_error",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum CheckResult {
     Ok(CheckStats),
@@ -221,6 +250,15 @@ pub enum CheckResult {
     Deadlock(Vec<State>, Vec<Option<Arc<str>>>, CheckStats),
     InitError(EvalError),
     NextError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
+    /// An error evaluating a check on a successor `Next` produced; the trace ends
+    /// at that successor.
+    SuccessorError(
+        SuccessorCheck,
+        EvalError,
+        Vec<State>,
+        Vec<Option<Arc<str>>>,
+        Option<String>,
+    ),
     InvariantError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
     LivenessError(LivenessError, CheckStats),
     MaxStatesExceeded(CheckStats),
@@ -976,7 +1014,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         };
 
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
-    let mut excluded_checked: HashSet<State> = HashSet::new();
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
     let max_violation_traces: usize = 10;
@@ -1048,136 +1085,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         base_env.clone()
     };
 
-    for state in initial {
-        let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
-            Ok(passes) => passes,
-            Err(e) => return CheckResult::InitError(e),
-        };
-        if !init_properties.is_empty() {
-            if !config.continue_on_violation {
-                match violated_invariants(spec, &state, &base_env, &defs) {
-                    Ok(violated) => {
-                        if let Some(&first) = violated.first() {
-                            stats.elapsed_secs = elapsed_secs();
-                            return CheckResult::InvariantViolation(
-                                Counterexample {
-                                    trace: vec![state.clone()],
-                                    actions: vec![None],
-                                    violated_invariant: first,
-                                },
-                                stats,
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        return CheckResult::InvariantError(
-                            e,
-                            vec![state.clone()],
-                            vec![None],
-                            None,
-                        );
-                    }
-                }
-            }
-            let mut env = base_env.clone();
-            bind_state(&mut env, &spec.vars, &state);
-            let init_ctx = EvalContext {
-                state_vars: spec.vars.clone(),
-            };
-            for (name, predicate) in &init_properties {
-                match eval_with_context(predicate, &mut env, &defs, &init_ctx) {
-                    Ok(Value::Bool(true)) => {}
-                    Ok(Value::Bool(false)) => {
-                        stats.elapsed_secs = elapsed_secs();
-                        return CheckResult::PropertyViolation(
-                            PropertyViolation {
-                                property: (*name).clone(),
-                                kind: PropertyViolationKind::Init,
-                                trace: vec![state.clone()],
-                                actions: vec![None],
-                            },
-                            stats,
-                        );
-                    }
-                    Ok(other) => {
-                        return CheckResult::InitError(EvalError::type_mismatch_ctx(
-                            "Bool", other, "PROPERTY",
-                        ));
-                    }
-                    Err(e) => return CheckResult::InitError(e),
-                }
-            }
-        }
-        if !within_constraints {
-            if spec.invariants.is_empty() || !excluded_checked.insert(state.clone()) {
-                continue;
-            }
-            let violated = match violated_invariants(spec, &state, &base_env, &defs) {
-                Ok(violated) => violated,
-                Err(e) => {
-                    return CheckResult::InvariantError(e, vec![state.clone()], vec![None], None);
-                }
-            };
-            if let Some(&first) = violated.first() {
-                if !config.continue_on_violation {
-                    stats.elapsed_secs = elapsed_secs();
-                    return CheckResult::InvariantViolation(
-                        Counterexample {
-                            trace: vec![state.clone()],
-                            actions: vec![None],
-                            violated_invariant: first,
-                        },
-                        stats,
-                    );
-                }
-                for idx in violated {
-                    violation_counts_by_inv[idx] += 1;
-                    stats.violation_count += 1;
-                    if stats.violation_traces.len() < max_violation_traces {
-                        stats.violation_traces.push(Counterexample {
-                            trace: vec![state.clone()],
-                            actions: vec![None],
-                            violated_invariant: idx,
-                        });
-                    }
-                }
-            }
-            continue;
-        }
-        if let Some(refinement) = &refinement {
-            match refinement.init_holds(&state, &spec.vars, &base_env, &defs) {
-                Ok(true) => {}
-                Ok(false) => {
-                    stats.elapsed_secs = elapsed_secs();
-                    return CheckResult::RefinementViolation(
-                        RefinementViolation {
-                            trace: vec![state.clone()],
-                            actions: vec![None],
-                            alias: refinement.alias(),
-                            at_init: true,
-                        },
-                        stats,
-                    );
-                }
-                Err(e) => return CheckResult::InitError(e),
-            }
-        }
-        let canonical = symmetry.canonicalize(&state).into_owned();
-        let (idx, is_new) =
-            match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
-                Ok(inserted) => inserted,
-                Err(e) => return CheckResult::InitError(e),
-            };
-        if is_new {
-            parent.push(None);
-            parent_action.push(None);
-            if collect_edges {
-                all_edges.push(Vec::new());
-            }
-            queue.push_back((idx, 1));
-        }
-    }
-
     let reconstruct_trace = |state_idx: usize,
                              states: &IndexSet<State>,
                              parent: &[Option<usize>],
@@ -1248,6 +1155,145 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         None
     };
 
+    let mut initial_generated: usize = 0;
+    let mut kept_diameter: usize = 1;
+    for state in initial {
+        initial_generated += 1;
+        update_checker_stats(EvalCheckerStats {
+            distinct: states.len() as i64,
+            level: 1,
+            diameter: kept_diameter as i64,
+            queue: queue.len() as i64,
+            duration: elapsed_secs_i64(),
+            generated: initial_generated as i64,
+        });
+        let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
+            Ok(passes) => passes,
+            Err(e) => return CheckResult::InitError(e),
+        };
+        let (stored_idx, is_new) = if within_constraints {
+            let canonical = symmetry.canonicalize(&state).into_owned();
+            let (idx, is_new) =
+                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
+                    Ok(inserted) => inserted,
+                    Err(e) => return CheckResult::InitError(e),
+                };
+            if is_new {
+                parent.push(None);
+                parent_action.push(None);
+                if collect_edges {
+                    all_edges.push(Vec::new());
+                }
+                queue.push_back((idx, 1));
+            }
+            (Some(idx), is_new)
+        } else {
+            (None, true)
+        };
+        if !is_new {
+            continue;
+        }
+        update_checker_stats(EvalCheckerStats {
+            distinct: states.len() as i64,
+            level: 1,
+            diameter: 1,
+            queue: queue.len() as i64,
+            duration: elapsed_secs_i64(),
+            generated: (initial_generated + stats.transitions) as i64,
+        });
+        let violated = first_violated_invariant(spec, &state, &base_env, &defs);
+        let violated = match violated {
+            Ok(violated) => violated,
+            Err(e) => {
+                let dot = do_export(&states, &parent, stored_idx, &all_edges);
+                return CheckResult::InvariantError(e, vec![state.clone()], vec![None], dot);
+            }
+        };
+        if let Some(first) = violated {
+            if !config.continue_on_violation {
+                stats.elapsed_secs = elapsed_secs();
+                stats.max_depth_reached = stats.max_depth_reached.max(1);
+                stats.dot_graph = do_export(&states, &parent, stored_idx, &all_edges);
+                return CheckResult::InvariantViolation(
+                    Counterexample {
+                        trace: vec![state.clone()],
+                        actions: vec![None],
+                        violated_invariant: first,
+                    },
+                    stats,
+                );
+            }
+            record_invariant_violation(
+                &mut stats,
+                &mut violation_counts_by_inv,
+                first,
+                std::slice::from_ref(&state),
+                &[None],
+                max_violation_traces,
+            );
+        }
+        if !init_properties.is_empty() {
+            let mut env = base_env.clone();
+            bind_state(&mut env, &spec.vars, &state);
+            let init_ctx = EvalContext {
+                state_vars: spec.vars.clone(),
+            };
+            for (name, predicate) in &init_properties {
+                match eval_with_context(predicate, &mut env, &defs, &init_ctx) {
+                    Ok(Value::Bool(true)) => {}
+                    Ok(Value::Bool(false)) => {
+                        stats.elapsed_secs = elapsed_secs();
+                        record_violation_breakdown(
+                            &mut stats,
+                            &violation_counts_by_inv,
+                            &spec.invariant_names,
+                            &property_violation_counts,
+                        );
+                        return CheckResult::PropertyViolation(
+                            PropertyViolation {
+                                property: (*name).clone(),
+                                kind: PropertyViolationKind::Init,
+                                trace: vec![state.clone()],
+                                actions: vec![None],
+                            },
+                            stats,
+                        );
+                    }
+                    Ok(other) => {
+                        return CheckResult::InitError(EvalError::type_mismatch_ctx(
+                            "Bool", other, "PROPERTY",
+                        ));
+                    }
+                    Err(e) => return CheckResult::InitError(e),
+                }
+            }
+        }
+        if let Some(refinement) = &refinement {
+            match refinement.init_holds(&state, &spec.vars, &base_env, &defs) {
+                Ok(true) => {}
+                Ok(false) => {
+                    stats.elapsed_secs = elapsed_secs();
+                    record_violation_breakdown(
+                        &mut stats,
+                        &violation_counts_by_inv,
+                        &spec.invariant_names,
+                        &property_violation_counts,
+                    );
+                    return CheckResult::RefinementViolation(
+                        RefinementViolation {
+                            trace: vec![state.clone()],
+                            actions: vec![None],
+                            alias: refinement.alias(),
+                            at_init: true,
+                        },
+                        stats,
+                    );
+                }
+                Err(e) => return CheckResult::InitError(e),
+            }
+        }
+    }
+
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.max_depth_reached = stats.max_depth_reached.max(depth);
@@ -1255,10 +1301,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         update_checker_stats(EvalCheckerStats {
             distinct: states.len() as i64,
             level: depth as i64,
-            diameter: stats.max_depth_reached as i64,
+            diameter: kept_diameter as i64,
             queue: queue.len() as i64,
             duration: elapsed_secs_i64(),
-            generated: stats.transitions as i64,
+            generated: (initial_generated + stats.transitions) as i64,
         });
 
         let should_report = matches!(stats.states_explored, 1 | 10 | 100)
@@ -1288,12 +1334,24 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         if stats.states_explored > config.max_states {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::MaxStatesExceeded(stats);
         }
 
         if depth > config.max_depth {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::MaxDepthExceeded(stats);
         }
 
@@ -1302,6 +1360,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::MaxTimeExceeded(stats);
         }
 
@@ -1326,58 +1390,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         let ctx = EvalContext {
             state_vars: spec.vars.clone(),
         };
-
-        for (idx, invariant) in spec.invariants.iter().enumerate() {
-            match eval_with_context(invariant, &mut env, &defs, &ctx) {
-                Ok(Value::Bool(true)) => {}
-                Ok(Value::Bool(false)) => {
-                    if config.continue_on_violation {
-                        violation_counts_by_inv[idx] += 1;
-                        stats.violation_count += 1;
-                        if stats.violation_traces.len() < max_violation_traces {
-                            let (trace, actions) =
-                                reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                            stats.violation_traces.push(Counterexample {
-                                trace,
-                                actions,
-                                violated_invariant: idx,
-                            });
-                        }
-                    } else {
-                        let (trace, actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        stats.elapsed_secs = elapsed_secs();
-                        stats.dot_graph =
-                            do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::InvariantViolation(
-                            Counterexample {
-                                trace,
-                                actions,
-                                violated_invariant: idx,
-                            },
-                            stats,
-                        );
-                    }
-                }
-                Ok(other) => {
-                    let (trace, actions) =
-                        reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::InvariantError(
-                        EvalError::type_mismatch_ctx("Bool", other, "invariant evaluation"),
-                        trace,
-                        actions,
-                        dot,
-                    );
-                }
-                Err(e) => {
-                    let (trace, actions) =
-                        reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::InvariantError(e, trace, actions, dot);
-                }
-            }
-        }
 
         if !count_exprs.is_empty() {
             for (idx, (_name, expr)) in count_exprs.iter().enumerate() {
@@ -1418,6 +1430,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
+            record_violation_breakdown(
+                &mut stats,
+                &violation_counts_by_inv,
+                &spec.invariant_names,
+                &property_violation_counts,
+            );
             return CheckResult::Deadlock(trace, actions, stats);
         }
 
@@ -1427,6 +1445,135 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 .transitions_by_action
                 .entry(transition.action.clone())
                 .or_insert(0) += 1;
+            let successor_trace =
+                |states: &IndexSet<State>,
+                 parent: &[Option<usize>],
+                 parent_action: &[Option<Arc<str>>]| {
+                    let (mut trace, mut actions) =
+                        reconstruct_trace(current_idx, states, parent, parent_action);
+                    trace.push(transition.state.clone());
+                    actions.push(transition.action.clone());
+                    (trace, actions)
+                };
+            update_checker_stats(EvalCheckerStats {
+                distinct: states.len() as i64,
+                level: depth as i64 + 1,
+                diameter: kept_diameter as i64,
+                queue: queue.len() as i64,
+                duration: elapsed_secs_i64(),
+                generated: (initial_generated + stats.transitions) as i64,
+            });
+            let within_constraints =
+                state_passes_constraints(&transition.state, &mut constraint_env);
+            set_checker_level(depth as i64);
+            let within_constraints = match within_constraints {
+                Ok(passes) => passes,
+                Err(e) => {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                    return CheckResult::SuccessorError(
+                        SuccessorCheck::Constraint,
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                    );
+                }
+            };
+            let inserted = if within_constraints {
+                let canonical = symmetry.canonicalize(&transition.state).into_owned();
+                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
+                    Ok(inserted) => Some(inserted),
+                    Err(e) => {
+                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                        return CheckResult::SuccessorError(
+                            SuccessorCheck::View,
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                        );
+                    }
+                }
+            } else {
+                if needs_liveness_check {
+                    if excluded_successors.len() <= current_idx {
+                        excluded_successors.resize_with(current_idx + 1, Vec::new);
+                    }
+                    excluded_successors[current_idx].push(transition.state.clone());
+                }
+                None
+            };
+            if let Some((succ_idx, is_new)) = inserted {
+                if is_new {
+                    parent.push(Some(current_idx));
+                    parent_action.push(transition.action.clone());
+                    if collect_edges {
+                        all_edges.push(Vec::new());
+                    }
+                }
+                if collect_edges {
+                    if states
+                        .get_index(succ_idx)
+                        .is_some_and(|stored| *stored != transition.state)
+                    {
+                        renamed_successors.insert(
+                            (current_idx, all_edges[current_idx].len()),
+                            transition.state.clone(),
+                        );
+                    }
+                    all_edges[current_idx].push((succ_idx, transition.action.clone()));
+                }
+            }
+            if inserted.is_none_or(|(_, is_new)| is_new) {
+                if inserted.is_some() {
+                    kept_diameter = kept_diameter.max(depth + 1);
+                }
+                update_checker_stats(EvalCheckerStats {
+                    distinct: states.len() as i64,
+                    level: depth as i64 + 1,
+                    diameter: kept_diameter as i64,
+                    queue: queue.len() as i64,
+                    duration: elapsed_secs_i64(),
+                    generated: (initial_generated + stats.transitions) as i64,
+                });
+                let violated = first_violated_invariant(spec, &transition.state, &base_env, &defs);
+                set_checker_level(depth as i64);
+                let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
+                let violated = match violated {
+                    Ok(violated) => violated,
+                    Err(e) => {
+                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                        let dot = do_export(&states, &parent, error_state, &all_edges);
+                        return CheckResult::InvariantError(e, trace, actions, dot);
+                    }
+                };
+                if let Some(first) = violated {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    if !config.continue_on_violation {
+                        stats.elapsed_secs = elapsed_secs();
+                        stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
+                        stats.dot_graph = do_export(&states, &parent, error_state, &all_edges);
+                        return CheckResult::InvariantViolation(
+                            Counterexample {
+                                trace,
+                                actions,
+                                violated_invariant: first,
+                            },
+                            stats,
+                        );
+                    }
+                    record_invariant_violation(
+                        &mut stats,
+                        &mut violation_counts_by_inv,
+                        first,
+                        &trace,
+                        &actions,
+                        max_violation_traces,
+                    );
+                }
+            }
             if !action_properties.is_empty() {
                 match violated_action_property(
                     &action_properties,
@@ -1439,10 +1586,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 ) {
                     Ok(violated) if violated.is_empty() => {}
                     Ok(violated) => {
-                        let (mut trace, mut actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        trace.push(transition.state.clone());
-                        actions.push(transition.action.clone());
+                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                         let mut violations = violated.into_iter().map(|name| PropertyViolation {
                             property: name.clone(),
                             kind: PropertyViolationKind::Action,
@@ -1453,6 +1597,13 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             && let Some(first) = violations.next()
                         {
                             stats.elapsed_secs = elapsed_secs();
+                            record_violation_breakdown(
+                                &mut stats,
+                                &violation_counts_by_inv,
+                                &spec.invariant_names,
+                                &property_violation_counts,
+                            );
+                            stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
                             return CheckResult::PropertyViolation(first, stats);
                         }
                         for violation in violations {
@@ -1465,77 +1616,16 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         }
                     }
                     Err(e) => {
-                        let (trace, actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
+                        return CheckResult::SuccessorError(
+                            SuccessorCheck::ActionProperty,
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                        );
                     }
-                }
-            }
-            match state_passes_constraints(&transition.state, &mut constraint_env) {
-                Ok(true) => {}
-                Ok(false) => {
-                    if needs_liveness_check {
-                        if excluded_successors.len() <= current_idx {
-                            excluded_successors.resize_with(current_idx + 1, Vec::new);
-                        }
-                        excluded_successors[current_idx].push(transition.state.clone());
-                    }
-                    if spec.invariants.is_empty()
-                        || !excluded_checked.insert(transition.state.clone())
-                    {
-                        continue;
-                    }
-                    let violated = violated_invariants(spec, &transition.state, &base_env, &defs);
-                    let with_successor = || {
-                        let (mut trace, mut actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        trace.push(transition.state.clone());
-                        actions.push(transition.action.clone());
-                        (trace, actions)
-                    };
-                    let violated = match violated {
-                        Ok(violated) => violated,
-                        Err(e) => {
-                            let (trace, actions) = with_successor();
-                            let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                            return CheckResult::InvariantError(e, trace, actions, dot);
-                        }
-                    };
-                    if let Some(&first) = violated.first() {
-                        let (trace, actions) = with_successor();
-                        if !config.continue_on_violation {
-                            stats.elapsed_secs = elapsed_secs();
-                            stats.dot_graph =
-                                do_export(&states, &parent, Some(current_idx), &all_edges);
-                            return CheckResult::InvariantViolation(
-                                Counterexample {
-                                    trace,
-                                    actions,
-                                    violated_invariant: first,
-                                },
-                                stats,
-                            );
-                        }
-                        for idx in violated {
-                            violation_counts_by_inv[idx] += 1;
-                            stats.violation_count += 1;
-                            if stats.violation_traces.len() < max_violation_traces {
-                                stats.violation_traces.push(Counterexample {
-                                    trace: trace.clone(),
-                                    actions: actions.clone(),
-                                    violated_invariant: idx,
-                                });
-                            }
-                        }
-                    }
-                    continue;
-                }
-                Err(e) => {
-                    let (trace, actions) =
-                        reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::NextError(e, trace, actions, dot);
                 }
             }
             if let Some(refinement) = &refinement
@@ -1545,11 +1635,15 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 {
                     Ok(true) => {}
                     Ok(false) => {
-                        let (mut trace, mut actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        trace.push(transition.state.clone());
-                        actions.push(transition.action.clone());
+                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                         stats.elapsed_secs = elapsed_secs();
+                        record_violation_breakdown(
+                            &mut stats,
+                            &violation_counts_by_inv,
+                            &spec.invariant_names,
+                            &property_violation_counts,
+                        );
+                        stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
                         return CheckResult::RefinementViolation(
                             RefinementViolation {
                                 trace,
@@ -1561,44 +1655,20 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         );
                     }
                     Err(e) => {
-                        let (trace, actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
+                        return CheckResult::SuccessorError(
+                            SuccessorCheck::Refinement,
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                        );
                     }
                 }
             }
-            let canonical = symmetry.canonicalize(&transition.state).into_owned();
-            let (succ_idx, is_new) =
-                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
-                    Ok(inserted) => inserted,
-                    Err(e) => {
-                        let (trace, actions) =
-                            reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                        let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                        return CheckResult::NextError(e, trace, actions, dot);
-                    }
-                };
-            if collect_edges
-                && states
-                    .get_index(succ_idx)
-                    .is_some_and(|stored| *stored != transition.state)
-            {
-                renamed_successors.insert(
-                    (current_idx, all_edges[current_idx].len()),
-                    transition.state.clone(),
-                );
-            }
-            if is_new {
-                parent.push(Some(current_idx));
-                parent_action.push(transition.action.clone());
-                if collect_edges {
-                    all_edges.push(Vec::new());
-                }
+            if let Some((succ_idx, true)) = inserted {
                 queue.push_back((succ_idx, depth + 1));
-            }
-            if collect_edges {
-                all_edges[current_idx].push((succ_idx, transition.action));
             }
         }
     }
@@ -1606,21 +1676,13 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     stats.elapsed_secs = elapsed_secs();
     stats.dot_graph = do_export(&states, &parent, None, &all_edges);
 
-    if config.continue_on_violation {
-        stats.violations_by_invariant = violation_counts_by_inv
-            .iter()
-            .enumerate()
-            .filter(|(_, count)| **count > 0)
-            .map(|(idx, count)| {
-                let count = *count;
-                let name = spec.invariant_names.get(idx).and_then(|n| n.clone());
-                (name, count)
-            })
-            .collect();
-    }
-
+    record_violation_breakdown(
+        &mut stats,
+        &violation_counts_by_inv,
+        &spec.invariant_names,
+        &property_violation_counts,
+    );
     stats.property_stats = property_counters;
-    stats.violations_by_property = property_violation_counts.into_iter().collect();
     stats.properties_checked = properties_checked(spec, config, &stats);
 
     if needs_liveness_check {
@@ -1657,27 +1719,46 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     CheckResult::Ok(stats)
 }
 
-/// Every invariant a state violates. Used for states outside the `CONSTRAINT`,
-/// which TLC checks against the invariants but does not explore.
-fn violated_invariants(
+fn record_invariant_violation(
+    stats: &mut CheckStats,
+    counts: &mut [usize],
+    violated: usize,
+    trace: &[State],
+    actions: &[Option<Arc<str>>],
+    max_traces: usize,
+) {
+    counts[violated] += 1;
+    stats.violation_count += 1;
+    if stats.violation_traces.len() < max_traces {
+        stats.violation_traces.push(Counterexample {
+            trace: trace.to_vec(),
+            actions: actions.to_vec(),
+            violated_invariant: violated,
+        });
+    }
+}
+
+/// The first invariant a state violates, in declaration order. TLC checks a state's
+/// invariants when the state is generated: a new state once, a state outside the
+/// `CONSTRAINT` every time, and reports only the first one it violates.
+fn first_violated_invariant(
     spec: &Spec,
     state: &State,
     base_env: &Env,
     defs: &Definitions,
-) -> Result<Vec<usize>, EvalError> {
+) -> Result<Option<usize>, EvalError> {
     if spec.invariants.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let mut env = base_env.clone();
     bind_state(&mut env, &spec.vars, state);
     let ctx = EvalContext {
         state_vars: spec.vars.clone(),
     };
-    let mut violated = Vec::new();
     for (idx, invariant) in spec.invariants.iter().enumerate() {
         match eval_with_context(invariant, &mut env, defs, &ctx)? {
             Value::Bool(true) => {}
-            Value::Bool(false) => violated.push(idx),
+            Value::Bool(false) => return Ok(Some(idx)),
             other => {
                 return Err(EvalError::type_mismatch_ctx(
                     "Bool",
@@ -1687,7 +1768,7 @@ fn violated_invariants(
             }
         }
     }
-    Ok(violated)
+    Ok(None)
 }
 
 struct ActionPropertyCheck {
@@ -1910,6 +1991,24 @@ fn merged_sets(sets: Vec<BTreeSet<Value>>) -> Vec<BTreeSet<Value>> {
         disjoint.push(overlapping.into_iter().flatten().chain(set).collect());
         disjoint
     })
+}
+
+fn record_violation_breakdown(
+    stats: &mut CheckStats,
+    counts_by_invariant: &[usize],
+    invariant_names: &[Option<Arc<str>>],
+    counts_by_property: &BTreeMap<Arc<str>, usize>,
+) {
+    stats.violations_by_invariant = counts_by_invariant
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count > 0)
+        .map(|(index, count)| (invariant_names.get(index).cloned().flatten(), *count))
+        .collect();
+    stats.violations_by_property = counts_by_property
+        .iter()
+        .map(|(name, count)| (name.clone(), *count))
+        .collect();
 }
 
 fn record_property_violation(
@@ -2967,6 +3066,47 @@ pub fn property_violation_kind_name(kind: PropertyViolationKind) -> &'static str
     }
 }
 
+fn stats_json(stats: &CheckStats) -> String {
+    let mut stat_parts = vec![
+        format!(r#""states_explored": {}"#, stats.states_explored),
+        format!(r#""transitions": {}"#, stats.transitions),
+        format!(r#""max_depth": {}"#, stats.max_depth_reached),
+        format!(r#""elapsed_secs": {:.3}"#, stats.elapsed_secs),
+    ];
+    if stats.violation_count > 0 {
+        stat_parts.push(format!(r#""violation_count": {}"#, stats.violation_count));
+        let by_invariant: Vec<String> = stats
+            .violations_by_invariant
+            .iter()
+            .map(|(name, count)| {
+                let name_json = name
+                    .as_ref()
+                    .map(|n| json_string(n))
+                    .unwrap_or_else(|| "null".to_string());
+                format!(r#"{{"name": {}, "count": {}}}"#, name_json, count)
+            })
+            .collect();
+        stat_parts.push(format!(
+            r#""violations_by_invariant": [{}]"#,
+            by_invariant.join(", ")
+        ));
+        if !stats.violations_by_property.is_empty() {
+            let by_property: Vec<String> = stats
+                .violations_by_property
+                .iter()
+                .map(|(name, count)| {
+                    format!(r#"{{"name": {}, "count": {}}}"#, json_string(name), count)
+                })
+                .collect();
+            stat_parts.push(format!(
+                r#""violations_by_property": [{}]"#,
+                by_property.join(", ")
+            ));
+        }
+    }
+    format!("{{{}}}", stat_parts.join(", "))
+}
+
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
     match result {
         CheckResult::Ok(stats) => {
@@ -2980,45 +3120,7 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             };
             parts.push(format!(r#""status": "{}""#, status));
 
-            let mut stat_parts = Vec::new();
-            stat_parts.push(format!(r#""states_explored": {}"#, stats.states_explored));
-            stat_parts.push(format!(r#""transitions": {}"#, stats.transitions));
-            stat_parts.push(format!(r#""max_depth": {}"#, stats.max_depth_reached));
-            stat_parts.push(format!(r#""elapsed_secs": {:.3}"#, stats.elapsed_secs));
-
-            if stats.violation_count > 0 {
-                stat_parts.push(format!(r#""violation_count": {}"#, stats.violation_count));
-                let by_inv: Vec<String> = stats
-                    .violations_by_invariant
-                    .iter()
-                    .map(|(name, count)| {
-                        let name_json = name
-                            .as_ref()
-                            .map(|n| json_string(n))
-                            .unwrap_or_else(|| "null".to_string());
-                        format!(r#"{{"name": {}, "count": {}}}"#, name_json, count)
-                    })
-                    .collect();
-                stat_parts.push(format!(
-                    r#""violations_by_invariant": [{}]"#,
-                    by_inv.join(", ")
-                ));
-                if !stats.violations_by_property.is_empty() {
-                    let by_property: Vec<String> = stats
-                        .violations_by_property
-                        .iter()
-                        .map(|(name, count)| {
-                            format!(r#"{{"name": {}, "count": {}}}"#, json_string(name), count)
-                        })
-                        .collect();
-                    stat_parts.push(format!(
-                        r#""violations_by_property": [{}]"#,
-                        by_property.join(", ")
-                    ));
-                }
-            }
-
-            parts.push(format!(r#""stats": {{{}}}"#, stat_parts.join(", ")));
+            parts.push(format!(r#""stats": {}"#, stats_json(stats)));
 
             if !stats.property_stats.is_empty() {
                 let props: Vec<String> = stats
@@ -3070,55 +3172,51 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .map(|n| json_string(n))
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, "stats": {}}}"#,
                 cex.violated_invariant,
                 inv_name,
                 trace_to_json_with_actions(&cex.trace, &cex.actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::RefinementViolation(violation, stats) => {
             let kind = if violation.at_init { "init" } else { "step" };
             format!(
-                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, "stats": {}}}"#,
                 json_string(&violation.alias),
                 kind,
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::PropertyViolation(violation, stats) => {
             format!(
-                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, "stats": {}}}"#,
                 json_string(&violation.property),
                 property_violation_kind_name(violation.kind),
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::Deadlock(trace, actions, stats) => {
             format!(
-                r#"{{"status": "deadlock", "trace": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "deadlock", "trace": {}, "stats": {}}}"#,
                 trace_to_json_with_actions(trace, actions, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::InitError(e) => {
             format!(
                 r#"{{"status": "init_error", "error": {}}}"#,
                 json_string(&format_eval_error(e))
+            )
+        }
+        CheckResult::SuccessorError(check, e, trace, actions, _) => {
+            format!(
+                r#"{{"status": "{}", "error": {}, "trace": {}}}"#,
+                check.json_status(),
+                json_string(&format_eval_error(e)),
+                trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
         CheckResult::NextError(e, trace, actions, _) => {
@@ -3141,40 +3239,28 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .as_deref()
                 .map_or("null".to_string(), json_string);
             format!(
-                r#"{{"status": "liveness_error", "property": {}, "error": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "liveness_error", "property": {}, "error": {}, "stats": {}}}"#,
                 property,
                 json_string(&format_eval_error(&error.error)),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
         CheckResult::MaxStatesExceeded(stats) => {
             format!(
-                r#"{{"status": "max_states_exceeded", "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                r#"{{"status": "max_states_exceeded", "stats": {}}}"#,
+                stats_json(stats)
             )
         }
         CheckResult::MaxDepthExceeded(stats) => {
             format!(
-                r#"{{"status": "max_depth_exceeded", "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                r#"{{"status": "max_depth_exceeded", "stats": {}}}"#,
+                stats_json(stats)
             )
         }
         CheckResult::MaxTimeExceeded(stats) => {
             format!(
-                r#"{{"status": "max_time_exceeded", "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                r#"{{"status": "max_time_exceeded", "stats": {}}}"#,
+                stats_json(stats)
             )
         }
         CheckResult::NoInitialStates => r#"{"status": "no_initial_states"}"#.to_string(),
@@ -3238,14 +3324,11 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
         }
         CheckResult::LivenessViolation(violation, stats) => {
             format!(
-                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, "stats": {{"states_explored": {}, "transitions": {}, "max_depth": {}, "elapsed_secs": {:.3}}}}}"#,
+                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, "stats": {}}}"#,
                 json_string(&violation.property),
                 trace_to_json(&violation.prefix, &spec.vars),
                 trace_to_json(&violation.cycle, &spec.vars),
-                stats.states_explored,
-                stats.transitions,
-                stats.max_depth_reached,
-                stats.elapsed_secs
+                stats_json(stats)
             )
         }
     }

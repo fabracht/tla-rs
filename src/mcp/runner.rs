@@ -13,7 +13,7 @@ use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_with_warnings};
-use crate::scenario::{ScenarioResult, execute_scenario, parse_scenario};
+use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
 
 use super::SCHEMA_VERSION;
 use super::schema::{
@@ -254,7 +254,18 @@ pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
         Err(msg) => return ReplayScenarioOutput::error(StructuredError::parse(msg, None)),
     };
 
-    match execute_scenario(&loaded.spec, &scenario, &loaded.domains) {
+    let (env, defs) = match crate::checker::prepare_spec(
+        &loaded.spec,
+        &loaded.domains,
+        Some(&loaded.spec_path),
+        true,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return ReplayScenarioOutput::error(prepare_error_parts(error, &loaded.source).1);
+        }
+    };
+    match execute_scenario_with(&loaded.spec, &scenario, &env, &defs) {
         Ok(result) => scenario_result_to_output(result, &loaded.spec),
         Err(err) => {
             ReplayScenarioOutput::error(StructuredError::from_eval(&err, Some(&loaded.source)))
@@ -516,6 +527,19 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             error: StructuredError::from_eval(&err, Some(source)),
             partial_stats: None,
         },
+        CheckResult::SuccessorError(check, err, ..) => {
+            let mut error = StructuredError::from_eval(&err, Some(source));
+            error.message = format!(
+                "while evaluating {} on a successor: {}",
+                check.description(),
+                error.message
+            );
+            CheckOutcome::Error {
+                phase: ErrorPhase::Next,
+                error,
+                partial_stats: None,
+            }
+        }
         CheckResult::InvariantError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Invariant,
             error: StructuredError::from_eval(&err, Some(source)),
@@ -563,7 +587,16 @@ fn map_liveness_violation(
 }
 
 fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
-    let outcome = match err {
+    let (phase, error) = prepare_error_parts(err, source);
+    CheckOutcome::Error {
+        phase,
+        error,
+        partial_stats: None,
+    }
+}
+
+fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, StructuredError) {
+    match err {
         PrepareSpecError::InstanceError(eval_err) => (
             ErrorPhase::Config,
             StructuredError::from_eval(&eval_err, Some(source)),
@@ -609,11 +642,6 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
         | PrepareSpecError::ConstantSubstitution(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
-    };
-    CheckOutcome::Error {
-        phase: outcome.0,
-        error: outcome.1,
-        partial_stats: None,
     }
 }
 

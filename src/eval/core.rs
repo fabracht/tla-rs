@@ -1312,8 +1312,21 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     n, max
                 )));
             }
-            let perms = permutations(&elements);
-            let result: BTreeSet<Value> = perms.into_iter().map(Value::tuple).collect();
+            let is_sequence_domain = elements
+                .iter()
+                .zip(1i64..)
+                .all(|(element, index)| *element == Value::Int(index));
+            let is_record_domain = elements.iter().all(|e| matches!(e, Value::Str(_)));
+            let result: BTreeSet<Value> = permutations(&elements)
+                .into_iter()
+                .map(|images| match (is_sequence_domain, is_record_domain) {
+                    (true, _) => Value::tuple(images),
+                    (false, true) => Value::func(elements.iter().cloned().zip(images).collect()),
+                    (false, false) => {
+                        Value::Fn(Arc::new(elements.iter().cloned().zip(images).collect()))
+                    }
+                })
+                .collect();
             Ok(Value::set(result))
         }
 
