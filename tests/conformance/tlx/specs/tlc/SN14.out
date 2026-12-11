@@ -1,0 +1,116 @@
+# exit 75
+@!@!@STARTMSG 2262:0 @!@!@
+TLC2 Version 2026.10.02.163556 (rev: 1813307)
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2187:0 @!@!@
+Running breadth-first search Model-Checking with fp 0 and seed 299490899701054250 with 1 worker on <machine>
+@!@!@ENDMSG 2187 @!@!@
+@!@!@STARTMSG 2220:0 @!@!@
+Starting SANY...
+@!@!@ENDMSG 2220 @!@!@
+Parsing file <specs>/SN14.tla
+Parsing file <tmp>/Naturals.tla (jar:file:<tla2tools.jar>!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <tmp>/TLC.tla (jar:file:<tla2tools.jar>!/tla2sany/StandardModules/TLC.tla)
+Parsing file <tmp>/Sequences.tla (jar:file:<tla2tools.jar>!/tla2sany/StandardModules/Sequences.tla)
+Parsing file <tmp>/FiniteSets.tla (jar:file:<tla2tools.jar>!/tla2sany/StandardModules/FiniteSets.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SN14
+Linting of module SN14
+@!@!@STARTMSG 2219:0 @!@!@
+SANY finished.
+@!@!@ENDMSG 2219 @!@!@
+@!@!@STARTMSG 2185:0 @!@!@
+Starting... (<date>)
+@!@!@ENDMSG 2185 @!@!@
+@!@!@STARTMSG 2144:3 @!@!@
+The EXCEPT was applied to non-existing fields of the value at
+line 13, col 9 to line 13, col 28 of module SN14
+@!@!@ENDMSG 2144 @!@!@
+@!@!@STARTMSG 2144:3 @!@!@
+The EXCEPT was applied to non-existing fields of the value at
+line 14, col 10 to line 14, col 44 of module SN14
+@!@!@ENDMSG 2144 @!@!@
+@!@!@STARTMSG 2144:3 @!@!@
+The EXCEPT was applied to non-existing fields of the value at
+line 15, col 9 to line 15, col 28 of module SN14
+@!@!@ENDMSG 2144 @!@!@
+@!@!@STARTMSG 2189:0 @!@!@
+Computing initial states...
+@!@!@ENDMSG 2189 @!@!@
+@!@!@STARTMSG 2269:0 @!@!@
+Computed 2 initial states...
+@!@!@ENDMSG 2269 @!@!@
+@!@!@STARTMSG 2190:0 @!@!@
+Finished computing initial states: 4 distinct states generated at <date>.
+@!@!@ENDMSG 2190 @!@!@
+@!@!@STARTMSG 2144:3 @!@!@
+The EXCEPT was applied to non-existing fields of the value at
+line 24, col 32 to line 24, col 32 of module SN14
+@!@!@ENDMSG 2144 @!@!@
+@!@!@STARTMSG 2144:3 @!@!@
+The EXCEPT was applied to non-existing fields of the value at
+line 24, col 67 to line 24, col 67 of module SN14
+@!@!@ENDMSG 2144 @!@!@
+@!@!@STARTMSG 1000:1 @!@!@
+TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.lang.RuntimeException
+: Attempted to apply function with integer domain to the non-integer argument M
+@!@!@ENDMSG 1000 @!@!@
+@!@!@STARTMSG 2121:1 @!@!@
+The behavior up to this point is:
+@!@!@ENDMSG 2121 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+1: <Initial predicate>
+/\ e = (0 :> 0 @@ 1 :> 0 @@ 2 :> 0)
+/\ f = (0 :> 0 @@ 1 :> 0 @@ 2 :> 0)
+/\ g = (0 :> 0 @@ 1 :> 0)
+/\ n = 0
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+2: <Next line 21, col 9 to line 26, col 39 of module SN14>
+/\ e = (0 :> 1 @@ 1 :> 0 @@ 2 :> 0)
+/\ f = (0 :> 1 @@ 1 :> 0 @@ 2 :> 0)
+/\ g = (0 :> 1 @@ 1 :> 0)
+/\ n = 1
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+3: <Next line 21, col 9 to line 26, col 39 of module SN14>
+/\ e = (0 :> 1 @@ 1 :> 1 @@ 2 :> 0)
+/\ f = (0 :> 1 @@ 1 :> 1 @@ 2 :> 0)
+/\ g = (0 :> 0 @@ 1 :> 0)
+/\ n = 2
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2103:1 @!@!@
+The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 21, column 9 to line 26, column 39 in SN14
+1. Line 21, column 12 to line 21, column 16 in SN14
+2. Line 22, column 12 to line 22, column 16 in SN14
+3. Line 23, column 12 to line 23, column 21 in SN14
+4. Line 24, column 12 to line 24, column 84 in SN14
+5. Line 25, column 12 to line 25, column 74 in SN14
+6. Line 25, column 17 to line 25, column 74 in SN14
+7. Line 25, column 56 to line 25, column 74 in SN14
+
+
+@!@!@ENDMSG 2103 @!@!@
+@!@!@STARTMSG 2200:0 @!@!@
+Progress(3) at <date>: 12 states generated (<rate> s/min), 12 distinct states found (<rate> ds/min), 3 states left on queue.
+@!@!@ENDMSG 2200 @!@!@
+@!@!@STARTMSG 2199:0 @!@!@
+12 states generated, 12 distinct states found, 3 states left on queue.
+@!@!@ENDMSG 2199 @!@!@
+@!@!@STARTMSG 2194:0 @!@!@
+The depth of the complete state graph search is 3.
+@!@!@ENDMSG 2194 @!@!@
+@!@!@STARTMSG 2186:0 @!@!@
+Finished in <time> at (<date>)
+@!@!@ENDMSG 2186 @!@!@

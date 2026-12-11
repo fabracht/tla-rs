@@ -3735,6 +3735,139 @@ fn test_should_error_invalid_symmetry() {
     }
 }
 
+/// Under `--continue`, the violations recorded before the search ends with a
+/// deadlock or a limit are reported with it: `InvSafe` fails at `x = 2` and
+/// `x = 3` before the deadlock at `x = 3`, and at `x = 2` before the state limit.
+#[test]
+fn test_continue_keeps_violations_at_deadlock_and_limit() {
+    let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
+    let expected_by_limit = [(false, usize::MAX, 2usize), (true, 3, 1)];
+    for (allow_deadlock, max_states, violations) in expected_by_limit {
+        let config = CheckerConfig {
+            continue_on_violation: true,
+            allow_deadlock,
+            max_states,
+            ..Default::default()
+        };
+        let stats = match check_spec_file_with_config(path, config) {
+            CheckResult::Deadlock(_, _, stats) if !allow_deadlock => stats,
+            CheckResult::MaxStatesExceeded(stats) if allow_deadlock => stats,
+            other => panic!("unexpected result: {other:?}"),
+        };
+        assert_eq!(stats.violation_count, violations);
+        assert_eq!(
+            stats.violations_by_invariant,
+            vec![(Some(Arc::from("InvSafe")), violations)]
+        );
+    }
+}
+
+/// Under `--continue`, an invariant violation recorded before a liveness property
+/// fails is reported with the liveness violation.
+#[test]
+fn test_continue_keeps_violations_at_liveness_violation() {
+    let path = Path::new("test_cases/should_violate/continue_deadlock/continue_liveness.tla");
+    let config = CheckerConfig {
+        continue_on_violation: true,
+        ..Default::default()
+    };
+    let result = check_spec_file_with_config(path, config);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+    assert!(
+        continue_json(path, &result).contains(
+            r#""violation_count": 1, "violations_by_invariant": [{"name": "InvSafe", "count": 1}]"#
+        ),
+        "{}",
+        continue_json(path, &result)
+    );
+}
+
+/// The `--json` result of a search stopped by `--max-depth` lists the violations
+/// recorded before it.
+#[test]
+fn test_continue_keeps_violations_in_json_at_depth_limit() {
+    let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
+    let config = CheckerConfig {
+        continue_on_violation: true,
+        max_depth: 3,
+        ..Default::default()
+    };
+    let result = check_spec_file_with_config(path, config);
+    assert!(
+        matches!(result, CheckResult::MaxDepthExceeded(..)),
+        "got: {result:?}"
+    );
+    assert!(
+        continue_json(path, &result).contains(
+            r#""violation_count": 1, "violations_by_invariant": [{"name": "InvSafe", "count": 1}]"#
+        ),
+        "{}",
+        continue_json(path, &result)
+    );
+}
+
+fn continue_json(path: &Path, result: &CheckResult) -> String {
+    let spec = parse(&fs::read_to_string(path).unwrap()).expect("spec parses");
+    tla_checker::checker::check_result_to_json(result, &spec)
+}
+
+/// An error evaluating a cfg `CONSTRAINT`, the `--check-refinement` check, a cfg
+/// `VIEW` or an action `PROPERTY` on a successor names that check and ends the
+/// trace at the successor (`x = 4`, where `g[4]` is out of the domain). TLC's
+/// trace also ends there, except for `VIEW`, where it stops one state earlier.
+/// When the `CONSTRAINT` and an action `PROPERTY` both fail, the `CONSTRAINT` is
+/// named, as TLC evaluates it first.
+#[test]
+fn test_successor_error_names_the_check() {
+    for (name, expected, refinement) in [
+        (
+            "successor_error_constraint",
+            tla_checker::checker::SuccessorCheck::Constraint,
+            None,
+        ),
+        (
+            "successor_error_view",
+            tla_checker::checker::SuccessorCheck::View,
+            None,
+        ),
+        (
+            "successor_error_refinement",
+            tla_checker::checker::SuccessorCheck::Refinement,
+            Some(Arc::from("A")),
+        ),
+        (
+            "successor_error_action_property",
+            tla_checker::checker::SuccessorCheck::ActionProperty,
+            None,
+        ),
+        (
+            "successor_error_constraint_and_property",
+            tla_checker::checker::SuccessorCheck::Constraint,
+            None,
+        ),
+    ] {
+        let path = format!("test_cases/should_error/successor_error/{name}.tla");
+        let config = CheckerConfig {
+            check_refinement: refinement,
+            ..Default::default()
+        };
+        match check_spec_file_with_config(Path::new(&path), config) {
+            CheckResult::SuccessorError(check, _, trace, _, _) => {
+                assert_eq!(check, expected, "{name}");
+                assert_eq!(
+                    trace.last().map(|state| state.values[0].clone()),
+                    Some(Value::Int(4)),
+                    "{name}"
+                );
+            }
+            other => panic!("{name}: unexpected result {other:?}"),
+        }
+    }
+}
+
 /// A `SYMMETRY` that is a constant set of functions but no `Permutations` is
 /// accepted, with a warning and no reduction: 2 distinct states, as TLC.
 #[test]
@@ -3769,6 +3902,146 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
         match check_spec_file(Path::new(&path)) {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// `--check-refinement` checks `A!Init` on an initial state outside the cfg
+/// `CONSTRAINT` too: `x = 5` violates it, as TLC reports.
+#[test]
+fn test_refinement_init_checked_outside_constraint() {
+    let path = Path::new(
+        "test_cases/should_violate/refinement_init_outside_constraint/refinement_init_outside_constraint.tla",
+    );
+    let config = CheckerConfig {
+        check_refinement: Some(Arc::from("A")),
+        ..Default::default()
+    };
+    match check_spec_file_with_config(path, config) {
+        CheckResult::RefinementViolation(violation, _) => {
+            assert!(violation.at_init);
+            assert_eq!(violation.trace[0].values[0], Value::Int(5));
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// A line-leading `\/` that continues an infix `\/` begun on the previous line,
+/// outside any junction list, is the same infix disjunction, as in SANY: in an
+/// `IF` condition, an operator body and after parenthesised operands.
+#[test]
+fn test_should_pass_infix_disjunction_continued() {
+    let path = Path::new(
+        "test_cases/should_pass/infix_disjunction_continued/infix_disjunction_continued.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("infix_disjunction_continued.tla should pass, got: {other:?}"),
+    }
+}
+
+/// Parentheses around the operand of `UNCHANGED` and around `[Next]_v` under `[]`
+/// in a `SPECIFICATION` change nothing, as in SANY (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_parenthesized_forms() {
+    let path = Path::new("test_cases/should_pass/parenthesized_forms/parenthesized_forms.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("parenthesized_forms.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A label is accepted wherever an expression may start (#422, #420): after `(`,
+/// in `CASE` arms, `LET` and `IF` parts, arguments, set, tuple and record
+/// elements, and with the parameters a bound variable requires (TLC: 3 distinct
+/// states, holds).
+#[test]
+fn test_should_pass_labels_in_expressions() {
+    let path = Path::new("test_cases/should_pass/labels_in_expressions/labels_in_expressions.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("labels_in_expressions.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A label on the right operand of an infix `/\` (#312): the step is taken, so
+/// `x` reaches 2 and `Inv` is violated, as TLC reports.
+#[test]
+fn test_should_violate_label_on_infix_operand() {
+    let path =
+        Path::new("test_cases/should_violate/label_on_infix_operand/label_on_infix_operand.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the labeled conjunct is part of Next"
+    );
+}
+
+/// A label with parameters, which SANY requires under a bound variable (#308):
+/// the labeled disjunct sets `x` to 3 and `Inv` is violated, as TLC reports.
+#[test]
+fn test_should_violate_label_with_parameters() {
+    let path =
+        Path::new("test_cases/should_violate/label_with_parameters/label_with_parameters.tla");
+    assert!(
+        matches!(check_spec_file(path), CheckResult::InvariantViolation(..)),
+        "the labeled disjunct is part of Next"
+    );
+}
+
+/// A label on a temporal formula is read through, as in TLC: on a fairness conjunct
+/// of the `SPECIFICATION` and on liveness and safety properties. `Reaches` holds only
+/// because the labeled `WF_vars(Next)` is applied (TLC: 3 distinct states, holds).
+#[test]
+fn test_should_pass_labels_on_temporal_formulas() {
+    let path = Path::new(
+        "test_cases/should_pass/labels_on_temporal_formulas/labels_on_temporal_formulas.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("labels_on_temporal_formulas.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A labeled liveness property that does not hold is reported as violated, as TLC
+/// reports it.
+#[test]
+fn test_should_violate_label_on_violated_property() {
+    let path = Path::new(
+        "test_cases/should_violate/label_on_violated_property/label_on_violated_property.tla",
+    );
+    let result = check_spec_file(path);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "got: {result:?}"
+    );
+}
+
+/// An equality under `=>` assigns its variable when the premise holds, as TLC
+/// evaluates `A => B` in `Init` and `Next`: `A` is evaluated, and `B` assigns only
+/// when it is TRUE (TLC: 2 and 4 distinct states, no error). The inference engine
+/// finds the `Next` successors; its `Init` takes no candidates from an implication.
+#[test]
+fn test_should_pass_implication_assigns() {
+    let cases = [
+        ("implication_assigns_init", 2, false),
+        ("implication_assigns_next", 4, true),
+    ];
+    for (name, states, inference_too) in cases {
+        let path = format!("test_cases/should_pass/implication_assigns/{name}.tla");
+        let engines: &[bool] = if inference_too {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &use_inference_engine in engines {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+                other => panic!("{name}, inference engine {use_inference_engine}: {other:?}"),
+            }
         }
     }
 }
