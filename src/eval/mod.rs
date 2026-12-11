@@ -54,6 +54,7 @@ pub(crate) use self::ast_utils::{
     expr_contains, expr_references, parameterized_let_op, primes_parameter, reaches_temporal,
     references_state, refers_through_definitions, uses_run_dependent_builtin,
 };
+pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::with_state_vars;
 pub(crate) use self::helpers::eval_set;
 pub(crate) use self::state::angle_action_enabled_in;
