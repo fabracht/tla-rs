@@ -61,3 +61,41 @@ fn top_level_disjunction_labels_are_unchanged() {
         BTreeSet::from(["StepA".to_string(), "StepB".to_string()])
     );
 }
+
+const LABELED_BRANCHES: &str = r#"---- MODULE labeled ----
+VARIABLES pc
+Procs == {1, 2}
+Init == pc = [p \in Procs |-> "A"]
+Next == \E p \in Procs : (forward(p) :: pc[p] = "A" /\ pc' = [pc EXCEPT ![p] = "B"])
+                       \/ (back(p) :: pc[p] = "B" /\ pc' = [pc EXCEPT ![p] = "A"])
+===="#;
+
+#[test]
+fn labels_with_parameters_name_the_branches_of_a_quantified_disjunction() {
+    for use_inference_engine in [false, true] {
+        assert_eq!(
+            labels(LABELED_BRANCHES, use_inference_engine),
+            BTreeSet::from(["back".to_string(), "forward".to_string()])
+        );
+    }
+}
+
+/// `<<A>>_v` as a disjunct of `Next` takes the name of `A`, as `[A]_v` does.
+const ANGLE_ACTIONS: &str = r#"---- MODULE angle_labels ----
+EXTENDS Naturals
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Inc == x < 3 /\ x' = x + 1 /\ y' = y
+Toggle == y' = 1 - y /\ x' = x
+Next == <<Inc>>_x \/ <<Toggle>>_y
+===="#;
+
+#[test]
+fn angle_action_disjuncts_take_the_name_of_their_action() {
+    for use_inference_engine in [false, true] {
+        assert_eq!(
+            labels(ANGLE_ACTIONS, use_inference_engine),
+            BTreeSet::from(["Inc".to_string(), "Toggle".to_string()])
+        );
+    }
+}

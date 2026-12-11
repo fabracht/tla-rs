@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::ast::Expr;
-use crate::eval::{Definitions, expr_references};
+use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, expr_references};
 
 /// A `$`-suffixed name derived from `base` that no `clashes` predicate rejects.
 /// The `$` cannot appear in a source identifier, so a name that also avoids every
@@ -96,6 +96,17 @@ pub(crate) fn primed_application(call: &Expr) -> Expr {
         name.clone(),
         Box::new(operator),
         Box::new(Expr::Prime(name)),
+    )
+}
+
+/// `<<A>>_v` as an action: an `A` step that changes `v`.
+pub(crate) fn angle_action_step(action: &Expr, subscript: &Expr) -> Expr {
+    Expr::And(
+        Box::new(action.clone()),
+        Box::new(Expr::Neq(
+            Box::new(primed_application(subscript)),
+            Box::new(subscript.clone()),
+        )),
     )
 }
 
@@ -294,6 +305,10 @@ fn unchanged_names(expr: &Expr) -> Option<Vec<Arc<str>>> {
 }
 
 pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || substitute_node(expr, subs))
+}
+
+fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     match expr {
         Expr::Var(name) => {
             for (param, replacement) in subs {

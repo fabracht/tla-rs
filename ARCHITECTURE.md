@@ -254,7 +254,7 @@ Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 - `Nat` is `0..100` and `Int` is `-100..100` unless symbolic integers are on (`--symbolic-integers` or cfg `SYMBOLIC_INTEGERS TRUE`), in which case they are `IntSet` values: membership works, enumeration is an error.
 - Membership in `SUBSET S`, `[S -> T]`, `Seq(S)`, record sets and set operations over them is decided symbolically without enumerating the set (`helpers::in_set_symbolic`).
 - `SUBSET`, `Permutations` and `SubBag` refuse to enumerate past configurable caps (`--max-powerset`, `--max-permutations`, `--max-subbag`).
-- Unbounded `CHOOSE x : x \notin S` yields a fresh value, and `CHOOSE x : x = e` yields `e`; other unbounded `CHOOSE` forms are errors.
+- An unbounded `CHOOSE` (`CHOOSE x : P`) is an error, as in TLC. A definition such as `NoVal == CHOOSE v : v \notin S` is replaced in the cfg by a model value (`CONSTANT NoVal = NoVal`).
 - Recursive functions (`f[x \in S] == ...`) are evaluated over their whole domain with memoization; the function being defined is found through a thread-local stack of active definitions.
 - `eval` grows the stack on demand (`stacker`, 512 KiB red zone, 8 MiB segments) so deeply nested specs do not overflow.
 
@@ -311,7 +311,7 @@ States live in an `IndexSet<State>` (O(1) dedup, stable indices); parents and th
 
 ### cfg handling (`config.rs`)
 
-`parse_cfg` reads `INIT`, `NEXT`, `SPECIFICATION`, `CONSTANT(S)` (values or `Name <- Def`), `INVARIANT(S)`, `PROPERTY`/`PROPERTIES`, `SYMMETRY`, `VIEW`, `CONSTRAINT(S)`, `ACTION_CONSTRAINT(S)`, `CHECK_DEADLOCK`, `SYMBOLIC_INTEGERS`, `ALIAS`, `POSTCONDITION`. `apply_config` applies them; `ACTION_CONSTRAINT`, `ALIAS` and `POSTCONDITION` produce "not yet supported" warnings.
+`parse_cfg` reads `INIT`, `NEXT`, `SPECIFICATION`, `CONSTANT(S)` (values or `Name <- Def`), `INVARIANT(S)`, `PROPERTY`/`PROPERTIES`, `SYMMETRY`, `VIEW`, `CONSTRAINT(S)`, `ACTION_CONSTRAINT(S)`, `CHECK_DEADLOCK`, `SYMBOLIC_INTEGERS`, `ALIAS`, `POSTCONDITION`. `apply_config` applies them; `ALIAS` and `POSTCONDITION` produce "not yet supported" warnings. An `ACTION_CONSTRAINT` (`CheckerConfig::action_constraints`) is evaluated on each transition, the successor bound to the primed names; a successor it falsifies is handled as one outside a `CONSTRAINT`: checked against invariants, not explored, counted for `WF`/`SF` enabledness only.
 
 - `SPECIFICATION` must have the form `Init /\ [][Next]_v /\ ...` with exactly one `[][Next]_v`. Its `WF`/`SF` conjuncts become fairness; its other temporal conjuncts become `temporal_assumptions`. The tableau engine conjoins the assumptions with each property's negation, so only behaviors satisfying them are searched; the legacy engine ignores them with a warning.
 - `PROPERTY` conjuncts are classified by `ast::classify_property`, mirroring TLC's `processConfigProps`: a state predicate is checked on initial states (`SafetyProperty::Init`), `[]P` with `P` at most state level becomes an invariant named after the property, `[][A]_v` is checked on every transition that changes `v` (`SafetyProperty::Action`), and anything else is a liveness property. `\A x \in S` distributes over these. With the tableau engine (`Classification::Syntactic`) the level of `P` in `[]P` comes from `level::LevelAnalysis` (TLC's bound), and `[]A` with `A` an action is an error. A cfg `PROPERTY` turns liveness checking on.

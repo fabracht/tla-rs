@@ -67,6 +67,10 @@ pub fn prepare_from_path_with_engine(
             span: None,
         }
     })?;
+    warnings.extend(
+        spec.unparsed_extended_definitions()
+            .map(|unparsed| Spanned::new(unparsed.to_string(), Span::default())),
+    );
 
     let mut domains = Env::new();
     let mut checker_config = CheckerConfig {
@@ -89,7 +93,7 @@ pub fn prepare_from_path_with_engine(
         })?;
         let cfg_parsed = parse_cfg(&cfg_contents)
             .map_err(|e| PrepareError::Config(format!("cfg parse error: {}", e)))?;
-        spec = override_operators(&cfg_parsed, spec, &contents, Some(spec_path))
+        spec = override_operators(&cfg_parsed, spec, &contents, Some(spec_path), constants)
             .map_err(|e| PrepareError::Config(format!("cfg apply error: {}", e)))?;
         let cfg_warnings = apply_config(
             &cfg_parsed,

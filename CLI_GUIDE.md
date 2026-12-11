@@ -83,13 +83,14 @@ Supported directives:
 - `INIT`/`NEXT`, or `SPECIFICATION` (temporal formula in `Init /\ [][Next]_vars` form, with exactly one `[][Next]_v` conjunct, as in TLC)
 - `CONSTANT`/`CONSTANTS`: `Name = value` assignments, or `Name <- Def` substitutions. A constant `Name` takes the value of the zero-parameter definition `Def`. Any other `Name` is an operator: one the spec defines, directly or through the modules it extends or instances, or a built-in (`Nat`, `Int`, or an operator of the standard modules such as `Seq` or `Cardinality`). As in TLC, the definition of it that the spec sees is replaced by `Def` wherever it is used, including by modules it instances, while a module that defines its own operator of that name keeps it. `Def` must take the same number of arguments, and may be `Nat`, `Int`, `BOOLEAN` or `STRING` (`Init <- MCInit`, `Seq <- LimitedSeq`, `Nat <- Int`)
 - `INVARIANT`/`INVARIANTS` and `PROPERTY`/`PROPERTIES`
-- `SYMMETRY`: a definition that is `Permutations(S)`, for `S` a constant or defined set of model values, or a union of them (through other definitions too); as in TLC, a part of the union that is not a `Permutations` (an explicit permutation, say) is ignored with a warning, and two sets with an element in common are one symmetric set
+- `SYMMETRY`: a definition that is `Permutations(S)`, for `S` a constant or defined set of model values, or a union of them (through other definitions too); as in TLC, a part of the union that is not a `Permutations` (an explicit permutation, say) is ignored with a warning, and two sets with an element in common are one symmetric set. A definition TLC rejects is an error: a part that reads a state variable (`{x}`, `Permutations({x})`), a set written out with a literal that is not a permutation (`{1}`, a tuple), or an empty set
 - `CHECK_DEADLOCK TRUE|FALSE` (`FALSE` is the same as `--allow-deadlock`)
 - `SYMBOLIC_INTEGERS TRUE|FALSE` (same as `--symbolic-integers`)
 - `CONSTRAINT`/`CONSTRAINTS`: states outside the constraint are still checked against invariants, as in TLC, but not explored further
+- `ACTION_CONSTRAINT`/`ACTION_CONSTRAINTS`: a transition that falsifies the constraint (an action, so it may use primed variables) is not taken; its successor is still checked against invariants, as in TLC, but not explored from that transition
 - `VIEW`: states with the same view value are treated as one state
 
-`ACTION_CONSTRAINT`, `ALIAS` and `POSTCONDITION` are parsed but ignored with a warning such as `ACTION_CONSTRAINT 'ActC' is not yet supported, ignoring`.
+`ALIAS` and `POSTCONDITION` are parsed but ignored with a warning such as `ALIAS 'A' is not yet supported, ignoring`.
 
 CLI flags override cfg values.
 

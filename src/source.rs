@@ -7,16 +7,19 @@ pub struct Source {
     text: Arc<str>,
     name: Arc<str>,
     line_starts: Vec<u32>,
+    wide_chars: Vec<(u32, u32)>,
 }
 
 impl Source {
     pub fn new(name: impl Into<Arc<str>>, text: impl Into<Arc<str>>) -> Self {
         let text: Arc<str> = text.into();
         let line_starts = compute_line_starts(&text);
+        let wide_chars = compute_wide_chars(&text);
         Self {
             text,
             name: name.into(),
             line_starts,
+            wide_chars,
         }
     }
 
@@ -49,6 +52,23 @@ impl Source {
         (line, column + 1)
     }
 
+    /// The 0-based column of `offset` in UTF-16 code units, the unit SANY uses to
+    /// align junction-list bullets.
+    pub fn layout_column(&self, offset: u32) -> u32 {
+        let (line, _) = self.line_col(offset);
+        let line_start = self.line_starts.get(line - 1).copied().unwrap_or(0);
+        (offset - line_start)
+            - (self.wide_excess_before(offset) - self.wide_excess_before(line_start))
+    }
+
+    fn wide_excess_before(&self, offset: u32) -> u32 {
+        let index = self.wide_chars.partition_point(|&(end, _)| end <= offset);
+        index
+            .checked_sub(1)
+            .and_then(|i| self.wide_chars.get(i))
+            .map_or(0, |&(_, excess)| excess)
+    }
+
     pub fn line_text(&self, line: usize) -> &str {
         if line == 0 || line > self.line_starts.len() {
             return "";
@@ -76,6 +96,21 @@ impl Source {
             ""
         }
     }
+}
+
+/// The byte offset just past each non-ASCII character, with the running total,
+/// through that character, of its UTF-8 bytes beyond its UTF-16 code units. Only
+/// characters that end at or before an offset count toward its column, so the
+/// excess subtracted never exceeds the bytes it covers.
+fn compute_wide_chars(text: &str) -> Vec<(u32, u32)> {
+    let mut excess = 0;
+    text.char_indices()
+        .filter(|(_, c)| !c.is_ascii())
+        .map(|(offset, c)| {
+            excess += (c.len_utf8() - c.len_utf16()) as u32;
+            ((offset + c.len_utf8()) as u32, excess)
+        })
+        .collect()
 }
 
 fn compute_line_starts(text: &str) -> Vec<u32> {
@@ -122,5 +157,24 @@ mod tests {
         let src = Source::new("test.tla", "hello world");
         assert_eq!(src.slice(Span::new(0, 5)), "hello");
         assert_eq!(src.slice(Span::new(6, 11)), "world");
+    }
+
+    #[test]
+    fn layout_column_counts_utf16_code_units() {
+        let text = "ab\n≜ x\né😀/\\\nplain";
+        let src = Source::new("test.tla", text);
+        let column = |needle: &str| src.layout_column(text.find(needle).unwrap() as u32);
+        assert_eq!(column("b"), 1);
+        assert_eq!(column("x"), 2);
+        assert_eq!(column("/\\"), 3);
+        assert_eq!(column("plain"), 0);
+    }
+
+    #[test]
+    fn layout_column_inside_a_multibyte_character_does_not_underflow() {
+        let src = Source::new("test.tla", "≜x");
+        assert_eq!(src.layout_column(0), 0);
+        assert_eq!(src.layout_column(1), 1);
+        assert_eq!(src.layout_column(3), 1);
     }
 }

@@ -134,15 +134,7 @@ pub fn is_angle_action_enabled(
     defs: &Definitions,
 ) -> Result<bool> {
     let (mut env, primed_vars) = enabled_env(current, vars, scope);
-    angle_action_enabled_in(
-        action,
-        subscript,
-        current,
-        vars,
-        &primed_vars,
-        &mut env,
-        defs,
-    )
+    angle_action_enabled_in(action, subscript, vars, &primed_vars, &mut env, defs)
 }
 
 /// [`is_angle_action_enabled`] in an environment the caller prepared: it binds the
@@ -151,21 +143,13 @@ pub fn is_angle_action_enabled(
 pub(crate) fn angle_action_enabled_in(
     action: &Expr,
     subscript: &Expr,
-    current: &State,
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    let successors: Vec<(State, Vec<usize>)> = if super::walk::walk_enabled() {
-        super::walk::walk_action_successors(action, env, vars, primed_vars, defs)?
-    } else {
-        next_states(action, current, vars, primed_vars, env, defs)?
-            .into_iter()
-            .map(|transition| (transition.state, Vec::new()))
-            .collect()
-    };
     let before = super::eval(subscript, env, defs)?;
+    let successors = super::walk::walk_action_successors(action, env, vars, primed_vars, defs)?;
     for (successor, unassigned) in &successors {
         for (index, (var, val)) in vars.iter().zip(&successor.values).enumerate() {
             if unassigned.contains(&index) {

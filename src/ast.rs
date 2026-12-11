@@ -520,6 +520,34 @@ impl Spec {
         unparsed_definition(&self.definitions, name)
     }
 
+    /// The definitions that did not parse, each once (an alias or an instance
+    /// key shares the body of the definition it names), in name order.
+    pub fn unparsed_definitions(&self) -> impl Iterator<Item = &UnparsedDefinition> {
+        self.definitions
+            .keys()
+            .filter_map(|name| self.unparsed_definition(name))
+            .map(|unparsed| {
+                (
+                    (
+                        &unparsed.name,
+                        &unparsed.file,
+                        unparsed.line,
+                        unparsed.column,
+                    ),
+                    unparsed,
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+    }
+
+    /// The definitions of `EXTENDS`ed modules that did not parse: the root
+    /// module's are reported by its own parse.
+    pub fn unparsed_extended_definitions(&self) -> impl Iterator<Item = &UnparsedDefinition> {
+        self.unparsed_definitions()
+            .filter(|unparsed| unparsed.file.is_some())
+    }
+
     /// The declared constants that neither have a value in `domains` nor are
     /// substituted by the cfg.
     pub fn unassigned_constants<'a>(&'a self, domains: &Env) -> Vec<&'a Arc<str>> {
@@ -613,9 +641,6 @@ pub fn collect_temporal(
                 collect_temporal(inner, fairness, liveness, quantified, warnings);
             }
         }
-        Expr::BoxAction(inner, _) => {
-            collect_temporal(inner, fairness, liveness, quantified, warnings);
-        }
         Expr::Forall(var, domain, body) if expr_contains_temporal(body) => {
             let mut body_fairness = Vec::new();
             let mut body_liveness = Vec::new();
@@ -671,6 +696,40 @@ fn distribute_exists(var: &Arc<str>, domain: &Expr, body: &Expr) -> Option<Expr>
             _ => None,
         },
         _ => None,
+    }
+}
+
+pub(crate) fn labels_temporal_formula(expr: &Expr) -> bool {
+    has_temporal_operator(expr) && !has_box_action(expr)
+}
+
+fn has_box_action(expr: &Expr) -> bool {
+    match expr {
+        Expr::BoxAction(_, _) => true,
+        Expr::And(l, r)
+        | Expr::Or(l, r)
+        | Expr::Implies(l, r)
+        | Expr::Equiv(l, r)
+        | Expr::LeadsTo(l, r) => has_box_action(l) || has_box_action(r),
+        Expr::Not(e) | Expr::LabeledAction(_, e) | Expr::Always(e) | Expr::Eventually(e) => {
+            has_box_action(e)
+        }
+        Expr::If(c, t, e) => has_box_action(c) || has_box_action(t) || has_box_action(e),
+        Expr::Forall(_, _, body) | Expr::Exists(_, _, body) => has_box_action(body),
+        _ => false,
+    }
+}
+
+pub(crate) fn without_conjunct_labels(expr: &Expr) -> Expr {
+    match expr {
+        Expr::And(l, r) => Expr::And(
+            Box::new(without_conjunct_labels(l)),
+            Box::new(without_conjunct_labels(r)),
+        ),
+        Expr::LabeledAction(_, labeled) if labels_temporal_formula(labeled) => {
+            without_conjunct_labels(labeled)
+        }
+        other => other.clone(),
     }
 }
 
@@ -811,6 +870,11 @@ impl Normalizer<'_> {
         depth: usize,
     ) -> Expr {
         let recurse = |e: &Expr, bound: &mut Vec<Arc<str>>| self.normalize(e, locals, bound, depth);
+        if let Expr::LabeledAction(_, labeled) = expr
+            && labels_temporal_formula(labeled)
+        {
+            return recurse(labeled, bound);
+        }
         if self.mode == Classification::Syntactic {
             let rebuilt = match expr {
                 Expr::Implies(l, r) => Some(Expr::Implies(
