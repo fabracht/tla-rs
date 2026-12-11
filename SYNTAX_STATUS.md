@@ -114,7 +114,7 @@ Cross-checked against:
 | `Append(s, e)` | Append element |
 | `\o` | Concatenation (disambiguated from octal by context) |
 | `SubSeq(s, m, n)` | Subsequence |
-| `SelectSeq(s, Test)` | Filter sequence by predicate |
+| `SelectSeq(s, Test)` | Filter sequence by predicate (`Test` a `LAMBDA`, operator name, operator parameter, `LET` operator or instance operator) |
 | `Seq(S)` | Set of all sequences (membership tests only, not enumerable) |
 
 As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements are UTF-16 code units: `Len("abc") = 3`, `"ab" \o "c" = "abc"`, `SubSeq("abcd", 2, 3) = "bc"`, `Tail("abc") = "bc"`, `Len("😀") = 2`. `Head`, `Append` and indexing (`"abc"[1]`) reject a string, as TLC does.
@@ -155,7 +155,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `SystemTime` | Current time in ms since epoch (a tla-rs built-in, not defined in TLC.tla) |
 | `JavaTime` | Not supported: evaluating it is an error (use `SystemTime`) |
 | `Permutations(S)` | All permutations of set (max 10 elements by default; `--max-permutations`) |
-| `SortSeq(s, cmp)` | Sort sequence with comparator LAMBDA |
+| `SortSeq(s, cmp)` | Sort sequence with comparator (`LAMBDA` or any operator, as for `SelectSeq`), in TLC's insertion order; a comparator error is reported |
 | `RandomElement(S)` | Random element from set (deterministic with seed) |
 | `TLCGet(i)` | Get the value `TLCSet` stored at index i (FALSE when none was stored, where TLC errors), or a statistic by string key (below) |
 | `TLCSet(i, v)` | Set TLC state value at index i |

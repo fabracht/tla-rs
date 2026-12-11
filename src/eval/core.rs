@@ -27,6 +27,34 @@ use std::sync::Arc;
 pub(crate) const STACK_RED_ZONE: usize = 512 * 1024;
 pub(crate) const STACK_GROWTH: usize = 8 * 1024 * 1024;
 
+/// `items` sorted as TLC's `SortSeq` sorts them: an insertion sort that moves
+/// each element left past every earlier one it precedes, stopping at the first
+/// error. A comparator that is not an order gives TLC's result too.
+fn insertion_sort(
+    items: Vec<Value>,
+    precedes: &mut dyn FnMut(&Value, &Value) -> Result<bool>,
+) -> Result<Vec<Value>> {
+    let mut sorted: Vec<Value> = Vec::with_capacity(items.len());
+    for item in items {
+        let mut index = sorted.len();
+        while index > 0 && precedes(&item, &sorted[index - 1])? {
+            index -= 1;
+        }
+        sorted.insert(index, item);
+    }
+    Ok(sorted)
+}
+/// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
+/// built-in such as `SelectSeq` applies its operator argument.
+fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
+    match operator {
+        Expr::Var(name) => Some(Expr::FnCall(name.clone(), args)),
+        Expr::QualifiedCall(instance, name, instance_args) if instance_args.is_empty() => {
+            Some(Expr::QualifiedCall(instance.clone(), name.clone(), args))
+        }
+        _ => None,
+    }
+}
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs))
 }
@@ -1294,16 +1322,20 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SelectSeq(seq, test) => {
+            let arity = match test.as_ref() {
+                Expr::Lambda(params, _) => Some(params.len()),
+                Expr::Var(name) => defs.get(name).map(|(params, _)| params.len()),
+                _ => None,
+            };
+            if let Some(arity) = arity.filter(|&arity| arity != 1) {
+                return Err(EvalError::domain_error(format!(
+                    "SelectSeq test expects 1 parameter, got {arity}"
+                )));
+            }
             let tv = eval_tuple(seq, env, defs)?;
             let mut result = Vec::new();
             for elem in tv {
                 let keep = if let Expr::Lambda(params, body) = test.as_ref() {
-                    if params.len() != 1 {
-                        return Err(EvalError::domain_error(format!(
-                            "SelectSeq test expects 1 parameter, got {}",
-                            params.len()
-                        )));
-                    }
                     let prev = env.insert(params[0].clone(), elem.clone());
                     let b = eval_bool(body, env, defs)?;
                     match prev {
@@ -1316,9 +1348,13 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     }
                     b
                 } else {
-                    return Err(EvalError::domain_error(
-                        "SelectSeq test must be a LAMBDA expression",
-                    ));
+                    let call =
+                        operator_call(test, vec![Expr::Lit(elem.clone())]).ok_or_else(|| {
+                            EvalError::domain_error(
+                                "SelectSeq test must be an operator name or a LAMBDA expression",
+                            )
+                        })?;
+                    eval_bool(&call, env, defs)?
                 };
                 if keep {
                     result.push(elem);
@@ -1400,32 +1436,46 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::SortSeq(seq_expr, cmp_expr) => {
-            let tv = eval_tuple(seq_expr, env, defs)?;
-            let mut result = tv;
-            if let Expr::Lambda(params, body) = cmp_expr.as_ref() {
-                if params.len() != 2 {
+            match cmp_expr.as_ref() {
+                Expr::Lambda(params, _) if params.len() != 2 => {
                     return Err(EvalError::domain_error(
                         "SortSeq comparator must take exactly 2 arguments",
                     ));
                 }
-                let param_a = &params[0];
-                let param_b = &params[1];
-                let mut local = env.clone();
-                result.sort_by(|a, b| {
-                    local.insert(param_a.clone(), a.clone());
-                    local.insert(param_b.clone(), b.clone());
-                    match eval_bool(body, &mut local, defs) {
-                        Ok(true) => std::cmp::Ordering::Less,
-                        Ok(false) => std::cmp::Ordering::Greater,
-                        Err(_) => std::cmp::Ordering::Equal,
-                    }
-                });
-            } else {
-                return Err(EvalError::domain_error(
-                    "SortSeq comparator must be a LAMBDA expression",
-                ));
+                Expr::Lambda(..) => {}
+                Expr::Var(name) if defs.get(name).is_some_and(|(params, _)| params.len() != 2) => {
+                    return Err(EvalError::domain_error(
+                        "SortSeq comparator must take exactly 2 arguments",
+                    ));
+                }
+                other if operator_call(other, Vec::new()).is_none() => {
+                    return Err(EvalError::domain_error(
+                        "SortSeq comparator must be an operator name or a LAMBDA expression",
+                    ));
+                }
+                _ => {}
             }
-            Ok(Value::tuple(result))
+            let elements = eval_tuple(seq_expr, env, defs)?;
+            let mut local = env.clone();
+            let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
+                match cmp_expr.as_ref() {
+                    Expr::Lambda(params, body) => {
+                        local.insert(params[0].clone(), a.clone());
+                        local.insert(params[1].clone(), b.clone());
+                        eval_bool(body, &mut local, defs)
+                    }
+                    _ => match operator_call(
+                        cmp_expr,
+                        vec![Expr::Lit(a.clone()), Expr::Lit(b.clone())],
+                    ) {
+                        Some(call) => eval_bool(&call, &mut local, defs),
+                        None => Err(EvalError::domain_error(
+                            "SortSeq comparator must be an operator name or a LAMBDA expression",
+                        )),
+                    },
+                }
+            };
+            Ok(Value::tuple(insertion_sort(elements, &mut precedes)?))
         }
 
         Expr::PrintT(val) => {

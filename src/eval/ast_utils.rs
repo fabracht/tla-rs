@@ -195,14 +195,19 @@ enum LetScope {
 /// check for primes free in a formula: `ENABLED A` binds the primes of `A`. That
 /// walk substitutes operator arguments and `LET` definitions into the expressions
 /// using them, so an action passed to `ENABLED` through either is skipped too; the
-/// arguments of a recursive call are walked as they are. With `skips_deferred`, a
-/// deferred argument's definition ([`is_deferred_definition`]) is not entered: it
-/// was walked when it was made, and holds no prime and no call of a definition
-/// other than an earlier deferred one, so walking it again only repeats work.
+/// arguments of a recursive call are walked as they are. A name passed to
+/// `SelectSeq` or `SortSeq` that is not a definition (an operator parameter) counts
+/// as a match only for the prime check, which also reads an operator's body apart
+/// from its calls; the other checks walk the actual argument where the operator is
+/// called. With `skips_deferred`, a deferred argument's definition
+/// ([`is_deferred_definition`]) is not entered: it was walked when it was made, and
+/// holds no prime and no call of a definition other than an earlier deferred one, so
+/// walking it again only repeats work.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     lets: LetScope,
     unknown_calls_match: bool,
+    operator_parameters_match: bool,
     skips_enabled: bool,
     skips_deferred: bool,
 }
@@ -235,6 +240,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: true,
             skips_deferred: false,
         },
@@ -274,6 +280,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
         Walk {
             lets: LetScope::Opaque,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
         },
@@ -291,6 +298,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             lets: LetScope::Opaque,
             unknown_calls_match: true,
+            operator_parameters_match: true,
             skips_enabled: false,
             skips_deferred: true,
         },
@@ -357,6 +365,7 @@ fn primes_any(
     let opaque = Walk {
         lets: LetScope::Opaque,
         unknown_calls_match: false,
+        operator_parameters_match: false,
         skips_enabled: false,
         skips_deferred: false,
     };
@@ -419,6 +428,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: true,
+            operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
         },
@@ -443,6 +453,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
         },
@@ -464,6 +475,7 @@ pub(crate) fn refers_through_definitions(
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: true,
         },
@@ -494,6 +506,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: true,
+            operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
         },
@@ -529,6 +542,24 @@ fn refers_through_defs(
             }
             _ => false,
         },
+        Expr::SortSeq(sequence, operator) | Expr::SelectSeq(sequence, operator) => {
+            refers_through_defs(sequence, defs, visited, leaf, scope)
+                || match operator.as_ref() {
+                    Expr::Var(name) => match defs.get(name) {
+                        Some((params, body)) if !params.is_empty() => {
+                            if !visited.insert(name.clone()) {
+                                return false;
+                            }
+                            let result = refers_through_defs(body, defs, visited, leaf, scope);
+                            visited.remove(name);
+                            result
+                        }
+                        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
+                        None => scope.operator_parameters_match,
+                    },
+                    _ => refers_through_defs(operator, defs, visited, leaf, scope),
+                }
+        }
         Expr::Lit(_)
         | Expr::OldValue
         | Expr::Unparsed(_)
@@ -599,8 +630,6 @@ fn refers_through_defs(
         | Expr::Print(l, r)
         | Expr::Assert(l, r)
         | Expr::TLCSet(l, r)
-        | Expr::SortSeq(l, r)
-        | Expr::SelectSeq(l, r)
         | Expr::BagIn(l, r)
         | Expr::BagAdd(l, r)
         | Expr::BagSub(l, r)
