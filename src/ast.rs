@@ -644,9 +644,6 @@ pub fn collect_temporal(
                 collect_temporal(inner, fairness, liveness, quantified, warnings);
             }
         }
-        Expr::BoxAction(inner, _) => {
-            collect_temporal(inner, fairness, liveness, quantified, warnings);
-        }
         Expr::Forall(var, domain, body) if expr_contains_temporal(body) => {
             let mut body_fairness = Vec::new();
             let mut body_liveness = Vec::new();
