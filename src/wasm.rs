@@ -430,6 +430,17 @@ fn result_to_wasm(
             dot,
             warnings,
         ),
+        CheckResult::SuccessorError(check, e, trace, _, dot) => WasmCheckResult::err_with_trace(
+            "SuccessorError",
+            format!(
+                "while evaluating {} on a successor: {}",
+                check.description(),
+                format_eval_error(&e)
+            ),
+            vec![format_trace(&trace, vars)],
+            dot,
+            warnings,
+        ),
         CheckResult::InvariantError(e, trace, _, dot) => WasmCheckResult::err_with_trace(
             "InvariantError",
             format_eval_error(&e),
@@ -502,6 +513,13 @@ fn result_to_wasm(
             format!("Assume {} error: {}", idx, format_eval_error(&e)),
             warnings,
         ),
+        CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(name, reason)) => {
+            WasmCheckResult::err(
+                "InvalidSymmetry",
+                format!("SYMMETRY '{name}': {reason}"),
+                warnings,
+            )
+        }
         CheckResult::PrepareError(PrepareSpecError::NonModelValueSymmetry(name, values)) => {
             WasmCheckResult::err(
                 "NonModelValueSymmetry",

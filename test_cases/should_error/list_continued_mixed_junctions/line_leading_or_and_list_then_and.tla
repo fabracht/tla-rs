@@ -1,0 +1,14 @@
+---- MODULE line_leading_or_and_list_then_and ----
+EXTENDS Naturals
+VARIABLE x
+a == x % 2 = 1
+b == (x \div 2) % 2 = 1
+c == (x \div 4) % 2 = 1
+d == (x \div 8) % 2 = 1
+P == a
+     \/ /\ b
+        /\ c
+      /\ d
+Init == x \in 0..15 /\ P
+Next == UNCHANGED x
+====

@@ -122,7 +122,7 @@ pub(crate) fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Opti
 /// `\\E x \\in S : A \\/ B` is `(\\E x \\in S : A) \\/ (\\E x \\in S : B)`. Splitting it
 /// keeps each branch's own action label instead of attributing every
 /// transition to the enclosing definition.
-fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<Expr>> {
+fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<(Expr, Option<Arc<str>>)>> {
     let Expr::Exists(var, domain, body) = expr else {
         return None;
     };
@@ -133,8 +133,10 @@ fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<Expr>> {
     Some(
         branches
             .into_iter()
-            .map(|(branch, _)| {
-                Expr::Exists(var.clone(), domain.clone(), Box::new(branch.into_owned()))
+            .map(|(branch, label)| {
+                let quantified =
+                    Expr::Exists(var.clone(), domain.clone(), Box::new(branch.into_owned()));
+                (quantified, label)
             })
             .collect(),
     )
@@ -158,13 +160,7 @@ pub(crate) fn collect_disjuncts_with_labels<'a>(
         Expr::Exists(_, _, _) => match distribute_exists(expr, defs) {
             Some(branches) => branches
                 .into_iter()
-                .map(|branch| {
-                    let label = match &branch {
-                        Expr::Exists(_, _, body) => infer_action_name(body, defs),
-                        other => infer_action_name(other, defs),
-                    };
-                    (Cow::Owned(branch), label)
-                })
+                .map(|(branch, label)| (Cow::Owned(branch), label))
                 .collect(),
             None => vec![(Cow::Borrowed(expr), infer_action_name(expr, defs))],
         },
@@ -204,12 +200,55 @@ struct Walk {
     substitutes_operators: bool,
 }
 
+/// The definitions [`refers_through_defs`] is inside on the current path, and the
+/// calls it has walked in full without a match. A call is keyed by its name, the
+/// operators passed to it, and the definitions it is resolved in, since a `LET`
+/// scope adds its own operators: two `LET` operators named alike are different
+/// keys. A call walked in full without a match is not walked again while the
+/// definitions it was resolved in are in scope.
+#[derive(Default)]
+struct Visits {
+    path: BTreeSet<Arc<str>>,
+    explored: std::collections::BTreeMap<*const Definitions, BTreeSet<Arc<str>>>,
+}
+
+impl Visits {
+    fn insert(&mut self, name: Arc<str>) -> bool {
+        self.path.insert(name)
+    }
+
+    fn remove(&mut self, name: &Arc<str>) -> bool {
+        self.path.remove(name)
+    }
+
+    fn contains(&self, name: &Arc<str>) -> bool {
+        self.path.contains(name)
+    }
+
+    fn explored(&self, defs: &Definitions, key: &Arc<str>) -> bool {
+        self.explored
+            .get(&std::ptr::from_ref(defs))
+            .is_some_and(|keys| keys.contains(key))
+    }
+
+    fn mark_explored(&mut self, defs: &Definitions, key: Arc<str>) {
+        self.explored
+            .entry(std::ptr::from_ref(defs))
+            .or_default()
+            .insert(key);
+    }
+
+    fn leave_scope(&mut self, defs: &Definitions) {
+        self.explored.remove(&std::ptr::from_ref(defs));
+    }
+}
+
 /// Whether `expr` refers to a primed variable that `ENABLED` does not bind, for a
 /// complete set of definitions: it looks into `LET`-defined operators, and an
 /// operator still unknown is one the evaluator provides by name, which never refers
 /// to a primed variable.
 pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     let is_prime = |e: &Expr| matches!(e, Expr::Prime(_) | Expr::Unchanged(_));
     refers_through_defs(
         expr,
@@ -248,7 +287,7 @@ pub(crate) fn is_operator_reference(
 /// the whole expression in the next state rather than prime its parts, since an
 /// `ENABLED` reads the state it is evaluated in.
 pub(crate) fn contains_enabled(expr: &Expr) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     let is_enabled = |e: &Expr| matches!(e, Expr::EnabledOp(_));
     refers_through_defs(
         expr,
@@ -265,7 +304,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
 }
 
 pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     let is_prime = |e: &Expr| matches!(e, Expr::Prime(_) | Expr::Unchanged(_));
     refers_through_defs(
         expr,
@@ -348,7 +387,7 @@ fn primes_any(
         refers_through_defs(
             e,
             &no_defs,
-            &mut BTreeSet::new(),
+            &mut Visits::default(),
             &|leaf: &Expr| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
             opaque,
         )
@@ -373,7 +412,7 @@ fn primes_any(
         },
         _ => false,
     };
-    refers_through_defs(body, &no_defs, &mut BTreeSet::new(), &primes, opaque)
+    refers_through_defs(body, &no_defs, &mut Visits::default(), &primes, opaque)
 }
 
 /// Whether `expr` can take different values in different states: it refers to a
@@ -381,7 +420,7 @@ fn primes_any(
 /// the run (`TLCGet`, `RandomElement`, time), directly or through the definitions it
 /// calls. A call to an unknown operator counts as a reference.
 pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     let is_state = |e: &Expr| match e {
         Expr::Prime(_)
         | Expr::Unchanged(_)
@@ -410,7 +449,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
 /// Whether `expr` uses a built-in whose value depends on the run rather than on the
 /// state (`TLCGet`, `RandomElement`, the time), directly or through definitions.
 pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     let is_run_dependent = |e: &Expr| {
         matches!(
             e,
@@ -437,7 +476,7 @@ pub(crate) fn refers_through_definitions(
     defs: &Definitions,
     leaf: &dyn Fn(&Expr) -> bool,
 ) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     refers_through_defs(
         expr,
         defs,
@@ -474,7 +513,7 @@ fn refers_through_named_definitions(
     defs: &Definitions,
     leaf: &dyn Fn(&Expr) -> bool,
 ) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     refers_through_defs(
         expr,
         defs,
@@ -505,7 +544,7 @@ fn is_temporal_operator(e: &Expr) -> bool {
 /// Whether `expr` contains a temporal operator, directly or through the definitions
 /// it calls.
 pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
-    let mut visited = BTreeSet::new();
+    let mut visited = Visits::default();
     refers_through_defs(
         expr,
         defs,
@@ -539,7 +578,7 @@ fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
 fn refers_through_operator(
     operator: &Expr,
     defs: &Definitions,
-    visited: &mut BTreeSet<Arc<str>>,
+    visited: &mut Visits,
     leaf: &dyn Fn(&Expr) -> bool,
     scope: Walk,
 ) -> bool {
@@ -564,7 +603,7 @@ fn refers_through_operator(
 fn refers_through_defs(
     expr: &Expr,
     defs: &Definitions,
-    visited: &mut BTreeSet<Arc<str>>,
+    visited: &mut Visits,
     leaf: &dyn Fn(&Expr) -> bool,
     scope: Walk,
 ) -> bool {
@@ -739,12 +778,9 @@ fn refers_through_defs(
                         } else {
                             Vec::new()
                         };
-                    let key: Arc<str> = if operators.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{name}{operators:?}").into()
-                    };
-                    if visited.contains(&key) {
+                    let key: Arc<str> =
+                        format!("{name}@{:p}{operators:?}", std::ptr::from_ref(defs)).into();
+                    if visited.contains(&key) || visited.explored(defs, &key) {
                         return false;
                     }
                     if visited.contains(name) && calls_itself(name, body, defs) {
@@ -768,6 +804,9 @@ fn refers_through_defs(
                     visited.remove(&key);
                     if entered {
                         visited.remove(name);
+                    }
+                    if !result {
+                        visited.mark_explored(defs, key);
                     }
                     result
                 }
@@ -808,7 +847,9 @@ fn refers_through_defs(
             Some((params, op_body)) if scope.lets == LetScope::Resolved => {
                 let mut with_local = defs.clone();
                 with_local.insert(name.clone(), (params, Arc::new(op_body.clone())));
-                refers_through_defs(body, &with_local, visited, leaf, scope)
+                let result = refers_through_defs(body, &with_local, visited, leaf, scope);
+                visited.leave_scope(&with_local);
+                result
             }
             None if scope.skips_enabled => refers_through_defs(
                 &crate::substitution::substitute_expr(body, &[(name.clone(), (**binding).clone())]),
