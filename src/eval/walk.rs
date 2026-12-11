@@ -504,18 +504,22 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool 
 }
 
 /// Whether walking `node` could name the action of the transition it yields,
-/// which the walk does when no name is set yet: a disjunct of it is named like
-/// an action (`collect_disjuncts_with_labels`, which also recognizes an inlined
-/// definition by its body), or it refers to a definition, a `LET` (the parser's
-/// form of a call), an instance operator (`I!Op`, `I(c)!Op`) or a labelled
-/// action.
+/// which the walk does when no name is set yet: a disjunct of it, or of a `\/`
+/// nested in it, is named like an action (`collect_disjuncts_with_labels`, which
+/// also recognizes an inlined definition by its body), or it refers to a
+/// definition, a `LET` (the parser's form of a call), an instance operator
+/// (`I!Op`, `I(c)!Op`) or a labelled action.
 fn may_label(node: &Expr, defs: &Definitions) -> bool {
-    collect_disjuncts_with_labels(node, defs)
-        .iter()
-        .any(|(_, label)| label.is_some())
+    let names_a_disjunct = |expr: &Expr| {
+        collect_disjuncts_with_labels(expr, defs)
+            .iter()
+            .any(|(_, label)| label.is_some())
+    };
+    names_a_disjunct(node)
         || refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
             Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
             Expr::Let(_, _, _) | Expr::LabeledAction(_, _) | Expr::QualifiedCall(..) => true,
+            Expr::Or(_, _) => names_a_disjunct(expr),
             _ => false,
         })
 }
