@@ -3781,6 +3781,33 @@ fn test_should_pass_bound_name_like_definition() {
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
 
+/// An operator parameter passed to `SelectSeq` or `SortSeq` reads no state and is
+/// not temporal: a quantifier domain built from one is constant, and a recursive
+/// operator using one is not inlined into the specification. TLC passes each spec.
+#[test]
+fn test_should_pass_seq_operator_parameter() {
+    for name in [
+        "selectseq_parameter_in_domain",
+        "selectseq_named_parameter_in_domain",
+        "selectseq_extended_parameter_in_domain",
+        "sortseq_parameter_in_domain",
+        "selectseq_parameter_in_specification",
+        "sortseq_parameter_in_specification",
+    ] {
+        let path = format!("test_cases/should_pass/seq_operator_parameter/{name}.tla");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = check_spec_file(Path::new(&path));
+            let passed = matches!(result, CheckResult::Ok(_));
+            sender.send((passed, format!("{result:?}"))).ok();
+        });
+        match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok((passed, result)) => assert!(passed, "{name}: {result}"),
+            Err(_) => panic!("{name}: no result within 60s"),
+        }
+    }
+}
+
 /// A `SortSeq` comparator with the wrong arity is rejected even when the sequence
 /// is too short for the comparator to be called; SANY rejects it.
 #[test]

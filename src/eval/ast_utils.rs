@@ -191,11 +191,16 @@ enum LetScope {
 /// check for primes free in a formula: `ENABLED A` binds the primes of `A`. That
 /// walk substitutes operator arguments and `LET` definitions into the expressions
 /// using them, so an action passed to `ENABLED` through either is skipped too; the
-/// arguments of a recursive call are walked as they are.
+/// arguments of a recursive call are walked as they are. A name passed to
+/// `SelectSeq` or `SortSeq` that is not a definition (an operator parameter) counts
+/// as a match only for the prime check, which also reads an operator's body apart
+/// from its calls; the other checks walk the actual argument where the operator is
+/// called.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     lets: LetScope,
     unknown_calls_match: bool,
+    operator_parameters_match: bool,
     skips_enabled: bool,
 }
 
@@ -214,6 +219,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: true,
         },
     )
@@ -252,6 +258,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
         Walk {
             lets: LetScope::Opaque,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
         },
     )
@@ -268,6 +275,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             lets: LetScope::Opaque,
             unknown_calls_match: true,
+            operator_parameters_match: true,
             skips_enabled: false,
         },
     )
@@ -332,6 +340,7 @@ fn primes_any(
     let opaque = Walk {
         lets: LetScope::Opaque,
         unknown_calls_match: false,
+        operator_parameters_match: false,
         skips_enabled: false,
     };
     let is_param = |name: &Arc<str>| params.contains(name);
@@ -392,6 +401,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: true,
+            operator_parameters_match: false,
             skips_enabled: false,
         },
     )
@@ -415,6 +425,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
         },
     )
@@ -435,6 +446,7 @@ pub(crate) fn refers_through_definitions(
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
         },
     )
@@ -464,6 +476,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             lets: LetScope::Resolved,
             unknown_calls_match: true,
+            operator_parameters_match: false,
             skips_enabled: false,
         },
     )
@@ -510,7 +523,7 @@ fn refers_through_defs(
                             result
                         }
                         Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
-                        None => scope.unknown_calls_match,
+                        None => scope.operator_parameters_match,
                     },
                     _ => refers_through_defs(operator, defs, visited, leaf, scope),
                 }
