@@ -513,6 +513,13 @@ fn result_to_wasm(
             format!("Assume {} error: {}", idx, format_eval_error(&e)),
             warnings,
         ),
+        CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(name, reason)) => {
+            WasmCheckResult::err(
+                "InvalidSymmetry",
+                format!("SYMMETRY '{name}': {reason}"),
+                warnings,
+            )
+        }
         CheckResult::PrepareError(PrepareSpecError::NonModelValueSymmetry(name, values)) => {
             WasmCheckResult::err(
                 "NonModelValueSymmetry",
