@@ -3971,3 +3971,28 @@ fn test_should_pass_angle_action_next() {
         }
     }
 }
+
+/// `<<A>>_v` whose subscript is an operator parameter or a `LET` name primes the
+/// expression the name stands for, in fairness, action properties and `ENABLED`;
+/// and `WF` of an action that is not a disjunct of `Next` is checked under the
+/// inference engine too (TLC: 6 and 2 distinct states, no error).
+#[test]
+fn test_should_pass_angle_action_bound_subscript_and_fairness_outside_next() {
+    let cases = [
+        ("angle_action_bound_subscript", 6),
+        ("fairness_outside_next", 2),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/angle_action_next/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+                other => panic!("{name}, inference engine {use_inference_engine}: {other:?}"),
+            }
+        }
+    }
+}

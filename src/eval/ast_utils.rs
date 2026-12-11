@@ -274,6 +274,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
 }
 
 /// Whether `body` primes one of `params`: it applies `'` or `UNCHANGED` to one,
+/// uses one in the subscript of `[A]_v` or `<<A>>_v` (which primes `v`),
 /// evaluates a call that mentions one in the next state (`Op(p)'`), or passes one
 /// to an operator that primes the corresponding parameter. Priming a parameter
 /// primes its argument expression, so such an operator is called by substitution:
@@ -348,6 +349,7 @@ fn primes_any(
         Expr::Prime(name) => is_param(name),
         Expr::Unchanged(names) => names.iter().any(is_param),
         Expr::Let(name, binding, _) => name.as_ref() == "$primed" && mentions(binding),
+        Expr::DiamondAction(_, subscript) | Expr::BoxAction(_, subscript) => mentions(subscript),
         Expr::FnCall(callee, args) => match defs.get(callee) {
             Some((callee_params, callee_body)) if callee_params.len() == args.len() => {
                 if !callees.borrow_mut().insert(callee.clone()) {

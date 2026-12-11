@@ -5,6 +5,8 @@
 ### Fixed
 
 - `<<A>>_v` used as an action, in `Next` or an action it calls, was an error, "temporal operator <<A>>_v (diamond action) reached eval" (#188). It is now the action `A /\ v' # v`, as in TLC, in both engines and under `ENABLED`.
+- With `TLA_ENGINE=inference`, `WF`/`SF` of an action that is not a disjunct of `Next`, and `ENABLED <<A>>_v`, failed with ``undefined variable`` (#298).
+- `ENABLED <<A>>_v` whose subscript is an operator parameter or a `LET` name (`EnW(v) == ENABLED <<A>>_v`) was always FALSE: the subscript was primed as the value bound to the name instead of the expression it stands for.
 
 ## [0.24.13] - 2026-12-09
 
