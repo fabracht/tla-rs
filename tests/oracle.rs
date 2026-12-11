@@ -3700,6 +3700,86 @@ fn test_should_error_constant_override_next() {
     );
 }
 
+/// An untaken disjunct's side effect does not happen: `TLCSet(1, 5)` in
+/// `x = 0 \/ TLCSet(1, 5)` is never evaluated, so `TLCGet(1)` stays 0, as in
+/// TLC (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// An untaken disjunct's side effect in an unnamed action does not happen: no
+/// false violation of `TLCGet(1) = 0` (#286).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect_unnamed() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_unnamed.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A variable assigned only at an index (`f'[1] = 1`) is not yet assigned, so
+/// the disjunction that assigns its other index is still walked: 3 states.
+/// Indexed primed assignment is a walker extension (TLC rejects the spec), so
+/// this is asserted only under the walker engine.
+#[test]
+fn test_should_pass_indexed_assignment_then_disjunction() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new("test_cases/should_pass/indexed_assignment_then_disjunction.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("got: {other:?}"),
+    }
+}
+
+/// `TLCSet` with an index that is not an integer is an error with TLC's
+/// message.
+#[test]
+fn test_should_error_tlcset_string_index() {
+    let path = Path::new("test_cases/should_error/tlcset_string_index.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::InitError(error) if error.to_string().contains("should be a nonnegative integer")),
+        "got: {result:?}"
+    );
+}
+
+/// An untaken disjunct's side effect under `\E` does not happen once every
+/// variable is assigned: no false violation of `TLCGet(1) = 0` (#345).
+#[test]
+fn test_should_pass_untaken_disjunct_side_effect_exists() {
+    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_exists.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// A call into a parameterized instance keeps its sub-action labels once every
+/// variable is assigned: the walker still names the transitions `I.GoA` and
+/// `I.GoB` (#345). Labels are the walker's, so this is asserted only under
+/// the walker engine.
+#[test]
+fn test_should_pass_parameterized_instance_labels() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new(
+        "test_cases/should_pass/parameterized_instance_labels/parameterized_instance_labels.tla",
+    );
+    match check_spec_file_allow_deadlock(path) {
+        CheckResult::Ok(stats) => {
+            let labels = format!("{:?}", stats.transitions_by_action);
+            assert!(
+                labels.contains("I.GoA") && labels.contains("I.GoB"),
+                "{labels}"
+            );
+        }
+        other => panic!("got: {other:?}"),
+    }
+}
+
 /// `UNCHANGED e` for an expression `e` is `e' = e`, as in TLC (#255):
 /// `UNCHANGED f[i]` keeps index `i` and lets the other flip, so `f` reaches
 /// `<<1, 1>>`.
