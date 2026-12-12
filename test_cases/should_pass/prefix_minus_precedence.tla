@@ -16,4 +16,6 @@ InvSum == -x + 1 = -2
 InvUserProduct == -2 ** 3 = -23
 InvUserProductChain == -2 ** 3 ** 4 = -234
 InvOdot == -2 \odot 3 = -23
+InvDoubleNegatedDiv == - -7 \div 2 = 3
+InvDoubleNegatedPower == - -2 ^ 2 = 4
 ====

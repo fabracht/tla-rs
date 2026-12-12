@@ -493,6 +493,9 @@ pub struct Spec {
     /// The built-in infix symbols (`:>`, `@@`, `\oplus`, ...) the module was parsed
     /// as defining itself, so that their uses apply its definition.
     pub infix_symbols: BTreeSet<Arc<str>>,
+    /// The infix symbols the module defines `LOCAL`: the modules extending it do
+    /// not see those definitions.
+    pub local_infix_symbols: BTreeSet<Arc<str>>,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

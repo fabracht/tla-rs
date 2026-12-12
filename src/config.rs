@@ -2010,6 +2010,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
         spec.definitions.insert(
             Arc::from("Perms"),
@@ -2066,6 +2067,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         let inner = Expr::Eq(
@@ -2123,6 +2125,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         let p = Box::new(Expr::Eq(
@@ -2182,6 +2185,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         let init_expr = Expr::Var(Arc::from("MyInit"));
@@ -2243,6 +2247,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         let init_part_1 = Expr::In(
@@ -2350,6 +2355,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         spec.definitions.insert(

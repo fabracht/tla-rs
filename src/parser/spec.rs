@@ -137,6 +137,9 @@ impl Parser {
                             ..inst
                         });
                     } else if let Token::Ident(_) = self.peek() {
+                        if let Some(symbol) = Self::infix_op_name(self.peek_n(1)) {
+                            self.local_infix_ops.insert(symbol);
+                        }
                         self.skip_to_next_definition();
                     }
                 }
@@ -356,6 +359,7 @@ impl Parser {
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
             infix_symbols: self.user_infix_ops.clone(),
+            local_infix_symbols: self.local_infix_ops.clone(),
         })
     }
 

@@ -716,12 +716,25 @@ impl Parser {
         let first = match self.peek() {
             Token::Minus => {
                 self.advance();
-                let operand = self.parse_exponential()?;
-                Expr::Neg(Box::new(self.parse_product_tail(operand, false)?))
+                self.parse_negated_product()?
             }
             _ => self.parse_exponential()?,
         };
         self.parse_product_tail(first, true)
+    }
+
+    fn parse_negated_product(&mut self) -> Result<Expr> {
+        let operand = match self.peek() {
+            Token::Minus => {
+                self.advance();
+                self.parse_negated_product()?
+            }
+            _ => {
+                let first = self.parse_exponential()?;
+                self.parse_product_tail(first, false)?
+            }
+        };
+        Ok(Expr::Neg(Box::new(operand)))
     }
 
     fn parse_product_tail(&mut self, first: Expr, with_mod: bool) -> Result<Expr> {

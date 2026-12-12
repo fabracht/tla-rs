@@ -132,7 +132,8 @@ impl ModuleRegistry {
             .modules
             .get(name)
             .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(name))?;
-        let reparsed = reparse_with_infix_symbols(module, base_path, &source_path, symbols)?;
+        let reparsed =
+            reparse_with_infix_symbols(module, &self.overrides, base_path, &source_path, symbols)?;
         self.modules.insert(name.clone(), reparsed);
         self.modules
             .get(name)
@@ -206,6 +207,7 @@ fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
 /// `symbols` applying the definitions it extends.
 fn reparse_with_infix_symbols(
     spec: &Spec,
+    overrides: &parser::OperatorOverrides,
     spec_path: &Path,
     source_path: &Path,
     symbols: BTreeSet<Arc<str>>,
@@ -213,9 +215,8 @@ fn reparse_with_infix_symbols(
     let file: Arc<str> = source_path.display().to_string().into();
     let content = std::fs::read_to_string(source_path).map_err(|e| format!("{file}: {e}"))?;
     let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
-    let (mut reparsed, _) =
-        parser::parse_with_infix_symbols(&content, &spec.operator_overrides, &symbols)
-            .map_err(|e| format!("{file}: {e}"))?;
+    let (mut reparsed, _) = parser::parse_with_infix_symbols(&content, overrides, &symbols)
+        .map_err(|e| format!("{file}: {e}"))?;
     reparsed.operator_overrides = spec.operator_overrides.clone();
     if source_path != spec_path {
         locate_unparsed(&mut reparsed, &file);
@@ -240,15 +241,30 @@ fn merge_module_declarations(
         .instances
         .extend(imports.instances.iter().cloned());
 
-    let inherited: BTreeSet<Arc<str>> = parser::REDEFINABLE_INFIX_SYMBOLS
+    let imported_modules: Vec<Arc<str>> = spec
+        .extends
         .iter()
-        .map(|&symbol| Arc::<str>::from(symbol))
-        .filter(|symbol| {
-            declarations.definitions.contains_key(symbol) && !spec.infix_symbols.contains(symbol)
-        })
+        .cloned()
+        .chain(
+            spec.instances
+                .iter()
+                .filter(|inst| inst.alias.is_none())
+                .map(|inst| inst.module_name.clone()),
+        )
         .collect();
+    let inherited: BTreeSet<Arc<str>> =
+        extended_infix_symbols(&imported_modules, &mut resolver, &mut Vec::new())
+            .difference(&spec.infix_symbols)
+            .cloned()
+            .collect();
     if !inherited.is_empty() {
-        *spec = reparse_with_infix_symbols(spec, spec_path, source_path, inherited)?;
+        *spec = reparse_with_infix_symbols(
+            spec,
+            &spec.operator_overrides,
+            spec_path,
+            source_path,
+            inherited,
+        )?;
         return merge_module_declarations(spec, spec_path, source_path);
     }
 
@@ -477,7 +493,10 @@ fn extended_infix_symbols(
             parser::REDEFINABLE_INFIX_SYMBOLS
                 .iter()
                 .map(|&symbol| Arc::<str>::from(symbol))
-                .filter(|symbol| module.definitions.contains_key(symbol)),
+                .filter(|symbol| {
+                    module.definitions.contains_key(symbol)
+                        && !module.local_infix_symbols.contains(symbol)
+                }),
         );
         symbols.extend(extended_infix_symbols(&inner, resolver, seen));
     }
@@ -1332,6 +1351,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -1372,6 +1392,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();

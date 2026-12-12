@@ -163,6 +163,30 @@ fn test_should_pass_symbol_infix_extended() {
 }
 
 #[test]
+fn test_should_pass_symbol_infix_local() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_local/symbol_infix_local.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => {
+            panic!("a LOCAL :> is not seen by the modules extending its module, got: {other:?}")
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_extended_override() {
+    let path = Path::new(
+        "test_cases/should_pass/symbol_infix_extended_override/symbol_infix_extended_override.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!(
+            "the cfg's N <- Four holds in a module parsed again for an inherited :>, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
 fn test_should_pass_prefix_minus_precedence() {
     let path = Path::new("test_cases/should_pass/prefix_minus_precedence.tla");
     match check_spec_file(path) {
