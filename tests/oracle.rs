@@ -403,6 +403,7 @@ fn test_should_pass_init_through_operators_on_both_engines() {
         ("init_let_exists", 3),
         ("init_recursive_disjunction", 3),
         ("init_if_untaken_branch", 1),
+        ("init_recursive_countdown", 2),
     ] {
         let path = format!("test_cases/should_pass/{name}.tla");
         for use_inference_engine in [false, true] {
@@ -2723,6 +2724,62 @@ fn test_should_pass_operator_substitution_fairness() {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
         other => panic!("operator_substitution_fairness.tla should pass, got: {other:?}"),
     }
+}
+
+/// An instance operator whose argument is not yet evaluable reads it, not a
+/// binding of the same name around the call, on both engines.
+#[test]
+fn test_should_violate_init_instance_parameter_on_both_engines() {
+    let path = "test_cases/should_violate/init_instance_parameter/init_instance_parameter.tla";
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(Path::new(path), config);
+        assert!(
+            matches!(result, CheckResult::InvariantViolation(_, _)),
+            "inference engine: {use_inference_engine}: the initial state x = 2, y = 2 \
+             must be reached, got: {result:?}"
+        );
+    }
+}
+
+/// A recursion in `Init` whose conditions read a variable the inference engine
+/// has not assigned yet is an error on that engine, not candidates cut short
+/// or a search that does not end; the default engine finds TLC's states.
+#[test]
+fn test_inference_init_unsettled_recursion_is_an_error() {
+    for name in ["init_recursion_unsettled", "init_recursion_branching"] {
+        let path = format!("test_cases/walker/{name}.tla");
+        let inference = check_loaded(
+            Path::new(&path),
+            CheckerConfig {
+                use_inference_engine: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(&inference, CheckResult::InitError(e) if e.to_string().contains("was called more than")),
+            "{name}.tla on the inference engine: expected the call limit error, got: {inference:?}"
+        );
+    }
+    let unsettled = check_loaded(
+        Path::new("test_cases/walker/init_recursion_unsettled.tla"),
+        CheckerConfig::default(),
+    );
+    assert!(
+        matches!(unsettled, CheckResult::InvariantViolation(_, _)),
+        "init_recursion_unsettled.tla: expected the violation at y = 70, got: {unsettled:?}"
+    );
+    let branching = check_loaded(
+        Path::new("test_cases/walker/init_recursion_branching.tla"),
+        CheckerConfig::default(),
+    );
+    assert!(
+        matches!(&branching, CheckResult::Ok(stats) if stats.states_explored == 21),
+        "init_recursion_branching.tla: expected 21 states, got: {branching:?}"
+    );
 }
 
 /// A cfg substitution of `Init` (`Init <- MCInit`) is followed by the inference

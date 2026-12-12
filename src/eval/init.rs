@@ -5,15 +5,13 @@ use std::time::Instant;
 
 use super::Definitions;
 use super::bounded_integers::note_enumeration;
+use super::candidates::restore_env;
 use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::helpers::eval_bool;
-use crate::{
-    ast::{Env, Expr, State, Value},
-    eval::candidates::{bind_params, restore_env},
-};
+use crate::ast::{Env, Expr, State, Value};
 
 pub fn init_states(
     init: &Expr,
@@ -78,9 +76,10 @@ fn enumerate_init(
     Ok(())
 }
 
-/// How deeply a recursive operator called with evaluated arguments is followed
-/// while collecting initial candidates.
-const MAX_CALL_DEPTH: usize = 64;
+/// How many operator calls the candidate collection for one variable follows
+/// with evaluated arguments before it stops with an error rather than return
+/// candidates that may be incomplete.
+const MAX_INIT_CALLS: usize = 4096;
 
 fn infer_init_candidates(
     init: &Expr,
@@ -88,31 +87,89 @@ fn infer_init_candidates(
     var: &Arc<str>,
     defs: &Definitions,
 ) -> Result<Vec<Value>> {
-    let mut candidates = BTreeSet::new();
-    let mut not_enumerable: Option<String> = None;
+    let mut collector = Collector {
+        var,
+        candidates: BTreeSet::new(),
+        not_enumerable: None,
+        expanding: Vec::new(),
+        calls: 0,
+    };
+    collector.collect(init, env, defs)?;
+    if collector.candidates.is_empty()
+        && let Some(source) = collector.not_enumerable
+    {
+        return Err(EvalError::not_enumerable(var.clone(), source));
+    }
+    Ok(collector.candidates.into_iter().collect())
+}
 
-    fn collect(
-        expr: &Expr,
-        env: &mut Env,
-        var: &Arc<str>,
-        defs: &Definitions,
-        candidates: &mut BTreeSet<Value>,
-        not_enumerable: &mut Option<String>,
-        expanding: &mut Vec<Arc<str>>,
-    ) -> Result<()> {
+/// The values `var` is compared with or drawn from in an `Init`, gathered with
+/// the variables before it assigned.
+struct Collector<'v> {
+    var: &'v Arc<str>,
+    candidates: BTreeSet<Value>,
+    not_enumerable: Option<String>,
+    expanding: Vec<Arc<str>>,
+    calls: usize,
+}
+
+/// An operator body entered with its parameters bound to the evaluated
+/// arguments, or with the arguments substituted when one of them does not
+/// evaluate, so a parameter never reads a binding of the caller.
+enum CallBody {
+    Bound(Vec<(Arc<str>, Option<Value>)>),
+    Substituted(Expr),
+}
+
+fn enter_call(
+    params: &[Arc<str>],
+    args: &[Expr],
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> CallBody {
+    match args
+        .iter()
+        .map(|arg| eval(arg, env, defs))
+        .collect::<Result<Vec<_>>>()
+    {
+        Ok(values) => CallBody::Bound(
+            params
+                .iter()
+                .zip(values)
+                .map(|(param, value)| (param.clone(), env.insert(param.clone(), value)))
+                .collect(),
+        ),
+        Err(_) => {
+            let bindings: Vec<(Arc<str>, Expr)> =
+                params.iter().cloned().zip(args.iter().cloned()).collect();
+            CallBody::Substituted(crate::substitution::substitute_expr(body, &bindings))
+        }
+    }
+}
+
+impl Collector<'_> {
+    fn collect(&mut self, expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<()> {
+        stacker::maybe_grow(super::STACK_RED_ZONE, super::STACK_GROWTH, || {
+            self.collect_node(expr, env, defs)
+        })
+    }
+
+    fn collect_node(&mut self, expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<()> {
+        let var = self.var;
         match expr {
             Expr::Eq(l, r) => {
                 if let Expr::Var(name) = l.as_ref()
                     && name == var
                     && let Ok(val) = eval(r, env, defs)
                 {
-                    candidates.insert(val);
+                    self.candidates.insert(val);
                 }
                 if let Expr::Var(name) = r.as_ref()
                     && name == var
                     && let Ok(val) = eval(l, env, defs)
                 {
-                    candidates.insert(val);
+                    self.candidates.insert(val);
                 }
             }
             Expr::In(elem, set) => {
@@ -123,18 +180,18 @@ fn infer_init_candidates(
                         Ok(Value::Set(s)) => {
                             note_enumeration(&s);
                             for val in s.iter() {
-                                candidates.insert(val.clone());
+                                self.candidates.insert(val.clone());
                             }
                         }
                         Ok(other) => {
-                            not_enumerable.get_or_insert(format!(
+                            self.not_enumerable.get_or_insert(format!(
                                 "{} \\in <set>: expected Set, got {}",
                                 name,
                                 super::error::value_type_name(&other)
                             ));
                         }
                         Err(e) => {
-                            not_enumerable.get_or_insert(format!(
+                            self.not_enumerable.get_or_insert(format!(
                                 "{} \\in <set>: {}",
                                 name,
                                 e.short_description()
@@ -144,93 +201,69 @@ fn infer_init_candidates(
                 }
             }
             Expr::And(l, r) | Expr::Or(l, r) => {
-                collect(l, env, var, defs, candidates, not_enumerable, expanding)?;
-                collect(r, env, var, defs, candidates, not_enumerable, expanding)?;
+                self.collect(l, env, defs)?;
+                self.collect(r, env, defs)?;
             }
-            Expr::LabeledAction(_, labeled) => {
-                collect(
-                    labeled,
-                    env,
-                    var,
-                    defs,
-                    candidates,
-                    not_enumerable,
-                    expanding,
-                )?;
-            }
+            Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs)?,
             Expr::QualifiedCall(instance_expr, op, args) => {
                 use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
 
-                match instance_expr.as_ref() {
-                    Expr::Var(instance_name) => {
-                        let mut err = Ok(());
-                        RESOLVED_INSTANCES.with(|inst_ref| {
-                            let instances = inst_ref.borrow();
-                            if let Some(instance_defs) = instances.get(instance_name)
-                                && let Some((params, body)) = instance_defs.get(op)
-                                && params.len() == args.len()
-                            {
-                                let merged_defs = super::with_instance_definitions(
+                let instance_call = match instance_expr.as_ref() {
+                    Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|inst_ref| {
+                        let instances = inst_ref.borrow();
+                        let instance_defs = instances.get(instance_name)?;
+                        let (params, body) = instance_defs.get(op)?;
+                        (params.len() == args.len()).then(|| {
+                            (
+                                params.clone(),
+                                body.clone(),
+                                super::with_instance_definitions(
                                     defs,
                                     instance_name,
                                     instance_defs,
-                                );
-                                let params: Vec<Arc<str>> = params.clone();
-                                let saved = bind_params(&params, args, env, defs);
-                                err = collect(
-                                    body,
-                                    env,
-                                    var,
-                                    &merged_defs,
-                                    candidates,
-                                    not_enumerable,
-                                    expanding,
-                                );
-                                restore_env(env, saved);
-                            }
-                        });
-                        err?;
-                    }
+                                ),
+                            )
+                        })
+                    }),
                     Expr::FnCall(instance_name, instance_args) => {
-                        let mut err = Ok(());
                         PARAMETERIZED_INSTANCES.with(|inst_ref| {
                             let instances = inst_ref.borrow();
-                            if let Some(param_inst) = instances.get(instance_name)
-                                && instance_args.len() == param_inst.params.len()
-                            {
-                                let instance_defs = super::resolve_parameterized_defs_symbolic(
-                                    param_inst,
-                                    instance_args.to_vec(),
-                                );
-                                let scoped = crate::ast::instance_key(instance_name, op);
-
-                                if let Some((params, body)) = instance_defs.get(&scoped)
-                                    && params.len() == args.len()
-                                {
-                                    let merged_defs = super::with_instance_definitions(
+                            let param_inst = instances.get(instance_name)?;
+                            if instance_args.len() != param_inst.params.len() {
+                                return None;
+                            }
+                            let instance_defs = super::resolve_parameterized_defs_symbolic(
+                                param_inst,
+                                instance_args.to_vec(),
+                            );
+                            let scoped = crate::ast::instance_key(instance_name, op);
+                            let (params, body) = instance_defs.get(&scoped)?;
+                            (params.len() == args.len()).then(|| {
+                                (
+                                    params.clone(),
+                                    body.clone(),
+                                    super::with_instance_definitions(
                                         defs,
                                         instance_name,
                                         &instance_defs,
-                                    );
-                                    let params: Vec<Arc<str>> = params.clone();
-                                    let body = body.clone();
-                                    let saved = bind_params(&params, args, env, defs);
-                                    err = collect(
-                                        &body,
-                                        env,
-                                        var,
-                                        &merged_defs,
-                                        candidates,
-                                        not_enumerable,
-                                        expanding,
-                                    );
-                                    restore_env(env, saved);
-                                }
-                            }
-                        });
-                        err?;
+                                    ),
+                                )
+                            })
+                        })
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some((params, body, merged_defs)) = instance_call {
+                    match enter_call(&params, args, &body, env, defs) {
+                        CallBody::Bound(saved) => {
+                            let collected = self.collect(&body, env, &merged_defs);
+                            restore_env(env, saved);
+                            collected?;
+                        }
+                        CallBody::Substituted(applied) => {
+                            self.collect(&applied, env, &merged_defs)?;
+                        }
+                    }
                 }
             }
             Expr::Exists(bound, domain, body) => {
@@ -238,53 +271,34 @@ fn infer_init_candidates(
                     && let Ok(Value::Set(domain)) = eval(domain, env, defs)
                 {
                     let prev = env.get(bound).cloned();
+                    let mut collected = Ok(());
                     for val in domain.iter() {
                         env.insert(bound.clone(), val.clone());
-                        collect(body, env, var, defs, candidates, not_enumerable, expanding)?;
+                        collected = self.collect(body, env, defs);
+                        if collected.is_err() {
+                            break;
+                        }
                     }
                     match prev {
                         Some(v) => env.insert(bound.clone(), v),
                         None => env.remove(bound),
                     };
+                    collected?;
                 }
             }
             Expr::If(condition, then_branch, else_branch) => {
                 let condition = eval_bool(condition, env, defs);
                 if !matches!(condition, Ok(false)) {
-                    collect(
-                        then_branch,
-                        env,
-                        var,
-                        defs,
-                        candidates,
-                        not_enumerable,
-                        expanding,
-                    )?;
+                    self.collect(then_branch, env, defs)?;
                 }
                 if !matches!(condition, Ok(true)) {
-                    collect(
-                        else_branch,
-                        env,
-                        var,
-                        defs,
-                        candidates,
-                        not_enumerable,
-                        expanding,
-                    )?;
+                    self.collect(else_branch, env, defs)?;
                 }
             }
             Expr::Case(branches) => {
                 for (guard, result) in branches {
                     if !matches!(eval_bool(guard, env, defs), Ok(false)) {
-                        collect(
-                            result,
-                            env,
-                            var,
-                            defs,
-                            candidates,
-                            not_enumerable,
-                            expanding,
-                        )?;
+                        self.collect(result, env, defs)?;
                     }
                 }
             }
@@ -292,104 +306,76 @@ fn infer_init_candidates(
                 if let Some((params, op_body)) = super::ast_utils::let_definition(binding) {
                     let mut local_defs = defs.clone();
                     local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
-                    collect(
-                        body,
-                        env,
-                        var,
-                        &local_defs,
-                        candidates,
-                        not_enumerable,
-                        expanding,
-                    )?;
+                    self.collect(body, env, &local_defs)?;
                 } else if let Ok(val) = eval(binding, env, defs) {
                     let prev = env.insert(bound.clone(), val);
-                    collect(body, env, var, defs, candidates, not_enumerable, expanding)?;
+                    let collected = self.collect(body, env, defs);
                     match prev {
                         Some(v) => env.insert(bound.clone(), v),
                         None => env.remove(bound),
                     };
+                    collected?;
                 } else {
                     let applied = crate::substitution::substitute_expr(
                         body,
                         &[(bound.clone(), (**binding).clone())],
                     );
-                    collect(
-                        &applied,
-                        env,
-                        var,
-                        defs,
-                        candidates,
-                        not_enumerable,
-                        expanding,
-                    )?;
+                    self.collect(&applied, env, defs)?;
                 }
             }
             Expr::Var(name) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.is_empty()
-                    && !expanding.contains(name)
+                    && !self.expanding.contains(name)
                 {
                     let body = body.clone();
-                    expanding.push(name.clone());
-                    let collected =
-                        collect(&body, env, var, defs, candidates, not_enumerable, expanding);
-                    expanding.pop();
+                    self.expanding.push(name.clone());
+                    let collected = self.collect(&body, env, defs);
+                    self.expanding.pop();
                     collected?;
                 }
             }
             Expr::FnCall(name, args) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
+                    && super::ast_utils::references_state(expr, std::slice::from_ref(var), defs)
                 {
-                    let depth = expanding.iter().filter(|open| *open == name).count();
-                    let by_value = args.iter().all(|arg| eval(arg, env, defs).is_ok());
-                    if by_value && depth < MAX_CALL_DEPTH {
-                        let params = params.clone();
-                        let body = body.clone();
-                        let saved = bind_params(&params, args, env, defs);
-                        expanding.push(name.clone());
-                        let collected =
-                            collect(&body, env, var, defs, candidates, not_enumerable, expanding);
-                        expanding.pop();
-                        restore_env(env, saved);
-                        collected?;
-                    } else if depth == 0 {
-                        let bindings: Vec<(Arc<str>, Expr)> =
-                            params.iter().cloned().zip(args.iter().cloned()).collect();
-                        let applied = crate::substitution::substitute_expr(body, &bindings);
-                        expanding.push(name.clone());
-                        let collected = collect(
-                            &applied,
-                            env,
-                            var,
-                            defs,
-                            candidates,
-                            not_enumerable,
-                            expanding,
-                        );
-                        expanding.pop();
-                        collected?;
-                    }
+                    let params = params.clone();
+                    let body = body.clone();
+                    let recursive = self.expanding.contains(name);
+                    let entered = enter_call(&params, args, &body, env, defs);
+                    let collected = match entered {
+                        CallBody::Bound(saved) if self.calls < MAX_INIT_CALLS => {
+                            self.calls += 1;
+                            self.expanding.push(name.clone());
+                            let collected = self.collect(&body, env, defs);
+                            self.expanding.pop();
+                            restore_env(env, saved);
+                            collected
+                        }
+                        CallBody::Bound(saved) => {
+                            restore_env(env, saved);
+                            Err(EvalError::domain_error(format!(
+                                "cannot collect the initial values of {var}: `{name}` was called more than {MAX_INIT_CALLS} times"
+                            )))
+                        }
+                        CallBody::Substituted(_) if recursive => {
+                            Err(EvalError::domain_error(format!(
+                                "cannot collect the initial values of {var}: recursive `{name}` is called with arguments that depend on variables not yet assigned"
+                            )))
+                        }
+                        CallBody::Substituted(applied) => {
+                            self.expanding.push(name.clone());
+                            let collected = self.collect(&applied, env, defs);
+                            self.expanding.pop();
+                            collected
+                        }
+                    };
+                    collected?;
                 }
             }
             _ => {}
         }
         Ok(())
     }
-
-    collect(
-        init,
-        env,
-        var,
-        defs,
-        &mut candidates,
-        &mut not_enumerable,
-        &mut Vec::new(),
-    )?;
-    if candidates.is_empty()
-        && let Some(source) = not_enumerable
-    {
-        return Err(EvalError::not_enumerable(var.clone(), source));
-    }
-    Ok(candidates.into_iter().collect())
 }
