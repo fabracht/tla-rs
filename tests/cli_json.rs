@@ -40,7 +40,7 @@ fn bounded_integer_warning_count(args: &[&str]) -> usize {
 
 #[test]
 fn bounded_nat_warning_is_printed_once_with_and_without_json() {
-    let spec = "test_cases/should_violate/bounded_nat_membership.tla";
+    let spec = "test_cases/bounded_integers/bounded_nat_membership.tla";
     assert_eq!(bounded_integer_warning_count(&[spec]), 1);
     assert_eq!(bounded_integer_warning_count(&[spec, "--json"]), 1);
     assert_eq!(

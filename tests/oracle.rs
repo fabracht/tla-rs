@@ -3037,7 +3037,7 @@ fn assert_one_bounded_integer_warning(warnings: &[String], expected: &str) {
 #[test]
 fn test_bounded_nat_membership_warns_once() {
     let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/should_violate/bounded_nat_membership.tla",
+        "test_cases/bounded_integers/bounded_nat_membership.tla",
         false,
     );
     assert!(
@@ -3050,7 +3050,7 @@ fn test_bounded_nat_membership_warns_once() {
 #[test]
 fn test_bounded_nat_membership_does_not_warn_with_symbolic_integers() {
     let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/should_violate/bounded_nat_membership.tla",
+        "test_cases/bounded_integers/bounded_nat_membership.tla",
         true,
     );
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
@@ -3060,7 +3060,7 @@ fn test_bounded_nat_membership_does_not_warn_with_symbolic_integers() {
 #[test]
 fn test_bounded_nat_reached_through_a_definition_warns_once() {
     let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/should_violate/bounded_nat_through_definition.tla",
+        "test_cases/bounded_integers/bounded_nat_through_definition.tla",
         false,
     );
     assert!(
@@ -3073,23 +3073,27 @@ fn test_bounded_nat_reached_through_a_definition_warns_once() {
 #[test]
 fn test_bounded_int_notin_warns_once() {
     let (result, warnings) =
-        bounded_integer_warnings_after("test_cases/should_pass/bounded_int_notin.tla", false);
+        bounded_integer_warnings_after("test_cases/bounded_integers/bounded_int_notin.tla", false);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
     assert_one_bounded_integer_warning(&warnings, "-120 \\in Int was FALSE");
 }
 
 #[test]
 fn test_bounded_nat_subseteq_warns_once() {
-    let (result, warnings) =
-        bounded_integer_warnings_after("test_cases/should_pass/bounded_nat_subseteq.tla", false);
+    let (result, warnings) = bounded_integer_warnings_after(
+        "test_cases/bounded_integers/bounded_nat_subseteq.tla",
+        false,
+    );
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
     assert_one_bounded_integer_warning(&warnings, "200 \\in Nat was FALSE");
 }
 
 #[test]
 fn test_bounded_nat_quantifier_warns_once() {
-    let (result, warnings) =
-        bounded_integer_warnings_after("test_cases/should_pass/bounded_nat_quantifier.tla", false);
+    let (result, warnings) = bounded_integer_warnings_after(
+        "test_cases/bounded_integers/bounded_nat_quantifier.tla",
+        false,
+    );
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
     assert_one_bounded_integer_warning(&warnings, "Nat was enumerated as 0..100");
 }

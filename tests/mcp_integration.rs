@@ -296,7 +296,7 @@ fn check_spec_warns_about_misnamed_invariant_alongside_a_checked_one() {
 
 fn bounded_integer_warnings(symbolic_integers: Option<bool>) -> Vec<String> {
     let input = CheckSpecInput {
-        spec_path: violate_spec("bounded_nat_membership"),
+        spec_path: "test_cases/bounded_integers/bounded_nat_membership.tla".to_string(),
         max_states: 100,
         max_depth: 50,
         max_seconds: 30,
