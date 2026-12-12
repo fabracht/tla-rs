@@ -903,17 +903,31 @@ impl Parser {
         }
     }
 
-    /// `LET defs IN body`. An infix definition `a \op b == e` is bound under the
-    /// operator's bare name, the key its uses look up, and from the next
-    /// definition to the end of `body` its symbol parses as that operator, also
-    /// where the symbol is built in or defined at the top level.
+    /// `LET defs IN body`. An infix definition `a \op b == e` is bound under
+    /// `ast::infix_key` of its symbol, a name no identifier can have, and its uses
+    /// from that definition to the end of `body` are renamed to it, so it does not
+    /// take the place of an operator `op` of the `LET` or around it. From the next
+    /// definition on, its symbol parses as that operator, also where the symbol is
+    /// built in or defined at the top level.
     pub(super) fn parse_let(&mut self) -> Result<Expr> {
         let scope_start = self.let_scope.len();
         let infix_symbols = self.user_infix_ops.clone();
         let parsed = self.parse_let_parts();
         self.let_scope.truncate(scope_start);
         self.user_infix_ops = infix_symbols;
-        let (bindings, mut body) = parsed?;
+        let (mut bindings, mut body) = parsed?;
+
+        for defined in 0..bindings.len() {
+            let key = bindings[defined].0.clone();
+            if !key.starts_with('\\') {
+                continue;
+            }
+            let renaming = [(key.clone(), Expr::Var(key))];
+            for (_, binding) in bindings.iter_mut().skip(defined) {
+                *binding = crate::substitution::substitute_expr(binding, &renaming);
+            }
+            body = crate::substitution::substitute_expr(&body, &renaming);
+        }
 
         let no_defs = crate::eval::Definitions::new();
         for (var, binding) in bindings.into_iter().rev() {
@@ -958,11 +972,11 @@ impl Parser {
                 self.expect(Token::EqEq)?;
                 let body = self.parse_expr()?;
                 let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
-                self.user_infix_ops.insert(symbol.clone());
                 bindings.push((
-                    symbol,
+                    crate::ast::infix_key(&symbol),
                     Expr::Let("_params".into(), Box::new(params), Box::new(body)),
                 ));
+                self.user_infix_ops.insert(symbol);
             } else if *self.peek() == Token::LBracket {
                 self.advance();
                 let binders = self.parse_function_binders()?;

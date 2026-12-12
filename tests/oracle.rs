@@ -286,6 +286,25 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
     }
 }
 
+/// A `LET` infix operator `\o` and an operator `o(p, q)` of the same `LET` or of
+/// the module are different operators (TLC: no error), under both engines.
+#[test]
+fn test_should_pass_let_infix_beside_word_operator_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/let_infix_word_operator.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+            other => panic!(
+                "let_infix_word_operator.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
 /// A `LET` infix definition is not in scope after its `LET` (TLC: "Couldn't
 /// resolve infix operator symbol `\succ'").
 #[test]
