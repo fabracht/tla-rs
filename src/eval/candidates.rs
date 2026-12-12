@@ -18,30 +18,6 @@ trait CandidateTarget {
     fn note_not_enumerable(&mut self, idx: usize, source: String);
 }
 
-struct SingleVarTarget<'a> {
-    var: &'a Arc<str>,
-    candidates: &'a mut BTreeSet<Value>,
-    not_enumerable: Option<String>,
-}
-
-impl CandidateTarget for SingleVarTarget<'_> {
-    fn match_var(&self, name: &Arc<str>) -> Option<usize> {
-        if name == self.var { Some(0) } else { None }
-    }
-
-    fn insert(&mut self, _idx: usize, val: Value) {
-        self.candidates.insert(val);
-    }
-
-    fn var_at(&self, _idx: usize) -> &Arc<str> {
-        self.var
-    }
-
-    fn note_not_enumerable(&mut self, _idx: usize, source: String) {
-        self.not_enumerable.get_or_insert(source);
-    }
-}
-
 struct AllVarsTarget<'a> {
     vars: &'a [Arc<str>],
     all_candidates: &'a mut [BTreeSet<Value>],
@@ -169,45 +145,6 @@ fn apply_update(base: &Value, keys: &[Value], new_val: Value) -> Option<Value> {
         }
         _ => None,
     }
-}
-
-pub(crate) fn infer_candidates(
-    next: &Expr,
-    env: &mut Env,
-    var: &Arc<str>,
-    defs: &Definitions,
-) -> Result<Vec<Value>> {
-    #[cfg(feature = "profiling")]
-    let _start = Instant::now();
-
-    let mut candidates = BTreeSet::new();
-    let mut target = SingleVarTarget {
-        var,
-        candidates: &mut candidates,
-        not_enumerable: None,
-    };
-    collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new())?;
-    let not_enumerable = target.not_enumerable.take();
-
-    if candidates.is_empty() {
-        if let Some(source) = not_enumerable {
-            return Err(EvalError::not_enumerable(var.clone(), source));
-        }
-        if let Some(current) = env.get(var) {
-            candidates.insert(current.clone());
-        }
-    }
-
-    let result = candidates.into_iter().collect();
-
-    #[cfg(feature = "profiling")]
-    PROFILING_STATS.with(|s| {
-        let mut stats = s.borrow_mut();
-        stats.infer_candidates_time_ns += _start.elapsed().as_nanos();
-        stats.infer_candidates_calls += 1;
-    });
-
-    Ok(result)
 }
 
 pub(crate) fn infer_all_candidates(
