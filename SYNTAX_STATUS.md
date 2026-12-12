@@ -158,7 +158,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `SortSeq(s, cmp)` | Sort sequence with comparator (`LAMBDA` or any operator, as for `SelectSeq`), in TLC's insertion order; a comparator error is reported |
 | `RandomElement(S)` | Random element from set (deterministic with seed) |
 | `TLCGet(i)` | Get the value `TLCSet` stored at index i (an error when none was stored, as in TLC), or a statistic by string key (below) |
-| `TLCSet(i, v)` | Set TLC state value at index i (a nonnegative integer; any other index is an error, as in TLC) |
+| `TLCSet(i, v)` | Set TLC state value at index i (a nonnegative integer; a negative or non-integer index is an error, as in TLC; the string keys `"exit"` and `"pause"` that TLC accepts are not supported yet, #343) |
 | `Any` | Special constant where `v \in Any` for all v |
 | `TLCEval(v)` | Force eager evaluation (no-op in tla-rs) |
 
