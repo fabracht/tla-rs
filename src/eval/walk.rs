@@ -191,7 +191,7 @@ struct Run<'r> {
 
 /// A test of a successor, given with the indices of the variables it left
 /// unassigned, that ends the walk when it holds.
-pub(crate) type StopAt<'a> = dyn Fn(&mut Env, &crate::ast::State, &[usize]) -> Result<bool> + 'a;
+pub(crate) type StopAt<'a> = dyn Fn(&crate::ast::State, &[usize]) -> Result<bool> + 'a;
 
 /// Walk one action (a top-level disjunct, already labelled by the caller) and
 /// append every successor it produces.
@@ -623,7 +623,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         if ctx.partial_successors {
             run.unassigned.push(Vec::new());
         }
-        return check_stop(env, &[], run);
+        return check_stop(&[], run);
     }
 
     if ctx.phase == Phase::Next && (ctx.partial_successors || allow_unassigned_stutter()) {
@@ -642,7 +642,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
             if ctx.partial_successors {
                 run.unassigned.push(missing.clone());
             }
-            check_stop(env, &missing, run)?;
+            check_stop(&missing, run)?;
         }
         for &i in &missing {
             env.remove(&ctx.state_keys[i]);
@@ -667,10 +667,10 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
 }
 
 /// Ask `Run::stop_at` about the successor just recorded.
-fn check_stop(env: &mut Env, unassigned: &[usize], run: &mut Run<'_>) -> Result<()> {
+fn check_stop(unassigned: &[usize], run: &mut Run<'_>) -> Result<()> {
     if let (Some(stop_at), Some(transition)) = (run.stop_at, run.results.last()) {
         let state = transition.state.clone();
-        run.stopped = stop_at(env, &state, unassigned)?;
+        run.stopped = stop_at(&state, unassigned)?;
     }
     Ok(())
 }

@@ -4183,6 +4183,43 @@ fn test_should_pass_tlcset_negative_index_after_an_enabled_step() {
     }
 }
 
+/// The subscript of `ENABLED <<A>>_v` is evaluated where the `ENABLED` is
+/// written, not inside `A`'s own `\E self` (#286): `<<pc[self]>>` names the
+/// invariant's `self`.
+#[test]
+fn test_should_pass_enabled_subscript_bound_name() {
+    let path = "test_cases/should_pass/enabled_subscript_bound_name.tla";
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(Path::new(path), config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 4),
+            "inference engine: {use_inference_engine}: got {result:?}"
+        );
+    }
+}
+
+/// An error in the branch TLC evaluates before it finds `ENABLED B` true is
+/// reported on both engines, as in TLC (#286).
+#[test]
+fn test_should_error_enabled_error_before_enabled_step() {
+    let path = "test_cases/should_error/enabled_error_before_enabled_step.tla";
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(Path::new(path), config);
+        assert!(
+            format!("{result:?}").contains("The second argument of % should be a positive number"),
+            "inference engine: {use_inference_engine}: got {result:?}"
+        );
+    }
+}
+
 /// An untaken disjunct's side effect under `\E` does not happen once every
 /// variable is assigned: no false violation of `TLCGet(1) = 0` (#345).
 #[test]

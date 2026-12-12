@@ -1,10 +1,8 @@
 use super::Definitions;
-use super::candidates::infer_candidates;
 use super::enumerate::{extract_guards_for_action, next_states_impl};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::helpers::eval_bool;
 use crate::ast::{Env, Expr, State, Transition, TransitionWithGuards, Value};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
@@ -151,20 +149,22 @@ pub(crate) fn angle_action_enabled_in(
     defs: &Definitions,
 ) -> Result<bool> {
     let before = super::eval(subscript, env, defs)?;
-    let changes_subscript = |env: &mut Env, successor: &State, unassigned: &[usize]| {
-        let saved: Vec<Option<Value>> = vars.iter().map(|var| env.get(var).cloned()).collect();
+    let outer = std::cell::RefCell::new(env.clone());
+    let changes_subscript = |successor: &State, unassigned: &[usize]| {
+        let mut scope = outer.borrow_mut();
+        let saved: Vec<Option<Value>> = vars.iter().map(|var| scope.get(var).cloned()).collect();
         for (index, (var, val)) in vars.iter().zip(&successor.values).enumerate() {
             if unassigned.contains(&index) {
-                env.remove(var);
+                scope.remove(var);
             } else {
-                env.insert(var.clone(), val.clone());
+                scope.insert(var.clone(), val.clone());
             }
         }
-        let after = super::eval(subscript, env, defs);
+        let after = super::eval(subscript, &mut scope, defs);
         for (var, value) in vars.iter().zip(saved) {
             match value {
-                Some(value) => env.insert(var.clone(), value),
-                None => env.remove(var),
+                Some(value) => scope.insert(var.clone(), value),
+                None => scope.remove(var),
             };
         }
         let after = after.map_err(|error| {
@@ -189,7 +189,7 @@ pub(crate) fn angle_action_enabled_in(
         &changes_subscript,
     )?;
     match successors.last() {
-        Some((successor, unassigned)) => changes_subscript(env, successor, unassigned),
+        Some((successor, unassigned)) => changes_subscript(successor, unassigned),
         None => Ok(false),
     }
 }
@@ -205,45 +205,7 @@ pub fn is_action_enabled(
     defs: &Definitions,
 ) -> Result<bool> {
     let (mut base_env, primed_vars) = enabled_env(current, vars, scope);
-    if super::walk::walk_enabled() {
-        return super::walk::walk_action_enabled(action, &mut base_env, vars, &primed_vars, defs);
-    }
-    check_enabled(action, &mut base_env, vars, &primed_vars, 0, defs)
-}
-
-fn check_enabled(
-    action: &Expr,
-    env: &mut Env,
-    vars: &[Arc<str>],
-    primed_vars: &[Arc<str>],
-    var_idx: usize,
-    defs: &Definitions,
-) -> Result<bool> {
-    if var_idx >= vars.len() {
-        return eval_bool(action, env, defs);
-    }
-
-    let var = &vars[var_idx];
-    let primed = &primed_vars[var_idx];
-    let candidates = infer_candidates(action, env, var, defs)?;
-
-    let mut first_error = None;
-    for candidate in candidates {
-        env.insert(primed.clone(), candidate);
-        match check_enabled(action, env, vars, primed_vars, var_idx + 1, defs) {
-            Ok(true) => {
-                env.remove(primed);
-                return Ok(true);
-            }
-            Ok(false) => {}
-            Err(error) => {
-                first_error.get_or_insert(error);
-            }
-        }
-    }
-    env.remove(primed);
-
-    first_error.map_or(Ok(false), Err)
+    super::walk::walk_action_enabled(action, &mut base_env, vars, &primed_vars, defs)
 }
 
 pub fn state_to_env(state: &State, vars: &[Arc<str>]) -> Env {
