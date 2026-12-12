@@ -496,6 +496,10 @@ pub struct Spec {
     /// The infix symbols the module defines `LOCAL`: the modules extending it do
     /// not see those definitions.
     pub local_infix_symbols: BTreeSet<Arc<str>>,
+    /// The infix operators the module's own definitions are written as
+    /// (`a \o b == ...`), without the symbols it was parsed as inheriting: an
+    /// identifier of the same name (`o == 7`) does not define the operator.
+    pub defined_infix_symbols: BTreeSet<Arc<str>>,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

@@ -190,6 +190,7 @@ impl Parser {
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {
                             self.user_infix_ops.insert(symbol.clone());
+                            self.defined_infix_ops.insert(symbol.clone());
                             self.fn_definitions.insert(symbol, (vec![name, rhs], body));
                         }
                         Definition::Instance(inst) => self.instances.push(inst),
@@ -360,6 +361,7 @@ impl Parser {
             theorem_names: self.theorem_names.clone(),
             infix_symbols: self.user_infix_ops.clone(),
             local_infix_symbols: self.local_infix_ops.clone(),
+            defined_infix_symbols: self.defined_infix_ops.clone(),
         })
     }
 

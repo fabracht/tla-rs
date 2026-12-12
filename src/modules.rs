@@ -493,8 +493,7 @@ fn extended_infix_symbols(
                 .iter()
                 .map(|&symbol| Arc::<str>::from(symbol))
                 .filter(|symbol| {
-                    module.infix_symbols.contains(symbol)
-                        && module.definitions.contains_key(symbol)
+                    module.defined_infix_symbols.contains(symbol)
                         && !module.local_infix_symbols.contains(symbol)
                 }),
         );
@@ -718,12 +717,13 @@ impl InstanceResolver {
                 return Ok(None);
             }
         };
-        let (extends, instances, definitions, theorem_names, infix_symbols) = (
+        let (extends, instances, definitions, theorem_names, infix_symbols, defined_infix) = (
             module.extends.clone(),
             module.instances.clone(),
             module.definitions.clone(),
             module.theorem_names.clone(),
             module.infix_symbols.clone(),
+            module.defined_infix_symbols.clone(),
         );
         let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
             &imported_modules(&extends, &instances),
@@ -767,7 +767,7 @@ impl InstanceResolver {
                 key: format!("{name}!{op}#{copy}").into(),
                 local: false,
                 theorem: theorem_names.contains(op),
-                infix: infix_symbols.contains(op),
+                infix: defined_infix.contains(op),
             })
             .collect();
         let in_scope: Vec<&Link> = inner
@@ -1385,6 +1385,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            defined_infix_symbols: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -1426,6 +1427,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            defined_infix_symbols: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();
