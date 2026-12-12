@@ -5,7 +5,7 @@ use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::helpers::eval_bool;
-use crate::ast::{Env, Expr, State, Transition, TransitionWithGuards};
+use crate::ast::{Env, Expr, State, Transition, TransitionWithGuards, Value};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
@@ -138,8 +138,10 @@ pub fn is_angle_action_enabled(
 }
 
 /// [`is_angle_action_enabled`] in an environment the caller prepared: it binds the
-/// variables of `current` and the identifiers in scope, and no primed variable. On
-/// return the variables may be bound to a successor's values instead.
+/// variables of `current` and the identifiers in scope, and no primed variable. The
+/// walk stops at the first successor that changes `v`, as TLC's does, so a branch
+/// of `A` after it is not evaluated; each successor before it was tested and did
+/// not change `v`, so the last one decides.
 pub(crate) fn angle_action_enabled_in(
     action: &Expr,
     subscript: &Expr,
@@ -149,8 +151,8 @@ pub(crate) fn angle_action_enabled_in(
     defs: &Definitions,
 ) -> Result<bool> {
     let before = super::eval(subscript, env, defs)?;
-    let successors = super::walk::walk_action_successors(action, env, vars, primed_vars, defs)?;
-    for (successor, unassigned) in &successors {
+    let changes_subscript = |env: &mut Env, successor: &State, unassigned: &[usize]| {
+        let saved: Vec<Option<Value>> = vars.iter().map(|var| env.get(var).cloned()).collect();
         for (index, (var, val)) in vars.iter().zip(&successor.values).enumerate() {
             if unassigned.contains(&index) {
                 env.remove(var);
@@ -158,7 +160,14 @@ pub(crate) fn angle_action_enabled_in(
                 env.insert(var.clone(), val.clone());
             }
         }
-        let after = super::eval(subscript, env, defs).map_err(|error| {
+        let after = super::eval(subscript, env, defs);
+        for (var, value) in vars.iter().zip(saved) {
+            match value {
+                Some(value) => env.insert(var.clone(), value),
+                None => env.remove(var),
+            };
+        }
+        let after = after.map_err(|error| {
             if unassigned.is_empty() {
                 return error;
             }
@@ -169,11 +178,20 @@ pub(crate) fn angle_action_enabled_in(
                 names.join(", ")
             ))
         })?;
-        if after != before {
-            return Ok(true);
-        }
+        Ok(after != before)
+    };
+    let successors = super::walk::walk_action_successors(
+        action,
+        env,
+        vars,
+        primed_vars,
+        defs,
+        &changes_subscript,
+    )?;
+    match successors.last() {
+        Some((successor, unassigned)) => changes_subscript(env, successor, unassigned),
+        None => Ok(false),
     }
-    Ok(false)
 }
 
 /// `ENABLED A` in `current`: does `A` have a successor from it? `scope` holds the
@@ -209,16 +227,23 @@ fn check_enabled(
     let primed = &primed_vars[var_idx];
     let candidates = infer_candidates(action, env, var, defs)?;
 
+    let mut first_error = None;
     for candidate in candidates {
         env.insert(primed.clone(), candidate);
-        if check_enabled(action, env, vars, primed_vars, var_idx + 1, defs)? {
-            env.remove(primed);
-            return Ok(true);
+        match check_enabled(action, env, vars, primed_vars, var_idx + 1, defs) {
+            Ok(true) => {
+                env.remove(primed);
+                return Ok(true);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
     }
     env.remove(primed);
 
-    Ok(false)
+    first_error.map_or(Ok(false), Err)
 }
 
 pub fn state_to_env(state: &State, vars: &[Arc<str>]) -> Env {

@@ -119,7 +119,7 @@ impl WalkCtx<'_> {
     /// True once a witness has been found and no further search is needed
     /// (the `ENABLED` case).
     fn satisfied(&self, run: &Run<'_>) -> bool {
-        !self.require_total && !run.results.is_empty()
+        run.stopped || (!self.require_total && !run.results.is_empty())
     }
 }
 
@@ -183,7 +183,15 @@ struct Run<'r> {
     /// With `WalkCtx::partial_successors`, the indices of the variables each
     /// result left unassigned, in the order of `results`.
     unassigned: Vec<Vec<usize>>,
+    /// Asked of each successor with the variables it left unassigned; once it
+    /// answers true the walk stops, as TLC's search for an enabled step does.
+    stop_at: Option<&'r StopAt<'r>>,
+    stopped: bool,
 }
+
+/// A test of a successor, given with the indices of the variables it left
+/// unassigned, that ends the walk when it holds.
+pub(crate) type StopAt<'a> = dyn Fn(&mut Env, &crate::ast::State, &[usize]) -> Result<bool> + 'a;
 
 /// Walk one action (a top-level disjunct, already labelled by the caller) and
 /// append every successor it produces.
@@ -202,6 +210,8 @@ pub(crate) fn walk_next(
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
         unassigned: Vec::new(),
+        stop_at: None,
+        stopped: false,
     };
     walk(action_expr, &Cont::Nil, env, ctx, &mut run)
 }
@@ -233,6 +243,8 @@ pub(crate) fn walk_init(
             fully_assigned: Vec::new(),
             deferred_guards: Vec::new(),
             unassigned: Vec::new(),
+            stop_at: None,
+            stopped: false,
         };
         walk(init, &Cont::Nil, env, &ctx, &mut run)?;
     }
@@ -270,6 +282,8 @@ pub(crate) fn walk_action_enabled(
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
         unassigned: Vec::new(),
+        stop_at: None,
+        stopped: false,
     };
     walk(action, &Cont::Nil, env, &ctx, &mut run)?;
     Ok(!results.is_empty())
@@ -284,6 +298,7 @@ pub(crate) fn walk_action_successors(
     vars: &[Arc<str>],
     state_keys: &[Arc<str>],
     defs: &Definitions,
+    stop_at: &StopAt<'_>,
 ) -> Result<Vec<(crate::ast::State, Vec<usize>)>> {
     let ctx = WalkCtx {
         vars,
@@ -302,6 +317,8 @@ pub(crate) fn walk_action_successors(
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
         unassigned: Vec::new(),
+        stop_at: Some(stop_at),
+        stopped: false,
     };
     walk(action, &Cont::Nil, env, &ctx, &mut run)?;
     let unassigned = run.unassigned;
@@ -606,7 +623,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         if ctx.partial_successors {
             run.unassigned.push(Vec::new());
         }
-        return Ok(());
+        return check_stop(env, &[], run);
     }
 
     if ctx.phase == Phase::Next && (ctx.partial_successors || allow_unassigned_stutter()) {
@@ -625,6 +642,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
             if ctx.partial_successors {
                 run.unassigned.push(missing.clone());
             }
+            check_stop(env, &missing, run)?;
         }
         for &i in &missing {
             env.remove(&ctx.state_keys[i]);
@@ -646,6 +664,15 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         "variable(s) not assigned{action}: {names} \
          (pass --allow-unassigned-stutter to treat as UNCHANGED)"
     )))
+}
+
+/// Ask `Run::stop_at` about the successor just recorded.
+fn check_stop(env: &mut Env, unassigned: &[usize], run: &mut Run<'_>) -> Result<()> {
+    if let (Some(stop_at), Some(transition)) = (run.stop_at, run.results.last()) {
+        let state = transition.state.clone();
+        run.stopped = stop_at(env, &state, unassigned)?;
+    }
+    Ok(())
 }
 
 /// Discharge a continuation item that was pushed at scope `mark`. The journal

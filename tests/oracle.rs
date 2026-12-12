@@ -4159,6 +4159,30 @@ fn test_should_error_tlcset_negative_index() {
     );
 }
 
+/// A negative `TLCSet` index after the first step that makes an action enabled
+/// is not evaluated, as in TLC: `WF_y(A)`, `ENABLED <<A>>_y` and `ENABLED B`
+/// stop at that step, on both engines (#286).
+#[test]
+fn test_should_pass_tlcset_negative_index_after_an_enabled_step() {
+    for name in [
+        "tlcset_negative_index_fairness",
+        "tlcset_negative_index_enabled",
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+                "{name}.tla (inference engine: {use_inference_engine}): got {result:?}"
+            );
+        }
+    }
+}
+
 /// An untaken disjunct's side effect under `\E` does not happen once every
 /// variable is assigned: no false violation of `TLCGet(1) = 0` (#345).
 #[test]
