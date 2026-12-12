@@ -493,7 +493,8 @@ fn extended_infix_symbols(
                 .iter()
                 .map(|&symbol| Arc::<str>::from(symbol))
                 .filter(|symbol| {
-                    module.definitions.contains_key(symbol)
+                    module.infix_symbols.contains(symbol)
+                        && module.definitions.contains_key(symbol)
                         && !module.local_infix_symbols.contains(symbol)
                 }),
         );
@@ -579,6 +580,7 @@ struct Link {
     key: Arc<str>,
     local: bool,
     theorem: bool,
+    infix: bool,
 }
 
 /// What a module's unnamed `INSTANCE`s bring in: the names it sees, and the
@@ -765,6 +767,7 @@ impl InstanceResolver {
                 key: format!("{name}!{op}#{copy}").into(),
                 local: false,
                 theorem: theorem_names.contains(op),
+                infix: infix_symbols.contains(op),
             })
             .collect();
         let in_scope: Vec<&Link> = inner
@@ -831,6 +834,7 @@ impl InstanceResolver {
                 key: key.clone(),
                 local: false,
                 theorem: false,
+                infix: false,
             })
         });
         let links = in_scope
@@ -955,13 +959,14 @@ fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>
     let renamings: Vec<(Arc<str>, Expr)> = links
         .filter(|link| !definitions.contains_key(&link.name))
         .flat_map(|link| {
-            [
-                (link.name.clone(), Expr::Var(link.key.clone())),
+            let identifier = (link.name.clone(), Expr::Var(link.key.clone()));
+            let infix = link.infix.then(|| {
                 (
                     crate::ast::infix_key(&link.name),
                     Expr::Var(link.key.clone()),
-                ),
-            ]
+                )
+            });
+            std::iter::once(identifier).chain(infix)
         })
         .collect();
     substitute_definitions(definitions, &renamings)

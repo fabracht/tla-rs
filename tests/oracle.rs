@@ -198,6 +198,23 @@ fn test_should_pass_symbol_infix_instanced() {
     }
 }
 
+/// A plain definition named `o` (an identifier, or an operator in prefix form)
+/// brought in by `EXTENDS`, `INSTANCE` or `LOCAL INSTANCE` does not define `\o`.
+#[test]
+fn test_should_pass_symbol_infix_identifier_named_like_an_operator() {
+    for name in [
+        "symbol_infix_identifier_extends",
+        "symbol_infix_identifier_instance",
+        "symbol_infix_identifier_local_instance",
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+            other => panic!("{name}: an identifier o is not the infix \\o, got: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn test_should_pass_symbol_infix_local_instance() {
     let path = Path::new(
