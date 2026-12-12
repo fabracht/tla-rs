@@ -53,3 +53,22 @@ fn stuttering_is_counted_across_steps() {
     assert!(result.failure.is_none(), "{:?}", result.failure);
     assert_eq!(result.stutters, 3);
 }
+
+/// A step is tested against every successor, a comparison TLC never makes: a
+/// successor whose `y` is a string does not match `y' = <<>>` and is no error.
+#[test]
+fn a_step_compared_with_a_successor_of_another_kind_does_not_match() {
+    let spec = parse(
+        r#"---- MODULE kinds ----
+VARIABLES y
+Init == y = "a"
+Next == y' = "a" \/ y' = <<>>
+===="#,
+    )
+    .expect("spec parses");
+    let steps = parse_scenario("step: y' = <<>>\n").expect("scenario parses");
+    let defs = build_definitions(&spec);
+    let result =
+        execute_scenario_stuttering(&spec, &steps, &Env::new(), &defs, 0).expect("replay runs");
+    assert!(result.failure.is_none(), "{:?}", result.failure);
+}

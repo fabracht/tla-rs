@@ -1,5 +1,6 @@
 use super::Definitions;
-use super::bounded_integers::{contains_member, note_enumeration};
+use super::bounded_integers::note_enumeration;
+use super::compare::{infinite_set_contains, not_a_member_kind, set_contains, set_values_equal};
 use super::core::eval;
 use super::error::{EvalError, Result};
 use crate::ast::{Env, Expr, IntDomain, Value};
@@ -91,10 +92,13 @@ pub(crate) fn value_in_function_set(
     defs: &Definitions,
 ) -> Result<bool> {
     let Some(val_domain) = val.function_domain() else {
-        return Ok(false);
+        return match val {
+            Value::Model(_) => Ok(false),
+            _ => Err(not_a_member_kind(val, "a set of functions")),
+        };
     };
     let domain = eval_set(domain_expr, env, defs)?;
-    if val_domain != domain {
+    if !set_values_equal(&val_domain, &domain)? {
         return Ok(false);
     }
     let entries = val
@@ -199,8 +203,8 @@ impl ResolvedDomain {
         defs: &Definitions,
     ) -> Result<bool> {
         match self {
-            ResolvedDomain::Concrete(s) => Ok(contains_member(s, val)),
-            ResolvedDomain::Infinite(domain) => Ok(domain.contains(val)),
+            ResolvedDomain::Concrete(s) => set_contains(s, val),
+            ResolvedDomain::Infinite(domain) => infinite_set_contains(*domain, val),
             ResolvedDomain::Symbolic => in_set_symbolic(val, expr, env, defs),
         }
     }
@@ -224,7 +228,7 @@ pub(crate) fn in_set_symbolic(
                 }
                 Ok(true)
             } else {
-                Ok(false)
+                Err(not_a_member_kind(val, "a SUBSET"))
             }
         }
         Expr::FunctionSet(domain_expr, codomain_expr) => {
@@ -244,8 +248,10 @@ pub(crate) fn in_set_symbolic(
                     }
                 }
                 Ok(true)
-            } else {
+            } else if let Value::Model(_) = val {
                 Ok(false)
+            } else {
+                Err(not_a_member_kind(val, "a Seq"))
             }
         }
         Expr::RecordSet(fields) => {
@@ -264,8 +270,12 @@ pub(crate) fn in_set_symbolic(
                     }
                 }
                 Ok(true)
-            } else {
+            } else if matches!(val, Value::Model(_))
+                || matches!(val, Value::Tuple(t) if t.is_empty())
+            {
                 Ok(false)
+            } else {
+                Err(not_a_member_kind(val, "a set of records"))
             }
         }
         Expr::Union(l, r) if set_op_is_symbolic(l, r, env, defs)? => {
@@ -289,8 +299,8 @@ pub(crate) fn in_set_symbolic(
             _ => Ok(false),
         },
         _ => match eval(set_expr, env, defs)? {
-            Value::Set(s) => Ok(contains_member(&s, val)),
-            Value::IntSet(d) => Ok(d.contains(val)),
+            Value::Set(s) => set_contains(&s, val),
+            Value::IntSet(d) => infinite_set_contains(d, val),
             other => Err(EvalError::type_mismatch("Set", other)),
         },
     }

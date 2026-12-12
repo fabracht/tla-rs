@@ -20,6 +20,7 @@ use super::Definitions;
 use super::ast_utils::{
     collect_disjuncts_with_labels, contains_prime_ref, let_definition, refers_through_definitions,
 };
+use super::compare::values_equal;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, expand_unchanged_vars};
 use super::error::{EvalError, Result};
 use super::helpers::{
@@ -880,14 +881,14 @@ fn assign_or_constrain(
                     .map(|(_, p)| p.clone())
                     .collect();
                 if run.fully_assigned.contains(&key) || indexed.is_empty() {
-                    return if existing == rhs_val {
+                    return if values_equal(&existing, &rhs_val)? {
                         advance(cont, env, ctx, run)
                     } else {
                         Ok(())
                     };
                 }
                 for path in &indexed {
-                    if get_nested(&existing, path)? != get_nested(&rhs_val, path)? {
+                    if !values_equal(&get_nested(&existing, path)?, &get_nested(&rhs_val, path)?)? {
                         return Ok(());
                     }
                 }
@@ -915,7 +916,7 @@ fn assign_or_constrain(
                 Some(v) => get_nested(v, &key_vals)?,
                 None => return Ok(()),
             };
-            return if current == rhs_val {
+            return if values_equal(&current, &rhs_val)? {
                 advance(cont, env, ctx, run)
             } else {
                 Ok(())

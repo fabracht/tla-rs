@@ -357,7 +357,7 @@ fn eval_with_memo_inner(
         Expr::Eq(l, r) => {
             let lv = eval_with_memo(l, env, defs, function)?;
             let rv = eval_with_memo(r, env, defs, function)?;
-            Ok(Value::Bool(lv == rv))
+            Ok(Value::Bool(super::compare::operands_equal(l, r, &lv, &rv)?))
         }
 
         Expr::SetMinus(l, r) => {

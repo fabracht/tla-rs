@@ -5925,3 +5925,137 @@ fn test_should_pass_angle_action_bound_subscript_and_fairness_outside_next() {
         }
     }
 }
+
+fn incomparable_message(result: &CheckResult) -> Option<String> {
+    match result {
+        CheckResult::InvariantError(
+            error @ tla_checker::eval::EvalError::Incomparable { .. },
+            ..,
+        )
+        | CheckResult::InitError(error @ tla_checker::eval::EvalError::Incomparable { .. })
+        | CheckResult::NextError(error @ tla_checker::eval::EvalError::Incomparable { .. }, ..) => {
+            Some(error.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Comparing values of kinds TLC cannot compare (`=`, `#`, `\in`, `\notin`, in an
+/// invariant, `Init`, `Next` and a recursive function) is TLC's error, under both
+/// engines, not FALSE (#284, #191). TLC 2026.10.03 stops on each with the message
+/// checked.
+#[test]
+fn test_should_error_comparing_values_of_different_kinds() {
+    for (name, message) in [
+        (
+            "equality_integer_with_set",
+            "Attempted to check equality of integer 1 with non-integer: {1}",
+        ),
+        (
+            "equality_string_with_sequence",
+            "Attempted to check equality of string \"\" with non-string: <<>>",
+        ),
+        (
+            "equality_boolean_with_integer",
+            "Attempted to compare equality of boolean TRUE with non-boolean: 1",
+        ),
+        (
+            "equality_sequence_with_set",
+            "Attempted to check equality of the function <<>> with the value: {}",
+        ),
+        (
+            "equality_set_with_integer",
+            "Attempted to check equality of the set {1} with the value: 1",
+        ),
+        (
+            "equality_record_with_tuple",
+            "Attempted to check equality of record: [a |-> 1] with non-record <<1>>",
+        ),
+        (
+            "equality_nested_kinds",
+            "Attempted to check equality of string \"a\" with non-string: 1",
+        ),
+        (
+            "inequality_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_kinds",
+            "Attempted to check equality of the function <<>> with the value: \"a\"",
+        ),
+        (
+            "nonmembership_kinds",
+            "Attempted to check equality of string \"a\" with non-string: 1",
+        ),
+        (
+            "membership_string_set_kinds",
+            "Attempted to check if the value: 1 is an element of STRING.",
+        ),
+        (
+            "membership_seq_kinds",
+            "Attempted to check if the value: \"ab\" is an element of a Seq.",
+        ),
+        (
+            "equality_kinds_recursive",
+            "Attempted to check equality of integer 0 with non-integer: \"a\"",
+        ),
+        (
+            "equality_kinds_in_init",
+            "Attempted to check equality of integer 0 with non-integer: \"z\"",
+        ),
+        (
+            "equality_kinds_in_next",
+            "Attempted to check equality of integer 1 with non-integer: \"z\"",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert_eq!(
+                incomparable_message(&result).as_deref(),
+                Some(message),
+                "{name} (inference engine: {use_inference_engine}): {result:?}"
+            );
+        }
+    }
+}
+
+/// `y = "a" /\ y = <<1>>` in `Init` compares the value assigned to `y` with a
+/// sequence: TLC's error on the default engine. The inference engine cannot tell
+/// the assignment from the comparison, so it rejects the candidate instead.
+#[test]
+fn test_should_error_comparing_an_assigned_variable_with_another_kind() {
+    let path = Path::new("test_cases/should_error/equality_kinds_init_constraint.tla");
+    let result = check_loaded(path, CheckerConfig::default());
+    assert_eq!(
+        incomparable_message(&result).as_deref(),
+        Some("Attempted to check equality of string \"a\" with non-string: <<1>>"),
+        "{result:?}"
+    );
+}
+
+/// Comparisons TLC makes without an error: a model value with anything, a
+/// sequence with a function on `1..n`, a record with a function on strings,
+/// functions or sets of different sizes, a first differing pair of the same kind,
+/// and `Init`/`Next` assigning values of different kinds in separate disjuncts
+/// (TLC: 2 distinct states, under both engines).
+#[test]
+fn test_should_pass_comparisons_tlc_allows() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_allowed.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_allowed.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}

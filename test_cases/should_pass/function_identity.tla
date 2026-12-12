@@ -20,8 +20,6 @@ InvCardRec   == Cardinality({rec, frec}) = 1
 InvCardTup   == Cardinality({tup, ftup}) = 1
 InvCardEmpty == Cardinality({<<>>, emptyfcn}) = 1
 
-InvRecNeqTup == rec # tup
-
 InvRecInFnSet  == rec \in [{"a", "b"} -> Nat]
 InvFrecInFnSet == frec \in [{"a", "b"} -> Nat]
 InvTupInFnSet  == tup \in [1 .. 2 -> Nat]

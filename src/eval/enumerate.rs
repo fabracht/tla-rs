@@ -4,6 +4,7 @@ use super::ast_utils::{
     infer_action_name,
 };
 use super::candidates::{action_needs_refinement, infer_all_candidates};
+use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
 #[cfg(feature = "profiling")]
@@ -71,7 +72,7 @@ pub(crate) fn next_states_impl(
 ) -> Result<Vec<Transition>> {
     let results = next_states_dispatch(next, base_env, vars, primed_vars, defs)?;
     #[cfg(debug_assertions)]
-    debug_assert_successors_satisfy_next(next, base_env, primed_vars, defs, &results);
+    debug_assert_successors_satisfy_next(next, base_env, vars, primed_vars, defs, &results);
     Ok(results)
 }
 
@@ -84,6 +85,7 @@ pub(crate) fn next_states_impl(
 fn debug_assert_successors_satisfy_next(
     next: &Expr,
     base_env: &mut Env,
+    vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
     results: &[Transition],
@@ -94,7 +96,7 @@ fn debug_assert_successors_satisfy_next(
                 base_env.insert(primed.clone(), val.clone());
             }
         }
-        let holds = eval_bool(next, base_env, defs);
+        let holds = eval_with_candidates(next, base_env, vars, defs);
         for primed in primed_vars {
             base_env.remove(primed);
         }
@@ -385,7 +387,7 @@ fn enumerate_combinations(
     results: &mut Vec<Transition>,
 ) -> Result<()> {
     if idx >= ctx.vars.len() {
-        if eval_bool(next, env, ctx.defs)? {
+        if eval_with_candidates(next, env, ctx.vars, ctx.defs)? {
             results.push(Transition {
                 state: env_to_next_state(env, ctx.vars, ctx.primed_vars),
                 action: action.clone(),
@@ -402,4 +404,19 @@ fn enumerate_combinations(
     env.remove(primed);
 
     Ok(())
+}
+
+/// `next` with its primed variables bound to candidate successor values, which
+/// it may compare with values of another kind where TLC, assigning them, does not.
+fn eval_with_candidates(
+    next: &Expr,
+    env: &mut Env,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> Result<bool> {
+    let candidates_variables = OnMismatch::FalseForVariables {
+        names: vars.to_vec(),
+        primed: true,
+    };
+    with_on_mismatch(candidates_variables, || eval_bool(next, env, defs))
 }

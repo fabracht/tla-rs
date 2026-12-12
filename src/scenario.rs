@@ -457,7 +457,7 @@ fn eval_condition(
     vars: &[Arc<str>],
 ) -> Result<bool, EvalError> {
     let mut env = build_scenario_env(current, next, constants, vars);
-    match crate::eval::eval(expr, &mut env, defs) {
+    match crate::eval::eval_on_mismatch_false(expr, &mut env, defs) {
         Ok(Value::Bool(b)) => Ok(b),
         Ok(other) => Err(EvalError::TypeMismatch {
             expected: "Bool",

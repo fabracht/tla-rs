@@ -25,7 +25,7 @@ Cross-checked against:
 ### Comparison Operators
 | ASCII | Unicode | Description |
 |-------|---------|-------------|
-| `=` | | Equality |
+| `=` | | Equality; comparing values TLC cannot compare (an integer, string, boolean, set or function with a value of another kind, other than a model value) is TLC's error, also inside `#`, `\in` and `\notin` |
 | `/=`, `#` | ≠ | Inequality |
 | `<` | | Less than |
 | `>` | | Greater than |
@@ -383,7 +383,9 @@ Current behavior where tla-rs and TLC disagree on the same input:
 |-------|--------|-----|
 | `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE, `\A n \in Nat : P` checks only `0..100`, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101`. A run warns once when a membership test (`\in`, `\notin`, `\subseteq`, also through a definition such as `S == Nat`) is FALSE only because an integer is outside the bound, and once when `Nat` or `Int` is enumerated | Infinite sets; enumerating them is an error |
 | `a / b` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate |
-| `"" = <<>>` | FALSE; [#191](https://github.com/fabracht/tla-rs/issues/191) | Error: equality of a string with a non-string |
+| A set holding values of different kinds, such as `{1, "a"}` | Built and used like any other set; only a comparison of its members with a value of another kind is an error | Error when it orders the members (`Cardinality({1, "a"})`, `\E x \in {1, "a"} : P`, `{1} = {1, "a"}`); `x \in {1, "a"}` errors only when a member before the match cannot be compared with `x` |
+| `Nat = {1}`, `Int = S` | FALSE (unequal sets) | Error: comparing `Nat` or `Int` with a set that is not overridden |
+| `TLA_ENGINE=inference`: `Init == y = "a" /\ y = <<1>>` | No initial state: comparing a candidate value of a variable with a value of another kind is FALSE, since the engine cannot tell an assignment from a comparison | Error: equality of a string with a non-string |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
 | cfg `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
