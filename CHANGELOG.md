@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- `TLCSet(i, v)` with a negative index `i` was accepted, and `TLCGet(i)` read the value back (#286). It is now an error, as in TLC: "The first argument of TLCSet should be a nonnegative integer, but instead it is: -1".
 - `a % b` with `b <= 0` gave a value where TLC stops (#189). It is now TLC's error, "The second argument of % should be a positive number, but instead it is: b"; `\div` keeps accepting a negative divisor, as in TLC.
 - `TLCGet(i)` for an index `TLCSet` never set gave FALSE where TLC stops (#193). It is now an error. Each check, `--sweep` run and scenario or demo replay starts with no `TLCSet` values, before its ASSUMEs are evaluated, so one run no longer reads a value an earlier run stored.
 - `ASSUME Name == e` and `THEOREM Name == e` (also `LEMMA`, `COROLLARY`) did not define `Name`, so a later use failed with `undefined variable` (#214, #234). Both now define it, as in SANY; as in TLC, a cfg directive cannot name it. A definition or theorem body that fails to parse inside parentheses no longer turns off junction-list alignment for the rest of the module.

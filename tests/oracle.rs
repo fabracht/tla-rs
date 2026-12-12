@@ -4148,6 +4148,17 @@ fn test_should_error_tlcset_string_index() {
     );
 }
 
+/// `TLCSet` with a negative index is an error with TLC's message (#286).
+#[test]
+fn test_should_error_tlcset_negative_index() {
+    let path = Path::new("test_cases/should_error/tlcset_negative_index.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(&result, CheckResult::InitError(error) if error.to_string().contains("should be a nonnegative integer, but instead it is: -1")),
+        "got: {result:?}"
+    );
+}
+
 /// An untaken disjunct's side effect under `\E` does not happen once every
 /// variable is assigned: no false violation of `TLCGet(1) = 0` (#345).
 #[test]
