@@ -76,10 +76,12 @@ fn enumerate_init(
     Ok(())
 }
 
-/// How many operator calls the candidate collection for one variable follows
-/// with evaluated arguments before it stops with an error rather than return
-/// candidates that may be incomplete.
-const MAX_INIT_CALLS: usize = 4096;
+/// How deeply one recursive operator that can assign the variable is followed,
+/// and how many calls of such operators are followed in all, while collecting
+/// the variable's candidates. Past either, the collection stops with an error
+/// rather than return candidates that may be incomplete.
+const MAX_INIT_RECURSION_DEPTH: usize = 4096;
+const MAX_INIT_RECURSIVE_CALLS: usize = 100_000;
 
 fn infer_init_candidates(
     init: &Expr,
@@ -267,7 +269,7 @@ impl Collector<'_> {
                 }
             }
             Expr::Exists(bound, domain, body) => {
-                if super::ast_utils::references_state(body, std::slice::from_ref(var), defs)
+                if may_assign(body, var, &[], defs, &mut Vec::new())
                     && let Ok(Value::Set(domain)) = eval(domain, env, defs)
                 {
                     let prev = env.get(bound).cloned();
@@ -338,28 +340,35 @@ impl Collector<'_> {
             Expr::FnCall(name, args) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
-                    && super::ast_utils::references_state(expr, std::slice::from_ref(var), defs)
+                    && may_assign(expr, var, &[], defs, &mut Vec::new())
                 {
                     let params = params.clone();
                     let body = body.clone();
-                    let recursive = self.expanding.contains(name);
+                    let recursive = super::ast_utils::calls_itself(name, &body, defs);
+                    let depth = self.expanding.iter().filter(|open| *open == name).count();
                     let entered = enter_call(&params, args, &body, env, defs);
                     let collected = match entered {
-                        CallBody::Bound(saved) if self.calls < MAX_INIT_CALLS => {
-                            self.calls += 1;
+                        CallBody::Bound(saved)
+                            if recursive
+                                && (depth >= MAX_INIT_RECURSION_DEPTH
+                                    || self.calls >= MAX_INIT_RECURSIVE_CALLS) =>
+                        {
+                            restore_env(env, saved);
+                            Err(EvalError::domain_error(format!(
+                                "cannot collect the initial values of {var}: recursive `{name}` does not settle while variables it reads are not yet assigned"
+                            )))
+                        }
+                        CallBody::Bound(saved) => {
+                            if recursive {
+                                self.calls += 1;
+                            }
                             self.expanding.push(name.clone());
                             let collected = self.collect(&body, env, defs);
                             self.expanding.pop();
                             restore_env(env, saved);
                             collected
                         }
-                        CallBody::Bound(saved) => {
-                            restore_env(env, saved);
-                            Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: `{name}` was called more than {MAX_INIT_CALLS} times"
-                            )))
-                        }
-                        CallBody::Substituted(_) if recursive => {
+                        CallBody::Substituted(_) if recursive && depth > 0 => {
                             Err(EvalError::domain_error(format!(
                                 "cannot collect the initial values of {var}: recursive `{name}` is called with arguments that depend on variables not yet assigned"
                             )))
@@ -377,5 +386,91 @@ impl Collector<'_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Whether collecting `expr` can add a candidate for `var`: an `=` or `\in` with
+/// `var`, or a name bound to an expression that mentions it (`aliases`), on a
+/// side, in a position the collector reads, directly or through the operators
+/// it calls. An instance call is taken to be able to.
+fn may_assign(
+    expr: &Expr,
+    var: &Arc<str>,
+    aliases: &[Arc<str>],
+    defs: &Definitions,
+    visiting: &mut Vec<(Arc<str>, Vec<Arc<str>>)>,
+) -> bool {
+    let is_target =
+        |e: &Expr| matches!(e, Expr::Var(name) if name == var || aliases.contains(name));
+    let mentions_target = |e: &Expr| {
+        let mut names = aliases.to_vec();
+        names.push(var.clone());
+        super::ast_utils::references_state(e, &names, defs)
+    };
+    match expr {
+        Expr::Eq(l, r) => is_target(l) || is_target(r),
+        Expr::In(elem, _) => is_target(elem),
+        Expr::And(l, r) | Expr::Or(l, r) => {
+            may_assign(l, var, aliases, defs, visiting)
+                || may_assign(r, var, aliases, defs, visiting)
+        }
+        Expr::LabeledAction(_, labeled) => may_assign(labeled, var, aliases, defs, visiting),
+        Expr::If(_, then_branch, else_branch) => {
+            may_assign(then_branch, var, aliases, defs, visiting)
+                || may_assign(else_branch, var, aliases, defs, visiting)
+        }
+        Expr::Case(branches) => branches
+            .iter()
+            .any(|(_, result)| may_assign(result, var, aliases, defs, visiting)),
+        Expr::Exists(_, _, body) => may_assign(body, var, aliases, defs, visiting),
+        Expr::Let(bound, binding, body) => match super::ast_utils::let_definition(binding) {
+            Some((params, op_body)) => {
+                let mut local_defs = defs.clone();
+                local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
+                may_assign(body, var, aliases, &local_defs, visiting)
+            }
+            None if mentions_target(binding) => {
+                let mut extended = aliases.to_vec();
+                extended.push(bound.clone());
+                may_assign(body, var, &extended, defs, visiting)
+            }
+            None => may_assign(body, var, aliases, defs, visiting),
+        },
+        Expr::Var(name) => match defs.get(name) {
+            Some((params, body)) if params.is_empty() => {
+                let key = (name.clone(), Vec::new());
+                if visiting.contains(&key) {
+                    return false;
+                }
+                visiting.push(key);
+                let body = body.clone();
+                let assigns = may_assign(&body, var, aliases, defs, visiting);
+                visiting.pop();
+                assigns
+            }
+            _ => false,
+        },
+        Expr::FnCall(name, args) => match defs.get(name) {
+            Some((params, body)) if params.len() == args.len() => {
+                let forwarded: Vec<Arc<str>> = params
+                    .iter()
+                    .zip(args.iter())
+                    .filter(|(_, arg)| mentions_target(arg))
+                    .map(|(param, _)| param.clone())
+                    .collect();
+                let key = (name.clone(), forwarded.clone());
+                if visiting.contains(&key) {
+                    return false;
+                }
+                visiting.push(key);
+                let body = body.clone();
+                let assigns = may_assign(&body, var, &forwarded, defs, visiting);
+                visiting.pop();
+                assigns
+            }
+            _ => false,
+        },
+        Expr::QualifiedCall(..) => true,
+        _ => false,
     }
 }

@@ -404,6 +404,10 @@ fn test_should_pass_init_through_operators_on_both_engines() {
         ("init_recursive_disjunction", 3),
         ("init_if_untaken_branch", 1),
         ("init_recursive_countdown", 2),
+        ("init_recursive_predicate", 3),
+        ("init_recursion_without_assignment", 3),
+        ("init_let_operator_calls", 3),
+        ("init_nested_operator_call", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}.tla");
         for use_inference_engine in [false, true] {
@@ -2760,8 +2764,8 @@ fn test_inference_init_unsettled_recursion_is_an_error() {
             },
         );
         assert!(
-            matches!(&inference, CheckResult::InitError(e) if e.to_string().contains("was called more than")),
-            "{name}.tla on the inference engine: expected the call limit error, got: {inference:?}"
+            matches!(&inference, CheckResult::InitError(e) if e.to_string().contains("does not settle")),
+            "{name}.tla on the inference engine: expected the recursion limit error, got: {inference:?}"
         );
     }
     let unsettled = check_loaded(
