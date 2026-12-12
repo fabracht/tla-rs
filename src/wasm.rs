@@ -295,9 +295,10 @@ fn check_internal(inputs: WasmInputs) -> WasmCheckResult {
         spec,
         domains,
         config,
-        warnings,
+        mut warnings,
     } = inputs;
     let result = check(&spec, &domains, &config);
+    warnings.extend(crate::eval::bounded_integer_warnings());
     result_to_wasm(result, &spec.vars, warnings)
 }
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Without `--symbolic-integers`, `Nat` is `0..100` and `Int` is `-100..100`, so `1000 \in Nat` was FALSE with no sign of why, a false invariant violation where TLC passes (#226). A run now warns once, on stderr (also with `--json`) and in the MCP `check_spec` warnings, when a test `x \in Nat` or `x \in Int` (also `\notin`, `\subseteq`, and through a definition such as `S == Nat`) is FALSE only because the integer `x` is outside the bound, and once when `Nat` or `Int` is enumerated (a quantifier, `CHOOSE` or set construction over it), where TLC treats it as infinite: TLC rejects enumerating it and decides membership in sets built from it (`1000 \in Nat \cup {5}`) exactly. Both point at `--symbolic-integers` (cfg `SYMBOLIC_INTEGERS TRUE`). Verdicts and state counts do not change.
+
 ### Fixed
 
 - A user-defined infix operator named by a symbol, such as `a ** b == a * b` or `a (/) b == a \div b`, failed the whole module with "unexpected `*`" (#186). The symbols SANY lets a module define (`!!`, `##`, `$$`, `%%`, `&&`, `**`, `++`, `--`, `...`, `//`, `::=`, `:=`, `<:`, `=|`, `??`, `^^`, `|-`, `|=`, `||`, `-|`, and `(.)`, `(/)`, `(\X)` for `\odot`, `\oslash`, `\otimes`) now parse, as definitions and in expressions with SANY's precedence, and a module may define `:>` and `@@` itself. A module that brings in one defining `:>`, `@@`, `\oplus`, `\ominus` or `\o`, by `EXTENDS` or an `INSTANCE` without a name, uses that definition, where it used the built-in operator; a `LOCAL` definition or `LOCAL INSTANCE` is not passed on to the modules extending it. An infix operator a module reaches through a `LOCAL INSTANCE` (`\prec`, `:>`) was undefined when another module extended it, and now applies. A module's own `\oplus`, `\ominus`, `\odot`, `\oslash` and `\otimes` now bind as SANY ranks them too: `a \oplus b \ominus c` is `a \oplus (b \ominus c)`, where it was `(a \oplus b) \ominus c`. Evaluating one the module does not define is an error, so `x--1` is no longer read as `x - (-1)`; SANY rejects it when parsing.

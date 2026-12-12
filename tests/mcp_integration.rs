@@ -294,6 +294,47 @@ fn check_spec_warns_about_misnamed_invariant_alongside_a_checked_one() {
     );
 }
 
+fn bounded_integer_warnings(symbolic_integers: Option<bool>) -> Vec<String> {
+    let input = CheckSpecInput {
+        spec_path: "test_cases/bounded_integers/bounded_nat_membership.tla".to_string(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: Some(true),
+        check_liveness: None,
+        symbolic_integers,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    };
+    runner::check_spec(&input)
+        .warnings
+        .into_iter()
+        .map(|w| w.message)
+        .filter(|message| message.contains("--symbolic-integers"))
+        .collect()
+}
+
+#[test]
+fn check_spec_warns_once_when_membership_in_nat_fails_only_by_the_bound() {
+    let warnings = bounded_integer_warnings(None);
+    assert_eq!(warnings.len(), 1, "got: {warnings:?}");
+    assert!(
+        warnings[0].contains("1000 \\in Nat was FALSE"),
+        "got: {warnings:?}"
+    );
+}
+
+#[test]
+fn check_spec_does_not_warn_about_the_bound_with_symbolic_integers() {
+    let warnings = bounded_integer_warnings(Some(true));
+    assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
 #[test]
 fn check_spec_reports_an_evaluation_error_in_the_liveness_phase_as_such() {
     let input = CheckSpecInput {

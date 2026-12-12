@@ -377,9 +377,14 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
         crate::config::legacy_temporal_warning(&loaded.spec, loaded.checker_config.check_liveness);
 
     let result = check(&loaded.spec, &loaded.domains, &loaded.checker_config);
+    let bounded_integer_warnings = crate::eval::bounded_integer_warnings();
     let outcome = map_check_result(result, &loaded.spec, &loaded.source);
     let mut warnings = loaded.warnings;
-    for message in predicate_warning.into_iter().chain(legacy_warning) {
+    for message in predicate_warning
+        .into_iter()
+        .chain(legacy_warning)
+        .chain(bounded_integer_warnings)
+    {
         warnings.push(ParseWarning {
             message,
             span: None,

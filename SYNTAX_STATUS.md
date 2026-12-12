@@ -368,7 +368,7 @@ Everything listed under **Fully Implemented** above parses and evaluates, with t
 
 - `JavaTime` is not supported, and `TLCGet` supports only six string keys.
 - `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
-- `Nat` and `Int` are bounded unless symbolic integers are enabled.
+- `Nat` and `Int` are bounded unless symbolic integers are enabled; a run warns when the bound changes a membership test or `Nat`/`Int` is enumerated.
 - `Seq(S)` and `STRING` support membership only.
 - The temporal operators cannot be evaluated as actions.
 - The constructs listed under **Not Implemented** and the Unicode forms under **Not Supported** are not available.
@@ -381,7 +381,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 
 | Input | tla-rs | TLC |
 |-------|--------|-----|
-| `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE with no warning, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101` | Infinite sets |
+| `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE, `\A n \in Nat : P` checks only `0..100`, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101`. A run warns once when a membership test (`\in`, `\notin`, `\subseteq`, also through a definition such as `S == Nat`) is FALSE only because an integer is outside the bound, and once when `Nat` or `Int` is enumerated | Infinite sets; enumerating them is an error |
 | `a / b` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate |
 | `"" = <<>>` | FALSE; [#191](https://github.com/fabracht/tla-rs/issues/191) | Error: equality of a string with a non-string |
 | `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |

@@ -1,4 +1,5 @@
 mod ast_utils;
+mod bounded_integers;
 mod candidates;
 mod combinatorics;
 mod context;
@@ -30,6 +31,7 @@ pub struct ParameterizedInstance {
 
 pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
 
+pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::{eval_with_context, eval_with_instances};
 pub use self::core::eval;
 pub use self::diagnostics::explain_invariant_failure;
@@ -54,6 +56,7 @@ pub(crate) use self::ast_utils::{
     expr_contains, expr_references, parameterized_let_op, primes_parameter, reaches_temporal,
     references_state, refers_through_definitions, uses_run_dependent_builtin,
 };
+pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::with_state_vars;
 pub(crate) use self::helpers::eval_set;
