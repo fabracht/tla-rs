@@ -315,7 +315,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 | Feature | Description |
 |---------|-------------|
 | Unbounded `\E` / `\A` | `\E x : P` / `\A x : P` without domain (the universe cannot be enumerated). Unbounded `CHOOSE` is supported for the `x \notin S` and `x = e` patterns. |
-| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`), with SANY's precedence; inside a `LET` they do not parse ([#261](https://github.com/fabracht/tla-rs/issues/261)). |
+| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Symbol operators have SANY's precedence; backslash names that tla-rs does not build in, such as `\prec` and `\star`, parse at the additive level ([#468](https://github.com/fabracht/tla-rs/issues/468)); inside a `LET` they do not parse ([#261](https://github.com/fabracht/tla-rs/issues/261)). |
 | Temporal quantifiers | `\EE x : F` and `\AA x : F` do not parse. |
 | `-+->` | The "while-plus" operator does not parse. |
 

@@ -187,6 +187,31 @@ fn test_should_pass_symbol_infix_extended_override() {
 }
 
 #[test]
+fn test_should_pass_symbol_infix_instanced() {
+    let path =
+        Path::new("test_cases/should_pass/symbol_infix_instanced/symbol_infix_instanced.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!(
+            ":>, @@, \\oplus and \\prec defined in a module brought in by INSTANCE apply, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_local_instance() {
+    let path = Path::new(
+        "test_cases/should_pass/symbol_infix_local_instance/symbol_infix_local_instance.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => {
+            panic!("infix operators of a LOCAL INSTANCE apply in its module only, got: {other:?}")
+        }
+    }
+}
+
+#[test]
 fn test_should_pass_prefix_minus_precedence() {
     let path = Path::new("test_cases/should_pass/prefix_minus_precedence.tla");
     match check_spec_file(path) {

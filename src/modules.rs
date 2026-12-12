@@ -241,22 +241,14 @@ fn merge_module_declarations(
         .instances
         .extend(imports.instances.iter().cloned());
 
-    let imported_modules: Vec<Arc<str>> = spec
-        .extends
-        .iter()
-        .cloned()
-        .chain(
-            spec.instances
-                .iter()
-                .filter(|inst| inst.alias.is_none())
-                .map(|inst| inst.module_name.clone()),
-        )
-        .collect();
-    let inherited: BTreeSet<Arc<str>> =
-        extended_infix_symbols(&imported_modules, &mut resolver, &mut Vec::new())
-            .difference(&spec.infix_symbols)
-            .cloned()
-            .collect();
+    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
+        &imported_modules(&spec.extends, &spec.instances),
+        &mut resolver,
+        &mut Vec::new(),
+    )
+    .difference(&spec.infix_symbols)
+    .cloned()
+    .collect();
     if !inherited.is_empty() {
         *spec = reparse_with_infix_symbols(
             spec,
@@ -473,7 +465,8 @@ impl Declarations {
     }
 }
 
-/// The built-in infix symbols that `modules`, and what they extend, define.
+/// The built-in infix symbols that `modules` define, and those defined by what
+/// they extend or instance without a name, except through a `LOCAL INSTANCE`.
 fn extended_infix_symbols(
     modules: &[Arc<str>],
     resolver: &mut InstanceResolver,
@@ -488,7 +481,13 @@ fn extended_infix_symbols(
         let Ok(module) = resolver.registry.load(name, &resolver.spec_path) else {
             continue;
         };
-        let inner = module.extends.clone();
+        let public_instances: Vec<InstanceDecl> = module
+            .instances
+            .iter()
+            .filter(|inst| !inst.local)
+            .cloned()
+            .collect();
+        let inner = imported_modules(&module.extends, &public_instances);
         symbols.extend(
             parser::REDEFINABLE_INFIX_SYMBOLS
                 .iter()
@@ -530,10 +529,14 @@ fn collect_declarations(
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
-    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(&extends, resolver, &mut Vec::new())
-        .difference(&infix_symbols)
-        .cloned()
-        .collect();
+    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
+        &imported_modules(&extends, &instances),
+        resolver,
+        &mut Vec::new(),
+    )
+    .difference(&infix_symbols)
+    .cloned()
+    .collect();
     let definitions = match inherited.is_empty() {
         true => definitions,
         false => resolver
@@ -713,12 +716,29 @@ impl InstanceResolver {
                 return Ok(None);
             }
         };
-        let (extends, instances, definitions, theorem_names) = (
+        let (extends, instances, definitions, theorem_names, infix_symbols) = (
             module.extends.clone(),
             module.instances.clone(),
             module.definitions.clone(),
             module.theorem_names.clone(),
+            module.infix_symbols.clone(),
         );
+        let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
+            &imported_modules(&extends, &instances),
+            self,
+            &mut Vec::new(),
+        )
+        .difference(&infix_symbols)
+        .cloned()
+        .collect();
+        let definitions = match inherited.is_empty() {
+            true => definitions,
+            false => self
+                .registry
+                .reparse_with_infix_symbols(name, &self.spec_path, inherited)?
+                .definitions
+                .clone(),
+        };
         let declared = self.declared_with_extends(name, &mut Vec::new());
         loading.push(name.clone());
         let mut inner = Imports::default();
@@ -934,7 +954,15 @@ fn scoped_instance(
 fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>) -> DefinitionMap {
     let renamings: Vec<(Arc<str>, Expr)> = links
         .filter(|link| !definitions.contains_key(&link.name))
-        .map(|link| (link.name.clone(), Expr::Var(link.key.clone())))
+        .flat_map(|link| {
+            [
+                (link.name.clone(), Expr::Var(link.key.clone())),
+                (
+                    crate::ast::infix_key(&link.name),
+                    Expr::Var(link.key.clone()),
+                ),
+            ]
+        })
         .collect();
     substitute_definitions(definitions, &renamings)
 }
