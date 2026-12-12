@@ -133,6 +133,138 @@ fn test_should_pass_user_infix_ops() {
     );
 }
 
+#[test]
+fn test_should_pass_symbol_infix_ops() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_ops.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("symbol_infix_ops.tla should pass with 2 states, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_overrides() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_overrides.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("symbol_infix_overrides.tla should pass with 1 state, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_extended() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_extended/symbol_infix_extended.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!(
+            ":>, @@ and \\oplus defined in an extended module apply in the modules extending it, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_local() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_local/symbol_infix_local.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => {
+            panic!("a LOCAL :> is not seen by the modules extending its module, got: {other:?}")
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_extended_override() {
+    let path = Path::new(
+        "test_cases/should_pass/symbol_infix_extended_override/symbol_infix_extended_override.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!(
+            "the cfg's N <- Four holds in a module parsed again for an inherited :>, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_instanced() {
+    let path =
+        Path::new("test_cases/should_pass/symbol_infix_instanced/symbol_infix_instanced.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!(
+            ":>, @@, \\oplus and \\prec defined in a module brought in by INSTANCE apply, got: {other:?}"
+        ),
+    }
+}
+
+/// A plain definition named `o` (an identifier, or an operator in prefix form)
+/// brought in by `EXTENDS`, `INSTANCE` or `LOCAL INSTANCE` does not define `\o`,
+/// also in a module that inherits `\o` itself.
+#[test]
+fn test_should_pass_symbol_infix_identifier_named_like_an_operator() {
+    for name in [
+        "symbol_infix_identifier_extends",
+        "symbol_infix_identifier_instance",
+        "symbol_infix_identifier_local_instance",
+        "symbol_infix_identifier_inherited",
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+            other => panic!("{name}: an identifier o is not the infix \\o, got: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_symbol_infix_local_instance() {
+    let path = Path::new(
+        "test_cases/should_pass/symbol_infix_local_instance/symbol_infix_local_instance.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => {
+            panic!("infix operators of a LOCAL INSTANCE apply in its module only, got: {other:?}")
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_prefix_minus_precedence() {
+    let path = Path::new("test_cases/should_pass/prefix_minus_precedence.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("a prefix minus applies to a whole product, as in SANY, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_violate_symbol_infix_invariant() {
+    let path = Path::new("test_cases/should_violate/symbol_infix_invariant.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantViolation(cex, _) => {
+            let x = cex.trace.last().and_then(|s| s.values.first());
+            assert_eq!(x, Some(&Value::Int(1)));
+        }
+        other => panic!("symbol_infix_invariant.tla should violate at x = 1, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_symbol_infix_undefined() {
+    let path = Path::new("test_cases/should_error/symbol_infix_undefined.tla");
+    match check_spec_file(path) {
+        CheckResult::NextError(e, ..) => {
+            assert!(
+                e.to_string().contains("undefined custom operator: --"),
+                "got: {e}"
+            )
+        }
+        other => panic!("symbol_infix_undefined.tla must fail on `--`, got: {other:?}"),
+    }
+}
+
 /// Differential corpus for the continuation-passing walker. Each of
 /// these is a next-state relation where a primed variable's value depends on
 /// another primed variable, an operator argument, an IF, or a chain — the shapes

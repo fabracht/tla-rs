@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -90,15 +90,7 @@ impl ModuleRegistry {
 
         self.loading_stack.pop();
         let (mut spec, _) = parsed?;
-        for (_, body) in spec.definitions.values_mut() {
-            if let Expr::Unparsed(unparsed) = body.as_ref() {
-                let located = UnparsedDefinition {
-                    file: Some(file.clone()),
-                    ..unparsed.as_ref().clone()
-                };
-                *body = Arc::new(Expr::Unparsed(Arc::new(located)));
-            }
-        }
+        locate_unparsed(&mut spec, &file);
         self.modules.insert(name.clone(), spec);
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
     }
@@ -125,15 +117,45 @@ impl ModuleRegistry {
         self.modules.get(name)
     }
 
+    /// Parses the loaded module `name` again with its uses of the built-in infix
+    /// `symbols` applying the definitions it extends.
+    fn reparse_with_infix_symbols(
+        &mut self,
+        name: &Arc<str>,
+        base_path: &Path,
+        symbols: BTreeSet<Arc<str>>,
+    ) -> Result<&Spec, String> {
+        let source_path = self
+            .find_module(name, base_path)
+            .map_err(|error| error.describe(name))?;
+        let module = self
+            .modules
+            .get(name)
+            .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(name))?;
+        let reparsed =
+            reparse_with_infix_symbols(module, &self.overrides, base_path, &source_path, symbols)?;
+        self.modules.insert(name.clone(), reparsed);
+        self.modules
+            .get(name)
+            .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(name))
+    }
+
     /// Completes the loaded module `name` with what it extends and instances, as
     /// [`merge_extended_declarations`] does for the root, so an instance of it
     /// sees every definition of the module and not only those written in it.
     pub fn merge_declarations(&mut self, name: &str, base_path: &Path) -> Result<(), String> {
+        if !self.modules.contains_key(name) {
+            return Ok(());
+        }
+        let source_path = self
+            .find_module(name, base_path)
+            .map_err(|error| error.describe(name))?;
+        let overrides = self.overrides.clone();
         let Some(module) = self.modules.get_mut(name) else {
             return Ok(());
         };
-        module.operator_overrides = self.overrides.clone();
-        merge_extended_declarations(module, base_path)
+        module.operator_overrides = overrides;
+        merge_module_declarations(module, base_path, &source_path)
     }
 }
 
@@ -166,6 +188,47 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
+    merge_module_declarations(spec, spec_path, spec_path)
+}
+
+fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
+    for (_, body) in spec.definitions.values_mut() {
+        if let Expr::Unparsed(unparsed) = body.as_ref() {
+            let located = UnparsedDefinition {
+                file: Some(file.clone()),
+                ..unparsed.as_ref().clone()
+            };
+            *body = Arc::new(Expr::Unparsed(Arc::new(located)));
+        }
+    }
+}
+
+/// `spec` parsed again from `source_path` with its uses of the built-in infix
+/// `symbols` applying the definitions it extends.
+fn reparse_with_infix_symbols(
+    spec: &Spec,
+    overrides: &parser::OperatorOverrides,
+    spec_path: &Path,
+    source_path: &Path,
+    symbols: BTreeSet<Arc<str>>,
+) -> Result<Spec, String> {
+    let file: Arc<str> = source_path.display().to_string().into();
+    let content = std::fs::read_to_string(source_path).map_err(|e| format!("{file}: {e}"))?;
+    let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
+    let (mut reparsed, _) = parser::parse_with_infix_symbols(&content, overrides, &symbols)
+        .map_err(|e| format!("{file}: {e}"))?;
+    reparsed.operator_overrides = spec.operator_overrides.clone();
+    if source_path != spec_path {
+        locate_unparsed(&mut reparsed, &file);
+    }
+    Ok(reparsed)
+}
+
+fn merge_module_declarations(
+    spec: &mut Spec,
+    spec_path: &Path,
+    source_path: &Path,
+) -> Result<(), String> {
     let mut resolver = InstanceResolver::new(spec_path, spec.operator_overrides.clone());
     let mut visited = Vec::new();
     let mut declarations = Declarations::default();
@@ -177,6 +240,25 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
     declarations
         .instances
         .extend(imports.instances.iter().cloned());
+
+    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
+        &imported_modules(&spec.extends, &spec.instances),
+        &mut resolver,
+        &mut Vec::new(),
+    )
+    .difference(&spec.infix_symbols)
+    .cloned()
+    .collect();
+    if !inherited.is_empty() {
+        *spec = reparse_with_infix_symbols(
+            spec,
+            &spec.operator_overrides,
+            spec_path,
+            source_path,
+            inherited,
+        )?;
+        return merge_module_declarations(spec, spec_path, source_path);
+    }
 
     let imported = imported_definitions(&imports, imports.links.iter(), &spec.definitions);
     for inst in spec
@@ -383,6 +465,43 @@ impl Declarations {
     }
 }
 
+/// The built-in infix symbols that `modules` define, and those defined by what
+/// they extend or instance without a name, except through a `LOCAL INSTANCE`.
+fn extended_infix_symbols(
+    modules: &[Arc<str>],
+    resolver: &mut InstanceResolver,
+    seen: &mut Vec<Arc<str>>,
+) -> BTreeSet<Arc<str>> {
+    let mut symbols = BTreeSet::new();
+    for name in modules {
+        if crate::stdlib::is_stdlib_module(name) || seen.contains(name) {
+            continue;
+        }
+        seen.push(name.clone());
+        let Ok(module) = resolver.registry.load(name, &resolver.spec_path) else {
+            continue;
+        };
+        let public_instances: Vec<InstanceDecl> = module
+            .instances
+            .iter()
+            .filter(|inst| !inst.local)
+            .cloned()
+            .collect();
+        let inner = imported_modules(&module.extends, &public_instances);
+        symbols.extend(
+            parser::REDEFINABLE_INFIX_SYMBOLS
+                .iter()
+                .map(|&symbol| Arc::<str>::from(symbol))
+                .filter(|symbol| {
+                    module.defined_infix_symbols.contains(symbol)
+                        && !module.local_infix_symbols.contains(symbol)
+                }),
+        );
+        symbols.extend(extended_infix_symbols(&inner, resolver, seen));
+    }
+    symbols
+}
+
 fn collect_declarations(
     name: &Arc<str>,
     resolver: &mut InstanceResolver,
@@ -398,17 +517,34 @@ fn collect_declarations(
         Err(error @ ModuleError::ParseError(_)) => return Err(error.describe(name)),
         Err(_) => return Ok(()),
     };
-    let (extends, instances, vars, constants, definitions, theorem_names) = (
+    let (extends, instances, vars, constants, definitions, theorem_names, infix_symbols) = (
         module.extends.clone(),
         module.instances.clone(),
         module.vars.clone(),
         module.constants.clone(),
         module.definitions.clone(),
         module.theorem_names.clone(),
+        module.infix_symbols.clone(),
     );
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
+    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
+        &imported_modules(&extends, &instances),
+        resolver,
+        &mut Vec::new(),
+    )
+    .difference(&infix_symbols)
+    .cloned()
+    .collect();
+    let definitions = match inherited.is_empty() {
+        true => definitions,
+        false => resolver
+            .registry
+            .reparse_with_infix_symbols(name, &resolver.spec_path, inherited)?
+            .definitions
+            .clone(),
+    };
     let imports = resolver.imports(&instances, &mut Vec::new())?;
     let imported = imported_definitions(&imports, imports.links.iter(), &definitions);
     for inst in instances.iter().filter(|inst| inst.alias.is_some()) {
@@ -443,6 +579,7 @@ struct Link {
     key: Arc<str>,
     local: bool,
     theorem: bool,
+    infix: bool,
 }
 
 /// What a module's unnamed `INSTANCE`s bring in: the names it sees, and the
@@ -580,12 +717,30 @@ impl InstanceResolver {
                 return Ok(None);
             }
         };
-        let (extends, instances, definitions, theorem_names) = (
+        let (extends, instances, definitions, theorem_names, infix_symbols, defined_infix) = (
             module.extends.clone(),
             module.instances.clone(),
             module.definitions.clone(),
             module.theorem_names.clone(),
+            module.infix_symbols.clone(),
+            module.defined_infix_symbols.clone(),
         );
+        let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
+            &imported_modules(&extends, &instances),
+            self,
+            &mut Vec::new(),
+        )
+        .difference(&infix_symbols)
+        .cloned()
+        .collect();
+        let definitions = match inherited.is_empty() {
+            true => definitions,
+            false => self
+                .registry
+                .reparse_with_infix_symbols(name, &self.spec_path, inherited)?
+                .definitions
+                .clone(),
+        };
         let declared = self.declared_with_extends(name, &mut Vec::new());
         loading.push(name.clone());
         let mut inner = Imports::default();
@@ -612,6 +767,7 @@ impl InstanceResolver {
                 key: format!("{name}!{op}#{copy}").into(),
                 local: false,
                 theorem: theorem_names.contains(op),
+                infix: defined_infix.contains(op),
             })
             .collect();
         let in_scope: Vec<&Link> = inner
@@ -678,6 +834,7 @@ impl InstanceResolver {
                 key: key.clone(),
                 local: false,
                 theorem: false,
+                infix: false,
             })
         });
         let links = in_scope
@@ -801,7 +958,16 @@ fn scoped_instance(
 fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>) -> DefinitionMap {
     let renamings: Vec<(Arc<str>, Expr)> = links
         .filter(|link| !definitions.contains_key(&link.name))
-        .map(|link| (link.name.clone(), Expr::Var(link.key.clone())))
+        .flat_map(|link| {
+            let identifier = (link.name.clone(), Expr::Var(link.key.clone()));
+            let infix = link.infix.then(|| {
+                (
+                    crate::ast::infix_key(&link.name),
+                    Expr::Var(link.key.clone()),
+                )
+            });
+            std::iter::once(identifier).chain(infix)
+        })
         .collect();
     substitute_definitions(definitions, &renamings)
 }
@@ -1217,6 +1383,9 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
+            defined_infix_symbols: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -1256,6 +1425,9 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
+            local_infix_symbols: Default::default(),
+            defined_infix_symbols: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();
