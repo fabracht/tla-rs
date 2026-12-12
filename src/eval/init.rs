@@ -82,6 +82,9 @@ fn enumerate_init(
 /// rather than return candidates that may be incomplete.
 const MAX_INIT_RECURSION_DEPTH: usize = 4096;
 const MAX_INIT_RECURSIVE_CALLS: usize = 100_000;
+/// How deeply one recursive operator is followed with its arguments substituted,
+/// which can grow at each call.
+const MAX_INIT_SUBSTITUTED_DEPTH: usize = 256;
 
 fn infer_init_candidates(
     init: &Expr,
@@ -368,12 +371,19 @@ impl Collector<'_> {
                             restore_env(env, saved);
                             collected
                         }
-                        CallBody::Substituted(_) if recursive && depth > 0 => {
+                        CallBody::Substituted(_)
+                            if recursive
+                                && (depth >= MAX_INIT_SUBSTITUTED_DEPTH
+                                    || self.calls >= MAX_INIT_RECURSIVE_CALLS) =>
+                        {
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` is called with arguments that depend on variables not yet assigned"
+                                "cannot collect the initial values of {var}: recursive `{name}` does not settle while variables it reads are not yet assigned"
                             )))
                         }
                         CallBody::Substituted(applied) => {
+                            if recursive {
+                                self.calls += 1;
+                            }
                             self.expanding.push(name.clone());
                             let collected = self.collect(&applied, env, defs);
                             self.expanding.pop();
@@ -389,16 +399,22 @@ impl Collector<'_> {
     }
 }
 
+/// An operator being looked through by `may_assign`: its name, its definition
+/// (the body's address, so that `LET` operators of one name in different scopes
+/// differ) and the names its body reads as the variable.
+type Visit = (Arc<str>, usize, Vec<Arc<str>>);
+
 /// Whether collecting `expr` can add a candidate for `var`: an `=` or `\in` with
 /// `var`, or a name bound to an expression that mentions it (`aliases`), on a
 /// side, in a position the collector reads, directly or through the operators
-/// it calls. An instance call is taken to be able to.
+/// it calls. A called operator keeps the caller's aliases, since a `LET`
+/// operator reads the names around it. An instance call is taken to be able to.
 fn may_assign(
     expr: &Expr,
     var: &Arc<str>,
     aliases: &[Arc<str>],
     defs: &Definitions,
-    visiting: &mut Vec<(Arc<str>, Vec<Arc<str>>)>,
+    visiting: &mut Vec<Visit>,
 ) -> bool {
     let is_target =
         |e: &Expr| matches!(e, Expr::Var(name) if name == var || aliases.contains(name));
@@ -438,7 +454,7 @@ fn may_assign(
         },
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() => {
-                let key = (name.clone(), Vec::new());
+                let key = (name.clone(), Arc::as_ptr(body) as usize, aliases.to_vec());
                 if visiting.contains(&key) {
                     return false;
                 }
@@ -452,13 +468,17 @@ fn may_assign(
         },
         Expr::FnCall(name, args) => match defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
-                let forwarded: Vec<Arc<str>> = params
-                    .iter()
-                    .zip(args.iter())
-                    .filter(|(_, arg)| mentions_target(arg))
-                    .map(|(param, _)| param.clone())
-                    .collect();
-                let key = (name.clone(), forwarded.clone());
+                let mut forwarded: Vec<Arc<str>> = aliases.to_vec();
+                forwarded.extend(
+                    params
+                        .iter()
+                        .zip(args.iter())
+                        .filter(|(_, arg)| mentions_target(arg))
+                        .map(|(param, _)| param.clone()),
+                );
+                forwarded.sort();
+                forwarded.dedup();
+                let key = (name.clone(), Arc::as_ptr(body) as usize, forwarded.clone());
                 if visiting.contains(&key) {
                     return false;
                 }

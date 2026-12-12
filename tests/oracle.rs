@@ -408,6 +408,9 @@ fn test_should_pass_init_through_operators_on_both_engines() {
         ("init_recursion_without_assignment", 3),
         ("init_let_operator_calls", 3),
         ("init_nested_operator_call", 1),
+        ("init_let_operator_alias", 2),
+        ("init_let_operators_one_name", 2),
+        ("init_recursive_variable_argument", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}.tla");
         for use_inference_engine in [false, true] {
