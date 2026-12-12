@@ -258,7 +258,9 @@ fn test_walker_init_probes() {
 }
 
 /// Both engines find TLC's initial states when `Init` reaches a variable through
-/// `\E`, an operator call, a `RECURSIVE` operator, `IF` or `LET` (#289, #256).
+/// `\E`, an operator call, a `RECURSIVE` operator (also one that recurses on
+/// evaluated arguments), `IF` (only its taken branch when the condition
+/// evaluates) or `LET` (#289, #256).
 #[test]
 fn test_should_pass_init_through_operators_on_both_engines() {
     for (name, states) in [
@@ -267,6 +269,8 @@ fn test_should_pass_init_through_operators_on_both_engines() {
         ("init_recursive_equality", 2),
         ("init_if_branches", 3),
         ("init_let_exists", 3),
+        ("init_recursive_disjunction", 3),
+        ("init_if_untaken_branch", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}.tla");
         for use_inference_engine in [false, true] {

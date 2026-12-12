@@ -78,6 +78,10 @@ fn enumerate_init(
     Ok(())
 }
 
+/// How deeply a recursive operator called with evaluated arguments is followed
+/// while collecting initial candidates.
+const MAX_CALL_DEPTH: usize = 64;
+
 fn infer_init_candidates(
     init: &Expr,
     env: &mut Env,
@@ -230,7 +234,9 @@ fn infer_init_candidates(
                 }
             }
             Expr::Exists(bound, domain, body) => {
-                if let Ok(Value::Set(domain)) = eval(domain, env, defs) {
+                if super::ast_utils::references_state(body, std::slice::from_ref(var), defs)
+                    && let Ok(Value::Set(domain)) = eval(domain, env, defs)
+                {
                     let prev = env.get(bound).cloned();
                     for val in domain.iter() {
                         env.insert(bound.clone(), val.clone());
@@ -242,30 +248,11 @@ fn infer_init_candidates(
                     };
                 }
             }
-            Expr::If(_, then_branch, else_branch) => {
-                collect(
-                    then_branch,
-                    env,
-                    var,
-                    defs,
-                    candidates,
-                    not_enumerable,
-                    expanding,
-                )?;
-                collect(
-                    else_branch,
-                    env,
-                    var,
-                    defs,
-                    candidates,
-                    not_enumerable,
-                    expanding,
-                )?;
-            }
-            Expr::Case(branches) => {
-                for (_, result) in branches {
+            Expr::If(condition, then_branch, else_branch) => {
+                let condition = eval_bool(condition, env, defs);
+                if !matches!(condition, Ok(false)) {
                     collect(
-                        result,
+                        then_branch,
                         env,
                         var,
                         defs,
@@ -273,6 +260,32 @@ fn infer_init_candidates(
                         not_enumerable,
                         expanding,
                     )?;
+                }
+                if !matches!(condition, Ok(true)) {
+                    collect(
+                        else_branch,
+                        env,
+                        var,
+                        defs,
+                        candidates,
+                        not_enumerable,
+                        expanding,
+                    )?;
+                }
+            }
+            Expr::Case(branches) => {
+                for (guard, result) in branches {
+                    if !matches!(eval_bool(guard, env, defs), Ok(false)) {
+                        collect(
+                            result,
+                            env,
+                            var,
+                            defs,
+                            candidates,
+                            not_enumerable,
+                            expanding,
+                        )?;
+                    }
                 }
             }
             Expr::Let(bound, binding, body) => {
@@ -327,23 +340,36 @@ fn infer_init_candidates(
             Expr::FnCall(name, args) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
-                    && !expanding.contains(name)
                 {
-                    let bindings: Vec<(Arc<str>, Expr)> =
-                        params.iter().cloned().zip(args.iter().cloned()).collect();
-                    let applied = crate::substitution::substitute_expr(body, &bindings);
-                    expanding.push(name.clone());
-                    let collected = collect(
-                        &applied,
-                        env,
-                        var,
-                        defs,
-                        candidates,
-                        not_enumerable,
-                        expanding,
-                    );
-                    expanding.pop();
-                    collected?;
+                    let depth = expanding.iter().filter(|open| *open == name).count();
+                    let by_value = args.iter().all(|arg| eval(arg, env, defs).is_ok());
+                    if by_value && depth < MAX_CALL_DEPTH {
+                        let params = params.clone();
+                        let body = body.clone();
+                        let saved = bind_params(&params, args, env, defs);
+                        expanding.push(name.clone());
+                        let collected =
+                            collect(&body, env, var, defs, candidates, not_enumerable, expanding);
+                        expanding.pop();
+                        restore_env(env, saved);
+                        collected?;
+                    } else if depth == 0 {
+                        let bindings: Vec<(Arc<str>, Expr)> =
+                            params.iter().cloned().zip(args.iter().cloned()).collect();
+                        let applied = crate::substitution::substitute_expr(body, &bindings);
+                        expanding.push(name.clone());
+                        let collected = collect(
+                            &applied,
+                            env,
+                            var,
+                            defs,
+                            candidates,
+                            not_enumerable,
+                            expanding,
+                        );
+                        expanding.pop();
+                        collected?;
+                    }
                 }
             }
             _ => {}
