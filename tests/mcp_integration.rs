@@ -1911,7 +1911,7 @@ fn validate_spec_warns_about_a_definition_of_an_extended_module_that_did_not_par
         warnings.iter().any(|w| w
             .message
             .contains("`Unused` is defined, but its definition did not parse")
-            && w.message.contains("ulib.tla:6:14")),
+            && w.message.contains("ulib.tla:6:15")),
         "got: {warnings:?}"
     );
 }

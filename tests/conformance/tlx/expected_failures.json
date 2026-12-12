@@ -110,13 +110,6 @@
   "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
  },
  {
-  "id": "CMP82Sort",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: error: unexpected `*` --> CMP82Sort.tla:14:3 | 13 | Automorphisms(S) == { f \\in [S -> S] : \\A y \\in S : \\E x \\in S : f[x] = y } 14 | f ** g == [x \\in DOMAIN g |-> f[g[x]]] | ^ expected `==`, found `*`"
- },
- {
   "id": "CS91B",
   "tlc": "pass 1501",
   "observed": "violation property",
@@ -1023,7 +1016,7 @@
   "tlc": "pass 1",
   "observed": "error",
   "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: error: unexpected `+` --> TSFCfgOps.tla:7:11 | 6 | EXTENDS Naturals, Sequences 7 | CONSTANT _++_, Plus(_, _) | ^ expected definition or declaration, found `+`"
+  "reason": "module syntax not accepted: error: unexpected operator `++` --> TSFCfgOps.tla:7:11 | 6 | EXTENDS Naturals, Sequences 7 | CONSTANT _++_, Plus(_, _) | ^^ expected definition or declaration, found operator `++`"
  },
  {
   "id": "TSFNest",

@@ -426,6 +426,14 @@ pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
 }
 
+pub fn infix_display(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        format!("\\{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// A liveness obligation named after the definition it came from: a cfg `PROPERTY`,
 /// or (legacy, without a cfg that defines the behavior) a `*Spec` definition whose
 /// temporal conjuncts are checked instead of assumed.
@@ -482,6 +490,16 @@ pub struct Spec {
     /// Names defined by a named `ASSUME` or `THEOREM` (`THEOREM T == e`). They can
     /// be used in expressions, but, as in TLC, a cfg directive cannot name them.
     pub theorem_names: BTreeSet<Arc<str>>,
+    /// The built-in infix symbols (`:>`, `@@`, `\oplus`, ...) the module was parsed
+    /// as defining itself, so that their uses apply its definition.
+    pub infix_symbols: BTreeSet<Arc<str>>,
+    /// The infix symbols the module defines `LOCAL`: the modules extending it do
+    /// not see those definitions.
+    pub local_infix_symbols: BTreeSet<Arc<str>>,
+    /// The infix operators the module's own definitions are written as
+    /// (`a \o b == ...`), without the symbols it was parsed as inheriting: an
+    /// identifier of the same name (`o == 7`) does not define the operator.
+    pub defined_infix_symbols: BTreeSet<Arc<str>>,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

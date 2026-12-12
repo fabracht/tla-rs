@@ -410,6 +410,11 @@ const BACKSLASH_OPERATORS: [&str; 58] = [
     "wr",
 ];
 
+const SYMBOL_OPERATORS: [&str; 20] = [
+    "!!", "##", "$$", "%%", "&&", "**", "++", "--", "...", "//", "::=", ":=", "<:", "=|", "??",
+    "^^", "|-", "|=", "||", "-|",
+];
+
 const UNICODE_OPERATORS: [(&str, &str); 35] = [
     ("≜", "=="),
     ("⇔", "<=>"),
@@ -720,6 +725,15 @@ impl<'a> Lexer<'a> {
         })
     }
 
+    fn symbol_operator(&mut self) -> Option<Token> {
+        let symbol = SYMBOL_OPERATORS
+            .iter()
+            .filter(|symbol| self.starts_with(symbol))
+            .max_by_key(|symbol| symbol.len())?;
+        self.pos += symbol.len();
+        Some(Token::CustomOp((*symbol).into()))
+    }
+
     fn consume(&mut self, s: &str) -> bool {
         if self.starts_with(s) {
             self.pos += s.len();
@@ -743,425 +757,7 @@ impl<'a> Lexer<'a> {
             };
         }
 
-        if let Some(token) = self.unicode_operator() {
-            return Ok(token);
-        }
-
-        if self.consume("<=>") || self.consume("≡") {
-            return Ok(Token::Equiv);
-        }
-        if self.consume("<>") || self.consume("◇") {
-            return Ok(Token::Eventually);
-        }
-        if self.consume("[]") || self.consume("□") {
-            return Ok(Token::Always);
-        }
-        if self.consume("~>") {
-            return Ok(Token::LeadsTo);
-        }
-        if self.starts_with("<") {
-            // A proof-step token is `<level>` with a *mandatory* closing `>`
-            // (e.g. `<3>`, `<3>2.`). Without the `>` this is the less-than
-            // operator applied to a number — `x<5` means `x < 5`, not a proof
-            // step — so require the `>` before committing.
-            let after = &self.input[self.pos + 1..];
-            let after_digits = after.trim_start_matches(|c: char| c.is_ascii_digit());
-            if after_digits.len() < after.len() && after_digits.starts_with('>') {
-                self.advance();
-                while self.peek_char().is_some_and(|c| c.is_ascii_digit()) {
-                    self.advance();
-                }
-                self.advance();
-                while self
-                    .peek_char()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '.')
-                {
-                    self.advance();
-                }
-                return Ok(Token::ProofStep);
-            }
-        }
-        if self.consume("<<") {
-            return Ok(Token::LAngle);
-        }
-        if self.consume(">>") {
-            return Ok(Token::RAngle);
-        }
-        if self.consume("..") {
-            return Ok(Token::DotDot);
-        }
-        if self.consume("|->") || self.consume("↦") {
-            return Ok(Token::MapsTo);
-        }
-        if self.consume("::") {
-            return Ok(Token::LabelSep);
-        }
-        if self.consume(":>") {
-            return Ok(Token::ColonGt);
-        }
-        if self.consume("@@") {
-            return Ok(Token::AtAt);
-        }
-        if self.consume("@") {
-            return Ok(Token::At);
-        }
-        if self.consume("==") {
-            return Ok(Token::EqEq);
-        }
-        if self.consume("#") || self.consume("/=") || self.consume("\\#") || self.consume("≠") {
-            return Ok(Token::Neq);
-        }
-        if self.consume("<=") || self.consume("=<") || self.consume("≤") {
-            return Ok(Token::Le);
-        }
-        if self.consume(">=") || self.consume("≥") {
-            return Ok(Token::Ge);
-        }
-        if self.consume("/\\") || self.consume("∧") {
-            return Ok(Token::And);
-        }
-        if self.consume("\\/") || self.consume("∨") {
-            return Ok(Token::Or);
-        }
-        if self.consume("=>") || self.consume("⟹") || self.consume("⇒") {
-            return Ok(Token::Implies);
-        }
-        if self.consume("∉") {
-            return Ok(Token::NotIn);
-        }
-        if self.consume("∈") {
-            return Ok(Token::In);
-        }
-        if self.consume("∪") {
-            return Ok(Token::Union);
-        }
-        if self.consume("∩") {
-            return Ok(Token::Intersect);
-        }
-        if self.consume("⊆") {
-            return Ok(Token::Subseteq);
-        }
-        if self.consume("⊂") {
-            return Ok(Token::ProperSubset);
-        }
-        if self.consume("⊇") {
-            return Ok(Token::Supseteq);
-        }
-        if self.consume("⊃") {
-            return Ok(Token::ProperSupset);
-        }
-        if self.consume("×") {
-            return Ok(Token::Times);
-        }
-        if self.consume("(+)") || self.consume("⊕") {
-            return Ok(Token::BagAdd);
-        }
-        if self.consume("(-)") || self.consume("⊖") {
-            return Ok(Token::BagSub);
-        }
-        if self.consume("⊑") {
-            return Ok(Token::SqSubseteq);
-        }
-        if self.consume("⋅") {
-            return Ok(Token::ActionCompose);
-        }
-        if self.starts_with("\\b") {
-            let rest = &self.input[self.pos + 2..];
-            if let Some(c) = rest.chars().next()
-                && (c == '0' || c == '1')
-            {
-                self.pos += 2;
-                let start = self.pos;
-                while self.peek_char().is_some_and(|c| c == '0' || c == '1') {
-                    self.advance();
-                }
-                let n = i64::from_str_radix(&self.input[start..self.pos], 2)
-                    .map_err(|_| "invalid binary integer")?;
-                return Ok(Token::Int(n));
-            }
-        }
-        if self.starts_with("\\o") {
-            let rest = &self.input[self.pos + 2..];
-            if let Some(c) = rest.chars().next()
-                && c.is_ascii_digit()
-                && c < '8'
-            {
-                self.pos += 2;
-                let start = self.pos;
-                while self
-                    .peek_char()
-                    .is_some_and(|c| c.is_ascii_digit() && c < '8')
-                {
-                    self.advance();
-                }
-                let n = i64::from_str_radix(&self.input[start..self.pos], 8)
-                    .map_err(|_| "invalid octal integer")?;
-                return Ok(Token::Int(n));
-            }
-        }
-        if self.starts_with("\\h") || self.starts_with("\\H") {
-            let rest = &self.input[self.pos + 2..];
-            if let Some(c) = rest.chars().next()
-                && c.is_ascii_hexdigit()
-            {
-                self.pos += 2;
-                let start = self.pos;
-                while self.peek_char().is_some_and(|c| c.is_ascii_hexdigit()) {
-                    self.advance();
-                }
-                let n = i64::from_str_radix(&self.input[start..self.pos], 16)
-                    .map_err(|_| "invalid hexadecimal integer")?;
-                return Ok(Token::Int(n));
-            }
-        }
-        if self.consume("∃") {
-            return Ok(Token::Exists);
-        }
-        if self.consume("∀") {
-            return Ok(Token::Forall);
-        }
-        if self.consume("~") || self.consume("¬") {
-            return Ok(Token::Not);
-        }
-        if let Some(token) = self.backslash_operator() {
-            return Ok(token);
-        }
-        if self.consume("\\") {
-            return Ok(Token::SetMinus);
-        }
-        if self.consume("<-") {
-            return Ok(Token::LeftArrow);
-        }
-        if self.consume("->") || self.consume("→") {
-            return Ok(Token::RightArrow);
-        }
-
-        let c = match self.peek_char() {
-            Some(c) => c,
-            None => return Err("unexpected end of input".to_string()),
-        };
-
-        if c == '(' {
-            self.advance();
-            return Ok(Token::LParen);
-        }
-        if c == ')' {
-            self.advance();
-            return Ok(Token::RParen);
-        }
-        if c == '{' {
-            self.advance();
-            return Ok(Token::LBrace);
-        }
-        if c == '}' {
-            self.advance();
-            return Ok(Token::RBrace);
-        }
-        if c == '[' {
-            self.advance();
-            return Ok(Token::LBracket);
-        }
-        if c == ']' {
-            self.advance();
-            return Ok(Token::RBracket);
-        }
-        if c == ',' {
-            self.advance();
-            return Ok(Token::Comma);
-        }
-        if c == ':' {
-            self.advance();
-            return Ok(Token::Colon);
-        }
-        if c == '.' {
-            self.advance();
-            return Ok(Token::Dot);
-        }
-        if c == '\'' {
-            self.advance();
-            return Ok(Token::Prime);
-        }
-        if c == '_' && !self.underscore_begins_ident() {
-            self.advance();
-            return Ok(Token::Underscore);
-        }
-        if c == ';' {
-            self.advance();
-            return Ok(Token::Semicolon);
-        }
-        if c == '$' {
-            self.advance();
-            return Ok(Token::Dollar);
-        }
-        if c == '|' {
-            self.advance();
-            return Ok(Token::Pipe);
-        }
-        if self.consume("^+") || self.consume("⁺") {
-            return Ok(Token::TransitiveClosure);
-        }
-        if self.consume("^*") {
-            return Ok(Token::ReflexiveTransitiveClosure);
-        }
-        if c == '^' {
-            self.advance();
-            return Ok(Token::Caret);
-        }
-        if c == '&' {
-            self.advance();
-            return Ok(Token::Ampersand);
-        }
-        if c == '=' {
-            self.advance();
-            return Ok(Token::Eq);
-        }
-        if c == '<' {
-            self.advance();
-            return Ok(Token::Lt);
-        }
-        if c == '>' {
-            self.advance();
-            return Ok(Token::Gt);
-        }
-        if c == '+' {
-            self.advance();
-            return Ok(Token::Plus);
-        }
-        if c == '-' {
-            self.advance();
-            return Ok(Token::Minus);
-        }
-        if c == '*' {
-            self.advance();
-            return Ok(Token::Star);
-        }
-        if c == '%' {
-            self.advance();
-            return Ok(Token::Mod);
-        }
-        if c == '/' {
-            self.advance();
-            return Ok(Token::Slash);
-        }
-        if c == '!' {
-            self.advance();
-            return Ok(Token::Bang);
-        }
-
-        if c == '"' {
-            self.advance();
-            return Ok(Token::Str(self.string_literal()?));
-        }
-
-        if c.is_ascii_digit() {
-            let start = self.pos;
-            while self.peek_char().is_some_and(|c| c.is_ascii_digit()) {
-                self.advance();
-            }
-            let n: i64 = self.input[start..self.pos]
-                .parse()
-                .map_err(|_| "invalid integer")?;
-            return Ok(Token::Int(n));
-        }
-
-        if c.is_alphabetic() || c == '_' {
-            let start = self.pos;
-            while self
-                .peek_char()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
-                self.advance();
-            }
-            let ident = &self.input[start..self.pos];
-            let tok = match ident {
-                "TRUE" => Token::True,
-                "FALSE" => Token::False,
-                "MODULE" => {
-                    self.open_modules += 1;
-                    Token::Module
-                }
-                "EXTENDS" => Token::Extends,
-                "VARIABLES" | "VARIABLE" => Token::Variables,
-                "CONSTANTS" | "CONSTANT" => Token::Constants,
-                "ASSUME" | "ASSUMPTION" | "AXIOM" => Token::Assume,
-                "THEOREM" => Token::Theorem,
-                "Invariant" => Token::Invariant,
-                "IF" => Token::If,
-                "THEN" => Token::Then,
-                "ELSE" => Token::Else,
-                "CASE" => Token::Case,
-                "OTHER" => Token::Other,
-                "LET" => Token::Let,
-                "IN" => Token::Def,
-                "EXCEPT" => Token::Except,
-                "DOMAIN" => Token::Domain,
-                "SUBSET" => Token::Subset,
-                "UNION" => Token::BigUnion,
-                "Cardinality" => Token::Cardinality,
-                "IsFiniteSet" => Token::IsFiniteSet,
-                "UNCHANGED" => Token::Unchanged,
-                "CHOOSE" => Token::Choose,
-                "RECURSIVE" => Token::Recursive,
-                "LAMBDA" => Token::Lambda,
-                "INSTANCE" => Token::Instance,
-                "LOCAL" => Token::Local,
-                "WITH" => Token::With,
-                "Len" => Token::Len,
-                "Head" => Token::Head,
-                "Tail" => Token::Tail,
-                "Append" => Token::Append,
-                "SubSeq" => Token::SubSeq,
-                "SelectSeq" => Token::SelectSeq,
-                "Seq" => Token::Seq,
-                "Print" => Token::Print,
-                "Assert" => Token::Assert,
-                "JavaTime" => Token::JavaTime,
-                "SystemTime" => Token::SystemTime,
-                "Permutations" => Token::Permutations,
-                "SortSeq" => Token::SortSeq,
-                "PrintT" => Token::PrintT,
-                "ToString" => Token::TLCToString,
-                "RandomElement" => Token::RandomElement,
-                "TLCGet" => Token::TLCGet,
-                "TLCSet" => Token::TLCSet,
-                "Any" => Token::Any,
-                "TLCEval" => Token::TLCEval,
-                "IsABag" => Token::IsABag,
-                "BagToSet" => Token::BagToSet,
-                "SetToBag" => Token::SetToBag,
-                "BagIn" => Token::BagIn,
-                "EmptyBag" => Token::EmptyBag,
-                "BagUnion" => Token::BagUnion,
-                "SubBag" => Token::SubBag,
-                "BagOfAll" => Token::BagOfAll,
-                "BagCardinality" => Token::BagCardinality,
-                "CopiesIn" => Token::CopiesIn,
-                "BY" => Token::By,
-                "DEF" => Token::ProofDef,
-                "QED" => Token::Qed,
-                "LEMMA" => Token::Lemma,
-                "ENABLED" => Token::Enabled,
-                "DEFINE" => Token::Define,
-                "PICK" => Token::Choose,
-                "WITNESS" => Token::By,
-                "OBVIOUS" => Token::By,
-                "OMITTED" => Token::By,
-                "NEW" => Token::By,
-                "PROVE" => Token::Prove,
-                "SUFFICES" => Token::By,
-                "COROLLARY" => Token::Lemma,
-                "HAVE" => Token::By,
-                "TAKE" => Token::By,
-                "USE" => Token::By,
-                "HIDE" => Token::By,
-                "DEFS" => Token::ProofDef,
-                "ONLY" => Token::By,
-                _ => Token::Ident(crate::intern::intern(ident)),
-            };
-            return Ok(tok);
-        }
-
-        Err(format!("unexpected character: {}", c))
+        self.next_token_inner().map_err(String::from)
     }
 
     pub fn tokenize(&mut self) -> Result<Vec<Token>, String> {
@@ -1258,11 +854,14 @@ impl<'a> Lexer<'a> {
         if self.consume(">>") {
             return Ok(Token::RAngle);
         }
-        if self.consume("..") {
-            return Ok(Token::DotDot);
-        }
         if self.consume("|->") || self.consume("↦") {
             return Ok(Token::MapsTo);
+        }
+        if let Some(token) = self.symbol_operator() {
+            return Ok(token);
+        }
+        if self.consume("..") {
+            return Ok(Token::DotDot);
         }
         if self.consume("::") {
             return Ok(Token::LabelSep);
@@ -1329,6 +928,15 @@ impl<'a> Lexer<'a> {
         }
         if self.consume("(-)") || self.consume("⊖") {
             return Ok(Token::BagSub);
+        }
+        if self.consume("(.)") {
+            return Ok(Token::CustomOp("odot".into()));
+        }
+        if self.consume("(/)") {
+            return Ok(Token::CustomOp("oslash".into()));
+        }
+        if self.consume("(\\X)") {
+            return Ok(Token::CustomOp("otimes".into()));
         }
         if self.consume("⊑") {
             return Ok(Token::SqSubseteq);
@@ -1997,6 +1605,45 @@ mod tests {
                 Token::Forall,
                 Token::Eof,
             ]
+        );
+    }
+
+    #[test]
+    fn a_symbol_operator_takes_the_longest_match() {
+        let mut lexer = Lexer::new(
+            "|-> |- ... .. ::= :: := :> @@ ## # ** * -- - (/) (.) (\\X) (+) <: < ^^ ^+ || |",
+        );
+        let custom = |name: &str| Token::CustomOp(name.into());
+        assert_eq!(
+            lexer.tokenize(),
+            Ok(vec![
+                Token::MapsTo,
+                custom("|-"),
+                custom("..."),
+                Token::DotDot,
+                custom("::="),
+                Token::LabelSep,
+                custom(":="),
+                Token::ColonGt,
+                Token::AtAt,
+                custom("##"),
+                Token::Neq,
+                custom("**"),
+                Token::Star,
+                custom("--"),
+                Token::Minus,
+                custom("oslash"),
+                custom("odot"),
+                custom("otimes"),
+                Token::BagAdd,
+                custom("<:"),
+                Token::Lt,
+                custom("^^"),
+                Token::TransitiveClosure,
+                custom("||"),
+                Token::Pipe,
+                Token::Eof,
+            ])
         );
     }
 
