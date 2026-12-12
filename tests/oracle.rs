@@ -235,24 +235,52 @@ fn test_walker_enabled_partial_assignment() {
     );
 }
 
-/// Init-phase differential corpus. The candidate-inference init collector has no
-/// arms for `\E`/`IF`/`LET`, so an initial state reached only through one of
-/// those is silently dropped (a clean pass, or a bogus "no initial states").
-/// The walker runs the same machine for Init as for Next. Asserted only under
-/// the walker engine.
+/// Init-phase differential corpus: an initial state reached only through `\E`
+/// or `IF` is found by both engines (the inference engine dropped it, #289).
 #[test]
 fn test_walker_init_probes() {
-    if inference_engine_selected() {
-        return;
-    }
     for name in ["init_disjunct", "init_exists", "init_if"] {
         let path = format!("test_cases/walker/{name}.tla");
-        let result = check_spec_file_allow_deadlock(Path::new(&path));
-        assert!(
-            matches!(result, CheckResult::InvariantViolation(_, _)),
-            "{name}.tla: the walker must reach the initial state the inference \
-             collector drops, got: {result:?}"
-        );
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                allow_deadlock: true,
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(result, CheckResult::InvariantViolation(_, _)),
+                "{name}.tla (inference engine: {use_inference_engine}): the initial \
+                 state must be reached, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// Both engines find TLC's initial states when `Init` reaches a variable through
+/// `\E`, an operator call, a `RECURSIVE` operator, `IF` or `LET` (#289, #256).
+#[test]
+fn test_should_pass_init_through_operators_on_both_engines() {
+    for (name, states) in [
+        ("init_exists_guard", 1),
+        ("init_operator_membership", 2),
+        ("init_recursive_equality", 2),
+        ("init_if_branches", 3),
+        ("init_let_exists", 3),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states, got: {result:?}"
+            );
+        }
     }
 }
 
@@ -2558,6 +2586,28 @@ fn test_should_pass_operator_substitution_fairness() {
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
         other => panic!("operator_substitution_fairness.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A cfg substitution of `Init` (`Init <- MCInit`) is followed by the inference
+/// engine's initial-state candidates too (#239).
+#[test]
+fn test_should_pass_operator_substitution_on_the_inference_engine() {
+    for (name, states) in [
+        ("operator_substitution", 5),
+        ("operator_substitution_scope", 3),
+        ("operator_substitution_fairness", 4),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        let config = CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        };
+        let result = check_loaded(Path::new(&path), config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+            "{name}.tla: expected {states} states, got: {result:?}"
+        );
     }
 }
 
