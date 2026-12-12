@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::Definitions;
+use super::bounded_integers::note_enumeration;
 use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
@@ -115,6 +116,7 @@ fn infer_init_candidates(
                 {
                     match eval(set, env, defs) {
                         Ok(Value::Set(s)) => {
+                            note_enumeration(&s);
                             for val in s.iter() {
                                 candidates.insert(val.clone());
                             }

@@ -1,4 +1,5 @@
 use super::Definitions;
+use super::bounded_integers::is_subset_of;
 use super::combinatorics::{
     detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
     permutations,
@@ -728,7 +729,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             }
             let ls = eval_set(l, env, defs)?;
             match eval(r, env, defs)? {
-                Value::Set(rs) => Ok(Value::Bool(ls.is_subset(&rs))),
+                Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs))),
                 Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
                 other => Err(EvalError::type_mismatch("Set", other)),
             }
@@ -746,7 +747,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             }
             let ls = eval_set(l, env, defs)?;
             match eval(r, env, defs)? {
-                Value::Set(rs) => Ok(Value::Bool(ls.is_subset(&rs) && *rs != ls)),
+                Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs) && *rs != ls)),
                 Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
                 other => Err(EvalError::type_mismatch("Set", other)),
             }

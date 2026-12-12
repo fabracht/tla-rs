@@ -194,6 +194,9 @@ fn run_sweep(
 
         println!("  {}={} ...", sweep_name, label);
         let result = check(spec, &domains, config);
+        for message in tla_checker::eval::bounded_integer_warnings() {
+            eprintln!("    Warning: {message}");
+        }
 
         if let Some(stats) = extract_stats(&result) {
             println!(
@@ -1162,6 +1165,9 @@ fn main() -> ExitCode {
     }
 
     let result = check(&spec, &domains, &config);
+    for message in tla_checker::eval::bounded_integer_warnings() {
+        eprintln!("Warning: {message}");
+    }
 
     #[cfg(feature = "profiling")]
     {

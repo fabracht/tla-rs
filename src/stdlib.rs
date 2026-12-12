@@ -35,8 +35,7 @@ fn load_naturals(env: &mut Env) {
     if crate::eval::symbolic_integers() {
         env.insert(Arc::from("Nat"), Value::IntSet(IntDomain::Nat));
     } else {
-        let nat: BTreeSet<Value> = (0..=100).map(Value::Int).collect();
-        env.insert(Arc::from("Nat"), Value::set(nat));
+        env.insert(Arc::from("Nat"), crate::eval::bounded_nat());
     }
 }
 
@@ -45,8 +44,7 @@ fn load_integers(env: &mut Env) {
     if crate::eval::symbolic_integers() {
         env.insert(Arc::from("Int"), Value::IntSet(IntDomain::Int));
     } else {
-        let int: BTreeSet<Value> = (-100..=100).map(Value::Int).collect();
-        env.insert(Arc::from("Int"), Value::set(int));
+        env.insert(Arc::from("Int"), crate::eval::bounded_int());
     }
 }
 

@@ -27,3 +27,24 @@ fn json_output_of_a_violation_is_only_the_json_object() {
     let report = json_stdout(&["test_cases/official/DieHard.tla", "--json"]);
     assert_eq!(report["status"], "invariant_violation", "{report}");
 }
+
+fn bounded_integer_warning_count(args: &[&str]) -> usize {
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run tla {args:?}: {e}"));
+    String::from_utf8_lossy(&output.stderr)
+        .matches("1000 \\in Nat was FALSE only because Nat is bounded")
+        .count()
+}
+
+#[test]
+fn bounded_nat_warning_is_printed_once_with_and_without_json() {
+    let spec = "test_cases/bounded_integers/bounded_nat_membership.tla";
+    assert_eq!(bounded_integer_warning_count(&[spec]), 1);
+    assert_eq!(bounded_integer_warning_count(&[spec, "--json"]), 1);
+    assert_eq!(
+        bounded_integer_warning_count(&[spec, "--symbolic-integers"]),
+        0
+    );
+}

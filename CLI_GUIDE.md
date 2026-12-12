@@ -30,7 +30,7 @@ This is the full list printed by `tla --help`.
 |--------|-------------|
 | `--allow-deadlock` | Allow states with no successors |
 | `--allow-unassigned-stutter` | Treat a variable an action leaves unassigned as `UNCHANGED` instead of reporting an error |
-| `--symbolic-integers` | Treat `Nat`/`Int` as infinite sets (membership only; enumerating them is an error) |
+| `--symbolic-integers` | Treat `Nat`/`Int` as infinite sets (membership only; enumerating them is an error). Without it they are `0..100` and `-100..100`, and a run warns once when `x \in Nat` (or `Int`, `\notin`, `\subseteq`) is FALSE only because `x` is outside the bound, and once when `Nat` or `Int` is enumerated |
 | `--check-liveness` | Check liveness and fairness properties (see [Liveness](#liveness)) |
 | `--liveness-engine E` | `tableau` (default) or `legacy` |
 | `--check-refinement ALIAS` | Verify `Spec => ALIAS!Spec` for a non-parameterized `INSTANCE` alias |
