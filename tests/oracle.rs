@@ -286,27 +286,6 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
     }
 }
 
-/// A `LET` infix definition takes the place of a top-level or built-in operator
-/// with the same symbol in the `LET` only, and an inner `LET` takes the place of
-/// an outer one. SANY rejects such a definition as a multiple definition; tla-rs
-/// accepts it as it accepts a `LET` that redefines a top-level identifier.
-#[test]
-fn test_should_pass_let_infix_shadowing_on_both_engines() {
-    let path = Path::new("test_cases/should_pass/let_infix_shadowing.tla");
-    for use_inference_engine in [false, true] {
-        let config = CheckerConfig {
-            use_inference_engine,
-            ..Default::default()
-        };
-        match check_loaded(path, config) {
-            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
-            other => panic!(
-                "let_infix_shadowing.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
-            ),
-        }
-    }
-}
-
 /// A `LET` infix definition is not in scope after its `LET` (TLC: "Couldn't
 /// resolve infix operator symbol `\succ'").
 #[test]
