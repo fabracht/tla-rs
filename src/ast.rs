@@ -490,6 +490,9 @@ pub struct Spec {
     /// Names defined by a named `ASSUME` or `THEOREM` (`THEOREM T == e`). They can
     /// be used in expressions, but, as in TLC, a cfg directive cannot name them.
     pub theorem_names: BTreeSet<Arc<str>>,
+    /// The built-in infix symbols (`:>`, `@@`, `\oplus`, ...) the module was parsed
+    /// as defining itself, so that their uses apply its definition.
+    pub infix_symbols: BTreeSet<Arc<str>>,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

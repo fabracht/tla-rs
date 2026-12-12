@@ -3590,6 +3590,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
         let result = CheckResult::InitError(EvalError::domain_error("line one\nline \"two\"\t"));
         let json = check_result_to_json(&result, &spec);
@@ -3685,6 +3686,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -3727,6 +3729,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -3775,6 +3778,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         }
     }
 
@@ -3883,6 +3887,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -3921,6 +3926,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -3952,6 +3958,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -4000,6 +4007,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -4046,6 +4054,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -4105,6 +4114,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -4145,6 +4155,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let domains = Env::new();
@@ -4187,6 +4198,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let result = check(&spec, &Env::new(), &CheckerConfig::default());
@@ -4247,6 +4259,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let result1 = check(&spec1, &Env::new(), &CheckerConfig::default());
@@ -4296,6 +4309,7 @@ mod tests {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
+            infix_symbols: Default::default(),
         };
 
         let result2 = check(&spec2, &Env::new(), &CheckerConfig::default());

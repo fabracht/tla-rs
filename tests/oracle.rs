@@ -152,6 +152,26 @@ fn test_should_pass_symbol_infix_overrides() {
 }
 
 #[test]
+fn test_should_pass_symbol_infix_extended() {
+    let path = Path::new("test_cases/should_pass/symbol_infix_extended/symbol_infix_extended.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!(
+            ":>, @@ and \\oplus defined in an extended module apply in the modules extending it, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_prefix_minus_precedence() {
+    let path = Path::new("test_cases/should_pass/prefix_minus_precedence.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("a prefix minus applies to a whole product, as in SANY, got: {other:?}"),
+    }
+}
+
+#[test]
 fn test_should_violate_symbol_infix_invariant() {
     let path = Path::new("test_cases/should_violate/symbol_infix_invariant.tla");
     match check_spec_file(path) {

@@ -713,7 +713,19 @@ impl Parser {
     }
 
     fn parse_multiplicative(&mut self) -> Result<Expr> {
-        let mut left = self.parse_exponential()?;
+        let first = match self.peek() {
+            Token::Minus => {
+                self.advance();
+                let operand = self.parse_exponential()?;
+                Expr::Neg(Box::new(self.parse_product_tail(operand, false)?))
+            }
+            _ => self.parse_exponential()?,
+        };
+        self.parse_product_tail(first, true)
+    }
+
+    fn parse_product_tail(&mut self, first: Expr, with_mod: bool) -> Result<Expr> {
+        let mut left = first;
         loop {
             if let Some(name) = self.peek_infix(InfixLevel::Product) {
                 self.advance();
@@ -746,7 +758,7 @@ impl Parser {
                     let right = self.parse_exponential()?;
                     left = Expr::Div(Box::new(left), Box::new(right));
                 }
-                Token::Mod => {
+                Token::Mod if with_mod => {
                     self.advance();
                     let right = self.parse_exponential()?;
                     left = Expr::Mod(Box::new(left), Box::new(right));

@@ -7,7 +7,7 @@ mod spec;
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{Expr, Spec};
@@ -63,8 +63,24 @@ pub fn parse_with_overrides(
     input: &str,
     overrides: &OperatorOverrides,
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
+    parse_with_infix_symbols(input, overrides, &BTreeSet::new())
+}
+
+/// Infix symbols a module can define although they are built in. A module that
+/// extends one defining them must be parsed knowing it, since a use of a built-in
+/// symbol parses to the built-in operator.
+pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 5] = ["oplus", "ominus", "o", ":>", "@@"];
+
+/// [`parse_with_overrides`] for a module whose uses of the built-in infix
+/// `symbols` refer to definitions it extends.
+pub fn parse_with_infix_symbols(
+    input: &str,
+    overrides: &OperatorOverrides,
+    symbols: &BTreeSet<Arc<str>>,
+) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
+    parser.user_infix_ops.extend(symbols.iter().cloned());
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
     if let Some(unclosed) = parser.unclosed_module.take() {

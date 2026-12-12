@@ -355,6 +355,7 @@ impl Parser {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
+            infix_symbols: self.user_infix_ops.clone(),
         })
     }
 
