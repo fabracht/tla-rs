@@ -1070,8 +1070,8 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             if let Some((params, body)) = defs.get(name) {
                 if params.len() != 2 {
                     return Err(EvalError::domain_error(format!(
-                        "infix operator \\{} is defined with {} parameters, expected 2",
-                        name,
+                        "infix operator {} is defined with {} parameters, expected 2",
+                        crate::ast::infix_display(name),
                         params.len()
                     )));
                 }
@@ -1090,8 +1090,8 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 )
             } else {
                 Err(EvalError::domain_error(format!(
-                    "undefined custom operator: \\{}",
-                    name
+                    "undefined custom operator: {}",
+                    crate::ast::infix_display(name)
                 )))
             }
         }

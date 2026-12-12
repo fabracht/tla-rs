@@ -51,6 +51,8 @@ pub struct Parser {
     /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
     /// definition instead of the built-in, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
+    pub(super) local_infix_ops: BTreeSet<Arc<str>>,
+    pub(super) defined_infix_ops: BTreeSet<Arc<str>>,
     /// The cfg's `Op <- Def` substitutions of operators. A use of `Op` that refers
     /// to the overridden definition is left as a call of `Op`, not inlined, and
     /// renamed to `Def` once the module is parsed, where it is not bound.
@@ -127,6 +129,8 @@ impl Parser {
             list_col_stack: Vec::new(),
             warned_slash: false,
             user_infix_ops: BTreeSet::new(),
+            local_infix_ops: BTreeSet::new(),
+            defined_infix_ops: BTreeSet::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
             module_name: super::module_name(input),

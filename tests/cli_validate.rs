@@ -19,7 +19,7 @@ fn validate_fails_on_a_definition_that_did_not_parse_and_names_it_once() {
     );
     assert_eq!(
         stderr
-            .matches("`Unused` is defined, but its definition did not parse: ulib.tla:6:14")
+            .matches("`Unused` is defined, but its definition did not parse: ulib.tla:6:15")
             .count(),
         1,
         "`Alias == Unused` shares the body, it is one error: {stderr}"

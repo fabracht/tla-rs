@@ -6,6 +6,35 @@ use crate::lexer::Token;
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
 
+#[derive(Clone, Copy, PartialEq)]
+enum InfixLevel {
+    Relation,
+    Merge,
+    MapsTo,
+    Range,
+    Additive,
+    Sum,
+    Difference,
+    Product,
+    Power,
+}
+
+impl InfixLevel {
+    fn of(name: &str) -> Self {
+        match name {
+            "|-" | "-|" | "|=" | "=|" | "::=" | ":=" => Self::Relation,
+            "@@" => Self::Merge,
+            ":>" | "<:" => Self::MapsTo,
+            "..." => Self::Range,
+            "++" | "oplus" => Self::Sum,
+            "--" | "ominus" => Self::Difference,
+            "**" | "//" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
+            "^^" => Self::Power,
+            _ => Self::Additive,
+        }
+    }
+}
+
 impl Parser {
     pub fn parse_expr(&mut self) -> Result<Expr> {
         self.parse_implies()
@@ -460,6 +489,11 @@ impl Parser {
             return Ok(Expr::Not(Box::new(expr)));
         }
         let left = self.parse_fn_merge()?;
+        if let Some(name) = self.peek_infix(InfixLevel::Relation) {
+            self.advance();
+            let right = self.parse_fn_merge()?;
+            return Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)));
+        }
         match self.peek() {
             Token::Eq => {
                 self.advance();
@@ -530,19 +564,39 @@ impl Parser {
         }
     }
 
+    fn peek_infix(&self, level: InfixLevel) -> Option<Arc<str>> {
+        let name = match self.peek() {
+            Token::CustomOp(name) => name.clone(),
+            token => {
+                Self::infix_op_name(token).filter(|name| self.user_infix_ops.contains(name))?
+            }
+        };
+        (InfixLevel::of(&name) == level).then_some(name)
+    }
+
     pub(super) fn parse_fn_merge(&mut self) -> Result<Expr> {
         let mut left = self.parse_maps_to()?;
-        while *self.peek() == Token::AtAt {
+        loop {
+            let user = self.peek_infix(InfixLevel::Merge);
+            if user.is_none() && *self.peek() != Token::AtAt {
+                return Ok(left);
+            }
             self.advance();
-            let right = self.parse_maps_to()?;
-            left = Expr::FnMerge(Box::new(left), Box::new(right));
+            let right = Box::new(self.parse_maps_to()?);
+            left = match user {
+                Some(name) => Expr::CustomOp(name, Box::new(left), right),
+                None => Expr::FnMerge(Box::new(left), right),
+            };
         }
-        Ok(left)
     }
 
     fn parse_maps_to(&mut self) -> Result<Expr> {
         let left = self.parse_range()?;
-        if *self.peek() == Token::ColonGt {
+        if let Some(name) = self.peek_infix(InfixLevel::MapsTo) {
+            self.advance();
+            let right = self.parse_range()?;
+            Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)))
+        } else if *self.peek() == Token::ColonGt {
             self.advance();
             let right = self.parse_range()?;
             Ok(Expr::SingleFn(Box::new(left), Box::new(right)))
@@ -553,7 +607,11 @@ impl Parser {
 
     pub(super) fn parse_range(&mut self) -> Result<Expr> {
         let left = self.parse_additive()?;
-        if *self.peek() == Token::DotDot {
+        if let Some(name) = self.peek_infix(InfixLevel::Range) {
+            self.advance();
+            let right = self.parse_additive()?;
+            Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)))
+        } else if *self.peek() == Token::DotDot {
             self.advance();
             let right = self.parse_additive()?;
             Ok(Expr::SetRange(Box::new(left), Box::new(right)))
@@ -563,38 +621,48 @@ impl Parser {
     }
 
     pub(super) fn parse_additive(&mut self) -> Result<Expr> {
-        let mut left = self.parse_multiplicative()?;
+        let mut left = self.parse_difference(false)?;
         let mut in_product = false;
         loop {
+            let user = [InfixLevel::Sum, InfixLevel::Additive]
+                .into_iter()
+                .find_map(|level| self.peek_infix(level).map(|name| (level, name)));
+            if let Some((level, name)) = user {
+                self.advance();
+                let right = self.parse_difference(level == InfixLevel::Sum)?;
+                left = Expr::CustomOp(name, Box::new(left), Box::new(right));
+                in_product = false;
+                continue;
+            }
             match self.peek() {
                 Token::Plus => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_difference(false)?;
                     left = Expr::Add(Box::new(left), Box::new(right));
                 }
                 Token::Minus => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_difference(false)?;
                     left = Expr::Sub(Box::new(left), Box::new(right));
                 }
                 Token::Union => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_difference(false)?;
                     left = Expr::Union(Box::new(left), Box::new(right));
                 }
                 Token::Intersect => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_difference(false)?;
                     left = Expr::Intersect(Box::new(left), Box::new(right));
                 }
                 Token::SetMinus => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_difference(false)?;
                     left = Expr::SetMinus(Box::new(left), Box::new(right));
                 }
                 Token::Times => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
+                    let right = self.parse_difference(false)?;
                     left = match left {
                         Expr::Cartesian(mut sets) if in_product => {
                             sets.push(right);
@@ -607,36 +675,18 @@ impl Parser {
                 }
                 Token::Concat => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
-                    left = if self.user_infix_ops.contains("o") {
-                        Expr::CustomOp(Arc::from("o"), Box::new(left), Box::new(right))
-                    } else {
-                        Expr::Concat(Box::new(left), Box::new(right))
-                    };
-                }
-                Token::CustomOp(op_name) => {
-                    let op_name = op_name.clone();
-                    self.advance();
-                    let right = self.parse_multiplicative()?;
-                    left = Expr::CustomOp(op_name, Box::new(left), Box::new(right));
+                    let right = self.parse_difference(false)?;
+                    left = Expr::Concat(Box::new(left), Box::new(right));
                 }
                 Token::BagAdd => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
-                    left = if self.user_infix_ops.contains("oplus") {
-                        Expr::CustomOp(Arc::from("oplus"), Box::new(left), Box::new(right))
-                    } else {
-                        Expr::BagAdd(Box::new(left), Box::new(right))
-                    };
+                    let right = self.parse_difference(false)?;
+                    left = Expr::BagAdd(Box::new(left), Box::new(right));
                 }
                 Token::BagSub => {
                     self.advance();
-                    let right = self.parse_multiplicative()?;
-                    left = if self.user_infix_ops.contains("ominus") {
-                        Expr::CustomOp(Arc::from("ominus"), Box::new(left), Box::new(right))
-                    } else {
-                        Expr::BagSub(Box::new(left), Box::new(right))
-                    };
+                    let right = self.parse_difference(false)?;
+                    left = Expr::BagSub(Box::new(left), Box::new(right));
                 }
                 _ => break,
             }
@@ -645,9 +695,57 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Result<Expr> {
-        let mut left = self.parse_exponential()?;
+    fn parse_difference(&mut self, takes_minus: bool) -> Result<Expr> {
+        let mut left = self.parse_multiplicative()?;
         loop {
+            if let Some(name) = self.peek_infix(InfixLevel::Difference) {
+                self.advance();
+                let right = self.parse_multiplicative()?;
+                left = Expr::CustomOp(name, Box::new(left), Box::new(right));
+            } else if takes_minus && *self.peek() == Token::Minus {
+                self.advance();
+                let right = self.parse_multiplicative()?;
+                left = Expr::Sub(Box::new(left), Box::new(right));
+            } else {
+                return Ok(left);
+            }
+        }
+    }
+
+    fn parse_multiplicative(&mut self) -> Result<Expr> {
+        let first = match self.peek() {
+            Token::Minus => {
+                self.advance();
+                self.parse_negated_product()?
+            }
+            _ => self.parse_exponential()?,
+        };
+        self.parse_product_tail(first, true)
+    }
+
+    fn parse_negated_product(&mut self) -> Result<Expr> {
+        let operand = match self.peek() {
+            Token::Minus => {
+                self.advance();
+                self.parse_negated_product()?
+            }
+            _ => {
+                let first = self.parse_exponential()?;
+                self.parse_product_tail(first, false)?
+            }
+        };
+        Ok(Expr::Neg(Box::new(operand)))
+    }
+
+    fn parse_product_tail(&mut self, first: Expr, with_mod: bool) -> Result<Expr> {
+        let mut left = first;
+        loop {
+            if let Some(name) = self.peek_infix(InfixLevel::Product) {
+                self.advance();
+                let right = self.parse_exponential()?;
+                left = Expr::CustomOp(name, Box::new(left), Box::new(right));
+                continue;
+            }
             match self.peek() {
                 Token::Star => {
                     self.advance();
@@ -673,7 +771,7 @@ impl Parser {
                     let right = self.parse_exponential()?;
                     left = Expr::Div(Box::new(left), Box::new(right));
                 }
-                Token::Mod => {
+                Token::Mod if with_mod => {
                     self.advance();
                     let right = self.parse_exponential()?;
                     left = Expr::Mod(Box::new(left), Box::new(right));
@@ -691,7 +789,11 @@ impl Parser {
 
     fn parse_exponential(&mut self) -> Result<Expr> {
         let base = self.parse_unary()?;
-        if matches!(self.peek(), Token::Caret) {
+        if let Some(name) = self.peek_infix(InfixLevel::Power) {
+            self.advance();
+            let exp = self.parse_exponential()?;
+            Ok(Expr::CustomOp(name, Box::new(base), Box::new(exp)))
+        } else if matches!(self.peek(), Token::Caret) {
             self.advance();
             let exp = self.parse_exponential()?;
             Ok(Expr::Exp(Box::new(base), Box::new(exp)))

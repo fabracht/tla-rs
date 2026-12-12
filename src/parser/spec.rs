@@ -30,6 +30,8 @@ impl Parser {
             Token::BagAdd => Some(Arc::from("oplus")),
             Token::BagSub => Some(Arc::from("ominus")),
             Token::Concat => Some(Arc::from("o")),
+            Token::ColonGt => Some(Arc::from(":>")),
+            Token::AtAt => Some(Arc::from("@@")),
             _ => None,
         }
     }
@@ -135,6 +137,9 @@ impl Parser {
                             ..inst
                         });
                     } else if let Token::Ident(_) = self.peek() {
+                        if let Some(symbol) = Self::infix_op_name(self.peek_n(1)) {
+                            self.local_infix_ops.insert(symbol);
+                        }
                         self.skip_to_next_definition();
                     }
                 }
@@ -185,6 +190,7 @@ impl Parser {
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {
                             self.user_infix_ops.insert(symbol.clone());
+                            self.defined_infix_ops.insert(symbol.clone());
                             self.fn_definitions.insert(symbol, (vec![name, rhs], body));
                         }
                         Definition::Instance(inst) => self.instances.push(inst),
@@ -353,6 +359,9 @@ impl Parser {
             constant_substitutions: Vec::new(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
+            infix_symbols: self.user_infix_ops.clone(),
+            local_infix_symbols: self.local_infix_ops.clone(),
+            defined_infix_symbols: self.defined_infix_ops.clone(),
         })
     }
 
@@ -474,7 +483,7 @@ impl Parser {
         self.pos = name_pos + 1;
         let definition = match infix {
             Some((symbol, rhs)) => {
-                let shown: Arc<str> = format!("\\{symbol}").into();
+                let shown: Arc<str> = crate::ast::infix_display(&symbol).into();
                 let label = format!("infix operator '{shown}'");
                 let body = self.unparsed(&shown, &label, name_span, error);
                 Definition::Infix { symbol, rhs, body }
