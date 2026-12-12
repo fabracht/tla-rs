@@ -3109,6 +3109,21 @@ fn test_in_bound_and_non_integer_membership_does_not_warn() {
 }
 
 #[test]
+fn test_bounded_integer_warning_does_not_carry_into_the_next_run() {
+    let (_, first) = bounded_integer_warnings_after(
+        "test_cases/bounded_integers/bounded_nat_membership.tla",
+        false,
+    );
+    assert_eq!(first.len(), 1, "got: {first:?}");
+    let (result, second) = bounded_integer_warnings_after(
+        "test_cases/should_pass/bounded_integers_in_bound.tla",
+        false,
+    );
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+    assert!(second.is_empty(), "got: {second:?}");
+}
+
+#[test]
 fn test_should_pass_prime_defined_op() {
     // `NonNegative'` must distribute the prime to `x' >= 0`; a regression that
     // dropped the prime would let x = -5 become reachable and violate Inv.

@@ -182,7 +182,7 @@ pub fn bounded_integer_warnings() -> Vec<String> {
     });
     let enumeration = notes.enumeration.map(|kind| {
         format!(
-            "{name} was enumerated as {range} (a quantifier, CHOOSE, set construction or \
+            "{name} was enumerated as {range} (a quantifier, CHOOSE, Cardinality, set construction or \
              assignment over it), where TLC treats {name} as infinite: it rejects enumerating \
              it and decides membership exactly, so results that depend on it may differ from \
              TLC: {advice}",
