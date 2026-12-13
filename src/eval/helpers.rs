@@ -1,6 +1,9 @@
 use super::Definitions;
 use super::bounded_integers::note_enumeration;
-use super::compare::{infinite_set_contains, not_a_member_kind, set_contains, set_values_equal};
+use super::compare::{
+    MembersKind, infinite_set_contains, not_a_member_kind, not_in_interval, set_contains,
+    set_values_equal,
+};
 use super::core::eval;
 use super::error::{EvalError, Result};
 use crate::ast::{Env, Expr, IntDomain, Value};
@@ -94,7 +97,7 @@ pub(crate) fn value_in_function_set(
     let Some(val_domain) = val.function_domain() else {
         return match val {
             Value::Model(_) => Ok(false),
-            _ => Err(not_a_member_kind(val, "a set of functions")),
+            _ => Err(not_a_member_kind(val, MembersKind::Functions)),
         };
     };
     let domain = eval_set(domain_expr, env, defs)?;
@@ -228,7 +231,7 @@ pub(crate) fn in_set_symbolic(
                 }
                 Ok(true)
             } else {
-                Err(not_a_member_kind(val, "a SUBSET"))
+                Err(not_a_member_kind(val, MembersKind::Subsets))
             }
         }
         Expr::FunctionSet(domain_expr, codomain_expr) => {
@@ -251,7 +254,7 @@ pub(crate) fn in_set_symbolic(
             } else if let Value::Model(_) = val {
                 Ok(false)
             } else {
-                Err(not_a_member_kind(val, "a Seq"))
+                Err(not_a_member_kind(val, MembersKind::Sequences))
             }
         }
         Expr::RecordSet(fields) => {
@@ -275,8 +278,13 @@ pub(crate) fn in_set_symbolic(
             {
                 Ok(false)
             } else {
-                Err(not_a_member_kind(val, "a set of records"))
+                Err(not_a_member_kind(val, MembersKind::Records))
             }
+        }
+        Expr::SetRange(lo, hi) if !matches!(val, Value::Int(_) | Value::Model(_)) => {
+            let lo = eval_int(lo, env, defs)?;
+            let hi = eval_int(hi, env, defs)?;
+            Err(not_in_interval(val, lo, hi))
         }
         Expr::Union(l, r) if set_op_is_symbolic(l, r, env, defs)? => {
             Ok(in_set_symbolic(val, l, env, defs)? || in_set_symbolic(val, r, env, defs)?)

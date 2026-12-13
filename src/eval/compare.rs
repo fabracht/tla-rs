@@ -13,6 +13,7 @@
 //! once `==` has said the values differ.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -109,14 +110,23 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     if super::bounded_integers::contains_member(set, value) {
         return Ok(true);
     }
+    let (Some(first), Some(last)) = (set.first(), set.last()) else {
+        return Ok(false);
+    };
+    let kind = std::mem::discriminant(value);
+    let one_kind = std::mem::discriminant(first) == kind && std::mem::discriminant(last) == kind;
+    let scalar = matches!(value, Value::Bool(_) | Value::Int(_) | Value::Str(_));
+    if one_kind && scalar {
+        return Ok(false);
+    }
+    let ends = (!one_kind).then_some([first, last]).into_iter().flatten();
     let below = set.range::<Value, _>(..value).next_back();
     let above = set
         .range::<Value, _>((Bound::Excluded(value), Bound::Unbounded))
         .next();
-    let probes = [set.first(), below, above, set.last()];
-    match probes
-        .into_iter()
-        .flatten()
+    match ends
+        .chain(below)
+        .chain(above)
         .find_map(|member| mismatch(member, value))
     {
         Some(message) => Err(EvalError::incomparable(message)),
@@ -143,11 +153,39 @@ pub(crate) fn infinite_set_contains(domain: IntDomain, value: &Value) -> Result<
     Ok(domain.contains(value))
 }
 
-/// TLC's error for `value \in` a set of kind `set_kind` (`SUBSET S`, `[S -> T]`,
-/// `Seq(S)`, a record set), whose members `value` cannot be compared with.
-pub(crate) fn not_a_member_kind(value: &Value, set_kind: &str) -> EvalError {
+/// A set whose members are all of one kind, which TLC tests membership in without
+/// comparing values.
+#[derive(Clone, Copy)]
+pub(crate) enum MembersKind {
+    Subsets,
+    Sequences,
+    Records,
+    Functions,
+}
+
+/// TLC's error for `value \in` a set whose members are all of a kind `value` is not.
+pub(crate) fn not_a_member_kind(value: &Value, members: MembersKind) -> EvalError {
+    let shown = format_value_capped(value);
+    EvalError::incomparable(match members {
+        MembersKind::Subsets => {
+            format!("Attempted to check if the non-enumerable value {shown} is element of a SUBSET")
+        }
+        MembersKind::Sequences => {
+            format!("Attempted to check if the value: {shown} is an element of a Seq.")
+        }
+        MembersKind::Records => {
+            format!("Attempted to check if non-record {shown} is in the set of records")
+        }
+        MembersKind::Functions => format!(
+            "Attempted to check if {shown} which is not a TLC function value, is in the set of functions"
+        ),
+    })
+}
+
+/// TLC's error for `value \in lo..hi` when `value` is not an integer.
+pub(crate) fn not_in_interval(value: &Value, lo: i64, hi: i64) -> EvalError {
     EvalError::incomparable(format!(
-        "Attempted to check if the value: {} is an element of {set_kind}.",
+        "Attempted to check if the value: {} is in the integer interval {lo}..{hi}",
         format_value_capped(value)
     ))
 }
@@ -209,10 +247,13 @@ fn sets_mismatch(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Option<Stri
     if left.len() != right.len() {
         return None;
     }
-    left.iter()
-        .zip(right.iter())
-        .find(|(l, r)| l != r)
-        .and_then(|(l, r)| mismatch(l, r))
+    if !needs_tlc_order(left.iter()) && !needs_tlc_order(right.iter()) {
+        return first_difference(left.iter(), right.iter());
+    }
+    first_difference(
+        tlc_sorted(left.iter()).into_iter(),
+        tlc_sorted(right.iter()).into_iter(),
+    )
 }
 
 pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Result<bool> {
@@ -225,39 +266,110 @@ pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) 
     }
 }
 
-fn function_entries(value: &Value) -> Box<dyn Iterator<Item = (Value, &Value)> + '_> {
-    match value {
-        Value::Fn(f) => Box::new(f.iter().map(|(k, v)| (k.clone(), v))),
-        Value::Record(r) => Box::new(r.iter().map(|(k, v)| (Value::Str(k.clone()), v))),
-        Value::Tuple(t) => Box::new(
-            t.iter()
-                .enumerate()
-                .map(|(i, v)| (Value::Int(i as i64 + 1), v)),
-        ),
-        _ => Box::new(std::iter::empty()),
+fn first_difference<'a>(
+    left: impl Iterator<Item = &'a Value>,
+    right: impl Iterator<Item = &'a Value>,
+) -> Option<String> {
+    left.zip(right)
+        .find(|(l, r)| l != r)
+        .and_then(|(l, r)| mismatch(l, r))
+}
+
+/// Whether TLC orders these values differently from `Ord`: it orders sets,
+/// sequences, records and functions by size first.
+fn needs_tlc_order<'a>(mut values: impl Iterator<Item = &'a Value>) -> bool {
+    values.any(|value| {
+        matches!(
+            value,
+            Value::Set(_) | Value::Tuple(_) | Value::Record(_) | Value::Fn(_)
+        )
+    })
+}
+
+fn tlc_sorted<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<&'a Value> {
+    let mut sorted: Vec<&Value> = values.collect();
+    sorted.sort_by(|l, r| tlc_order(l, r));
+    sorted
+}
+
+/// TLC's order between values of one kind: sets, sequences, records and
+/// functions by size, then by their members (a record's field names before its
+/// values, a function's domain before its values); scalars as `Ord` orders them.
+fn tlc_order(left: &Value, right: &Value) -> Ordering {
+    match (left, right) {
+        (Value::Set(l), Value::Set(r)) => l
+            .len()
+            .cmp(&r.len())
+            .then_with(|| sequence_order(&tlc_sorted(l.iter()), &tlc_sorted(r.iter()))),
+        (
+            Value::Tuple(_) | Value::Record(_) | Value::Fn(_),
+            Value::Tuple(_) | Value::Record(_) | Value::Fn(_),
+        ) => {
+            let (l, r) = (function_entries(left), function_entries(right));
+            l.len().cmp(&r.len()).then_with(|| {
+                l.iter()
+                    .zip(&r)
+                    .map(|((lk, _), (rk, _))| tlc_order(lk, rk))
+                    .chain(l.iter().zip(&r).map(|((_, lv), (_, rv))| tlc_order(lv, rv)))
+                    .find(|order| order.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            })
+        }
+        _ => left.cmp(right),
     }
 }
 
-fn function_len(value: &Value) -> usize {
-    match value {
-        Value::Fn(f) => f.len(),
-        Value::Record(r) => r.len(),
-        Value::Tuple(t) => t.len(),
-        _ => 0,
-    }
+fn sequence_order(left: &[&Value], right: &[&Value]) -> Ordering {
+    left.iter()
+        .zip(right)
+        .map(|(l, r)| tlc_order(l, r))
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
+/// The domain of a function in TLC's order, each element with its value.
+fn function_entries(value: &Value) -> Vec<(Value, &Value)> {
+    let mut entries: Vec<(Value, &Value)> = match value {
+        Value::Fn(f) => f.iter().map(|(k, v)| (k.clone(), v)).collect(),
+        Value::Record(r) => r.iter().map(|(k, v)| (Value::Str(k.clone()), v)).collect(),
+        Value::Tuple(t) => t
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (Value::Int(i as i64 + 1), v))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if needs_tlc_order(entries.iter().map(|(k, _)| k)) {
+        entries.sort_by(|(l, _), (r, _)| tlc_order(l, r));
+    }
+    entries
+}
+
+/// TLC compares two functions' domains in full before their values: functions
+/// on different domains are unequal, whatever their values.
 fn functions_mismatch(left: &Value, right: &Value) -> Option<String> {
-    if function_len(left) != function_len(right) {
-        return None;
-    }
-    for ((lk, lv), (rk, rv)) in function_entries(left).zip(function_entries(right)) {
-        if lk != rk {
-            return mismatch(&lk, &rk);
+    match (left, right) {
+        (Value::Tuple(l), Value::Tuple(r)) => {
+            if l.len() != r.len() {
+                return None;
+            }
+            first_difference(l.iter(), r.iter())
         }
-        if lv != rv {
-            return mismatch(lv, rv);
+        (Value::Record(l), Value::Record(r)) => {
+            if l.len() != r.len() || !l.keys().eq(r.keys()) {
+                return None;
+            }
+            first_difference(l.values(), r.values())
+        }
+        _ => {
+            let (l, r) = (function_entries(left), function_entries(right));
+            if l.len() != r.len() {
+                return None;
+            }
+            if let Some(((lk, _), (rk, _))) = l.iter().zip(&r).find(|((lk, _), (rk, _))| lk != rk) {
+                return mismatch(lk, rk);
+            }
+            first_difference(l.iter().map(|(_, v)| *v), r.iter().map(|(_, v)| *v))
         }
     }
-    None
 }

@@ -6007,6 +6007,26 @@ fn test_should_error_comparing_values_of_different_kinds() {
             "equality_kinds_in_next",
             "Attempted to check equality of integer 1 with non-integer: \"z\"",
         ),
+        (
+            "equality_sets_in_tlc_order",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "equality_function_domain_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_interval_kinds",
+            "Attempted to check if the value: \"a\" is in the integer interval 1..3",
+        ),
+        (
+            "membership_function_set_kinds",
+            "Attempted to check if 1 which is not a TLC function value, is in the set of functions",
+        ),
+        (
+            "membership_record_set_kinds",
+            "Attempted to check if non-record 1 is in the set of records",
+        ),
     ] {
         let path = format!("test_cases/should_error/{name}.tla");
         for use_inference_engine in [false, true] {
@@ -6055,6 +6075,28 @@ fn test_should_pass_comparisons_tlc_allows() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
             other => panic!(
                 "equality_kinds_allowed.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// TLC compares two functions' domains, and two records' field names, before
+/// their values, and pairs the members of two sets (and domains) in its own
+/// order, by size first: values of different kinds under different domains, or
+/// paired only by `Ord`, are unequal, not an error, including when the default
+/// engine compares an assigned variable (TLC: 2 distinct states).
+#[test]
+fn test_should_pass_comparisons_decided_by_domains_and_tlc_order() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_domains.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_domains.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
             ),
         }
     }
