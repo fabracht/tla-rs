@@ -265,6 +265,68 @@ fn test_should_error_symbol_infix_undefined() {
     }
 }
 
+/// Infix operators defined in a `LET`, named by a backslash word, a symbol, or a
+/// symbol built in elsewhere (`\o`, `\oplus`, `:>`, `@@`), used in its body, in a
+/// later definition of the same `LET`, in a nested `LET` and in `Next` (TLC: 3
+/// distinct states, no error), under both engines.
+#[test]
+fn test_should_pass_let_infix_definitions_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/let_infix_definitions.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+            other => panic!(
+                "let_infix_definitions.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// A `LET` infix operator `\o` and an operator `o(p, q)` of the same `LET` or of
+/// the module are different operators (TLC: no error), under both engines.
+#[test]
+fn test_should_pass_let_infix_beside_word_operator_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/let_infix_word_operator.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+            other => panic!(
+                "let_infix_word_operator.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// A `LET` infix definition is not in scope after its `LET` (TLC: "Couldn't
+/// resolve infix operator symbol `\succ'").
+#[test]
+fn test_should_error_let_infix_out_of_scope() {
+    let path = Path::new("test_cases/should_error/let_infix_out_of_scope.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::InvariantError(e, ..) => assert!(
+                e.to_string().contains("undefined custom operator: \\succ"),
+                "got: {e}"
+            ),
+            other => panic!(
+                "let_infix_out_of_scope.tla (inference: {use_inference_engine}) must fail on `\\succ`, got: {other:?}"
+            ),
+        }
+    }
+}
+
 /// Differential corpus for the continuation-passing walker. Each of
 /// these is a next-state relation where a primed variable's value depends on
 /// another primed variable, an operator argument, an IF, or a chain — the shapes
