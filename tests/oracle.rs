@@ -411,6 +411,10 @@ fn test_should_pass_init_through_operators_on_both_engines() {
         ("init_let_operator_alias", 2),
         ("init_let_operators_one_name", 2),
         ("init_recursive_variable_argument", 1),
+        ("init_callee_parameter_shadows_alias", 4),
+        ("init_inlined_parameter_shadows_alias", 4),
+        ("init_growing_recursion_beside_assignment", 4),
+        ("init_mutual_recursion", 3),
     ] {
         let path = format!("test_cases/should_pass/{name}.tla");
         for use_inference_engine in [false, true] {
@@ -2786,6 +2790,17 @@ fn test_inference_init_unsettled_recursion_is_an_error() {
     assert!(
         matches!(&branching, CheckResult::Ok(stats) if stats.states_explored == 21),
         "init_recursion_branching.tla: expected 21 states, got: {branching:?}"
+    );
+    let growing = check_loaded(
+        Path::new("test_cases/walker/init_recursion_growing_argument.tla"),
+        CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(&growing, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
+        "init_recursion_growing_argument.tla on the inference engine: expected the growing argument error, got: {growing:?}"
     );
 }
 

@@ -205,7 +205,17 @@ impl Collector<'_> {
                     }
                 }
             }
-            Expr::And(l, r) | Expr::Or(l, r) => {
+            Expr::And(l, r) => {
+                let left = self.collect(l, env, defs);
+                let right = self.collect(r, env, defs);
+                if !fixes_variable(r, var) {
+                    left?;
+                }
+                if !fixes_variable(l, var) {
+                    right?;
+                }
+            }
+            Expr::Or(l, r) => {
                 self.collect(l, env, defs)?;
                 self.collect(r, env, defs)?;
             }
@@ -272,7 +282,7 @@ impl Collector<'_> {
                 }
             }
             Expr::Exists(bound, domain, body) => {
-                if may_assign(body, var, &[], defs, &mut Vec::new())
+                if may_assign(body, var, &[], &[], defs, &mut Vec::new())
                     && let Ok(Value::Set(domain)) = eval(domain, env, defs)
                 {
                     let prev = env.get(bound).cloned();
@@ -343,7 +353,7 @@ impl Collector<'_> {
             Expr::FnCall(name, args) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
-                    && may_assign(expr, var, &[], defs, &mut Vec::new())
+                    && may_assign(expr, var, &[], &[], defs, &mut Vec::new())
                 {
                     let params = params.clone();
                     let body = body.clone();
@@ -370,6 +380,13 @@ impl Collector<'_> {
                             self.expanding.pop();
                             restore_env(env, saved);
                             collected
+                        }
+                        CallBody::Substituted(_)
+                            if recursive && grows_when_substituted(args, env, defs) =>
+                        {
+                            Err(EvalError::domain_error(format!(
+                                "cannot collect the initial values of {var}: recursive `{name}` is called with an argument that depends on variables not yet assigned and is not a name"
+                            )))
                         }
                         CallBody::Substituted(_)
                             if recursive
@@ -399,6 +416,27 @@ impl Collector<'_> {
     }
 }
 
+/// Whether `expr` alone fixes the values `var` can take in an `Init`: an
+/// `=` or `\in` with `var` on a side, or a conjunction with such a conjunct.
+/// The candidates of the other conjuncts of a conjunction are then not needed.
+fn fixes_variable(expr: &Expr, var: &Arc<str>) -> bool {
+    let is_var = |e: &Expr| matches!(e, Expr::Var(name) if name == var);
+    match expr {
+        Expr::Eq(l, r) => is_var(l) || is_var(r),
+        Expr::In(elem, _) => is_var(elem),
+        Expr::And(l, r) => fixes_variable(l, var) || fixes_variable(r, var),
+        Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var),
+        _ => false,
+    }
+}
+
+/// Whether substituting the arguments of a recursive call can make them grow
+/// at each call: an argument that does not evaluate yet and is not a name.
+fn grows_when_substituted(args: &[Expr], env: &mut Env, defs: &Definitions) -> bool {
+    args.iter()
+        .any(|arg| !matches!(arg, Expr::Var(_)) && eval(arg, env, defs).is_err())
+}
+
 /// An operator being looked through by `may_assign`: its name, its definition
 /// (the body's address, so that `LET` operators of one name in different scopes
 /// differ) and the names its body reads as the variable.
@@ -407,12 +445,16 @@ type Visit = (Arc<str>, usize, Vec<Arc<str>>);
 /// Whether collecting `expr` can add a candidate for `var`: an `=` or `\in` with
 /// `var`, or a name bound to an expression that mentions it (`aliases`), on a
 /// side, in a position the collector reads, directly or through the operators
-/// it calls. A called operator keeps the caller's aliases, since a `LET`
-/// operator reads the names around it. An instance call is taken to be able to.
+/// it calls. A `LET` operator (its body's address in `let_ops`) keeps the
+/// caller's aliases other than its parameters, since it reads the names around
+/// it; any other operator reads only its parameters. A binding, `LET` or
+/// parameter, of an alias's name to an expression that does not mention `var`
+/// hides it. An instance call is taken to be able to.
 fn may_assign(
     expr: &Expr,
     var: &Arc<str>,
     aliases: &[Arc<str>],
+    let_ops: &[usize],
     defs: &Definitions,
     visiting: &mut Vec<Visit>,
 ) -> bool {
@@ -423,52 +465,75 @@ fn may_assign(
         names.push(var.clone());
         super::ast_utils::references_state(e, &names, defs)
     };
+    let recurse =
+        |e: &Expr, visiting: &mut Vec<Visit>| may_assign(e, var, aliases, let_ops, defs, visiting);
+    let mut enter = |name: &Arc<str>, body: &Arc<Expr>, names: Vec<Arc<str>>| {
+        let address = Arc::as_ptr(body) as usize;
+        let key = (name.clone(), address, names);
+        if visiting.contains(&key) {
+            return false;
+        }
+        let names = key.2.clone();
+        visiting.push(key);
+        let body = body.clone();
+        let assigns = may_assign(&body, var, &names, let_ops, defs, visiting);
+        visiting.pop();
+        assigns
+    };
     match expr {
         Expr::Eq(l, r) => is_target(l) || is_target(r),
         Expr::In(elem, _) => is_target(elem),
-        Expr::And(l, r) | Expr::Or(l, r) => {
-            may_assign(l, var, aliases, defs, visiting)
-                || may_assign(r, var, aliases, defs, visiting)
-        }
-        Expr::LabeledAction(_, labeled) => may_assign(labeled, var, aliases, defs, visiting),
+        Expr::And(l, r) | Expr::Or(l, r) => recurse(l, visiting) || recurse(r, visiting),
+        Expr::LabeledAction(_, labeled) => recurse(labeled, visiting),
         Expr::If(_, then_branch, else_branch) => {
-            may_assign(then_branch, var, aliases, defs, visiting)
-                || may_assign(else_branch, var, aliases, defs, visiting)
+            recurse(then_branch, visiting) || recurse(else_branch, visiting)
         }
-        Expr::Case(branches) => branches
-            .iter()
-            .any(|(_, result)| may_assign(result, var, aliases, defs, visiting)),
-        Expr::Exists(_, _, body) => may_assign(body, var, aliases, defs, visiting),
+        Expr::Case(branches) => branches.iter().any(|(_, result)| recurse(result, visiting)),
+        Expr::Exists(_, _, body) => recurse(body, visiting),
         Expr::Let(bound, binding, body) => match super::ast_utils::let_definition(binding) {
             Some((params, op_body)) => {
+                let op_body = Arc::new(op_body.clone());
+                let mut scoped_ops = let_ops.to_vec();
+                scoped_ops.push(Arc::as_ptr(&op_body) as usize);
                 let mut local_defs = defs.clone();
-                local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
-                may_assign(body, var, aliases, &local_defs, visiting)
+                local_defs.insert(bound.clone(), (params, op_body));
+                may_assign(body, var, aliases, &scoped_ops, &local_defs, visiting)
             }
-            None if mentions_target(binding) => {
-                let mut extended = aliases.to_vec();
-                extended.push(bound.clone());
-                may_assign(body, var, &extended, defs, visiting)
+            None => {
+                let mut scoped: Vec<Arc<str>> = aliases
+                    .iter()
+                    .filter(|name| *name != bound)
+                    .cloned()
+                    .collect();
+                if mentions_target(binding) {
+                    scoped.push(bound.clone());
+                }
+                may_assign(body, var, &scoped, let_ops, defs, visiting)
             }
-            None => may_assign(body, var, aliases, defs, visiting),
         },
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() => {
-                let key = (name.clone(), Arc::as_ptr(body) as usize, aliases.to_vec());
-                if visiting.contains(&key) {
-                    return false;
-                }
-                visiting.push(key);
-                let body = body.clone();
-                let assigns = may_assign(&body, var, aliases, defs, visiting);
-                visiting.pop();
-                assigns
+                let inherited = if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
+                    aliases.to_vec()
+                } else {
+                    Vec::new()
+                };
+                enter(name, body, inherited)
             }
             _ => false,
         },
         Expr::FnCall(name, args) => match defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
-                let mut forwarded: Vec<Arc<str>> = aliases.to_vec();
+                let mut forwarded: Vec<Arc<str>> =
+                    if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
+                        aliases
+                            .iter()
+                            .filter(|alias| !params.contains(alias))
+                            .cloned()
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 forwarded.extend(
                     params
                         .iter()
@@ -478,15 +543,7 @@ fn may_assign(
                 );
                 forwarded.sort();
                 forwarded.dedup();
-                let key = (name.clone(), Arc::as_ptr(body) as usize, forwarded.clone());
-                if visiting.contains(&key) {
-                    return false;
-                }
-                visiting.push(key);
-                let body = body.clone();
-                let assigns = may_assign(&body, var, &forwarded, defs, visiting);
-                visiting.pop();
-                assigns
+                enter(name, body, forwarded)
             }
             _ => false,
         },
