@@ -2802,6 +2802,25 @@ fn test_inference_init_unsettled_recursion_is_an_error() {
         matches!(&growing, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
         "init_recursion_growing_argument.tla on the inference engine: expected the growing argument error, got: {growing:?}"
     );
+    let unassigned = check_loaded(
+        Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla"),
+        CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(&unassigned, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
+        "init_unassigned_equality_beside_recursion.tla on the inference engine: expected the growing argument error, got: {unassigned:?}"
+    );
+    let unassigned_default = check_loaded(
+        Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla"),
+        CheckerConfig::default(),
+    );
+    assert!(
+        matches!(unassigned_default, CheckResult::InvariantViolation(_, _)),
+        "init_unassigned_equality_beside_recursion.tla: expected the violation at x = 2, got: {unassigned_default:?}"
+    );
 }
 
 /// A cfg substitution of `Init` (`Init <- MCInit`) is followed by the inference

@@ -208,10 +208,10 @@ impl Collector<'_> {
             Expr::And(l, r) => {
                 let left = self.collect(l, env, defs);
                 let right = self.collect(r, env, defs);
-                if !fixes_variable(r, var) {
+                if !fixes_variable(r, var, env, defs) {
                     left?;
                 }
-                if !fixes_variable(l, var) {
+                if !fixes_variable(l, var, env, defs) {
                     right?;
                 }
             }
@@ -417,15 +417,18 @@ impl Collector<'_> {
 }
 
 /// Whether `expr` alone fixes the values `var` can take in an `Init`: an
-/// `=` or `\in` with `var` on a side, or a conjunction with such a conjunct.
-/// The candidates of the other conjuncts of a conjunction are then not needed.
-fn fixes_variable(expr: &Expr, var: &Arc<str>) -> bool {
+/// `=` with `var` whose other side evaluates, an `\in` with `var` whose set
+/// evaluates to a set, or a conjunction with such a conjunct. The candidates of
+/// the other conjuncts of a conjunction are then not needed.
+fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions) -> bool {
     let is_var = |e: &Expr| matches!(e, Expr::Var(name) if name == var);
     match expr {
-        Expr::Eq(l, r) => is_var(l) || is_var(r),
-        Expr::In(elem, _) => is_var(elem),
-        Expr::And(l, r) => fixes_variable(l, var) || fixes_variable(r, var),
-        Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var),
+        Expr::Eq(l, r) => {
+            (is_var(l) && eval(r, env, defs).is_ok()) || (is_var(r) && eval(l, env, defs).is_ok())
+        }
+        Expr::In(elem, set) => is_var(elem) && matches!(eval(set, env, defs), Ok(Value::Set(_))),
+        Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
+        Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
         _ => false,
     }
 }
