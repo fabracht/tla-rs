@@ -6070,10 +6070,6 @@ fn test_should_error_comparing_values_of_different_kinds() {
             "Attempted to check equality of integer 1 with non-integer: \"z\"",
         ),
         (
-            "equality_sets_in_tlc_order",
-            "Attempted to check equality of integer 1 with non-integer: \"a\"",
-        ),
-        (
             "equality_function_domain_kinds",
             "Attempted to check equality of integer 1 with non-integer: \"a\"",
         ),
@@ -6088,10 +6084,6 @@ fn test_should_error_comparing_values_of_different_kinds() {
         (
             "membership_record_set_kinds",
             "Attempted to check if non-record 1 is in the set of records",
-        ),
-        (
-            "equality_model_values_in_tlc_order",
-            "Attempted to check equality of integer 1 with non-integer: \"a\"",
         ),
         (
             "equality_records_every_field_kinds",
@@ -6185,6 +6177,45 @@ fn test_should_pass_comparisons_paired_by_model_values_and_string_order() {
             other => panic!(
                 "equality_kinds_member_order.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
             ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_comparisons_unequal_in_some_part_whatever_the_order() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_order_free.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_order_free.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_comparisons_whose_error_depends_on_tlc_order() {
+    for name in [
+        "equality_kinds_missed_tuple_order",
+        "equality_kinds_missed_model_value_order",
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+                other => panic!(
+                    "{name}.tla (inference engine: {use_inference_engine}) is unequal in a part, so FALSE where TLC's order finds an error first, got: {other:?}"
+                ),
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
----- MODULE equality_sets_in_tlc_order ----
+---- MODULE equality_kinds_missed_tuple_order ----
 EXTENDS Integers
 VARIABLE x
 Init == x = 0

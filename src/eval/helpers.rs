@@ -1,8 +1,8 @@
 use super::Definitions;
 use super::bounded_integers::note_enumeration;
 use super::compare::{
-    MembersKind, infinite_set_contains, not_a_member_kind, not_in_interval, set_contains,
-    set_values_equal,
+    MembersKind, every_part_contained, infinite_set_contains, not_a_member_kind, not_in_interval,
+    set_contains, set_values_equal,
 };
 use super::core::eval;
 use super::error::{EvalError, Result};
@@ -107,12 +107,11 @@ pub(crate) fn value_in_function_set(
     let entries = val
         .as_function_map()
         .expect("function_domain succeeded, so the value is a function");
-    for v in entries.values() {
-        if !in_set_symbolic(v, codomain_expr, env, defs)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    every_part_contained(
+        entries
+            .values()
+            .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
+    )
 }
 
 pub(crate) fn is_structural_set_expr(expr: &Expr) -> bool {
@@ -224,12 +223,10 @@ pub(crate) fn in_set_symbolic(
         Expr::Powerset(inner) => {
             if let Value::Set(s) = val {
                 let inner_domain = ResolvedDomain::resolve(inner, env, defs)?;
-                for member in s.iter() {
-                    if !inner_domain.contains(member, inner, env, defs)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+                every_part_contained(
+                    s.iter()
+                        .map(|member| inner_domain.contains(member, inner, env, defs)),
+                )
             } else {
                 Err(not_a_member_kind(val, MembersKind::Subsets))
             }
@@ -245,12 +242,10 @@ pub(crate) fn in_set_symbolic(
             };
             if let Some(seq) = seq {
                 let domain = ResolvedDomain::resolve(domain_expr, env, defs)?;
-                for e in &seq {
-                    if !domain.contains(e, domain_expr, env, defs)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+                every_part_contained(
+                    seq.iter()
+                        .map(|e| domain.contains(e, domain_expr, env, defs)),
+                )
             } else if let Value::Model(_) = val {
                 Ok(false)
             } else {
@@ -262,17 +257,10 @@ pub(crate) fn in_set_symbolic(
                 if r.len() != fields.len() {
                     return Ok(false);
                 }
-                for (name, type_expr) in fields {
-                    match r.get(name) {
-                        Some(field_val) => {
-                            if !in_set_symbolic(field_val, type_expr, env, defs)? {
-                                return Ok(false);
-                            }
-                        }
-                        None => return Ok(false),
-                    }
-                }
-                Ok(true)
+                every_part_contained(fields.iter().map(|(name, type_expr)| match r.get(name) {
+                    Some(field_val) => in_set_symbolic(field_val, type_expr, env, defs),
+                    None => Ok(false),
+                }))
             } else if matches!(val, Value::Model(_))
                 || matches!(val, Value::Tuple(t) if t.is_empty())
             {
@@ -296,14 +284,11 @@ pub(crate) fn in_set_symbolic(
             Ok(in_set_symbolic(val, l, env, defs)? && !in_set_symbolic(val, r, env, defs)?)
         }
         Expr::Cartesian(sets) if is_symbolic_set_expr(set_expr, env, defs)? => match val {
-            Value::Tuple(t) if t.len() == sets.len() => {
-                for (elem, op) in t.iter().zip(sets.iter()) {
-                    if !in_set_symbolic(elem, op, env, defs)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
+            Value::Tuple(t) if t.len() == sets.len() => every_part_contained(
+                t.iter()
+                    .zip(sets.iter())
+                    .map(|(elem, op)| in_set_symbolic(elem, op, env, defs)),
+            ),
             _ => Ok(false),
         },
         _ => match eval(set_expr, env, defs)? {

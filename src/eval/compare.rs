@@ -3,24 +3,24 @@
 //! TLC compares an integer only with an integer, a string only with a string, a
 //! boolean only with a boolean, a set only with a set and a function (tuple,
 //! record or function) only with a function; any other pair is an error, except
-//! that a model value compares unequal with anything. Two sets of the same size,
-//! two functions of the same domain size and two records with the same fields
-//! compare element by element, and the first pair that differs decides: an error
-//! if its kinds cannot be compared, unequal otherwise. A record compares only with
+//! that a model value compares unequal with anything. A record compares only with
 //! a record or the empty sequence.
 //!
-//! TLC pairs set members and function domains in its own order: model values
-//! first, sets and functions by size first, strings by their first use in the
-//! run. That last order is not known here, so where which pair comes first would
-//! depend on the order of two different strings (or two different model values),
-//! the comparison is unequal unless every candidate pair gives the error: such a
-//! comparison may miss an error TLC reports, never report one TLC does not.
+//! TLC compares the parts of two sets or functions in an order this checker does
+//! not know (it orders strings by their first use in the run), and stops at the
+//! first pair that differs. So the error is raised only when no order could find
+//! the values unequal first: sets of different sizes, functions on different
+//! domains (unless every element of one domain's difference is incomparable with
+//! every element of the other's) and records with different fields are unequal;
+//! two sets of the same size give the error only when every member of one's
+//! difference is incomparable with every member of the other's; two functions on
+//! the same domain only when every pair of differing values is. Such a comparison
+//! may miss an error TLC reports, never report one TLC does not.
 //!
 //! Values equal under `==` are equal in TLC too, so the kinds are only looked at
 //! once `==` has said the values differ.
 
-use std::cell::{Cell, RefCell};
-use std::cmp::Ordering;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -110,35 +110,56 @@ pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
     }
 }
 
-/// `value \in set` for an enumerated set. On a miss, the members a search of the
-/// set compares `value` with (its first and last members and the two around
-/// `value`) are checked for kinds TLC cannot compare.
+/// `value \in set` for an enumerated set. On a miss, TLC's error only when
+/// `value` cannot be compared with any member: a member it is unequal to decides
+/// FALSE, whatever order the members are searched in.
 pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
     if super::bounded_integers::contains_member(set, value) {
         return Ok(true);
     }
-    let (Some(first), Some(last)) = (set.first(), set.last()) else {
-        return Ok(false);
-    };
-    let kind = std::mem::discriminant(value);
-    let one_kind = std::mem::discriminant(first) == kind && std::mem::discriminant(last) == kind;
-    let scalar = matches!(value, Value::Bool(_) | Value::Int(_) | Value::Str(_));
-    if one_kind && scalar {
-        return Ok(false);
-    }
-    let ends = (!one_kind).then_some([first, last]).into_iter().flatten();
     let below = set.range::<Value, _>(..value).next_back();
     let above = set
         .range::<Value, _>((Bound::Excluded(value), Bound::Unbounded))
         .next();
-    match ends
-        .chain(below)
+    if below
+        .into_iter()
         .chain(above)
-        .find_map(|member| mismatch(member, value))
+        .any(|member| mismatch(member, value).is_none())
     {
+        return Ok(false);
+    }
+    let mut first = None;
+    for member in set.iter() {
+        match mismatch(member, value) {
+            None => return Ok(false),
+            Some(message) => {
+                first.get_or_insert(message);
+            }
+        }
+    }
+    match first {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
+}
+
+/// Whether every part of a value is in its set, as `[a : S, b : T]`, `[D -> R]`,
+/// `S \X T`, `SUBSET S` and `Seq(S)` decide membership: a part definitely outside
+/// its set decides FALSE, whatever order TLC checks the parts in; otherwise the
+/// first part TLC cannot compare gives its error.
+pub(crate) fn every_part_contained(parts: impl IntoIterator<Item = Result<bool>>) -> Result<bool> {
+    let mut incomparable = None;
+    for part in parts {
+        match part {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(error @ EvalError::Incomparable { .. }) => {
+                incomparable.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    incomparable.map_or(Ok(true), Err)
 }
 
 /// `value \in Nat`, `Int` or `STRING`: TLC errors for a value of another kind
@@ -254,21 +275,13 @@ fn sets_mismatch(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Option<Stri
     if left.len() != right.len() {
         return None;
     }
-    if let Some(message) = every_pair_mismatches(left.iter(), right.iter()) {
-        return Some(message);
+    let mut first = None;
+    for l in left.difference(right) {
+        for r in right.difference(left) {
+            first.get_or_insert(mismatch(l, r)?);
+        }
     }
-    if one_scalar_kind(left.iter().chain(right.iter())) {
-        return None;
-    }
-    let ambiguous = Cell::new(false);
-    let (l, r) = (
-        tlc_sorted(left.iter(), &ambiguous),
-        tlc_sorted(right.iter(), &ambiguous),
-    );
-    if ambiguous.get() {
-        return None;
-    }
-    first_difference(l.into_iter(), r.into_iter())
+    first
 }
 
 pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Result<bool> {
@@ -281,164 +294,20 @@ pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) 
     }
 }
 
-fn first_difference<'a>(
-    left: impl Iterator<Item = &'a Value>,
-    right: impl Iterator<Item = &'a Value>,
+/// TLC's error for the first differing pair when every differing pair gives it.
+fn every_difference_mismatches<'a>(
+    pairs: impl Iterator<Item = (&'a Value, &'a Value)>,
 ) -> Option<String> {
-    left.zip(right)
-        .find(|(l, r)| l != r)
-        .and_then(|(l, r)| mismatch(l, r))
+    let mut first = None;
+    for (l, r) in pairs.filter(|(l, r)| l != r) {
+        first.get_or_insert(mismatch(l, r)?);
+    }
+    first
 }
 
-/// The kinds TLC compares only with each other, whatever the values.
-#[derive(PartialEq, Eq)]
-enum KindGroup {
-    Bool,
-    Int,
-    Str,
-    Set,
-    Function,
-    Model,
-}
-
-fn kind_group(value: &Value) -> KindGroup {
+/// The domain of a function, sorted, each element with its value.
+fn function_entries(value: &Value) -> Vec<(Value, &Value)> {
     match value {
-        Value::Bool(_) => KindGroup::Bool,
-        Value::Int(_) => KindGroup::Int,
-        Value::Str(_) => KindGroup::Str,
-        Value::Model(_) => KindGroup::Model,
-        Value::Set(_) | Value::IntSet(_) => KindGroup::Set,
-        Value::Fn(_) | Value::Record(_) | Value::Tuple(_) => KindGroup::Function,
-    }
-}
-
-/// TLC's error when every member of `left` is of one kind and every member of
-/// `right` of another it cannot compare with: whichever pair TLC compares first
-/// fails, so the order it pairs them in does not matter.
-fn every_pair_mismatches<'a>(
-    mut left: impl Iterator<Item = &'a Value>,
-    mut right: impl Iterator<Item = &'a Value>,
-) -> Option<String> {
-    let (first_left, first_right) = (left.next()?, right.next()?);
-    let (lg, rg) = (kind_group(first_left), kind_group(first_right));
-    let disjoint = lg != rg
-        && lg != KindGroup::Model
-        && rg != KindGroup::Model
-        && !matches!(
-            (&lg, &rg),
-            (KindGroup::Function, KindGroup::Function) | (KindGroup::Set, KindGroup::Set)
-        );
-    if !disjoint || !left.all(|v| kind_group(v) == lg) || !right.all(|v| kind_group(v) == rg) {
-        return None;
-    }
-    mismatch(first_left, first_right)
-}
-
-fn one_scalar_kind<'a>(mut values: impl Iterator<Item = &'a Value>) -> bool {
-    let Some(first) = values.next() else {
-        return true;
-    };
-    let group = kind_group(first);
-    matches!(group, KindGroup::Bool | KindGroup::Int | KindGroup::Str)
-        && values.all(|v| kind_group(v) == group)
-}
-
-/// Whether TLC may order these values differently from `Ord`: it orders model
-/// values first, sets, sequences, records and functions by size first, and
-/// strings by their first use in the run.
-fn needs_tlc_order<'a>(mut values: impl Iterator<Item = &'a Value>) -> bool {
-    values.any(|value| !matches!(value, Value::Bool(_) | Value::Int(_)))
-}
-
-fn tlc_sorted<'a>(
-    values: impl Iterator<Item = &'a Value>,
-    ambiguous: &Cell<bool>,
-) -> Vec<&'a Value> {
-    let mut sorted: Vec<&Value> = values.collect();
-    if needs_tlc_order(sorted.iter().copied()) {
-        sorted.sort_by(|l, r| tlc_order(l, r, ambiguous));
-    }
-    sorted
-}
-
-/// TLC's order: model values first; sets, sequences, records and functions by
-/// size, then by their members (a function's domain before its values); booleans
-/// and integers as `Ord` orders them. Two different strings, two different model
-/// values, or two records with the same fields and several different values,
-/// are ordered in a way TLC may not share: `ambiguous` is set when one decides.
-fn tlc_order(left: &Value, right: &Value, ambiguous: &Cell<bool>) -> Ordering {
-    match (left, right) {
-        (Value::Model(l), Value::Model(r)) | (Value::Str(l), Value::Str(r)) => {
-            if l != r {
-                ambiguous.set(true);
-            }
-            l.cmp(r)
-        }
-        (Value::Model(_), _) => Ordering::Less,
-        (_, Value::Model(_)) => Ordering::Greater,
-        (Value::Set(l), Value::Set(r)) => l.len().cmp(&r.len()).then_with(|| {
-            sequence_order(
-                tlc_sorted(l.iter(), ambiguous).into_iter(),
-                tlc_sorted(r.iter(), ambiguous).into_iter(),
-                ambiguous,
-            )
-        }),
-        (Value::Tuple(l), Value::Tuple(r)) => l
-            .len()
-            .cmp(&r.len())
-            .then_with(|| sequence_order(l.iter(), r.iter(), ambiguous)),
-        (Value::Record(l), Value::Record(r)) => l.len().cmp(&r.len()).then_with(|| {
-            if !l.keys().eq(r.keys()) {
-                ambiguous.set(true);
-                return l.keys().cmp(r.keys());
-            }
-            let mut differing = l.values().zip(r.values()).filter(|(lv, rv)| lv != rv);
-            let first = differing.next();
-            if differing.next().is_some() {
-                ambiguous.set(true);
-            }
-            first.map_or(Ordering::Equal, |(lv, rv)| tlc_order(lv, rv, ambiguous))
-        }),
-        (
-            Value::Tuple(_) | Value::Record(_) | Value::Fn(_),
-            Value::Tuple(_) | Value::Record(_) | Value::Fn(_),
-        ) => {
-            let (l, r) = (
-                function_entries(left, ambiguous),
-                function_entries(right, ambiguous),
-            );
-            l.len().cmp(&r.len()).then_with(|| {
-                l.iter()
-                    .zip(&r)
-                    .map(|((lk, _), (rk, _))| tlc_order(lk, rk, ambiguous))
-                    .find(|order| order.is_ne())
-                    .or_else(|| {
-                        l.iter()
-                            .zip(&r)
-                            .map(|((_, lv), (_, rv))| tlc_order(lv, rv, ambiguous))
-                            .find(|order| order.is_ne())
-                    })
-                    .unwrap_or(Ordering::Equal)
-            })
-        }
-        _ => left.cmp(right),
-    }
-}
-
-fn sequence_order<'a>(
-    left: impl Iterator<Item = &'a Value>,
-    right: impl Iterator<Item = &'a Value>,
-    ambiguous: &Cell<bool>,
-) -> Ordering {
-    left.zip(right)
-        .map(|(l, r)| tlc_order(l, r, ambiguous))
-        .find(|order| order.is_ne())
-        .unwrap_or(Ordering::Equal)
-}
-
-/// The domain of a function in TLC's order, each element with its value.
-fn function_entries<'a>(value: &'a Value, ambiguous: &Cell<bool>) -> Vec<(Value, &'a Value)> {
-    let mut entries: Vec<(Value, &Value)> = match value {
         Value::Fn(f) => f.iter().map(|(k, v)| (k.clone(), v)).collect(),
         Value::Record(r) => r.iter().map(|(k, v)| (Value::Str(k.clone()), v)).collect(),
         Value::Tuple(t) => t
@@ -447,63 +316,42 @@ fn function_entries<'a>(value: &'a Value, ambiguous: &Cell<bool>) -> Vec<(Value,
             .map(|(i, v)| (Value::Int(i as i64 + 1), v))
             .collect(),
         _ => Vec::new(),
-    };
-    if needs_tlc_order(entries.iter().map(|(k, _)| k)) {
-        entries.sort_by(|(l, _), (r, _)| tlc_order(l, r, ambiguous));
     }
-    entries
 }
 
-/// TLC compares two functions' domains in full before their values: functions
-/// on different domains are unequal, whatever their values.
 fn functions_mismatch(left: &Value, right: &Value) -> Option<String> {
     match (left, right) {
         (Value::Tuple(l), Value::Tuple(r)) => {
             if l.len() != r.len() {
                 return None;
             }
-            first_difference(l.iter(), r.iter())
+            every_difference_mismatches(l.iter().zip(r.iter()))
         }
         (Value::Record(l), Value::Record(r)) => {
-            if l.len() != r.len() || !l.keys().eq(r.keys()) {
+            if !l.keys().eq(r.keys()) {
                 return None;
             }
-            records_mismatch(l.values(), r.values())
+            every_difference_mismatches(l.values().zip(r.values()))
         }
         _ => {
-            let ambiguous = Cell::new(false);
-            let (l, r) = (
-                function_entries(left, &ambiguous),
-                function_entries(right, &ambiguous),
-            );
+            let (l, r) = (function_entries(left), function_entries(right));
             if l.len() != r.len() {
                 return None;
             }
-            let (left_values, right_values) =
-                (l.iter().map(|(_, v)| *v), r.iter().map(|(_, v)| *v));
-            match l.iter().zip(&r).find(|((lk, _), (rk, _))| lk != rk) {
-                None if ambiguous.get() => records_mismatch(left_values, right_values),
-                None => first_difference(left_values, right_values),
-                Some(_) if ambiguous.get() => {
-                    every_pair_mismatches(l.iter().map(|(k, _)| k), r.iter().map(|(k, _)| k))
-                }
-                Some(((lk, _), (rk, _))) => mismatch(lk, rk),
+            if l.iter().map(|(k, _)| k).eq(r.iter().map(|(k, _)| k)) {
+                return every_difference_mismatches(
+                    l.iter().zip(&r).map(|((_, lv), (_, rv))| (*lv, *rv)),
+                );
             }
+            let only_in =
+                |entries: &[(Value, &Value)], other: &[(Value, &Value)]| -> BTreeSet<Value> {
+                    entries
+                        .iter()
+                        .filter(|(k, _)| other.binary_search_by(|(o, _)| o.cmp(k)).is_err())
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                };
+            sets_mismatch(&only_in(&l, &r), &only_in(&r, &l))
         }
     }
-}
-
-/// The values of two functions on the same domain, paired in an order of the
-/// domain TLC may not share: TLC's error only when every differing pair gives
-/// it, unequal when none does or when which pair comes first would decide.
-fn records_mismatch<'a>(
-    left: impl Iterator<Item = &'a Value>,
-    right: impl Iterator<Item = &'a Value>,
-) -> Option<String> {
-    let mut first = None;
-    for (l, r) in left.zip(right).filter(|(l, r)| l != r) {
-        let message = mismatch(l, r)?;
-        first.get_or_insert(message);
-    }
-    first
 }

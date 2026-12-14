@@ -1,4 +1,4 @@
----- MODULE equality_model_values_in_tlc_order ----
+---- MODULE equality_kinds_missed_model_value_order ----
 EXTENDS Integers, Sequences
 CONSTANTS M, N
 VARIABLE x
