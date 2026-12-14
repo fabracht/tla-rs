@@ -6321,6 +6321,62 @@ fn test_should_error_list_continued_mixed_junctions() {
     }
 }
 
+#[test]
+fn test_should_error_precedence_conflicts() {
+    let cases = [
+        ("mod_then_plus", "`%` and `+`", 4),
+        ("and_then_or_one_line", "`/\\` and `\\/`", 4),
+        ("unchanged_then_eq", "`UNCHANGED` and `=`", 3),
+        ("times_then_div", "`*` and `\\div`", 4),
+        ("power_chain", "`^` and `^`", 4),
+        ("implies_chain", "`=>` and `=>`", 3),
+        ("times_negative", "`*` and `-`", 4),
+        ("cup_then_cap", "`\\cup` and `\\cap`", 3),
+        ("and_list_continued_by_or_then_and", "`\\/` and `/\\`", 10),
+        ("or_operand_list_then_or_and", "`\\/` and `/\\`", 11),
+        (
+            "if_branch_or_list_continued_by_and_then_or",
+            "`/\\` and `\\/`",
+            9,
+        ),
+        (
+            "exists_body_or_list_continued_by_and_then_or",
+            "`/\\` and `\\/`",
+            9,
+        ),
+        (
+            "exists_body_or_and_list_continued_by_and",
+            "`\\/` and `/\\`",
+            8,
+        ),
+    ];
+    for (name, operators, line) in cases {
+        let path = format!("test_cases/should_error/precedence_conflicts/{name}.tla");
+        let message = format!("{:?}", check_spec_file(Path::new(&path))).replace("\\\\", "\\");
+        assert!(
+            message.contains(&format!("precedence conflict between {operators}"))
+                && message.contains(&format!("line {line}")),
+            "{name}: {message}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_precedence_accepted() {
+    for (name, states) in [
+        ("arithmetic_ranges", 4),
+        ("set_ranges", 3),
+        ("junction_lists", 13),
+    ] {
+        let path = format!("test_cases/should_pass/precedence_accepted/{name}.tla");
+        let result = check_spec_file(Path::new(&path));
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+            "{name}.tla: expected {states} states, got: {result:?}"
+        );
+    }
+}
+
 /// An equality under `=>` assigns its variable when the premise holds, as TLC
 /// evaluates `A => B` in `Init` and `Next`: `A` is evaluated, and `B` assigns only
 /// when it is TRUE (TLC: 2 and 4 distinct states, no error). The inference engine

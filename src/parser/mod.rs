@@ -1,6 +1,7 @@
 mod error;
 mod expr;
 pub(crate) mod lexing;
+mod precedence;
 mod primary;
 mod spec;
 
