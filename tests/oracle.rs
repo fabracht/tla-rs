@@ -2846,6 +2846,59 @@ fn test_should_pass_instance_with_caller_definition() {
 }
 
 #[test]
+fn test_should_pass_let_instance_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/let_instance/let_instance.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+            other => panic!(
+                "let_instance.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_let_instance_modules_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/let_instance_modules/let_instance_modules.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "let_instance_modules.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_error_let_instance_unknown_operator_on_both_engines() {
+    let path = Path::new(
+        "test_cases/should_error/let_instance_unknown_operator/let_instance_unknown_operator.tla",
+    );
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = format!("{:?}", check_loaded(path, config));
+        assert!(
+            result.contains("operator Nope not found in instance M\"")
+                || result.contains("operator Nope not found in instance M)"),
+            "inference: {use_inference_engine}: {result}"
+        );
+    }
+}
+
+#[test]
 fn test_should_pass_instance_unchanged() {
     let path = "test_cases/should_pass/instance_unchanged/instance_unchanged.tla";
     match check_spec_file(Path::new(path)) {

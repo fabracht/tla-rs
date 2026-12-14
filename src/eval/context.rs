@@ -31,14 +31,15 @@ pub fn eval_with_instances(
 
             let (params, body) = instance_defs.get(op).ok_or_else(|| {
                 EvalError::domain_error(format!(
-                    "operator {op} not found in instance {instance_name}"
+                    "operator {op} not found in instance {}",
+                    crate::ast::instance_display(instance_name)
                 ))
             })?;
 
             if args.len() != params.len() {
                 return Err(EvalError::domain_error(format!(
                     "{}!{} expects {} args, got {}",
-                    instance_name,
+                    crate::ast::instance_display(instance_name),
                     op,
                     params.len(),
                     args.len()
