@@ -34,8 +34,10 @@ pub struct CheckerConfig {
     pub max_depth: usize,
     pub max_seconds: Option<u64>,
     pub symmetric_constants: Vec<Arc<str>>,
-    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model values.
-    pub symmetry_definition: Option<(Arc<str>, Expr)>,
+    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model
+    /// values, with the number of arguments of the operator its body applies as
+    /// written (`None` for a `LET`), which TLC compares with its permutations.
+    pub symmetry_definition: Option<(Arc<str>, Expr, Option<usize>)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub export_dot_path: Option<PathBuf>,
     pub allow_deadlock: bool,
@@ -821,8 +823,16 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             );
         }
     }
-    if let Some((name, definition)) = &config.symmetry_definition {
-        match symmetry_of_definition(name, definition, &domains, &defs, &spec.vars, config.quiet) {
+    if let Some((name, definition, arguments)) = &config.symmetry_definition {
+        match symmetry_of_definition(
+            name,
+            definition,
+            *arguments,
+            &domains,
+            &defs,
+            &spec.vars,
+            config.quiet,
+        ) {
             Ok(Some(sets)) => symmetric_sets.extend(sets),
             Ok(None) => {}
             Err(error) => return CheckResult::PrepareError(error),
@@ -841,7 +851,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 config
                     .symmetry_definition
                     .iter()
-                    .map(|(name, _)| format!("SYMMETRY {name}")),
+                    .map(|(name, _, _)| format!("SYMMETRY {name}")),
             )
             .collect();
         eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
@@ -1986,11 +1996,15 @@ fn passes_action_constraints(
 /// a set of functions, a value that is not a function on model values, or a
 /// definition that is an empty set (not a union) is an error, and a definition
 /// whose operator has at least as many arguments as its value has permutations
-/// is not applied. A permutation that completes no set (a single swap, say) is
-/// not applied either, with a warning: TLC would apply the group it generates.
+/// is not applied, counting the `arguments` of that operator as written. A
+/// definition TLC leaves unenumerated (`[S -> S]` or a subset of it) and one
+/// that is a `LET` are errors, as in TLC. A permutation that completes no set (a
+/// single swap, say) is not applied either, with a warning: TLC would apply the
+/// group it generates.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
+    arguments: Option<usize>,
     constants: &Env,
     defs: &Definitions,
     vars: &[Arc<str>],
@@ -1999,6 +2013,11 @@ fn symmetry_of_definition(
     let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
     if !matches!(definition, Expr::Union(..)) && is_empty_set_literal(definition) {
         return Err(invalid("it holds no permutation".to_string()));
+    }
+    if unenumerated_in_tlc(definition, constants, defs, &mut Vec::new()) {
+        return Err(invalid(
+            "it must be a set of functions TLC enumerates, but it is a function set `[S -> T]`, or a subset or union of one, which TLC does not enumerate".to_string(),
+        ));
     }
     let mut permuted: BTreeSet<BTreeSet<Value>> = BTreeSet::new();
     let mut functions: BTreeSet<Value> = BTreeSet::new();
@@ -2054,14 +2073,19 @@ fn symmetry_of_definition(
                 .map(|_| 1),
         )
         .fold(0usize, usize::saturating_add);
-    match tlc_argument_count(definition) {
+    let Some(arguments) = arguments else {
+        return Err(invalid(
+            "its definition must apply an operator, as TLC requires, but it is a LET".to_string(),
+        ));
+    };
+    match arguments {
         _ if permutation_count == 0 => {
             if !quiet {
                 eprintln!("  Warning: SYMMETRY '{name}' is not applied: it holds no permutation");
             }
             return Ok(None);
         }
-        Some(arguments) if arguments >= permutation_count => {
+        arguments if arguments >= permutation_count => {
             if !quiet {
                 eprintln!(
                     "  Warning: SYMMETRY '{name}' is not applied: its value holds {permutation_count} permutation(s), no more than the {arguments} argument(s) of its definition's operator, and TLC applies no symmetry then"
@@ -2163,19 +2187,54 @@ fn evaluated_symmetry_part(
     }
 }
 
-/// The number of arguments SANY gives the operator applied at the top of a
-/// `SYMMETRY` definition, where tla-rs keeps that shape: TLC applies no symmetry
-/// when it is at least the number of permutations the definition holds.
-fn tlc_argument_count(definition: &Expr) -> Option<usize> {
-    match definition {
-        Expr::If(..) => Some(3),
-        Expr::Union(..) => Some(2),
-        Expr::Permutations(_) => Some(1),
-        Expr::Var(_) => Some(0),
-        Expr::SetEnum(elements) => Some(elements.len()),
-        Expr::Lit(Value::Set(elements)) => Some(elements.len()),
-        Expr::Case(arms) => Some(arms.len()),
-        _ => None,
+/// Whether TLC evaluates `expr` to a set it does not enumerate, which it refuses
+/// as a `SYMMETRY`: a function set `[S -> T]`, a subset of one, a union with one,
+/// an intersection of two, or a set difference from one, through definitions,
+/// `LET`s and the taken branch of a constant `IF` or `CASE`.
+fn unenumerated_in_tlc(
+    expr: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    followed: &mut Vec<Arc<str>>,
+) -> bool {
+    let condition = |condition: &Expr| eval(condition, &mut constants.clone(), defs).ok();
+    match expr {
+        Expr::FunctionSet(..) => true,
+        Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => {
+            unenumerated_in_tlc(domain, constants, defs, followed)
+        }
+        Expr::Union(left, right) => {
+            unenumerated_in_tlc(left, constants, defs, followed)
+                || unenumerated_in_tlc(right, constants, defs, followed)
+        }
+        Expr::Intersect(left, right) => {
+            unenumerated_in_tlc(left, constants, defs, followed)
+                && unenumerated_in_tlc(right, constants, defs, followed)
+        }
+        Expr::If(test, then_branch, else_branch) => match condition(test) {
+            Some(Value::Bool(true)) => unenumerated_in_tlc(then_branch, constants, defs, followed),
+            Some(Value::Bool(false)) => unenumerated_in_tlc(else_branch, constants, defs, followed),
+            _ => false,
+        },
+        Expr::Case(arms) => arms
+            .iter()
+            .find(|(test, _)| matches!(condition(test), Some(Value::Bool(true))))
+            .is_some_and(|(_, body)| unenumerated_in_tlc(body, constants, defs, followed)),
+        Expr::Let(bound, binding, body) if !matches!(**binding, Expr::Lambda(..)) => {
+            let body = crate::substitution::substitute_expr(
+                body,
+                &[(bound.clone(), binding.as_ref().clone())],
+            );
+            unenumerated_in_tlc(&body, constants, defs, followed)
+        }
+        Expr::Var(name) => match defs.get(name) {
+            Some((params, body)) if params.is_empty() && !followed.contains(name) => {
+                followed.push(name.clone());
+                unenumerated_in_tlc(body, constants, defs, followed)
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -3731,6 +3790,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         let result = CheckResult::InitError(EvalError::domain_error("line one\nline \"two\"\t"));
         let json = check_result_to_json(&result, &spec);
@@ -3829,6 +3889,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -3874,6 +3935,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -3925,6 +3987,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         }
     }
 
@@ -4036,6 +4099,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -4077,6 +4141,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -4111,6 +4176,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4162,6 +4228,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4211,6 +4278,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4273,6 +4341,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4316,6 +4385,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4361,6 +4431,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let result = check(&spec, &Env::new(), &CheckerConfig::default());
@@ -4424,6 +4495,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let result1 = check(&spec1, &Env::new(), &CheckerConfig::default());
@@ -4476,6 +4548,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let result2 = check(&spec2, &Env::new(), &CheckerConfig::default());

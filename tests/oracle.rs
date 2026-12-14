@@ -5746,7 +5746,9 @@ fn test_should_pass_permutations_functions() {
 
 /// A cfg `SYMMETRY` TLC rejects is an error, as in TLC: explicit sequences or
 /// numbers ("The symmetry values must be function records"), a definition reading
-/// a variable (also through the condition of an `IF`), and an empty definition.
+/// a variable (also through the condition of an `IF`), an empty definition, a
+/// filter of a function set, which TLC does not enumerate ("The symmetry operator
+/// must specify a set of functions"), and a `LET`, on which TLC fails.
 #[test]
 fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
@@ -5756,6 +5758,11 @@ fn test_should_error_invalid_symmetry() {
         ("symmetry_variable_set", "reads a state variable"),
         ("symmetry_empty", "holds no permutation"),
         ("symmetry_if_variable", "evaluating it failed"),
+        (
+            "symmetry_function_set_filter",
+            "which TLC does not enumerate",
+        ),
+        ("symmetry_let", "but it is a LET"),
     ] {
         let path = format!("test_cases/should_error/symmetry_invalid/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -5945,10 +5952,13 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
 /// A cfg `SYMMETRY` is the value of its definition, as in TLC, which evaluates
 /// it: `Permutations` reached through an `IF`, an operator call, a union through
 /// a call, an `IF` or `CASE` on a constant is applied, with TLC's distinct-state
-/// counts. As in TLC, a definition whose operator has at least as many arguments
-/// as its value has permutations is not applied (a small `IF`, a set of functions
-/// written out, the same `Permutations` twice: #411), nor is an `IF` whose
-/// constant condition yields no permutation.
+/// counts. As in TLC, a definition whose operator, as written, has at least as
+/// many arguments as its value has permutations is not applied (a small `IF`, a
+/// set of functions written out, the same `Permutations` twice, a call with an
+/// unused second argument, a function application, a set difference: #411), nor
+/// is an `IF` whose constant condition yields no permutation. A definition that
+/// only names another applies it to no argument, so it is applied, in parentheses
+/// too, and so is a filter of `Permutations`.
 #[test]
 fn test_should_pass_symmetry_through_operators() {
     for (name, states) in [
@@ -5962,11 +5972,35 @@ fn test_should_pass_symmetry_through_operators() {
         ("symmetry_if_small", 3),
         ("symmetry_explicit_functions", 3),
         ("symmetry_duplicate_union", 3),
+        ("symmetry_call_extra_argument", 3),
+        ("symmetry_parenthesized_call", 3),
+        ("symmetry_function_application", 3),
+        ("symmetry_set_difference", 3),
+        ("symmetry_definition_union", 2),
+        ("symmetry_definition_enumeration", 2),
+        ("symmetry_parenthesized_definition", 2),
+        ("symmetry_filter_of_permutations", 1),
     ] {
         let path = format!("test_cases/should_pass/symmetry_through_operators/{name}.tla");
         match check_spec_file(Path::new(&path)) {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// A `SYMMETRY` whose call has more arguments than its value has permutations is
+/// not applied, as in TLC, so the state it would merge with the initial one is
+/// explored and violates the invariant.
+#[test]
+fn test_should_violate_symmetry_call_extra_argument() {
+    let path = Path::new(
+        "test_cases/should_violate/symmetry_call_extra_argument/symmetry_call_extra_argument_invariant.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::InvariantViolation(..) => {}
+        other => {
+            panic!("symmetry_call_extra_argument_invariant.tla should violate Inv, got: {other:?}")
         }
     }
 }

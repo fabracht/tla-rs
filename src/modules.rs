@@ -268,10 +268,16 @@ fn merge_module_declarations(
     {
         inst.substitutions = rename_substitutions(&inst.substitutions, &imported);
     }
-    declarations.add(&spec.vars, &spec.constants, &spec.definitions);
+    declarations.add(
+        &spec.vars,
+        &spec.constants,
+        &spec.definitions,
+        &spec.operator_arities,
+    );
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
     spec.definitions = declarations.definitions;
+    spec.operator_arities = declarations.operator_arities;
     spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
         if !spec.instances.iter().any(|own| own.alias == inst.alias) {
@@ -425,15 +431,26 @@ struct Declarations {
     vars: Vec<Arc<str>>,
     constants: Vec<Arc<str>>,
     definitions: DefinitionMap,
+    operator_arities: BTreeMap<Arc<str>, Option<usize>>,
     instances: Vec<InstanceDecl>,
     theorem_names: std::collections::BTreeSet<Arc<str>>,
 }
 
 impl Declarations {
-    fn add(&mut self, vars: &[Arc<str>], constants: &[Arc<str>], definitions: &DefinitionMap) {
+    fn add(
+        &mut self,
+        vars: &[Arc<str>],
+        constants: &[Arc<str>],
+        definitions: &DefinitionMap,
+        operator_arities: &BTreeMap<Arc<str>, Option<usize>>,
+    ) {
         for (name, definition) in definitions {
             self.theorem_names.remove(name);
             self.definitions.insert(name.clone(), definition.clone());
+            match operator_arities.get(name) {
+                Some(arguments) => self.operator_arities.insert(name.clone(), *arguments),
+                None => self.operator_arities.remove(name),
+            };
         }
         for var in vars {
             self.theorem_names.remove(var);
@@ -453,6 +470,7 @@ impl Declarations {
         self.definitions.extend(imports.scoped.clone());
         for link in visible {
             if let Some(definition) = imports.scoped.get(&link.key) {
+                self.operator_arities.remove(&link.name);
                 self.definitions
                     .insert(link.name.clone(), definition.clone());
                 if link.theorem {
@@ -526,6 +544,7 @@ fn collect_declarations(
         module.theorem_names.clone(),
         module.infix_symbols.clone(),
     );
+    let operator_arities = module.operator_arities.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
@@ -566,6 +585,7 @@ fn collect_declarations(
         &vars,
         &constants,
         &rename(&definitions, local_links.into_iter()),
+        &operator_arities,
     );
     declarations.theorem_names.extend(theorem_names);
     Ok(())
@@ -1386,6 +1406,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -1428,6 +1449,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();

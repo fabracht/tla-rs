@@ -1136,7 +1136,12 @@ pub fn apply_config(
     {
         match cfg_definition(&spec.definitions, &spec.theorem_names, sym_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
-                checker_config.symmetry_definition = Some((sym_name.clone(), (**expr).clone()));
+                let arguments = match spec.operator_arities.get(sym_name) {
+                    Some(arguments) => *arguments,
+                    None => Some(crate::parser::sany_argument_count(expr)),
+                };
+                checker_config.symmetry_definition =
+                    Some((sym_name.clone(), (**expr).clone(), arguments));
             }
             Some(_) => {
                 return Err(format!(
@@ -2012,6 +2017,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         spec.definitions.insert(
             Arc::from("Perms"),
@@ -2041,7 +2047,8 @@ mod tests {
             checker_config.symmetry_definition,
             Some((
                 Arc::from("Perms"),
-                Expr::Permutations(Box::new(Expr::Var(Arc::from("RM"))))
+                Expr::Permutations(Box::new(Expr::Var(Arc::from("RM")))),
+                Some(1)
             ))
         );
     }
@@ -2070,6 +2077,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let inner = Expr::Eq(
@@ -2129,6 +2137,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let p = Box::new(Expr::Eq(
@@ -2190,6 +2199,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let init_expr = Expr::Var(Arc::from("MyInit"));
@@ -2253,6 +2263,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let init_part_1 = Expr::In(
@@ -2362,6 +2373,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         spec.definitions.insert(
