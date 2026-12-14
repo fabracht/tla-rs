@@ -200,6 +200,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `CONSTANT(S)` | Constants |
 | `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
 | `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`) |
+| `Op(F(_, _), _ \oplus _, x) == e` | Operator parameters, also infix ones named by a symbol a module may define (`_ \oplus _`, `_ \prec _`, `_ ** _`); the argument for one is an operator name, a `LAMBDA`, or an infix operator written alone (`Op(\cup, +, 1)`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
 | `I == INSTANCE M WITH p <- e` | Named instantiation, in the root, in a module it extends, or in an instanced module (one per instance of that module, with its `WITH` applied); `I!Op` reaches every definition of M, those M gets through `EXTENDS` and unnamed `INSTANCE` included |
 | `A(x) == INSTANCE M WITH p <- e` | Parameterized module instantiation |
