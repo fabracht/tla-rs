@@ -253,15 +253,15 @@
   "id": "InstOpChoose",
   "tlc": "violation property",
   "observed": "error",
-  "group": "cfg directive not applied as TLC applies it",
-  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Next': unexpected `\\in` (expected expression, found `\\in`) --> InstOpChoose.tla:14:11 error applying InstOpChoose.cfg: NEXT `Next` is defined, but its definitio"
+  "group": "constant reported missing",
+  "reason": "constant reported missing: Warning: could not load module M: no file M.tla in spec directory error: missing constant values: G"
  },
  {
   "id": "InstOpParam",
   "tlc": "pass 4",
   "observed": "error",
   "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: Warning: multiple declarations of `F`; it is declared once --> InstOpParam.tla:16:10 Warning: failed to parse operator 'Inv': unexpected `+` (expected expression, found `+`) --> InstOpParam.tla:79:11 "
+  "reason": "module syntax not accepted: Warning: multiple declarations of `F`; it is declared once --> InstOpParam.tla:16:10 Warning: failed to parse operator 'Inv': unexpected `)` (expected expression, found `)`) --> InstOpParam.tla:83:17"
  },
  {
   "id": "InstOpSubSelectSeqOk",
@@ -849,8 +849,8 @@
   "id": "SN11",
   "tlc": "pass 15",
   "observed": "error",
-  "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: error: unexpected `+` --> SN11.tla:14:24 | 13 | ASSUME TLCGetOrDefault(1, \"none\") = 10 14 | ASSUME TLCGetAndSet(2, +, 1, 100) = 100 | ^ expected expression, found `+`"
+  "group": "module TLCExt is not shipped",
+  "reason": "module TLCExt is not shipped: error: module TLCExt not found (no file TLCExt.tla in spec directory)"
  },
  {
   "id": "SN12",
@@ -911,8 +911,8 @@
   "id": "ST1",
   "tlc": "violation property",
   "observed": "error",
-  "group": "cfg directive not applied as TLC applies it",
-  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Init': unexpected `>` (expected expression, found `>`) --> ST1.tla:23:38 error applying ST1.cfg: INIT `Init` is defined, but its definition did not parse: line "
+  "group": "module SequencesExt is not shipped",
+  "reason": "module SequencesExt is not shipped: error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
  },
  {
   "id": "STK1",
