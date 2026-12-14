@@ -442,7 +442,7 @@ fn result_to_wasm(
             dot,
             warnings,
         ),
-        CheckResult::InvariantError(e, trace, _, dot) => WasmCheckResult::err_with_trace(
+        CheckResult::InvariantError(e, trace, _, dot, _) => WasmCheckResult::err_with_trace(
             "InvariantError",
             format_eval_error(&e),
             vec![format_trace(&trace, vars)],
@@ -544,6 +544,11 @@ fn result_to_wasm(
         CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
             WasmCheckResult::err("ParseError", message, warnings)
         }
+        CheckResult::PrepareError(PrepareSpecError::MissingInit) => WasmCheckResult::err(
+            "InitError",
+            crate::checker::MISSING_INIT_MESSAGE.to_string(),
+            warnings,
+        ),
     }
 }
 

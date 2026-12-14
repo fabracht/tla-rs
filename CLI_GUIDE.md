@@ -249,7 +249,9 @@ The line `N states generated, M distinct states found, K states left on queue.` 
 - **distinct**: the states kept, after `SYMMETRY` and `VIEW` deduplication; states outside the `CONSTRAINT` are not counted. A state that violates an invariant is counted.
 - **left on queue**: the states kept but not yet explored when the search ended: 0 on a complete run; after a violation, a deadlock, or when `--max-states` or `--max-depth` stops the search, those still waiting.
 
-It is printed after a complete run (also with `--continue`), a violation found by a step, a deadlock, a liveness violation and a limit. As in TLC, it is not printed when an initial state violates an invariant or a property. Unlike TLC, it is not printed after an evaluation error. With `TLA_ENGINE=inference`, initial states that `Init` gives more than once are counted once. `--json` reports the same numbers as `states_generated`, `distinct_states` and `states_left_on_queue` in `stats`.
+It is printed after a complete run (also with `--continue`), a violation found by a step, a deadlock, a liveness violation and a limit. As in TLC, it is not printed when an initial state violates an invariant or a property. Unlike TLC, it is not printed after an evaluation error. With `TLA_ENGINE=inference`, an initial state that `Init` gives more than once, and a successor given by several witnesses of a nested `\E`, are counted once. `--json` reports the same numbers as `states_generated`, `distinct_states` and `states_left_on_queue` in `stats`, also for the outcomes where the text line is not printed.
+
+The exit status is TLC's for each outcome (12 invariant violation, 13 temporal property violation, 11 deadlock, 150 parse error, 151 cfg error, and so on); the [README](README.md#exit-status) lists them all.
 
 ## Counterexample Files
 
