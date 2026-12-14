@@ -47,6 +47,7 @@ impl Parser {
             self.paren_depth = 0;
             self.list_col_stack.clear();
             self.let_scope.clear();
+            self.let_instances.clear();
             match self.peek() {
                 Token::Module => {
                     self.advance();

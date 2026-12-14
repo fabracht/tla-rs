@@ -75,7 +75,10 @@ impl EvalError {
     pub fn missing_instance(name: &str, defs: &Definitions, kind: &str) -> Self {
         match crate::ast::unparsed_definition(defs, name) {
             Some(unparsed) => Self::unparsed(unparsed),
-            None => Self::domain_error(format!("{kind} {name} not found")),
+            None => Self::domain_error(format!(
+                "{kind} {} not found",
+                crate::ast::instance_display(name)
+            )),
         }
     }
 

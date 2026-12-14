@@ -419,6 +419,14 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
     format!("{alias}.{name}").into()
 }
 
+pub fn instance_display(alias: &str) -> String {
+    alias
+        .split('!')
+        .map(|part| part.split('@').next().unwrap_or(part))
+        .collect::<Vec<_>>()
+        .join("!")
+}
+
 /// The name under which a substitution renames the infix operator `\name`,
 /// apart from the identifier `name`, which may be a variable, constant or
 /// parameter of the same module.

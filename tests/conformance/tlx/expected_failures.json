@@ -596,9 +596,10 @@
  {
   "id": "OvrEntryLet",
   "tlc": "violation property",
-  "observed": "error",
-  "group": "cfg directive not applied as TLC applies it",
-  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'WeakOk': unexpected `INSTANCE` (expected expression, found `INSTANCE`) --> OvrEntryLet.tla:8:24 error applying OvrEntryLet.cfg: CONSTANT `WeakOk` is defined, bu"
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: the override Ok <- WeakOk reaches CC!Ok, which WeakOk calls, so the call never ends",
+  "issue": 442
  },
  {
   "id": "OvrEntryLocal",
@@ -612,8 +613,8 @@
   "id": "OvrEntryM",
   "tlc": "pass 3",
   "observed": "error",
-  "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: error: unexpected `INSTANCE` --> OvrEntryM.tla:8:47 | 7 | MyOk(v) == v < 2 8 | ASSUME <<Lim, Twice, B!Lim, B!Twice, LET L == INSTANCE OvrEBase IN L!Lim>> = <<40, 80, 40, 80, 40>> | ^^^^^^^^ expected e"
+  "group": "cfg syntax not accepted",
+  "reason": "cfg syntax not accepted: error parsing OvrEntryM.cfg: expected '|->' after record field, got Some(RBracket)"
  },
  {
   "id": "OvrEntryMod",
@@ -626,9 +627,10 @@
  {
   "id": "OvrEntryVal",
   "tlc": "pass 6",
-  "observed": "error",
-  "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: error: unexpected `INSTANCE` --> OvrEntryVal.tla:9:45 | 8 | ASSUME <<Lim, Twice, B!Lim, B!Twice>> = <<8, 16, 3, 16>> 9 | ASSUME <<K, TwiceK, C!K, C!TwiceK, LET L == INSTANCE OvrEConst IN L!K>> = <<7, "
+  "observed": "violation assumption",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: assume_violation:",
+  "issue": 442
  },
  {
   "id": "OvrInstDirect",
