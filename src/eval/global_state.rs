@@ -81,6 +81,79 @@ thread_local! {
     pub(super) static PROFILING_STATS: RefCell<ProfilingStats> = const { RefCell::new(ProfilingStats::new()) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Isolation {
+    Off,
+    Silent,
+    Replaying,
+}
+
+thread_local! {
+    static ISOLATION: Cell<Isolation> = const { Cell::new(Isolation::Off) };
+    static RUN_STATE_READS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[derive(Clone)]
+pub(crate) struct RunEffects {
+    registers: BTreeMap<i64, Value>,
+    rng: fastrand::Rng,
+}
+
+pub(crate) fn capture_run_effects() -> RunEffects {
+    RunEffects {
+        registers: TLC_STATE.with(|state| state.borrow().clone()),
+        rng: RNG.with(|rng| rng.borrow().clone()),
+    }
+}
+
+pub(crate) fn restore_run_effects(effects: RunEffects) {
+    TLC_STATE.with(|state| *state.borrow_mut() = effects.registers);
+    RNG.with(|rng| *rng.borrow_mut() = effects.rng);
+}
+
+pub(crate) fn isolation() -> Isolation {
+    ISOLATION.with(Cell::get)
+}
+
+pub(crate) fn note_run_state_read() {
+    RUN_STATE_READS.with(|reads| reads.set(reads.get().wrapping_add(1)));
+}
+
+pub(crate) fn run_state_reads() -> u64 {
+    RUN_STATE_READS.with(Cell::get)
+}
+
+struct EndIsolation {
+    outside: Isolation,
+    effects_outside: Option<RunEffects>,
+}
+
+impl Drop for EndIsolation {
+    fn drop(&mut self) {
+        ISOLATION.with(|cell| cell.set(self.outside));
+        if let Some(effects) = self.effects_outside.take() {
+            restore_run_effects(effects);
+        }
+    }
+}
+
+pub(crate) fn with_isolated_effects<T>(
+    mode: Isolation,
+    start: Option<RunEffects>,
+    body: impl FnOnce() -> T,
+) -> T {
+    let end = EndIsolation {
+        outside: ISOLATION.with(|cell| cell.replace(mode)),
+        effects_outside: Some(capture_run_effects()),
+    };
+    if let Some(start) = start {
+        restore_run_effects(start);
+    }
+    let result = body();
+    drop(end);
+    result
+}
+
 thread_local! {
     static STATE_VARS: RefCell<Option<Vec<Arc<str>>>> = const { RefCell::new(None) };
 }

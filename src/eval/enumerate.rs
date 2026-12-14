@@ -9,6 +9,7 @@ use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
+use super::global_state::{RunEffects, capture_run_effects};
 use super::helpers::{eval_bool, eval_set};
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, GuardEval, Transition, Value};
@@ -294,18 +295,19 @@ fn enumerate_next_with_refinement(
     action: Option<Arc<str>>,
     results: &mut Vec<Transition>,
 ) -> Result<()> {
+    let effects = capture_run_effects();
     if !evaluate_guards(next, env, ctx.defs)? {
         return Ok(());
     }
 
-    let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true)?;
+    let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true, &effects)?;
 
     if action_needs_refinement(next, ctx.defs) {
         let mut iterations = 0;
         let mut changed = true;
         while changed && iterations < 3 {
             iterations += 1;
-            let refined = refined_candidates(next, env, ctx, &all_candidates)?;
+            let refined = refined_candidates(next, env, ctx, &all_candidates, &effects)?;
             changed = refined != all_candidates;
             all_candidates = refined;
         }
@@ -329,6 +331,7 @@ fn refined_candidates(
     env: &mut Env,
     ctx: &EnumCtx<'_>,
     current: &[Vec<Value>],
+    effects: &RunEffects,
 ) -> Result<Vec<Vec<Value>>> {
     let combinations = current
         .iter()
@@ -343,7 +346,7 @@ fn refined_candidates(
             .collect(),
     };
     let mut refined: Vec<Vec<Value>> = current.to_vec();
-    infer_under_bindings(next, env, ctx, &choices, 0, &mut refined)?;
+    infer_under_bindings(next, env, ctx, &choices, 0, &mut refined, effects)?;
     for primed in ctx.primed_vars {
         env.remove(primed);
     }
@@ -357,9 +360,10 @@ fn infer_under_bindings(
     choices: &[&[Value]],
     idx: usize,
     refined: &mut [Vec<Value>],
+    effects: &RunEffects,
 ) -> Result<()> {
     let Some(candidates) = choices.get(idx) else {
-        let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs, false)?;
+        let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs, false, effects)?;
         for (known, found) in refined.iter_mut().zip(inferred) {
             for value in found {
                 if !known.contains(&value) {
@@ -372,11 +376,11 @@ fn infer_under_bindings(
     let primed = &ctx.primed_vars[idx];
     if candidates.is_empty() {
         env.remove(primed);
-        return infer_under_bindings(next, env, ctx, choices, idx + 1, refined);
+        return infer_under_bindings(next, env, ctx, choices, idx + 1, refined, effects);
     }
     for candidate in *candidates {
         env.insert(primed.clone(), candidate.clone());
-        infer_under_bindings(next, env, ctx, choices, idx + 1, refined)?;
+        infer_under_bindings(next, env, ctx, choices, idx + 1, refined, effects)?;
     }
     Ok(())
 }

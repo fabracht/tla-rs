@@ -1945,6 +1945,35 @@ fn test_should_pass_inference_branch_tlcset_once_on_both_engines() {
 }
 
 #[test]
+fn test_should_pass_effects_seen_in_order_on_both_engines() {
+    for (name, states) in [
+        ("inference_init_tlcget_after_tlcset", 1),
+        ("inference_init_tlcget_counter_operator", 1),
+        ("inference_init_tlcget_in_exists", 2),
+        ("inference_init_tlcget_two_variables", 4),
+        ("inference_init_tlcget_after_disjunct", 2),
+        ("inference_next_tlcget_after_primed_tlcset", 3),
+        ("inference_next_tlcget_in_if_branch", 3),
+        ("inference_init_random_element", 1),
+        ("inference_next_random_element", 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states, got: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_should_error_next_error() {
     let path = Path::new("test_cases/should_error/next_error.tla");
     let result = check_spec_file(path);
