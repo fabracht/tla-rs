@@ -362,6 +362,29 @@ pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definiti
     primes_any(body, params, defs, &RefCell::new(BTreeSet::new()))
 }
 
+pub(crate) fn passes_to_operator_call(body: &Expr, name: &Arc<str>) -> bool {
+    let passes = |e: &Expr| match e {
+        Expr::FnCall(_, args) | Expr::QualifiedCall(_, _, args) => {
+            args.iter().any(|arg| expr_references(arg, name))
+        }
+        _ => false,
+    };
+    refers_through_defs(
+        body,
+        &Definitions::new(),
+        &mut Visits::default(),
+        &passes,
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+        },
+    )
+}
+
 /// Per operator body (by address): the body, the parameters it was checked for,
 /// and whether it primes one of them.
 type PrimedParameters = HashMap<usize, (Arc<Expr>, Vec<Arc<str>>, bool)>;
