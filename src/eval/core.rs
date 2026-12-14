@@ -4,7 +4,7 @@ use super::combinatorics::{
     detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
     permutations,
 };
-use super::compare::{lenient, operands_equal};
+use super::compare::{lenient_membership, operands_equal};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -447,14 +447,14 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
         Expr::In(elem, set) => {
             let ev = eval(elem, env, defs)?;
-            let member = in_set_symbolic(&ev, set, env, defs);
-            Ok(Value::Bool(lenient(member)?))
+            let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
+            Ok(Value::Bool(member))
         }
 
         Expr::NotIn(elem, set) => {
             let ev = eval(elem, env, defs)?;
-            let member = in_set_symbolic(&ev, set, env, defs);
-            Ok(Value::Bool(!lenient(member)?))
+            let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
+            Ok(Value::Bool(!member))
         }
 
         Expr::Add(l, r) => {

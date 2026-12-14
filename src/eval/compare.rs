@@ -20,7 +20,7 @@
 //! Values equal under `==` are equal in TLC too, so the kinds are only looked at
 //! once `==` has said the values differ.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -43,6 +43,7 @@ pub(crate) enum OnMismatch {
 
 thread_local! {
     static ON_MISMATCH: RefCell<OnMismatch> = const { RefCell::new(OnMismatch::Error) };
+    static OPERAND_ERRORS: Cell<u64> = const { Cell::new(0) };
 }
 
 struct RestoreOnMismatch(Option<OnMismatch>);
@@ -73,13 +74,32 @@ pub(crate) fn operands_equal(left: &Value, right: &Value) -> Result<bool> {
     lenient(values_equal(left, right))
 }
 
-/// The result of a comparison or membership test, with TLC's error for values
-/// it cannot compare turned into FALSE where the current mode says so.
-pub(crate) fn lenient(result: Result<bool>) -> Result<bool> {
+fn lenient(result: Result<bool>) -> Result<bool> {
     match result {
         Err(EvalError::Incomparable { .. }) if mismatch_is_false() => Ok(false),
         other => other,
     }
+}
+
+/// The result of evaluating an operand of a membership test, such as the set of
+/// `x \in F[k]`: TLC's error from it stays an error in every mode.
+pub(crate) fn operand<T>(result: Result<T>) -> Result<T> {
+    if let Err(EvalError::Incomparable { .. }) = &result {
+        OPERAND_ERRORS.with(|count| count.set(count.get() + 1));
+    }
+    result
+}
+
+/// The membership test `test`, with TLC's error for an element it cannot compare
+/// with the members turned into FALSE where the current mode says so, unless the
+/// error came from evaluating an operand.
+pub(crate) fn lenient_membership(test: impl FnOnce() -> Result<bool>) -> Result<bool> {
+    let before = OPERAND_ERRORS.with(Cell::get);
+    let result = test();
+    if OPERAND_ERRORS.with(Cell::get) != before {
+        return result;
+    }
+    lenient(result)
 }
 
 /// `left = right`, or TLC's error when it cannot compare them.

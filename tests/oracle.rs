@@ -6233,6 +6233,14 @@ fn test_should_error_comparing_values_of_different_kinds() {
             "equality_records_every_field_kinds",
             "Attempted to check equality of integer 1 with non-integer: \"a\"",
         ),
+        (
+            "membership_operand_kinds_in_init",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_operand_kinds_in_next",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
     ] {
         let path = format!("test_cases/should_error/{name}.tla");
         for use_inference_engine in [false, true] {
