@@ -2399,6 +2399,15 @@ fn check_liveness_properties(
         tableau_properties,
         symmetry,
     } = ctx;
+    if let Some((name, message)) = spec
+        .liveness_properties
+        .iter()
+        .find_map(|property| Some((&property.name, property.unsupported.as_ref()?)))
+    {
+        return Err(LivenessError::property(name)(EvalError::domain_error(
+            message.clone(),
+        )));
+    }
     let time_exceeded = || match config.max_seconds {
         Some(max_secs) => elapsed_secs() as u64 >= max_secs,
         None => false,
@@ -2593,6 +2602,7 @@ fn tableau_properties(
 ) -> Result<Vec<TableauProperty>, String> {
     spec.liveness_properties
         .iter()
+        .filter(|property| property.unsupported.is_none())
         .filter_map(|property| {
             if property.from_specification {
                 crate::ast::without_fairness(&property.formula).map(|formula| (property, formula))

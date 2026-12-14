@@ -6904,33 +6904,34 @@ fn test_qualified_name_as_action_subscript() {
 
 #[test]
 fn test_should_error_fairness_of_an_instance_mapping_variables_to_expressions() {
-    let path =
-        Path::new("test_cases/should_error/refinement_instance/RefinementMappedFairness.tla");
-    let input = fs::read_to_string(path).unwrap();
-    let mut spec = parse(&input).expect("spec parses");
-    let cfg =
-        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
-    let mut config = CheckerConfig {
-        spec_path: Some(path.to_path_buf()),
-        ..Default::default()
-    };
-    let Err(message) = apply_config(
-        &cfg,
-        &mut spec,
-        &mut Env::new(),
-        &mut config,
-        &[],
-        &[],
-        false,
-    ) else {
-        panic!(
-            "TLC reports Refinement violated by stuttering, which needs ENABLED over the instance's variables"
-        );
-    };
-    assert!(
-        message.contains("over the instance's variables"),
-        "{message}"
-    );
+    let path = "test_cases/should_error/refinement_instance/RefinementMappedFairness.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::LivenessError(error, _) => {
+            let message = tla_checker::checker::format_eval_error(&error.error);
+            assert!(
+                message.contains("over the instance's variables"),
+                "{message}"
+            );
+            assert_eq!(error.property.as_deref(), Some("Refinement"));
+        }
+        other => panic!(
+            "TLC reports Refinement violated by stuttering, which needs ENABLED over the instance's variables, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_violate_init_part_of_an_instance_spec_with_mapped_fairness() {
+    use tla_checker::checker::PropertyViolationKind;
+    let path = "test_cases/should_violate/refinement_instance/RefinementInitMappedFairness.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::PropertyViolation(violation, _) => {
+            assert_eq!(violation.property.as_ref(), "Refinement");
+            assert_eq!(violation.kind, PropertyViolationKind::Init);
+            assert_eq!(violation.trace.len(), 1);
+        }
+        other => panic!("TLC reports the initial state violates Refinement, got: {other:?}"),
+    }
 }
 
 #[test]

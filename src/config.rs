@@ -1341,7 +1341,16 @@ fn add_property_parts(spec: &mut Spec, name: &Arc<str>, parts: Vec<PropertyPart>
                 name: name.clone(),
                 formula,
                 from_specification: false,
+                unsupported: None,
             }),
+            PropertyPart::UnsupportedLiveness(formula, message) => {
+                spec.liveness_properties.push(LivenessProperty {
+                    name: name.clone(),
+                    formula,
+                    from_specification: false,
+                    unsupported: Some(message),
+                })
+            }
         }
     }
     if let Some(predicate) = invariant {
