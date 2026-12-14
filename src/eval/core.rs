@@ -1389,10 +1389,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 Ok(Value::Bool(true))
             } else {
                 let m = eval(msg, env, defs)?;
-                Err(EvalError::AssertionFailed {
-                    message: format_value(&m),
-                    span: None,
-                })
+                Err(EvalError::assertion_failed(format_value(&m)))
             }
         }
 

@@ -263,13 +263,29 @@ pub enum CheckResult {
         Vec<Option<Arc<str>>>,
         Option<String>,
     ),
-    InvariantError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
+    InvariantError(
+        EvalError,
+        Vec<State>,
+        Vec<Option<Arc<str>>>,
+        Option<String>,
+        InvariantState,
+    ),
     LivenessError(LivenessError, CheckStats),
     MaxStatesExceeded(CheckStats),
     MaxDepthExceeded(CheckStats),
     MaxTimeExceeded(CheckStats),
     NoInitialStates,
     PrepareError(PrepareSpecError),
+}
+
+/// The state whose invariants failed to evaluate: an initial state, a successor
+/// within the `CONSTRAINT` and `ACTION_CONSTRAINT`, or one outside them, which is
+/// checked but not explored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvariantState {
+    Initial,
+    Explored,
+    Excluded,
 }
 
 /// An error evaluating the spec while checking liveness, after the state search:
@@ -315,7 +331,11 @@ pub enum PrepareSpecError {
     /// A cfg `Name <- Definition` whose definition is missing, takes parameters or
     /// does not evaluate to a constant value.
     ConstantSubstitution(String),
+    /// The spec defines no initial predicate and the cfg names none.
+    MissingInit,
 }
+
+pub const MISSING_INIT_MESSAGE: &str = "missing Init definition";
 
 /// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
 /// constant module (no variables, no Init or Next), as TLC checks one, with no
@@ -862,10 +882,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     let init_expr = match spec.init.as_ref() {
         Some(e) => e,
         None => {
-            return CheckResult::InitError(EvalError::DomainError {
-                message: "missing Init definition".to_string(),
-                span: None,
-            });
+            return CheckResult::PrepareError(PrepareSpecError::MissingInit);
         }
     };
     let next_expr = match spec.next.as_ref() {
@@ -1218,7 +1235,13 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             Ok(violated) => violated,
             Err(e) => {
                 let dot = do_export(&states, &parent, stored_idx, &all_edges);
-                return CheckResult::InvariantError(e, vec![state.clone()], vec![None], dot);
+                return CheckResult::InvariantError(
+                    e,
+                    vec![state.clone()],
+                    vec![None],
+                    dot,
+                    InvariantState::Initial,
+                );
             }
         };
         if let Some(first) = violated {
@@ -1565,7 +1588,11 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     Err(e) => {
                         let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                         let dot = do_export(&states, &parent, error_state, &all_edges);
-                        return CheckResult::InvariantError(e, trace, actions, dot);
+                        let checked = match inserted {
+                            Some(_) => InvariantState::Explored,
+                            None => InvariantState::Excluded,
+                        };
+                        return CheckResult::InvariantError(e, trace, actions, dot, checked);
                     }
                 };
                 if let Some(first) = violated {
@@ -3350,7 +3377,7 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
-        CheckResult::InvariantError(e, trace, actions, _) => {
+        CheckResult::InvariantError(e, trace, actions, ..) => {
             format!(
                 r#"{{"status": "invariant_error", "error": {}, "trace": {}}}"#,
                 json_string(&format_eval_error(e)),
@@ -3451,6 +3478,12 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             format!(
                 r#"{{"status": "config_error", "error": {}}}"#,
                 json_string(message)
+            )
+        }
+        CheckResult::PrepareError(PrepareSpecError::MissingInit) => {
+            format!(
+                r#"{{"status": "init_error", "error": {}}}"#,
+                json_string(MISSING_INIT_MESSAGE)
             )
         }
         CheckResult::LivenessViolation(violation, stats) => {

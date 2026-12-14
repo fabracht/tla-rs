@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tla_checker::Source;
 use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
-    CheckResult, CheckStats, CheckerConfig, LivenessEngine, PrepareSpecError,
+    CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE, PrepareSpecError,
     PropertyViolationKind, check, check_result_to_json, eval_error_to_diagnostic,
     format_eval_error, format_trace_with_actions, format_trace_with_diffs, prepare_spec,
     unchecked_predicate_warning, write_trace_json,
@@ -1215,7 +1215,7 @@ fn main() -> ExitCode {
             CheckResult::SuccessorError(_, _, trace, actions, _) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
-            CheckResult::InvariantError(_, trace, actions, _) => {
+            CheckResult::InvariantError(_, trace, actions, ..) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
             _ => None,
@@ -1508,7 +1508,7 @@ fn main() -> ExitCode {
                 format_trace_with_actions(&trace, &actions, &spec.vars)
             );
         }
-        CheckResult::InvariantError(e, trace, actions, _) => {
+        CheckResult::InvariantError(e, trace, actions, ..) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating invariant");
             eprintln!("{}", diag.render_colored(&source, &colors));
@@ -1723,6 +1723,11 @@ fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &Colo
                 "{}",
                 Diagnostic::error(message).render_colored(source, colors)
             );
+        }
+        PrepareSpecError::MissingInit => {
+            let diag = Diagnostic::error(MISSING_INIT_MESSAGE)
+                .with_note("error occurred while evaluating Init");
+            eprintln!("{}", diag.render_colored(source, colors));
         }
     }
 }

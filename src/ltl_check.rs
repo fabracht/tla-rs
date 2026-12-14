@@ -137,7 +137,7 @@ fn step_truth(
                 match graph.step_target(from, index) {
                     Some(next) => {
                         bindings.bind_next(next);
-                        bindings.holds(action, "temporal property step")?
+                        bindings.action_holds(action, "temporal property step")?
                     }
                     None => false,
                 }

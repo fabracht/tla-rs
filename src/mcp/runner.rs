@@ -652,6 +652,13 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
         | PrepareSpecError::ConstantSubstitution(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
+        PrepareSpecError::MissingInit => (
+            ErrorPhase::Init,
+            StructuredError::from_eval(
+                &crate::eval::EvalError::domain_error(crate::checker::MISSING_INIT_MESSAGE),
+                Some(source),
+            ),
+        ),
     }
 }
 

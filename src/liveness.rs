@@ -199,7 +199,7 @@ impl FairnessTable {
                     match graph.step_target(state_idx, edge_idx) {
                         Some(next) => {
                             bindings.bind_next(next);
-                            bindings.holds(action, "fairness action")
+                            bindings.action_holds(action, "fairness action")
                         }
                         None => Ok(false),
                     }
@@ -228,7 +228,7 @@ impl FairnessTable {
                         let changes = bindings.value(subscript)? != subscript_values[state_idx];
                         bindings.bind(state);
                         bindings.bind_next(next);
-                        if changes && bindings.holds(action, "fairness action")? {
+                        if changes && bindings.action_holds(action, "fairness action")? {
                             any = true;
                             break;
                         }
@@ -639,11 +639,16 @@ impl<'a> Bindings<'a> {
             self.env.remove(primed);
         }
         self.bind(state);
-        enabled
+        enabled.map_err(EvalError::on_liveness_step)
     }
 
     pub(crate) fn value(&mut self, expr: &Expr) -> Result<Value> {
         eval(expr, &mut self.env, self.defs)
+    }
+
+    pub(crate) fn action_holds(&mut self, action: &Expr, context: &'static str) -> Result<bool> {
+        self.holds(action, context)
+            .map_err(EvalError::on_liveness_step)
     }
 
     pub(crate) fn holds(&mut self, expr: &Expr, context: &'static str) -> Result<bool> {

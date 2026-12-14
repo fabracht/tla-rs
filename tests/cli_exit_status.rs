@@ -77,6 +77,22 @@ fn an_assertion_failing_on_a_transition_exits_14() {
     assert_exit("AssertActionConstraint", &[], 14);
     assert_exit("AssertView", &[], 14);
     assert_exit("AssertActionProperty", &[], 14);
+    assert_exit("AssertInvariantExcluded", &[], 14);
+}
+
+#[test]
+fn an_assertion_failing_in_a_fairness_action_exits_14() {
+    assert_exit("AssertFairness", &[], 14);
+}
+
+#[test]
+fn an_assertion_failing_in_a_property_step_exits_14() {
+    assert_exit("AssertPropertyStep", &[], 14);
+}
+
+#[test]
+fn an_evaluation_error_in_a_fairness_action_exits_255() {
+    assert_exit("FairnessError", &[], 255);
 }
 
 #[test]
@@ -84,12 +100,15 @@ fn an_evaluation_error_during_the_search_exits_75() {
     assert_exit("NextError", &[], 75);
     assert_exit("InvariantError", &[], 75);
     assert_exit("InvariantErrorInit", &[], 75);
+    assert_exit("InvariantErrorExcluded", &[], 75);
+    assert_exit("MissingNext", &[], 75);
 }
 
 #[test]
 fn an_evaluation_error_in_an_invariant_past_the_initial_states_exits_76() {
     assert_exit("InvariantErrorLater", &[], 76);
     assert_exit("AssertInvariantLater", &[], 76);
+    assert_exit("InvariantErrorExplored", &[], 76);
 }
 
 #[test]
@@ -110,6 +129,7 @@ fn a_cfg_error_exits_151() {
     assert_exit("CfgUnknownInvariant", &[], 151);
     assert_exit("MissingConstant", &[], 151);
     assert_exit("MissingConstant", &["--validate"], 151);
+    assert_exit("MissingInit", &[], 151);
 }
 
 #[test]

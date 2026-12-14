@@ -1335,8 +1335,11 @@ fn test_should_error_no_init() {
     let path = Path::new("test_cases/should_error/no_init.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(result, CheckResult::InitError(_)),
-        "no_init.tla should produce InitError for missing Init, got: {:?}",
+        matches!(
+            result,
+            CheckResult::PrepareError(PrepareSpecError::MissingInit)
+        ),
+        "no_init.tla should report the missing Init, got: {:?}",
         result
     );
 }

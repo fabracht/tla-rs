@@ -7,6 +7,12 @@ use crate::span::Span;
 
 use super::Definitions;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionSite {
+    Evaluation,
+    LivenessStep,
+}
+
 #[derive(Debug, Clone)]
 pub enum EvalError {
     UndefinedVar {
@@ -43,6 +49,7 @@ pub enum EvalError {
     AssertionFailed {
         message: String,
         span: Option<Span>,
+        site: AssertionSite,
     },
     Unparsed {
         message: String,
@@ -140,6 +147,25 @@ impl EvalError {
 
     pub fn empty_choose() -> Self {
         Self::EmptyChoose { span: None }
+    }
+
+    pub fn assertion_failed(message: String) -> Self {
+        Self::AssertionFailed {
+            message,
+            span: None,
+            site: AssertionSite::Evaluation,
+        }
+    }
+
+    pub fn on_liveness_step(self) -> Self {
+        match self {
+            Self::AssertionFailed { message, span, .. } => Self::AssertionFailed {
+                message,
+                span,
+                site: AssertionSite::LivenessStep,
+            },
+            other => other,
+        }
     }
 
     pub fn domain_error(msg: impl Into<String>) -> Self {

@@ -1,6 +1,6 @@
-use crate::checker::{CheckResult, CheckStats, PrepareSpecError};
+use crate::checker::{CheckResult, CheckStats, InvariantState, PrepareSpecError};
 use crate::config::ConfigError;
-use crate::eval::EvalError;
+use crate::eval::{AssertionSite, EvalError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitStatus {
@@ -75,10 +75,13 @@ impl CheckResult {
             | CheckResult::PropertyViolation(..) => ExitStatus::ViolationLiveness,
             CheckResult::Deadlock(..) => ExitStatus::ViolationDeadlock,
             CheckResult::NextError(EvalError::AssertionFailed { .. }, ..)
-            | CheckResult::SuccessorError(_, EvalError::AssertionFailed { .. }, ..) => {
-                ExitStatus::ViolationAssert
-            }
-            CheckResult::InvariantError(error, trace, ..) if trace.len() > 1 => {
+            | CheckResult::SuccessorError(_, EvalError::AssertionFailed { .. }, ..)
+            | CheckResult::InvariantError(
+                EvalError::AssertionFailed { .. },
+                ..,
+                InvariantState::Excluded,
+            ) => ExitStatus::ViolationAssert,
+            CheckResult::InvariantError(error, .., InvariantState::Explored) => {
                 ExitStatus::of_eval_error(error, ExitStatus::FailureSafetyEval)
             }
             CheckResult::InitError(error)
@@ -87,9 +90,13 @@ impl CheckResult {
             | CheckResult::InvariantError(error, ..) => {
                 ExitStatus::of_eval_error(error, ExitStatus::FailureSpecEval)
             }
-            CheckResult::LivenessError(error, _) => {
-                ExitStatus::of_eval_error(&error.error, ExitStatus::Error)
-            }
+            CheckResult::LivenessError(error, _) => match &error.error {
+                EvalError::AssertionFailed {
+                    site: AssertionSite::LivenessStep,
+                    ..
+                } => ExitStatus::ViolationAssert,
+                other => ExitStatus::of_eval_error(other, ExitStatus::Error),
+            },
             CheckResult::NoInitialStates => ExitStatus::Error,
             CheckResult::MaxStatesExceeded(stats) => ExitStatus::of_limit(stats, quick_mode),
             CheckResult::MaxDepthExceeded(stats) | CheckResult::MaxTimeExceeded(stats) => {
@@ -114,7 +121,8 @@ impl PrepareSpecError {
             PrepareSpecError::MissingConstants(_)
             | PrepareSpecError::RefinementConfigError(_)
             | PrepareSpecError::LivenessProperty(_)
-            | PrepareSpecError::ConstantSubstitution(_) => ExitStatus::ErrorConfigParse,
+            | PrepareSpecError::ConstantSubstitution(_)
+            | PrepareSpecError::MissingInit => ExitStatus::ErrorConfigParse,
             PrepareSpecError::InvalidSymmetry(..) | PrepareSpecError::NonModelValueSymmetry(..) => {
                 ExitStatus::Error
             }
