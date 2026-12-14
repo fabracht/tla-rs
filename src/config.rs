@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{
-    Classification, Env, Expr, LivenessProperty, PropertyPart, SafetyProperty, Spec, Value,
+    Classification, Env, Expr, InstanceDefinitions, LivenessProperty, PropertyPart, SafetyProperty,
+    Spec, Value,
 };
 use crate::checker::{CheckerConfig, LivenessEngine};
 
@@ -715,31 +716,6 @@ pub fn is_value_definition(name: &str) -> bool {
     name.ends_with(VALUE_DEFINITION_SUFFIX)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn defined_through_extends(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
-    spec_path
-        .is_some_and(|spec_path| crate::modules::defined_through_extends(spec, name, spec_path))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn defined_through_extends(
-    _spec: &Spec,
-    _name: &str,
-    _spec_path: Option<&std::path::Path>,
-) -> bool {
-    false
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn definition_is_local(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
-    spec_path.is_some_and(|spec_path| crate::modules::definition_is_local(spec, name, spec_path))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path::Path>) -> bool {
-    false
-}
-
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
@@ -779,7 +755,13 @@ pub fn override_operators(
                 && cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
                 && !cfg.substitutions.iter().any(|(other, _)| other == name)
                 && (root.definitions.contains_key(name)
-                    || !definition_is_local(&root, name, spec_path))
+                    || match spec_path {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Some(spec_path) => {
+                            !crate::modules::definition_is_local(&root, name, spec_path)
+                        }
+                        _ => true,
+                    })
         })
         .cloned()
         .collect();
@@ -820,7 +802,13 @@ pub fn override_operators(
             _ if spec.constants.contains(target) => {
                 if !root.definitions.contains_key(name)
                     && crate::parser::builtin_arity(name).is_none()
-                    && !defined_through_extends(&root, name, spec_path)
+                    && match spec_path {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Some(spec_path) => {
+                            !crate::modules::defined_through_extends(&root, name, spec_path)
+                        }
+                        _ => true,
+                    }
                 {
                     return Err(format!(
                         "substitution '{name} <- {target}': '{name}' comes from an instanced module, where a constant as the replacement is not supported yet (#340)"
@@ -919,6 +907,86 @@ pub fn override_operators(
             .insert(value_definition_name(&name), (params, literal));
     }
     Ok(overridden)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDefinitions {
+    let resolution = match &checker_config.spec_path {
+        Some(spec_path) if !spec.instances.is_empty() => {
+            crate::checker::resolve_spec_instances(spec, spec_path, true)
+        }
+        _ => return InstanceDefinitions::default(),
+    };
+    let failure = |message: String| InstanceDefinitions {
+        resolution_error: Some(message),
+        ..InstanceDefinitions::default()
+    };
+    match resolution {
+        Ok(Ok((resolved, parameterized, instance_vars))) => {
+            let unresolved = spec
+                .instances
+                .iter()
+                .filter_map(|instance| {
+                    let alias = instance.alias.clone()?;
+                    let missing = !resolved.contains_key(&alias)
+                        && !parameterized.contains_key(&alias)
+                        && !crate::stdlib::is_stdlib_module(&instance.module_name);
+                    missing.then(|| {
+                        let error =
+                            crate::modules::ModuleError::NotFound(instance.module_name.clone());
+                        (alias, error.describe(&instance.module_name))
+                    })
+                })
+                .collect();
+            InstanceDefinitions {
+                renaming_variables: instances_renaming_variables(spec, &instance_vars),
+                resolved,
+                parameterized,
+                resolution_error: None,
+                unresolved,
+            }
+        }
+        Ok(Err(error)) => failure(format!("could not resolve instances: {error:?}")),
+        Err(crate::checker::PrepareSpecError::ModuleParse(message)) => failure(message),
+        Err(crate::checker::PrepareSpecError::InstanceError(error)) => failure(error.to_string()),
+        Err(error) => failure(format!("could not resolve instances: {error:?}")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instances_renaming_variables(
+    spec: &Spec,
+    instance_vars: &BTreeMap<Arc<str>, Vec<Arc<str>>>,
+) -> BTreeSet<Arc<str>> {
+    spec.instances
+        .iter()
+        .filter(|instance| instance.params.is_empty())
+        .filter_map(|instance| {
+            let alias = instance.alias.clone()?;
+            let module_vars = instance_vars.get(&alias)?;
+            let substituted = |var: &Arc<str>| {
+                instance
+                    .substitutions
+                    .iter()
+                    .find(|(name, _)| name == var)
+                    .map(|(_, expr)| expr)
+            };
+            let targets: Option<BTreeSet<&Arc<str>>> = module_vars
+                .iter()
+                .map(|var| {
+                    let target = match substituted(var) {
+                        None => Some(var),
+                        Some(Expr::Var(name)) => Some(name),
+                        Some(_) => None,
+                    };
+                    target.filter(|name| spec.vars.contains(*name))
+                })
+                .collect();
+            targets
+                .is_some_and(|targets| targets.len() == module_vars.len())
+                .then_some(alias)
+        })
+        .collect()
 }
 
 pub fn apply_config(
@@ -1085,6 +1153,10 @@ pub fn apply_config(
     }
 
     if !cfg.properties.is_empty() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let instances = property_instances(spec, checker_config);
+        #[cfg(target_arch = "wasm32")]
+        let instances = InstanceDefinitions::default();
         for prop_name in &cfg.properties {
             match cfg_definition(&spec.definitions, &spec.theorem_names, prop_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
@@ -1107,6 +1179,7 @@ pub fn apply_config(
                             &obligations,
                             &spec.vars,
                             &spec.definitions,
+                            &instances,
                             mode,
                         )
                         .map_err(|e| format!("PROPERTY '{prop_name}': {e}"))?;
@@ -1268,7 +1341,16 @@ fn add_property_parts(spec: &mut Spec, name: &Arc<str>, parts: Vec<PropertyPart>
                 name: name.clone(),
                 formula,
                 from_specification: false,
+                unsupported: None,
             }),
+            PropertyPart::UnsupportedLiveness(formula, message) => {
+                spec.liveness_properties.push(LivenessProperty {
+                    name: name.clone(),
+                    formula,
+                    from_specification: false,
+                    unsupported: Some(message),
+                })
+            }
         }
     }
     if let Some(predicate) = invariant {
