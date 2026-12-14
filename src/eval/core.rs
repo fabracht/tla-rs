@@ -374,14 +374,6 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             if let Some(val) = env.get(&primed) {
                 return Ok(val.clone());
             }
-            if let Some(value) = env.get(name)
-                && let Some((index, source)) = super::global_state::next_state_source(name, value)
-            {
-                let primed_source = crate::substitution::prime_expr(&source);
-                return super::global_state::with_sources_hidden_from(index, || {
-                    eval(&primed_source, env, defs)
-                });
-            }
             if let Some((params, body)) = defs.get(name)
                 && params.is_empty()
             {
@@ -1856,15 +1848,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                         None => return Err(e),
                     },
                 };
-                let prev = env.insert(var.clone(), val.clone());
-                let result = match binding.as_ref() {
-                    Expr::Lit(_) => eval(body, env, defs),
-                    source => {
-                        super::global_state::with_next_state_source(var, source, &val, || {
-                            eval(body, env, defs)
-                        })
-                    }
-                };
+                let prev = env.insert(var.clone(), val);
+                let result =
+                    super::global_state::with_value_bound_name(var, || eval(body, env, defs));
                 match prev {
                     Some(old) => {
                         env.insert(var.clone(), old);
@@ -1890,7 +1876,14 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             let expanded = expand_unchanged_vars(vars, defs);
             for var in &expanded {
                 let current = eval(&Expr::Var(var.clone()), env, defs)?;
-                let next = eval(&Expr::Prime(var.clone()), env, defs)?;
+                let primed = crate::intern::primed_name(var);
+                let next = match env.get(&primed) {
+                    Some(next) => next.clone(),
+                    None if super::global_state::is_value_bound_name(var) => {
+                        return Err(EvalError::undefined_var_with_env(primed, env, defs));
+                    }
+                    None => eval(&Expr::Prime(var.clone()), env, defs)?,
+                };
                 if current != next {
                     return Ok(Value::Bool(false));
                 }

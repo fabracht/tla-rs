@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{ParameterizedInstances, ResolvedInstances};
-use crate::ast::{Expr, Value};
+use crate::ast::Value;
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -123,64 +123,27 @@ pub(crate) fn is_rigid_name(name: &Arc<str>) -> bool {
 }
 
 thread_local! {
-    static NEXT_STATE_SOURCES: RefCell<Vec<(Arc<str>, Expr, Value)>> = const { RefCell::new(Vec::new()) };
-    static HIDDEN_SOURCES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static VALUE_BOUND_NAMES: RefCell<Vec<Arc<str>>> = const { RefCell::new(Vec::new()) };
 }
 
-struct PopSource;
+struct PopValueBoundName;
 
-impl Drop for PopSource {
+impl Drop for PopValueBoundName {
     fn drop(&mut self) {
-        NEXT_STATE_SOURCES.with(|sources| sources.borrow_mut().pop());
+        VALUE_BOUND_NAMES.with(|names| names.borrow_mut().pop());
     }
 }
 
-pub(crate) fn with_next_state_source<T>(
-    name: &Arc<str>,
-    source: &Expr,
-    value: &Value,
-    body: impl FnOnce() -> T,
-) -> T {
-    NEXT_STATE_SOURCES.with(|sources| {
-        sources
-            .borrow_mut()
-            .push((name.clone(), source.clone(), value.clone()))
-    });
-    let pop = PopSource;
+pub(crate) fn with_value_bound_name<T>(name: &Arc<str>, body: impl FnOnce() -> T) -> T {
+    VALUE_BOUND_NAMES.with(|names| names.borrow_mut().push(name.clone()));
+    let pop = PopValueBoundName;
     let result = body();
     drop(pop);
     result
 }
 
-pub(crate) fn next_state_source(name: &Arc<str>, value: &Value) -> Option<(usize, Expr)> {
-    let (hidden_from, hidden_to) = HIDDEN_SOURCES.with(Cell::get);
-    NEXT_STATE_SOURCES.with(|sources| {
-        sources
-            .borrow()
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(index, _)| *index < hidden_from || *index >= hidden_to)
-            .find(|(_, (bound, _, _))| bound == name)
-            .filter(|(_, (_, _, bound_value))| bound_value == value)
-            .map(|(index, (_, source, _))| (index, source.clone()))
-    })
-}
-
-struct RestoreHiddenSources((usize, usize));
-
-impl Drop for RestoreHiddenSources {
-    fn drop(&mut self) {
-        HIDDEN_SOURCES.with(|hidden| hidden.set(self.0));
-    }
-}
-
-pub(crate) fn with_sources_hidden_from<T>(index: usize, body: impl FnOnce() -> T) -> T {
-    let top = NEXT_STATE_SOURCES.with(|sources| sources.borrow().len());
-    let restore = RestoreHiddenSources(HIDDEN_SOURCES.with(|hidden| hidden.replace((index, top))));
-    let result = body();
-    drop(restore);
-    result
+pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
+    VALUE_BOUND_NAMES.with(|names| names.borrow().contains(name))
 }
 
 thread_local! {

@@ -110,7 +110,7 @@ pub(crate) fn angle_action_step(action: &Expr, subscript: &Expr) -> Expr {
     )
 }
 
-pub(crate) fn prime_expr(expr: &Expr) -> Expr {
+fn prime_expr(expr: &Expr) -> Expr {
     let p = |e: &Expr| Box::new(prime_expr(e));
     match expr {
         Expr::Var(name) => Expr::Prime(name.clone()),
