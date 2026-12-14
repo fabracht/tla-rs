@@ -6983,3 +6983,165 @@ fn test_should_pass_candidates_compared_with_another_kind_through_parameters_and
         }
     }
 }
+
+const BOTH_LIVENESS_ENGINES: [tla_checker::checker::LivenessEngine; 2] = [
+    tla_checker::checker::LivenessEngine::Tableau,
+    tla_checker::checker::LivenessEngine::Legacy,
+];
+
+fn check_with_engine(path: &str, engine: tla_checker::checker::LivenessEngine) -> CheckResult {
+    let config = CheckerConfig {
+        liveness_engine: engine,
+        ..Default::default()
+    };
+    check_spec_file_with_config(Path::new(path), config)
+}
+
+#[test]
+fn test_should_pass_property_naming_an_instance_spec() {
+    let cases = [
+        ("RefinementRepro", 2),
+        ("RefinementMapped", 6),
+        ("RefinementParameterized", 9),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/refinement_instance/{name}.tla");
+        for engine in BOTH_LIVENESS_ENGINES {
+            match check_with_engine(&path, engine) {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.states_explored, states, "{name} {engine:?}")
+                }
+                other => panic!("{name} {engine:?}: TLC finds no error, got: {other:?}"),
+            }
+        }
+    }
+    let path = "test_cases/should_pass/refinement_instance/RefinementFair.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 6),
+        other => panic!("RefinementFair: TLC finds no error, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_violate_safety_part_of_an_instance_spec() {
+    use tla_checker::checker::PropertyViolationKind;
+    let cases = [
+        ("RefinementStep", PropertyViolationKind::Action, 2),
+        ("RefinementParameterized", PropertyViolationKind::Action, 4),
+        ("RefinementInit", PropertyViolationKind::Init, 1),
+    ];
+    for (name, kind, trace) in cases {
+        let path = format!("test_cases/should_violate/refinement_instance/{name}.tla");
+        for engine in BOTH_LIVENESS_ENGINES {
+            match check_with_engine(&path, engine) {
+                CheckResult::PropertyViolation(violation, _) => {
+                    assert_eq!(
+                        violation.property.as_ref(),
+                        "Refinement",
+                        "{name} {engine:?}"
+                    );
+                    assert_eq!(violation.kind, kind, "{name} {engine:?}");
+                    assert_eq!(violation.trace.len(), trace, "{name} {engine:?}");
+                }
+                other => {
+                    panic!("{name} {engine:?}: TLC reports Refinement violated, got: {other:?}")
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_should_violate_fairness_of_an_instance_spec() {
+    let path = "test_cases/should_violate/refinement_instance/RefinementFairness.tla";
+    let result = check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "TLC reports Refinement violated by stuttering, got: {result:?}"
+    );
+}
+
+#[test]
+fn test_qualified_name_as_action_subscript() {
+    let fair = "test_cases/should_pass/qualified_subscript/QualifiedSubscriptFairness.tla";
+    let boxed = "test_cases/should_violate/qualified_subscript/QualifiedSubscriptBox.tla";
+    for engine in BOTH_LIVENESS_ENGINES {
+        match check_with_engine(fair, engine) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3, "{engine:?}"),
+            other => panic!("{engine:?}: TLC finds no error, got: {other:?}"),
+        }
+        match check_with_engine(boxed, engine) {
+            CheckResult::PropertyViolation(violation, _) => {
+                assert_eq!(violation.trace.len(), 4, "{engine:?}")
+            }
+            other => panic!("{engine:?}: TLC reports Prop violated, got: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_should_error_fairness_of_an_instance_mapping_variables_to_expressions() {
+    let path = "test_cases/should_error/refinement_instance/RefinementMappedFairness.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::LivenessError(error, _) => {
+            let message = tla_checker::checker::format_eval_error(&error.error);
+            assert!(
+                message.contains("over the instance's variables"),
+                "{message}"
+            );
+            assert_eq!(error.property.as_deref(), Some("Refinement"));
+        }
+        other => panic!(
+            "TLC reports Refinement violated by stuttering, which needs ENABLED over the instance's variables, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_violate_init_part_of_an_instance_spec_with_mapped_fairness() {
+    use tla_checker::checker::PropertyViolationKind;
+    let path = "test_cases/should_violate/refinement_instance/RefinementInitMappedFairness.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::PropertyViolation(violation, _) => {
+            assert_eq!(violation.property.as_ref(), "Refinement");
+            assert_eq!(violation.kind, PropertyViolationKind::Init);
+            assert_eq!(violation.trace.len(), 1);
+        }
+        other => panic!("TLC reports the initial state violates Refinement, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_instance_spec_property_reports_the_module_error() {
+    let path = Path::new("test_cases/should_error/refinement_instance/RefinementMissingModule.tla");
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the instanced module is missing, so A!Spec cannot be expanded");
+    };
+    assert!(
+        message.contains("module NoSuchAbstractModule not found"),
+        "{message}"
+    );
+    let root =
+        Path::new("test_cases/should_error/refinement_instance/RootPropertyMissingModule.tla");
+    let result = check_spec_file(root);
+    assert!(
+        matches!(result, CheckResult::Ok(_)),
+        "a property that does not use the missing instance is checked as before, got: {result:?}"
+    );
+}

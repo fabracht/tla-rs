@@ -149,7 +149,7 @@ impl Parser {
                 let subscript = if named.is_empty() {
                     self.parse_subscript()?
                 } else {
-                    Expr::Var(named)
+                    self.qualified_subscript(named)?
                 };
                 self.expect(Token::LParen)?;
                 let action = self.parse_expr()?;
@@ -710,8 +710,30 @@ impl Parser {
 
     pub(super) fn parse_subscript(&mut self) -> Result<Expr> {
         match self.peek() {
-            Token::Ident(_) => Ok(Expr::Var(self.expect_ident()?)),
+            Token::Ident(_) => {
+                let name = self.expect_ident()?;
+                self.qualified_subscript(name)
+            }
             _ => self.parse_primary(),
+        }
+    }
+
+    fn qualified_subscript(&mut self, name: Arc<str>) -> Result<Expr> {
+        if *self.peek() != Token::Bang {
+            return Ok(Expr::Var(name));
+        }
+        let mut instance = self.let_instance_alias(&name).unwrap_or(name);
+        loop {
+            self.expect(Token::Bang)?;
+            let op = self.expect_ident()?;
+            if *self.peek() != Token::Bang {
+                return Ok(Expr::QualifiedCall(
+                    Box::new(Expr::Var(instance)),
+                    op,
+                    Vec::new(),
+                ));
+            }
+            instance = format!("{instance}!{op}").into();
         }
     }
 

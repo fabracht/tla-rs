@@ -347,7 +347,7 @@ impl<'a> LevelAnalysis<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::{Classification, PropertyPart, classify_property};
+    use crate::ast::{Classification, InstanceDefinitions, PropertyPart, classify_property};
 
     const MODULE: &str = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y\n\
         Inc == x < 2 /\\ x' = x + 1 /\\ y' = y\nChanged(v) == v' # v\nEn(a) == ENABLED a\n\
@@ -361,6 +361,7 @@ mod tests {
             body,
             &spec.vars,
             &spec.definitions,
+            &InstanceDefinitions::default(),
             Classification::Syntactic,
         )
     }
@@ -412,6 +413,7 @@ mod tests {
             body,
             &spec.vars,
             &spec.definitions,
+            &InstanceDefinitions::default(),
             Classification::Syntactic,
         )
         .unwrap();
