@@ -494,6 +494,78 @@ fn test_should_pass_init_through_operators_on_both_engines() {
     }
 }
 
+#[test]
+fn test_should_pass_unchanged_bound_name_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/unchanged_bound_name/unchanged_bound_name.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(path, config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats)
+                if stats.states_explored == 192 && stats.transitions == 704),
+            "unchanged_bound_name.tla (inference engine: {use_inference_engine}): expected 192 \
+             states and 704 transitions, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_of_value_bound_name_under_inference() {
+    let path = Path::new(
+        "test_cases/should_error/unchanged_value_bound_name/unchanged_value_bound_name.tla",
+    );
+    let walker = check_loaded(path, CheckerConfig::default());
+    assert!(
+        matches!(&walker, CheckResult::Ok(stats)
+            if stats.states_explored == 1 && stats.transitions == 0),
+        "unchanged_value_bound_name.tla (default engine): expected 1 state, got: {walker:?}"
+    );
+    let inference = check_loaded(
+        path,
+        CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        },
+    );
+    match inference {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("undefined variable"), "got: {e}")
+        }
+        other => panic!(
+            "unchanged_value_bound_name.tla (inference engine): expected an undefined variable \
+             error, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_let_operator_capture_and_operator_arguments_on_both_engines() {
+    for (name, states, transitions) in [
+        ("primed_parameter_let_operator", 2, 2),
+        ("random_element_argument", 5, 5),
+        ("higher_order_inner_binder", 3, 2),
+        ("higher_order_free_name", 3, 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats)
+                    if stats.states_explored == states && stats.transitions == transitions),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states and {transitions} transitions, got: {result:?}"
+            );
+        }
+    }
+}
+
 /// A parameterized `LET` operator (`LET Double(n) == n * 2 IN Double(x) < 8`)
 /// used in an invariant must resolve on both engines — the parser encodes it as a
 /// `_params` marker that the evaluator now expands into a definition.
@@ -6303,6 +6375,62 @@ fn test_should_error_list_continued_mixed_junctions() {
         assert!(
             message.contains(&format!("line {line}")) && message.contains("precedence conflict"),
             "{name}: {message}"
+        );
+    }
+}
+
+#[test]
+fn test_should_error_precedence_conflicts() {
+    let cases = [
+        ("mod_then_plus", "`%` and `+`", 4),
+        ("and_then_or_one_line", "`/\\` and `\\/`", 4),
+        ("unchanged_then_eq", "`UNCHANGED` and `=`", 3),
+        ("times_then_div", "`*` and `\\div`", 4),
+        ("power_chain", "`^` and `^`", 4),
+        ("implies_chain", "`=>` and `=>`", 3),
+        ("times_negative", "`*` and `-`", 4),
+        ("cup_then_cap", "`\\cup` and `\\cap`", 3),
+        ("and_list_continued_by_or_then_and", "`\\/` and `/\\`", 10),
+        ("or_operand_list_then_or_and", "`\\/` and `/\\`", 11),
+        (
+            "if_branch_or_list_continued_by_and_then_or",
+            "`/\\` and `\\/`",
+            9,
+        ),
+        (
+            "exists_body_or_list_continued_by_and_then_or",
+            "`/\\` and `\\/`",
+            9,
+        ),
+        (
+            "exists_body_or_and_list_continued_by_and",
+            "`\\/` and `/\\`",
+            8,
+        ),
+    ];
+    for (name, operators, line) in cases {
+        let path = format!("test_cases/should_error/precedence_conflicts/{name}.tla");
+        let message = format!("{:?}", check_spec_file(Path::new(&path))).replace("\\\\", "\\");
+        assert!(
+            message.contains(&format!("precedence conflict between {operators}"))
+                && message.contains(&format!("line {line}")),
+            "{name}: {message}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_precedence_accepted() {
+    for (name, states) in [
+        ("arithmetic_ranges", 4),
+        ("set_ranges", 3),
+        ("junction_lists", 13),
+    ] {
+        let path = format!("test_cases/should_pass/precedence_accepted/{name}.tla");
+        let result = check_spec_file(Path::new(&path));
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+            "{name}.tla: expected {states} states, got: {result:?}"
         );
     }
 }

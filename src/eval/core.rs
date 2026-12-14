@@ -1859,7 +1859,8 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     },
                 };
                 let prev = env.insert(var.clone(), val);
-                let result = eval(body, env, defs);
+                let result =
+                    super::global_state::with_value_bound_name(var, || eval(body, env, defs));
                 match prev {
                     Some(old) => {
                         env.insert(var.clone(), old);
@@ -1884,13 +1885,15 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::Unchanged(vars) => {
             let expanded = expand_unchanged_vars(vars, defs);
             for var in &expanded {
-                let current = env
-                    .get(var)
-                    .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))?;
+                let current = eval(&Expr::Var(var.clone()), env, defs)?;
                 let primed = crate::intern::primed_name(var);
-                let next = env
-                    .get(&primed)
-                    .ok_or_else(|| EvalError::undefined_var_with_env(primed, env, defs))?;
+                let next = match env.get(&primed) {
+                    Some(next) => next.clone(),
+                    None if super::global_state::is_value_bound_name(var) => {
+                        return Err(EvalError::undefined_var_with_env(primed, env, defs));
+                    }
+                    None => eval(&Expr::Prime(var.clone()), env, defs)?,
+                };
                 if current != next {
                     return Ok(Value::Bool(false));
                 }

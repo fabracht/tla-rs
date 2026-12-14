@@ -654,6 +654,14 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(then_br, subs)),
             Box::new(substitute_expr(else_br, subs)),
         ),
+        Expr::Let(..) if let Some((params, body)) = crate::eval::parameterized_let_op(expr) => {
+            let (params, body) = substitute_operator(&params, body, subs);
+            Expr::Let(
+                Arc::from("_params"),
+                Box::new(Expr::TupleLit(params.into_iter().map(Expr::Var).collect())),
+                Box::new(body),
+            )
+        }
         Expr::Let(var, binding, body) => {
             let binding = substitute_expr(binding, subs);
             let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
