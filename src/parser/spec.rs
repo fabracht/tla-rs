@@ -404,7 +404,7 @@ impl Parser {
         }
         let params = if *self.peek() == Token::LParen {
             self.advance();
-            let params = self.parse_var_list()?;
+            let params = self.parse_operator_params()?;
             self.expect(Token::RParen)?;
             Some(params)
         } else {
@@ -416,8 +416,42 @@ impl Parser {
             let inst = self.parse_instance(Some(name.clone()), params.unwrap_or_default())?;
             return Ok(Definition::Instance(inst));
         }
-        let body = self.parse_definition_body(column)?;
-        Ok(Definition::Operator { params, body })
+        let infix_params = params
+            .iter()
+            .flatten()
+            .filter_map(|param| param.strip_prefix('\\'))
+            .map(Arc::from)
+            .collect();
+        let enclosing = std::mem::replace(&mut self.infix_params, infix_params);
+        let body = self.parse_definition_body(column);
+        self.infix_params = enclosing;
+        Ok(Definition::Operator {
+            params,
+            body: body?,
+        })
+    }
+
+    fn parse_operator_params(&mut self) -> Result<Vec<Arc<str>>> {
+        let mut params = Vec::new();
+        loop {
+            match self.infix_param() {
+                Some(symbol) => {
+                    self.pos += 3;
+                    params.push(crate::ast::infix_key(&symbol));
+                }
+                None => params.push(self.parse_param()?),
+            }
+            if *self.peek() != Token::Comma {
+                return Ok(params);
+            }
+            self.advance();
+        }
+    }
+
+    fn infix_param(&self) -> Option<Arc<str>> {
+        let symbol = Self::infix_op_name(self.peek_n(1))?;
+        (*self.peek() == Token::Underscore && *self.peek_n(2) == Token::Underscore)
+            .then_some(symbol)
     }
 
     /// A definition's body, which must end where the next definition or
@@ -510,6 +544,11 @@ impl Parser {
         self.advance();
         let mut params = Vec::new();
         while !matches!(self.peek(), Token::RParen | Token::EqEq | Token::Eof) {
+            if let Some(symbol) = self.infix_param() {
+                self.pos += 3;
+                params.push(crate::ast::infix_key(&symbol));
+                continue;
+            }
             match self.advance() {
                 Token::Ident(param) => params.push(param),
                 Token::Underscore => params.push("_".into()),

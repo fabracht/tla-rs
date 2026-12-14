@@ -567,11 +567,18 @@ impl Parser {
     fn peek_infix(&self, level: InfixLevel) -> Option<Arc<str>> {
         let name = match self.peek() {
             Token::CustomOp(name) => name.clone(),
-            token => {
-                Self::infix_op_name(token).filter(|name| self.user_infix_ops.contains(name))?
-            }
+            token => Self::infix_op_name(token).filter(|name| {
+                self.user_infix_ops.contains(name) || self.infix_params.contains(name)
+            })?,
         };
-        (InfixLevel::of(&name) == level).then_some(name)
+        if InfixLevel::of(&name) != level {
+            return None;
+        }
+        Some(if self.infix_params.contains(&name) {
+            crate::ast::infix_key(&name)
+        } else {
+            name
+        })
     }
 
     pub(super) fn parse_fn_merge(&mut self) -> Result<Expr> {
