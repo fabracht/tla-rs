@@ -123,6 +123,30 @@ pub(crate) fn is_rigid_name(name: &Arc<str>) -> bool {
 }
 
 thread_local! {
+    static VALUE_BOUND_NAMES: RefCell<Vec<Arc<str>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct PopValueBoundName;
+
+impl Drop for PopValueBoundName {
+    fn drop(&mut self) {
+        VALUE_BOUND_NAMES.with(|names| names.borrow_mut().pop());
+    }
+}
+
+pub(crate) fn with_value_bound_name<T>(name: &Arc<str>, body: impl FnOnce() -> T) -> T {
+    VALUE_BOUND_NAMES.with(|names| names.borrow_mut().push(name.clone()));
+    let pop = PopValueBoundName;
+    let result = body();
+    drop(pop);
+    result
+}
+
+pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
+    VALUE_BOUND_NAMES.with(|names| names.borrow().contains(name))
+}
+
+thread_local! {
     static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
 }
 
