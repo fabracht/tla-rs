@@ -6089,6 +6089,14 @@ fn test_should_error_comparing_values_of_different_kinds() {
             "membership_record_set_kinds",
             "Attempted to check if non-record 1 is in the set of records",
         ),
+        (
+            "equality_model_values_in_tlc_order",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "equality_records_every_field_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
     ] {
         let path = format!("test_cases/should_error/{name}.tla");
         for use_inference_engine in [false, true] {
@@ -6159,6 +6167,23 @@ fn test_should_pass_comparisons_decided_by_domains_and_tlc_order() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
             other => panic!(
                 "equality_kinds_domains.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_comparisons_paired_by_model_values_and_string_order() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_member_order.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_member_order.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
             ),
         }
     }
