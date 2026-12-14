@@ -1874,13 +1874,8 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::Unchanged(vars) => {
             let expanded = expand_unchanged_vars(vars, defs);
             for var in &expanded {
-                let current = env
-                    .get(var)
-                    .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))?;
-                let primed = crate::intern::primed_name(var);
-                let next = env
-                    .get(&primed)
-                    .ok_or_else(|| EvalError::undefined_var_with_env(primed, env, defs))?;
+                let current = eval(&Expr::Var(var.clone()), env, defs)?;
+                let next = eval(&Expr::Prime(var.clone()), env, defs)?;
                 if current != next {
                     return Ok(Value::Bool(false));
                 }

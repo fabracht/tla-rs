@@ -494,6 +494,24 @@ fn test_should_pass_init_through_operators_on_both_engines() {
     }
 }
 
+#[test]
+fn test_should_pass_unchanged_bound_name_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/unchanged_bound_name/unchanged_bound_name.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(path, config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats)
+                if stats.states_explored == 192 && stats.transitions == 704),
+            "unchanged_bound_name.tla (inference engine: {use_inference_engine}): expected 192 \
+             states and 704 transitions, got: {result:?}"
+        );
+    }
+}
+
 /// A parameterized `LET` operator (`LET Double(n) == n * 2 IN Double(x) < 8`)
 /// used in an invariant must resolve on both engines — the parser encodes it as a
 /// `_params` marker that the evaluator now expands into a definition.
