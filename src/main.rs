@@ -176,6 +176,13 @@ fn extract_stats(result: &CheckResult) -> Option<&CheckStats> {
     }
 }
 
+fn print_more_states_hint(max_states: Option<usize>, action: &str) {
+    if let Some(limit) = max_states {
+        println!("To continue exploration:");
+        println!("  --max-states {}   {action}", limit.saturating_mul(2));
+    }
+}
+
 fn run_sweep(
     spec: &Spec,
     base_domains: &Env,
@@ -350,7 +357,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut config = CheckerConfig::new();
+    let mut config = CheckerConfig {
+        max_states: None,
+        max_depth: None,
+        ..CheckerConfig::default()
+    };
     if std::env::var("TLA_ENGINE").ok().as_deref() == Some("inference") {
         config.use_inference_engine = true;
     }
@@ -418,10 +429,13 @@ fn main() -> ExitCode {
                     eprintln!("--max-states requires a value");
                     return ExitCode::FAILURE;
                 }
-                config.max_states = args[i].parse().unwrap_or_else(|_| {
-                    eprintln!("invalid value for --max-states");
-                    std::process::exit(1);
-                });
+                match args[i].parse() {
+                    Ok(limit) => config.max_states = Some(limit),
+                    Err(_) => {
+                        eprintln!("invalid value for --max-states");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
             "--max-depth" => {
                 i += 1;
@@ -429,10 +443,13 @@ fn main() -> ExitCode {
                     eprintln!("--max-depth requires a value");
                     return ExitCode::FAILURE;
                 }
-                config.max_depth = args[i].parse().unwrap_or_else(|_| {
-                    eprintln!("invalid value for --max-depth");
-                    std::process::exit(1);
-                });
+                match args[i].parse() {
+                    Ok(limit) => config.max_depth = Some(limit),
+                    Err(_) => {
+                        eprintln!("invalid value for --max-depth");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
             "--max-powerset" => {
                 i += 1;
@@ -538,7 +555,7 @@ fn main() -> ExitCode {
                 config.check_refinement = Some(args[i].clone().into());
             }
             "--quick" | "-q" => {
-                config.max_states = 10_000;
+                config.max_states = Some(10_000);
                 config.quick_mode = true;
             }
             "--verbose" | "-v" => {
@@ -707,9 +724,9 @@ fn main() -> ExitCode {
                 );
                 println!("                             e.g. --symmetry Serials (not a number)");
                 println!(
-                    "  --max-states N             Maximum states to explore (default: 1000000)"
+                    "  --max-states N             Maximum states to explore (default: no limit)"
                 );
-                println!("  --max-depth N              Maximum trace depth (default: 100)");
+                println!("  --max-depth N              Maximum trace depth (default: no limit)");
                 println!(
                     "  --max-powerset N           Max set size for SUBSET enumeration (default: 20)"
                 );
@@ -1547,13 +1564,12 @@ fn main() -> ExitCode {
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
                 print_violations_before_end(&stats);
-                println!("To continue exploration:");
-                println!(
-                    "  --max-states {}   Explore more states",
-                    config.max_states * 2
-                );
+                print_more_states_hint(config.max_states, "Explore more states");
             } else {
-                println!("State limit reached ({} states)", config.max_states);
+                match config.max_states {
+                    Some(limit) => println!("State limit reached ({limit} states)"),
+                    None => println!("State limit reached"),
+                }
                 println!();
                 println!("Summary of explored state space:");
                 println!("  States explored: {}", stats.states_explored);
@@ -1562,11 +1578,7 @@ fn main() -> ExitCode {
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
                 print_violations_before_end(&stats);
-                println!("To continue exploration:");
-                println!(
-                    "  --max-states {}   Double the limit",
-                    config.max_states * 2
-                );
+                print_more_states_hint(config.max_states, "Double the limit");
                 println!();
                 println!("To reduce state space:");
                 println!(
@@ -1575,7 +1587,10 @@ fn main() -> ExitCode {
             }
         }
         CheckResult::MaxDepthExceeded(stats) => {
-            println!("Depth limit exceeded ({} levels)", config.max_depth);
+            match config.max_depth {
+                Some(limit) => println!("Depth limit exceeded ({limit} levels)"),
+                None => println!("Depth limit exceeded"),
+            }
             println!();
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);

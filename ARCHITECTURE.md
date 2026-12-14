@@ -276,7 +276,7 @@ The legacy engine (`enumerate.rs`, `candidates.rs`, and `init.rs` for `Init`) in
 
 ### Configuration and results
 
-`CheckerConfig` carries limits (`max_states` default 1,000,000, `max_depth` default 100, optional `max_seconds`), symmetry constants, deadlock and liveness switches, `liveness_engine` (`Tableau` default, `Legacy`), output options (verbosity, JSON, DOT path/mode, trace JSON path), `continue_on_violation`, `count_properties`, cfg `CONSTRAINT`s (`state_constraints`) and `VIEW`, `symbolic_integers`, enumeration caps, `check_refinement`, and the names of cfg `PROPERTY` definitions.
+`CheckerConfig` carries limits (`max_states` and `max_depth`, `None` for no limit; `CheckerConfig::default` sets 1,000,000 and 100, which the WebAssembly API and library callers keep, the `tla` CLI sets neither unless `--max-states`, `--max-depth` or `--quick` is given, and the MCP `check_spec` takes both from its required inputs; optional `max_seconds`), symmetry constants, deadlock and liveness switches, `liveness_engine` (`Tableau` default, `Legacy`), output options (verbosity, JSON, DOT path/mode, trace JSON path), `continue_on_violation`, `count_properties`, cfg `CONSTRAINT`s (`state_constraints`) and `VIEW`, `symbolic_integers`, enumeration caps, `check_refinement`, and the names of cfg `PROPERTY` definitions.
 
 `CheckResult` variants: `Ok`, `InvariantViolation`, `PropertyViolation` (kind `Init` or `Action`), `RefinementViolation`, `LivenessViolation`, `Deadlock`, `InitError`, `NextError`, `InvariantError`, `LivenessError`, `MaxStatesExceeded`, `MaxDepthExceeded`, `MaxTimeExceeded`, `NoInitialStates`, `PrepareError` (`PrepareSpecError`: module load/parse, missing constants, ASSUME failure, non-model-value symmetry set, refinement config, untranslatable liveness property, bad constant substitution).
 
@@ -341,7 +341,7 @@ Liveness runs after the BFS when `--check-liveness` is given or the cfg has a `P
 
 `check_liveness_properties` builds a `StateGraph` from the collected edges and adds a stuttering self-loop to every state that lacks one, since `[][Next]_v` always admits stuttering; fairness then rules out stutter cycles where a fair action stays enabled. An edge whose successor was renamed by symmetry or merged by `VIEW` records the state actually reached (`Edge::renamed`), and actions and step formulas are evaluated on it.
 
-Under `SYMMETRY`, liveness is checked on the graph expanded by the symmetry group (`expand_by_symmetry`): every renaming of every representative, with steps renamed accordingly, built by BFS from the renamed initial states. If the expansion would exceed `--max-states`, or a `VIEW` is also set, it falls back to representative states with a warning. Verdicts are meant to match TLC without `SYMMETRY`, since TLC's symmetry reduction is unsound for liveness.
+Under `SYMMETRY`, liveness is checked on the graph expanded by the symmetry group (`expand_by_symmetry`): every renaming of every representative, with steps renamed accordingly, built by BFS from the renamed initial states. If the expansion would exceed `--max-states` (when one is given), or a `VIEW` is also set, it falls back to representative states with a warning. Verdicts are meant to match TLC without `SYMMETRY`, since TLC's symmetry reduction is unsound for liveness.
 
 ### Fairness
 
@@ -462,6 +462,6 @@ cargo bench                         # Criterion benchmarks (benches/model_checki
 - `State` is a `Vec<Value>` indexed by variable position, and `Value` collections are `Arc`-shared, so cloning a state copies pointers rather than collections.
 - `Env` is a linear association list with an `Arc` pointer-equality fast path; interned names make that path the common one.
 - Edges are collected only when liveness checking or DOT export needs them.
-- Symmetry reduction and `VIEW` reduce the explored state space; the liveness check under symmetry works on the expanded graph and is bounded by `--max-states`.
+- Symmetry reduction and `VIEW` reduce the explored state space; the liveness check under symmetry works on the expanded graph and is bounded by `--max-states` when one is given.
 - Successor generation, deduplication and parent bookkeeping are sequential; the checker is single-threaded.
 - `--features profiling` reports time spent in `init_states` and `next_states`; `--features dhat` profiles heap allocation.

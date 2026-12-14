@@ -318,8 +318,8 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
         }
     };
 
-    loaded.checker_config.max_states = input.max_states as usize;
-    loaded.checker_config.max_depth = input.max_depth as usize;
+    loaded.checker_config.max_states = Some(input.max_states as usize);
+    loaded.checker_config.max_depth = Some(input.max_depth as usize);
     loaded.checker_config.max_seconds = Some(input.max_seconds);
     if let Some(allow_deadlock) = input.allow_deadlock {
         loaded.checker_config.allow_deadlock = allow_deadlock;

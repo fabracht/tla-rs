@@ -469,7 +469,7 @@ fn bench_liveness_edge_reuse(c: &mut Criterion) {
     let config = CheckerConfig {
         allow_deadlock: true,
         check_liveness: true,
-        max_depth: 1_000,
+        max_depth: Some(1_000),
         ..quiet_config()
     };
 

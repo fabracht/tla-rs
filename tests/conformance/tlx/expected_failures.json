@@ -360,13 +360,6 @@
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
-  "id": "LS5",
-  "tlc": "pass 30006",
-  "observed": "limit",
-  "group": "exploration limit reached",
-  "reason": "exploration limit reached: max_depth_exceeded:"
- },
- {
   "id": "LX1",
   "tlc": "violation property",
   "observed": "error",

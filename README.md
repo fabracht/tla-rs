@@ -44,8 +44,8 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | `-c`, `--constant NAME=VALUE` | Set a constant value |
 | `-s`, `--symmetry CONST` | Enable symmetry reduction for a set constant |
 | `--config PATH` | Load TLC-style cfg file (auto-discovers `Spec.cfg` next to `Spec.tla`) |
-| `--max-states N` | Maximum states to explore (default: 1000000) |
-| `--max-depth N` | Maximum trace depth (default: 100) |
+| `--max-states N` | Maximum states to explore (default: no limit, as TLC) |
+| `--max-depth N` | Maximum trace depth (default: no limit, as TLC) |
 | `-q`, `--quick` | Quick exploration (limit: 10,000 states) |
 | `--export-dot FILE` | Export state graph to DOT format |
 | `--dot-mode MODE` | DOT mode: `full`, `trace`, `clean` (default), `choices` |

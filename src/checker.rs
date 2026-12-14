@@ -30,8 +30,8 @@ use crate::symmetry::SymmetryConfig;
 
 #[derive(Debug)]
 pub struct CheckerConfig {
-    pub max_states: usize,
-    pub max_depth: usize,
+    pub max_states: Option<usize>,
+    pub max_depth: Option<usize>,
     pub max_seconds: Option<u64>,
     pub symmetric_constants: Vec<Arc<str>>,
     /// The cfg `SYMMETRY` definition, by name: a set of permutations of model values.
@@ -103,8 +103,8 @@ impl LivenessEngine {
 impl Default for CheckerConfig {
     fn default() -> Self {
         Self {
-            max_states: 1_000_000,
-            max_depth: 100,
+            max_states: Some(1_000_000),
+            max_depth: Some(100),
             max_seconds: None,
             symmetric_constants: Vec::new(),
             symmetry_definition: None,
@@ -927,12 +927,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     }
 
     if !config.quiet {
-        let limit_desc = if config.quick_mode {
-            format!("{} states, quick mode", config.max_states)
-        } else {
-            format!("{} states", config.max_states)
+        let limit_desc = match (config.max_states, config.quick_mode) {
+            (Some(limit), true) => format!("limit: {limit} states, quick mode"),
+            (Some(limit), false) => format!("limit: {limit} states"),
+            (None, _) => "no state limit".to_string(),
         };
-        eprintln!("  Starting exploration (limit: {})...", limit_desc);
+        eprintln!("  Starting exploration ({limit_desc})...");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1377,7 +1377,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
         }
 
-        if stats.states_explored > config.max_states {
+        if config
+            .max_states
+            .is_some_and(|limit| stats.states_explored > limit)
+        {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
             record_violation_breakdown(
@@ -1389,7 +1392,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             return CheckResult::MaxStatesExceeded(stats);
         }
 
-        if depth > config.max_depth {
+        if config.max_depth.is_some_and(|limit| depth > limit) {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
             record_violation_breakdown(
@@ -2271,7 +2274,7 @@ struct SymmetryExpansion {
 fn expand_by_symmetry(
     symmetry: &SymmetryConfig,
     reduced: &ReducedGraph<'_>,
-    limit: usize,
+    limit: Option<usize>,
     time_exceeded: &dyn Fn() -> bool,
 ) -> Result<SymmetryExpansion, ExpansionFailure> {
     use ExpansionFailure::{NotARenaming, OutOfTime, TooLarge};
@@ -2289,7 +2292,7 @@ fn expand_by_symmetry(
             .chain(renamed_successors.values()),
     );
     let group = symmetry
-        .group(limit / states.len().max(1))
+        .group(limit.map_or(usize::MAX, |limit| limit / states.len().max(1)))
         .ok_or(TooLarge)?;
     let position: HashMap<&crate::symmetry::Permutation, usize> =
         group.iter().enumerate().map(|(i, p)| (p, i)).collect();
@@ -2346,7 +2349,7 @@ fn expand_by_symmetry(
         }
     }
     while let Some(node) = queue.pop_front() {
-        if expansion.states.len() > limit {
+        if limit.is_some_and(|limit| expansion.states.len() > limit) {
             return Err(TooLarge);
         }
         if time_exceeded() {
