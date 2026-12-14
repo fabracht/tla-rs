@@ -1830,6 +1830,120 @@ fn test_should_error_init_error() {
     );
 }
 
+/// An evaluation error in `Init` is reported by both engines, as by TLC ("The
+/// second argument of \div is 0"), even when no candidate of the variable
+/// evaluates (#236) or another branch of an `\E` gives one.
+#[test]
+fn test_should_error_init_evaluation_error_on_both_engines() {
+    for name in [
+        "inference_init_div_zero",
+        "inference_init_exists_branch_error",
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::InitError(error) => assert!(
+                    error.to_string().contains("division by zero"),
+                    "{name}.tla (inference: {use_inference_engine}): {error}"
+                ),
+                other => panic!(
+                    "{name}.tla (inference: {use_inference_engine}) must fail evaluating Init, got: {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// An evaluation error in one branch of an `\E` after a guard conjunct of `Next`
+/// is reported by both engines, as by TLC ("The second argument of % should be a
+/// positive number"), rather than the branch being dropped (#297).
+#[test]
+fn test_should_error_next_exists_after_guard_on_both_engines() {
+    let path = Path::new("test_cases/should_error/inference_next_exists_after_guard.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::NextError(error, ..) => assert!(
+                error
+                    .to_string()
+                    .contains("second argument of % should be a positive number"),
+                "inference: {use_inference_engine}: {error}"
+            ),
+            other => panic!(
+                "inference_next_exists_after_guard.tla (inference: {use_inference_engine}) must fail evaluating Next, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// Expressions that would fail behind a guard TLC respects (a false conjunct
+/// before them, an `IF`/`CASE` branch not taken, a false `=>` antecedent, an
+/// unused operator argument or `LET` definition) are not errors: TLC finds 5
+/// distinct states and no error.
+#[test]
+fn test_should_pass_inference_guarded_errors_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/inference_guarded_errors.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 5),
+            other => panic!(
+                "inference_guarded_errors.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// Checking where an evaluation error is reached does not evaluate a guard of
+/// `Next` once more: its `TLCSet` runs as often as without the check, so
+/// `TLCGet(1) <= 2` holds, as in TLC (2 distinct states, no error).
+#[test]
+fn test_should_pass_inference_guard_tlcset_once_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/inference_guard_tlcset_once.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "inference_guard_tlcset_once.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// An error behind a guard that does not take its branch does not make the
+/// branch run again: the `TLCSet` in it runs as often as without the check, so
+/// `TLCGet(1) <= 1` holds, as in TLC (2 distinct states, no error).
+#[test]
+fn test_should_pass_inference_branch_tlcset_once_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/inference_branch_tlcset_once.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "inference_branch_tlcset_once.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn test_should_error_next_error() {
     let path = Path::new("test_cases/should_error/next_error.tla");
