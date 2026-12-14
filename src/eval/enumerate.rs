@@ -79,7 +79,9 @@ pub(crate) fn next_states_impl(
 /// relation: binding its primed values into the current state and evaluating
 /// `Next` must yield `true`. This catches an engine fabricating a successor the
 /// relation forbids — the failure mode that turns a real violation into a false
-/// pass or a bogus counterexample. Compiled out of release builds.
+/// pass or a bogus counterexample. Compiled out of release builds. Skipped when
+/// evaluating `Next` once more could be observed (`TLCSet`, `Print`, `TLCGet`,
+/// ...), so that a debug build checks the same behaviors as a release build.
 #[cfg(debug_assertions)]
 fn debug_assert_successors_satisfy_next(
     next: &Expr,
@@ -88,6 +90,9 @@ fn debug_assert_successors_satisfy_next(
     defs: &Definitions,
     results: &[Transition],
 ) {
+    if super::ast_utils::evaluation_is_observable(next, defs) {
+        return;
+    }
     for transition in results {
         for (i, primed) in primed_vars.iter().enumerate() {
             if let Some(val) = transition.state.values.get(i) {
