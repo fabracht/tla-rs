@@ -2276,8 +2276,11 @@ struct ReducedGraph<'a> {
 
 /// Why liveness under `SYMMETRY` cannot run on the expanded graph.
 enum ExpansionFailure {
-    /// The expanded graph would exceed `--max-states`.
-    TooLarge,
+    GroupTooLarge {
+        order: Option<usize>,
+        representatives: usize,
+    },
+    GraphTooLarge,
     /// A recorded successor is not a renaming of the representative it was stored
     /// as, so the expansion cannot rename the step.
     NotARenaming,
@@ -2308,7 +2311,7 @@ fn expand_by_symmetry(
     limit: usize,
     time_exceeded: &dyn Fn() -> bool,
 ) -> Result<SymmetryExpansion, ExpansionFailure> {
-    use ExpansionFailure::{NotARenaming, OutOfTime, TooLarge};
+    use ExpansionFailure::{GraphTooLarge, GroupTooLarge, NotARenaming, OutOfTime};
     let ReducedGraph {
         states,
         parent,
@@ -2324,7 +2327,10 @@ fn expand_by_symmetry(
     );
     let group = symmetry
         .group(limit / states.len().max(1))
-        .ok_or(TooLarge)?;
+        .ok_or(GroupTooLarge {
+            order: symmetry.order(),
+            representatives: states.len(),
+        })?;
     let position: HashMap<&crate::symmetry::Permutation, usize> =
         group.iter().enumerate().map(|(i, p)| (p, i)).collect();
     let identity = group
@@ -2381,7 +2387,7 @@ fn expand_by_symmetry(
     }
     while let Some(node) = queue.pop_front() {
         if expansion.states.len() > limit {
-            return Err(TooLarge);
+            return Err(GraphTooLarge);
         }
         if time_exceeded() {
             return Err(OutOfTime);
@@ -2443,6 +2449,22 @@ fn add_expanded(
     index
 }
 
+fn unexpanded_symmetry(
+    spec: &Spec,
+    reason: &str,
+) -> Result<Option<SymmetryExpansion>, LivenessError> {
+    match spec.liveness_properties.first() {
+        Some(property) => Err(LivenessError::property(&property.name)(
+            EvalError::domain_error(format!(
+                "liveness under SYMMETRY was not checked: {reason}. On the representative \
+                 states alone a property can be reported violated when it holds, or hold when \
+                 it is violated, so no verdict is given"
+            )),
+        )),
+        None => Ok(None),
+    }
+}
+
 fn check_liveness_properties(
     ctx: LivenessContext<'_>,
     states: &IndexSet<State>,
@@ -2477,15 +2499,12 @@ fn check_liveness_properties(
     let expansion = if symmetry.is_empty() {
         None
     } else if config.view.is_some() {
-        if !config.quiet {
-            eprintln!(
-                "  Warning: liveness under SYMMETRY with a VIEW is checked on representative \
-                 states: a step the VIEW merges into a state it did not reach is not a \
-                 renaming, so the graph cannot be expanded by the symmetry group; a property \
-                 stated per element of a symmetric set may be reported violated when it is not"
-            );
-        }
-        None
+        unexpanded_symmetry(
+            spec,
+            "a VIEW is set, and a step the VIEW merges into a state it did not reach is not \
+             a renaming, so the graph cannot be expanded by the symmetry group; rerun without \
+             SYMMETRY or without the VIEW",
+        )?
     } else {
         let reduced = ReducedGraph {
             states,
@@ -2498,25 +2517,33 @@ fn check_liveness_properties(
         match expand_by_symmetry(symmetry, &reduced, limit, &time_exceeded) {
             Ok(expansion) => Some(expansion),
             Err(ExpansionFailure::OutOfTime) => return Ok(LivenessCheckOutcome::TimeExceeded),
-            Err(failure) => {
-                if !config.quiet {
-                    let reason = match failure {
-                        ExpansionFailure::TooLarge => format!(
-                            "the graph without symmetry reduction would exceed {limit} states"
-                        ),
-                        _ => "a successor reached under SYMMETRY is not a renaming of the \
-                              representative it was stored as"
-                            .to_string(),
-                    };
-                    eprintln!(
-                        "  Warning: liveness under SYMMETRY is checked on representative \
-                         states: {reason}, so a property stated per element of a symmetric \
-                         set may be reported violated when it is not, and a counterexample \
-                         may not be a behavior"
-                    );
-                }
-                None
+            Err(ExpansionFailure::GroupTooLarge {
+                order,
+                representatives,
+            }) => {
+                let permutations =
+                    order.map_or_else(|| "too many".to_string(), |order| order.to_string());
+                unexpanded_symmetry(
+                    spec,
+                    &format!(
+                        "the symmetry group ({permutations} permutations) times the \
+                         {representatives} representative states exceeds the budget of {limit} \
+                         states; rerun without SYMMETRY, or with a larger --max-states"
+                    ),
+                )?
             }
+            Err(ExpansionFailure::GraphTooLarge) => unexpanded_symmetry(
+                spec,
+                &format!(
+                    "the graph expanded by the symmetry group exceeds the budget of {limit} \
+                     states; rerun without SYMMETRY, or with a larger --max-states"
+                ),
+            )?,
+            Err(ExpansionFailure::NotARenaming) => unexpanded_symmetry(
+                spec,
+                "a successor reached under SYMMETRY is not a renaming of the representative it \
+                 was stored as; rerun without SYMMETRY",
+            )?,
         }
     };
     let no_renaming = HashMap::new();
