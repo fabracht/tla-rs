@@ -1349,17 +1349,12 @@ fn cfg_definition<'a>(
         .filter(|_| !theorem_names.contains(name))
 }
 
-/// The definition that stands for `name` once the cfg's `Op <- Def` and
-/// `Op = value` substitutions are followed: `name` itself when none replaces it.
+/// The definition that stands for `name` under the cfg's `name <- Def` or
+/// `name = value` substitution: `name` itself when none replaces it.
 fn replacing_definition(name: &Arc<str>, overrides: &crate::parser::OperatorOverrides) -> Arc<str> {
-    let mut definition = name.clone();
-    for _ in 0..overrides.len() {
-        match overrides.get(&definition) {
-            Some(replaced) if replaced.target != definition => definition = replaced.target.clone(),
-            _ => break,
-        }
-    }
-    definition
+    overrides
+        .get(name)
+        .map_or_else(|| name.clone(), |replaced| replaced.target.clone())
 }
 
 /// The body `expr` stands for when it only names another zero-parameter

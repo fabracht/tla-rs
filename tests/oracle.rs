@@ -5749,8 +5749,9 @@ fn test_should_pass_permutations_functions() {
 /// a variable (also through the condition of an `IF`), an empty definition, a set
 /// built from a function set or a `SUBSET`, which TLC does not enumerate ("The
 /// symmetry operator must specify a set of functions": a filter of one, a `UNION`
-/// of one or holding one, a `CHOOSE` among them, a tuple's element), and a `LET`,
-/// on which TLC fails.
+/// of one or holding one, a `CHOOSE` among them, a tuple's, record's or built
+/// function's element, the `DOMAIN` of a function on one), and a `LET`, on which
+/// TLC fails.
 #[test]
 fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
@@ -5779,6 +5780,18 @@ fn test_should_error_invalid_symmetry() {
         ),
         (
             "symmetry_tuple_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_domain_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_record_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_applied_function_set",
             "which TLC does not enumerate",
         ),
         ("symmetry_let", "but it is a LET"),
@@ -5978,7 +5991,11 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
 /// is an `IF` whose constant condition yields no permutation. A definition that
 /// only names another applies it to no argument, so it is applied, in parentheses
 /// too, and so is a filter of `Permutations`. A cfg `Sym <- Other` counts the
-/// arguments of `Other` as written.
+/// arguments of `Other` as written. Values TLC enumerates are applied: the
+/// `DOMAIN` of a function on `Permutations`, a `UNION` of singletons, a user
+/// infix operator's value, a `CHOOSE` of a subset of `Permutations`. A `CHOOSE`
+/// between a function set and `{}`, whose form depends on TLC's order, is not
+/// applied, with a warning: 2 states, as TLC, which picks `{}`.
 #[test]
 fn test_should_pass_symmetry_through_operators() {
     for (name, states) in [
@@ -6001,6 +6018,11 @@ fn test_should_pass_symmetry_through_operators() {
         ("symmetry_parenthesized_definition", 2),
         ("symmetry_filter_of_permutations", 1),
         ("symmetry_override_reverse", 1),
+        ("symmetry_domain_of_permutations", 1),
+        ("symmetry_union_of_singletons", 1),
+        ("symmetry_infix_operator", 1),
+        ("symmetry_choose_subset", 1),
+        ("symmetry_choose_mixed", 2),
     ] {
         let path = format!("test_cases/should_pass/symmetry_through_operators/{name}.tla");
         match check_spec_file(Path::new(&path)) {
