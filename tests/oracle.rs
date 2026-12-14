@@ -5746,9 +5746,11 @@ fn test_should_pass_permutations_functions() {
 
 /// A cfg `SYMMETRY` TLC rejects is an error, as in TLC: explicit sequences or
 /// numbers ("The symmetry values must be function records"), a definition reading
-/// a variable (also through the condition of an `IF`), an empty definition, a
-/// filter of a function set, which TLC does not enumerate ("The symmetry operator
-/// must specify a set of functions"), and a `LET`, on which TLC fails.
+/// a variable (also through the condition of an `IF`), an empty definition, a set
+/// built from a function set or a `SUBSET`, which TLC does not enumerate ("The
+/// symmetry operator must specify a set of functions": a filter of one, a `UNION`
+/// of one or holding one, a `CHOOSE` among them, a tuple's element), and a `LET`,
+/// on which TLC fails.
 #[test]
 fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
@@ -5760,6 +5762,23 @@ fn test_should_error_invalid_symmetry() {
         ("symmetry_if_variable", "evaluating it failed"),
         (
             "symmetry_function_set_filter",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_union_of_subset_filter",
+            "which TLC does not enumerate",
+        ),
+        ("symmetry_union_subset", "which TLC does not enumerate"),
+        (
+            "symmetry_union_with_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_choose_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_tuple_function_set",
             "which TLC does not enumerate",
         ),
         ("symmetry_let", "but it is a LET"),
@@ -5958,7 +5977,8 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
 /// unused second argument, a function application, a set difference: #411), nor
 /// is an `IF` whose constant condition yields no permutation. A definition that
 /// only names another applies it to no argument, so it is applied, in parentheses
-/// too, and so is a filter of `Permutations`.
+/// too, and so is a filter of `Permutations`. A cfg `Sym <- Other` counts the
+/// arguments of `Other` as written.
 #[test]
 fn test_should_pass_symmetry_through_operators() {
     for (name, states) in [
@@ -5980,6 +6000,7 @@ fn test_should_pass_symmetry_through_operators() {
         ("symmetry_definition_enumeration", 2),
         ("symmetry_parenthesized_definition", 2),
         ("symmetry_filter_of_permutations", 1),
+        ("symmetry_override_reverse", 1),
     ] {
         let path = format!("test_cases/should_pass/symmetry_through_operators/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -5989,20 +6010,53 @@ fn test_should_pass_symmetry_through_operators() {
     }
 }
 
-/// A `SYMMETRY` whose call has more arguments than its value has permutations is
-/// not applied, as in TLC, so the state it would merge with the initial one is
-/// explored and violates the invariant.
+/// A `SYMMETRY` whose operator, as written, has at least as many arguments as
+/// its value has permutations is not applied, as in TLC, so the state it would
+/// merge with the initial one is explored and violates the invariant: a call
+/// with an unused argument, one defined in a module the spec extends, and a
+/// definition the cfg replaces (`Sym <- Other`) by such a call, also when `Other`
+/// is defined in a module the spec extends.
 #[test]
-fn test_should_violate_symmetry_call_extra_argument() {
-    let path = Path::new(
+fn test_should_violate_symmetry_operator_arguments() {
+    for path in [
         "test_cases/should_violate/symmetry_call_extra_argument/symmetry_call_extra_argument_invariant.tla",
-    );
-    match check_spec_file(path) {
-        CheckResult::InvariantViolation(..) => {}
-        other => {
-            panic!("symmetry_call_extra_argument_invariant.tla should violate Inv, got: {other:?}")
+        "test_cases/should_violate/symmetry_extends/symmetry_extends_invariant.tla",
+        "test_cases/should_violate/symmetry_override/symmetry_override_invariant.tla",
+        "test_cases/should_violate/symmetry_override_extends/symmetry_override_extends_invariant.tla",
+    ] {
+        match check_spec_file(Path::new(path)) {
+            CheckResult::InvariantViolation(..) => {}
+            other => panic!("{path} should violate Inv, got: {other:?}"),
         }
     }
+}
+
+/// A cfg value for the `SYMMETRY` definition (`Sym = {a, b}`) is refused, as TLC
+/// refuses it ("The symmetry function Sym must specify a set of permutations").
+#[test]
+fn test_should_error_symmetry_value_override() {
+    let path = Path::new("test_cases/should_error/symmetry_invalid/symmetry_value_override.tla");
+    let input = fs::read_to_string(path).expect("failed to read spec file");
+    let spec = parse(&input).expect("spec parses");
+    let cfg_input =
+        fs::read_to_string(path.with_extension("cfg")).expect("failed to read cfg file");
+    let tlc_cfg = parse_cfg(&cfg_input).expect("failed to parse cfg");
+    let mut spec =
+        override_operators(&tlc_cfg, spec, &input, Some(path), &[]).expect("overrides apply");
+    let mut config = CheckerConfig::default();
+    let result = apply_config(
+        &tlc_cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    );
+    assert!(
+        matches!(&result, Err(message) if message.contains("is given a value in the cfg")),
+        "{result:?}"
+    );
 }
 
 /// Liveness under a `SYMMETRY` reached through an `IF` and an operator call runs

@@ -1136,7 +1136,13 @@ pub fn apply_config(
     {
         match cfg_definition(&spec.definitions, &spec.theorem_names, sym_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
-                let arguments = match spec.operator_arities.get(sym_name) {
+                let written = replacing_definition(sym_name, &spec.operator_overrides);
+                if is_value_definition(&written) {
+                    return Err(format!(
+                        "SYMMETRY definition '{sym_name}' is given a value in the cfg: TLC requires it to be a definition, a set of permutations"
+                    ));
+                }
+                let arguments = match spec.operator_arities.get(&written) {
                     Some(arguments) => *arguments,
                     None => Some(crate::parser::sany_argument_count(expr)),
                 };
@@ -1341,6 +1347,19 @@ fn cfg_definition<'a>(
     definitions
         .get(name)
         .filter(|_| !theorem_names.contains(name))
+}
+
+/// The definition that stands for `name` once the cfg's `Op <- Def` and
+/// `Op = value` substitutions are followed: `name` itself when none replaces it.
+fn replacing_definition(name: &Arc<str>, overrides: &crate::parser::OperatorOverrides) -> Arc<str> {
+    let mut definition = name.clone();
+    for _ in 0..overrides.len() {
+        match overrides.get(&definition) {
+            Some(replaced) if replaced.target != definition => definition = replaced.target.clone(),
+            _ => break,
+        }
+    }
+    definition
 }
 
 /// The body `expr` stands for when it only names another zero-parameter

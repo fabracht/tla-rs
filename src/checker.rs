@@ -1997,7 +1997,8 @@ fn passes_action_constraints(
 /// definition that is an empty set (not a union) is an error, and a definition
 /// whose operator has at least as many arguments as its value has permutations
 /// is not applied, counting the `arguments` of that operator as written. A
-/// definition TLC leaves unenumerated (`[S -> S]` or a subset of it) and one
+/// definition TLC leaves unenumerated (`[S -> S]`, a `SUBSET`, or a subset of
+/// one: [`unenumerated_in_tlc`]) and one
 /// that is a `LET` are errors, as in TLC. A permutation that completes no set (a
 /// single swap, say) is not applied either, with a warning: TLC would apply the
 /// group it generates.
@@ -2016,7 +2017,7 @@ fn symmetry_of_definition(
     }
     if unenumerated_in_tlc(definition, constants, defs, &mut Vec::new()) {
         return Err(invalid(
-            "it must be a set of functions TLC enumerates, but it is a function set `[S -> T]`, or a subset or union of one, which TLC does not enumerate".to_string(),
+            "it must be a set of functions TLC enumerates, but it is built from a function set `[S -> T]` or a `SUBSET`, which TLC does not enumerate".to_string(),
         ));
     }
     let mut permuted: BTreeSet<BTreeSet<Value>> = BTreeSet::new();
@@ -2187,10 +2188,31 @@ fn evaluated_symmetry_part(
     }
 }
 
+/// Whether a set TLC enumerates, written out or filtered from one written out,
+/// holds a set TLC does not, which its `UNION` then does not enumerate either.
+fn unenumerated_members_in_tlc(
+    sets: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    followed: &mut Vec<Arc<str>>,
+) -> bool {
+    match sets {
+        Expr::SetEnum(members) => members
+            .iter()
+            .any(|member| unenumerated_in_tlc(member, constants, defs, followed)),
+        Expr::SetFilter(_, domain, _) => {
+            unenumerated_members_in_tlc(domain, constants, defs, followed)
+        }
+        _ => false,
+    }
+}
+
 /// Whether TLC evaluates `expr` to a set it does not enumerate, which it refuses
-/// as a `SYMMETRY`: a function set `[S -> T]`, a subset of one, a union with one,
-/// an intersection of two, or a set difference from one, through definitions,
-/// `LET`s and the taken branch of a constant `IF` or `CASE`.
+/// as a `SYMMETRY`: a function set `[S -> T]`, a `SUBSET`, a subset of one, a
+/// union with one, an intersection of two, a set difference from one, a `UNION`
+/// of one or of a set holding one, a `CHOOSE` among only such sets and a tuple's
+/// such element, through definitions, `LET`s and the taken branch of a constant
+/// `IF` or `CASE`.
 fn unenumerated_in_tlc(
     expr: &Expr,
     constants: &Env,
@@ -2199,7 +2221,23 @@ fn unenumerated_in_tlc(
 ) -> bool {
     let condition = |condition: &Expr| eval(condition, &mut constants.clone(), defs).ok();
     match expr {
-        Expr::FunctionSet(..) => true,
+        Expr::FunctionSet(..) | Expr::Powerset(_) => true,
+        Expr::BigUnion(sets) => {
+            unenumerated_in_tlc(sets, constants, defs, followed)
+                || unenumerated_members_in_tlc(sets, constants, defs, followed)
+        }
+        Expr::Choose(_, domain, _) => match domain.as_ref() {
+            Expr::SetEnum(members) if !members.is_empty() => members
+                .iter()
+                .all(|member| unenumerated_in_tlc(member, constants, defs, followed)),
+            _ => false,
+        },
+        Expr::TupleAccess(tuple, position) => match tuple.as_ref() {
+            Expr::TupleLit(items) => items
+                .get(*position)
+                .is_some_and(|item| unenumerated_in_tlc(item, constants, defs, followed)),
+            _ => false,
+        },
         Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => {
             unenumerated_in_tlc(domain, constants, defs, followed)
         }
