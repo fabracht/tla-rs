@@ -817,10 +817,10 @@ impl Parser {
             let mut args = Vec::with_capacity(arity);
             if arity > 0 {
                 self.expect(Token::LParen)?;
-                args.push(self.parse_expr()?);
+                args.push(self.parse_argument()?);
                 while *self.peek() == Token::Comma {
                     self.advance();
-                    args.push(self.parse_expr()?);
+                    args.push(self.parse_argument()?);
                 }
                 self.expect(Token::RParen)?;
             }
@@ -966,7 +966,7 @@ impl Parser {
                 self.expect(Token::LParen)?;
                 let seq = self.parse_expr()?;
                 self.expect(Token::Comma)?;
-                let cmp = self.parse_expr()?;
+                let cmp = self.parse_argument()?;
                 self.expect(Token::RParen)?;
                 self.parse_postfix_ops(Expr::SortSeq(Box::new(seq), Box::new(cmp)))
             }
@@ -1481,10 +1481,10 @@ impl Parser {
         if *self.peek() == Token::LParen {
             self.advance();
             if *self.peek() != Token::RParen {
-                args.push(self.parse_expr()?);
+                args.push(self.parse_argument()?);
                 while *self.peek() == Token::Comma {
                     self.advance();
-                    args.push(self.parse_expr()?);
+                    args.push(self.parse_argument()?);
                 }
             }
             self.expect(Token::RParen)?;

@@ -2534,6 +2534,24 @@ fn test_should_pass_log_matching() {
 }
 
 #[test]
+fn test_should_pass_infix_operator_argument() {
+    let path =
+        Path::new("test_cases/should_pass/infix_operator_argument/infix_operator_argument.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+            other => panic!(
+                "infix_operator_argument.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
 fn test_should_pass_infix_operator_parameter() {
     let path =
         Path::new("test_cases/should_pass/infix_operator_parameter/infix_operator_parameter.tla");

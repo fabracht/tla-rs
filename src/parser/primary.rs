@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Value};
 use crate::lexer::Token;
+use crate::span::Spanned;
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
@@ -167,10 +168,10 @@ impl Parser {
                     self.advance();
                     let mut args = Vec::new();
                     if *self.peek() != Token::RParen {
-                        args.push(self.parse_expr()?);
+                        args.push(self.parse_argument()?);
                         while *self.peek() == Token::Comma {
                             self.advance();
-                            args.push(self.parse_expr()?);
+                            args.push(self.parse_argument()?);
                         }
                     }
                     self.expect(Token::RParen)?;
@@ -248,6 +249,52 @@ impl Parser {
                 .with_span(span)
                 .with_context("expression", format!("{other}"))),
         }
+    }
+
+    pub(super) fn parse_argument(&mut self) -> Result<Expr> {
+        match self.infix_operator_argument() {
+            Some(operator) => Ok(operator),
+            None => self.parse_expr(),
+        }
+    }
+
+    fn infix_operator_argument(&mut self) -> Option<Expr> {
+        let operator = self.tokens.get(self.pos)?.clone();
+        let single = matches!(self.peek_n(1), Token::Comma | Token::RParen);
+        let operand = matches!(
+            operator.value,
+            Token::Ident(_)
+                | Token::Int(_)
+                | Token::Str(_)
+                | Token::True
+                | Token::False
+                | Token::At
+        );
+        if !single || operand {
+            return None;
+        }
+        let params: [Arc<str>; 2] = ["lhs$".into(), "rhs$".into()];
+        let operand_token =
+            |name: &Arc<str>| Spanned::new(Token::Ident(name.clone()), operator.span);
+        let application = vec![
+            operand_token(&params[0]),
+            operator.clone(),
+            operand_token(&params[1]),
+            Spanned::new(Token::Eof, operator.span),
+        ];
+        let tokens = std::mem::replace(&mut self.tokens, application);
+        let pos = std::mem::replace(&mut self.pos, 0);
+        let list_cols = std::mem::take(&mut self.list_col_stack);
+        self.paren_depth += 1;
+        let parsed = self.parse_expr();
+        let consumed = *self.peek() == Token::Eof;
+        self.paren_depth -= 1;
+        self.list_col_stack = list_cols;
+        self.tokens = tokens;
+        self.pos = pos;
+        let body = parsed.ok().filter(|_| consumed)?;
+        self.advance();
+        Some(Expr::Lambda(params.to_vec(), Box::new(body)))
     }
 
     /// `name(args)`: the operator's body with the arguments inlined when it is a
@@ -732,10 +779,10 @@ impl Parser {
                 Token::LBracket | Token::Dot | Token::Bang => Expr::Var(var),
                 Token::LParen => {
                     self.advance();
-                    let mut args = vec![self.parse_expr()?];
+                    let mut args = vec![self.parse_argument()?];
                     while *self.peek() == Token::Comma {
                         self.advance();
-                        args.push(self.parse_expr()?);
+                        args.push(self.parse_argument()?);
                     }
                     self.expect(Token::RParen)?;
                     if self.overrides_here(&var) {
