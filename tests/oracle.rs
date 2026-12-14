@@ -429,24 +429,68 @@ fn test_walker_enabled_partial_assignment() {
     );
 }
 
-/// Init-phase differential corpus. The candidate-inference init collector has no
-/// arms for `\E`/`IF`/`LET`, so an initial state reached only through one of
-/// those is silently dropped (a clean pass, or a bogus "no initial states").
-/// The walker runs the same machine for Init as for Next. Asserted only under
-/// the walker engine.
+/// Init-phase differential corpus: an initial state reached only through `\E`
+/// or `IF` is found by both engines (the inference engine dropped it, #289).
 #[test]
 fn test_walker_init_probes() {
-    if inference_engine_selected() {
-        return;
-    }
     for name in ["init_disjunct", "init_exists", "init_if"] {
         let path = format!("test_cases/walker/{name}.tla");
-        let result = check_spec_file_allow_deadlock(Path::new(&path));
-        assert!(
-            matches!(result, CheckResult::InvariantViolation(_, _)),
-            "{name}.tla: the walker must reach the initial state the inference \
-             collector drops, got: {result:?}"
-        );
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                allow_deadlock: true,
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(result, CheckResult::InvariantViolation(_, _)),
+                "{name}.tla (inference engine: {use_inference_engine}): the initial \
+                 state must be reached, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// Both engines find TLC's initial states when `Init` reaches a variable through
+/// `\E`, an operator call, a `RECURSIVE` operator (also one that recurses on
+/// evaluated arguments), `IF` (only its taken branch when the condition
+/// evaluates) or `LET` (#289, #256).
+#[test]
+fn test_should_pass_init_through_operators_on_both_engines() {
+    for (name, states) in [
+        ("init_exists_guard", 1),
+        ("init_operator_membership", 2),
+        ("init_recursive_equality", 2),
+        ("init_if_branches", 3),
+        ("init_let_exists", 3),
+        ("init_recursive_disjunction", 3),
+        ("init_if_untaken_branch", 1),
+        ("init_recursive_countdown", 2),
+        ("init_recursive_predicate", 3),
+        ("init_recursion_without_assignment", 3),
+        ("init_let_operator_calls", 3),
+        ("init_nested_operator_call", 1),
+        ("init_let_operator_alias", 2),
+        ("init_let_operators_one_name", 2),
+        ("init_recursive_variable_argument", 1),
+        ("init_callee_parameter_shadows_alias", 4),
+        ("init_inlined_parameter_shadows_alias", 4),
+        ("init_growing_recursion_beside_assignment", 4),
+        ("init_mutual_recursion", 3),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states, got: {result:?}"
+            );
+        }
     }
 }
 
@@ -2752,6 +2796,114 @@ fn test_should_pass_operator_substitution_fairness() {
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
         other => panic!("operator_substitution_fairness.tla should pass, got: {other:?}"),
+    }
+}
+
+/// An instance operator whose argument is not yet evaluable reads it, not a
+/// binding of the same name around the call, on both engines.
+#[test]
+fn test_should_violate_init_instance_parameter_on_both_engines() {
+    let path = "test_cases/should_violate/init_instance_parameter/init_instance_parameter.tla";
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(Path::new(path), config);
+        assert!(
+            matches!(result, CheckResult::InvariantViolation(_, _)),
+            "inference engine: {use_inference_engine}: the initial state x = 2, y = 2 \
+             must be reached, got: {result:?}"
+        );
+    }
+}
+
+/// A recursion in `Init` whose conditions read a variable the inference engine
+/// has not assigned yet is an error on that engine, not candidates cut short
+/// or a search that does not end; the default engine finds TLC's states.
+#[test]
+fn test_inference_init_unsettled_recursion_is_an_error() {
+    for name in ["init_recursion_unsettled", "init_recursion_branching"] {
+        let path = format!("test_cases/walker/{name}.tla");
+        let inference = check_loaded(
+            Path::new(&path),
+            CheckerConfig {
+                use_inference_engine: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(&inference, CheckResult::InitError(e) if e.to_string().contains("does not settle")),
+            "{name}.tla on the inference engine: expected the recursion limit error, got: {inference:?}"
+        );
+    }
+    let unsettled = check_loaded(
+        Path::new("test_cases/walker/init_recursion_unsettled.tla"),
+        CheckerConfig::default(),
+    );
+    assert!(
+        matches!(unsettled, CheckResult::InvariantViolation(_, _)),
+        "init_recursion_unsettled.tla: expected the violation at y = 70, got: {unsettled:?}"
+    );
+    let branching = check_loaded(
+        Path::new("test_cases/walker/init_recursion_branching.tla"),
+        CheckerConfig::default(),
+    );
+    assert!(
+        matches!(&branching, CheckResult::Ok(stats) if stats.states_explored == 21),
+        "init_recursion_branching.tla: expected 21 states, got: {branching:?}"
+    );
+    let growing = check_loaded(
+        Path::new("test_cases/walker/init_recursion_growing_argument.tla"),
+        CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(&growing, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
+        "init_recursion_growing_argument.tla on the inference engine: expected the growing argument error, got: {growing:?}"
+    );
+    let unassigned = check_loaded(
+        Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla"),
+        CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(&unassigned, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
+        "init_unassigned_equality_beside_recursion.tla on the inference engine: expected the growing argument error, got: {unassigned:?}"
+    );
+    let unassigned_default = check_loaded(
+        Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla"),
+        CheckerConfig::default(),
+    );
+    assert!(
+        matches!(unassigned_default, CheckResult::InvariantViolation(_, _)),
+        "init_unassigned_equality_beside_recursion.tla: expected the violation at x = 2, got: {unassigned_default:?}"
+    );
+}
+
+/// A cfg substitution of `Init` (`Init <- MCInit`) is followed by the inference
+/// engine's initial-state candidates too (#239).
+#[test]
+fn test_should_pass_operator_substitution_on_the_inference_engine() {
+    for (name, states) in [
+        ("operator_substitution", 5),
+        ("operator_substitution_scope", 3),
+        ("operator_substitution_fairness", 4),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        let config = CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        };
+        let result = check_loaded(Path::new(&path), config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+            "{name}.tla: expected {states} states, got: {result:?}"
+        );
     }
 }
 
