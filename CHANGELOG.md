@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The `tla` CLI exited 1 for every failure, so a tool that reads TLC's verdict from the exit status, such as the TLA+ arena, could not tell a violation from an error (#514). It now exits with TLC's statuses: 10 for an `ASSUME` that is FALSE or fails, 11 for a deadlock, 12 for an invariant violation, 13 for a temporal property violation (liveness, a `PROPERTY` action part or initial-state predicate, `--check-refinement`), 14 for an `Assert` that fails in `Next`, 75 for an evaluation error during the search, 150 when the spec, a module or a definition it uses does not parse, 151 for a cfg error (including a constant without a value), and 255 for other errors (an evaluation error while checking liveness, an invalid `SYMMETRY`, no initial states). An invalid command line, a `--max-states` or `--max-depth` limit reached without a violation, and a failed `--scenario`, `--sweep`, `--replay` or `--present` run still exit 1; `--continue` exits 12 or 13 when it found violations, where TLC `-continue` exits 0. Scripts that test for exit status 1 need updating; the MCP server and the WebAssembly API are unchanged. The README lists the statuses.
+
 ### Added
 
 - Without `--symbolic-integers`, `Nat` is `0..100` and `Int` is `-100..100`, so `1000 \in Nat` was FALSE with no sign of why, a false invariant violation where TLC passes (#226). A run now warns once, on stderr (also with `--json`) and in the MCP `check_spec` warnings, when a test `x \in Nat` or `x \in Int` (also `\notin`, `\subseteq`, and through a definition such as `S == Nat`) is FALSE only because the integer `x` is outside the bound, and once when `Nat` or `Int` is enumerated (a quantifier, `CHOOSE` or set construction over it), where TLC treats it as infinite: TLC rejects enumerating it and decides membership in sets built from it (`1000 \in Nat \cup {5}`) exactly. Both point at `--symbolic-integers` (cfg `SYMBOLIC_INTEGERS TRUE`). Verdicts and state counts do not change.

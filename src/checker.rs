@@ -2915,9 +2915,10 @@ pub fn format_eval_error(err: &EvalError) -> String {
         EvalError::EmptyChoose { .. } => {
             "CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)".to_string()
         }
-        EvalError::DomainError { message, .. } | EvalError::Incomparable { message, .. } => {
-            message.clone()
-        }
+        EvalError::DomainError { message, .. }
+        | EvalError::Incomparable { message, .. }
+        | EvalError::Unparsed { message, .. } => message.clone(),
+        EvalError::AssertionFailed { .. } => err.to_string(),
     }
 }
 
@@ -2974,9 +2975,10 @@ pub fn eval_error_to_diagnostic(err: &EvalError) -> crate::diagnostic::Diagnosti
         EvalError::DivisionByZero { .. } => Diagnostic::error("division by zero"),
         EvalError::EmptyChoose { .. } => Diagnostic::error("CHOOSE found no satisfying value")
             .with_help("the domain may be empty or no element satisfies the predicate"),
-        EvalError::DomainError { message, .. } | EvalError::Incomparable { message, .. } => {
-            Diagnostic::error(message.clone())
-        }
+        EvalError::DomainError { message, .. }
+        | EvalError::Incomparable { message, .. }
+        | EvalError::Unparsed { message, .. } => Diagnostic::error(message.clone()),
+        EvalError::AssertionFailed { .. } => Diagnostic::error(err.to_string()),
     };
     if let Some(span) = err.span() {
         diag.with_span(span)

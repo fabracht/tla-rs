@@ -66,6 +66,26 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | `-v`, `--verbose` | Verbose output (depth breakdowns, etc.) |
 | `-V`, `--version` | Show version information |
 
+## Exit status
+
+`tla` exits with TLC's statuses (`tlc2.output.EC.ExitStatus`), so a script or tool that reads TLC's verdict from its exit status reads tla-rs's the same way:
+
+| Status | Outcome |
+|--------|---------|
+| 0 | No error found |
+| 1 | Invalid command line; `--max-states` or `--max-depth` reached with no violation found; a failed `--scenario`, `--sweep`, `--replay` or `--present` run |
+| 10 | An `ASSUME` is FALSE or fails to evaluate |
+| 11 | Deadlock |
+| 12 | Invariant violated (also a `PROPERTY` of the form `[]P`) |
+| 13 | Temporal property violated: a liveness property, a `PROPERTY` action part `[][A]_v` or initial-state predicate, or the `--check-refinement` mapping |
+| 14 | `Assert` failed while computing the successors of a state |
+| 75 | Evaluation error in `Init`, `Next`, an invariant, a `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW`, action property or instance |
+| 150 | The spec or a module it uses does not parse, or a definition it uses did not parse |
+| 151 | cfg error: the cfg cannot be read or parsed, names something the spec does not define, leaves a constant without a value, or has a `PROPERTY` tla-rs cannot check |
+| 255 | Other errors: an evaluation error while checking liveness, an invalid `SYMMETRY`, no initial states |
+
+Under `--continue`, a run that found violations exits 12 when one of them is an invariant violation and 13 otherwise (TLC `-continue` exits 0). `--quick` exits 0 when it stops at its state limit without a violation.
+
 ## Documentation
 
 | Guide | Contents |

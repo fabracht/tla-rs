@@ -676,7 +676,7 @@ fn expect_ident(tokens: &[Token], pos: &mut usize) -> Result<String, String> {
 }
 
 /// The error for the first cfg directive naming a definition that did not parse.
-fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
+pub fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
     let tagged = |directive: &'static str, names: &'a [Arc<str>]| {
         names.iter().map(move |name| (directive, name))
     };

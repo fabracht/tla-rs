@@ -18,11 +18,12 @@ use tla_checker::checker::{
 };
 use tla_checker::config::{
     apply_config, legacy_temporal_warning, override_operators, parse_cfg, parse_constant_value,
-    split_top_level,
+    split_top_level, unparsed_directive,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
 use tla_checker::diagnostic::{ColorConfig, Diagnostic};
+use tla_checker::exit_status::ExitStatus;
 use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
@@ -325,6 +326,10 @@ fn print_spec_header(spec_path: &str, spec: &Spec) {
     }
     println!("  Invariants: {}", spec.invariants.len());
     println!();
+}
+
+fn exit_with(status: ExitStatus) -> ExitCode {
+    ExitCode::from(status.code())
 }
 
 fn missing_value(args: &[String], i: usize) -> bool {
@@ -844,7 +849,7 @@ fn main() -> ExitCode {
         Ok(s) => s,
         Err(e) => {
             eprintln!("failed to read {}: {}", spec_path, e);
-            return ExitCode::FAILURE;
+            return exit_with(ExitStatus::ErrorSpecParse);
         }
     };
 
@@ -876,7 +881,7 @@ fn main() -> ExitCode {
                 diag = diag.with_help(help);
             }
             eprintln!("{}", diag.render_colored(&source, &colors));
-            return ExitCode::FAILURE;
+            return exit_with(ExitStatus::ErrorSpecParse);
         }
     };
 
@@ -887,7 +892,7 @@ fn main() -> ExitCode {
             "{}",
             Diagnostic::error(message).render_colored(&source, &colors)
         );
-        return ExitCode::FAILURE;
+        return exit_with(ExitStatus::ErrorSpecParse);
     }
 
     let unparsed_definitions: Vec<String> = spec
@@ -912,14 +917,14 @@ fn main() -> ExitCode {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("failed to read config {}: {}", cfg_file.display(), e);
-                return ExitCode::FAILURE;
+                return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
         let tlc_cfg = match parse_cfg(&cfg_input) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error parsing {}: {}", cfg_file.display(), e);
-                return ExitCode::FAILURE;
+                return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
         override_constants = tlc_cfg
@@ -940,9 +945,13 @@ fn main() -> ExitCode {
             Ok(spec) => spec,
             Err(e) => {
                 eprintln!("error applying {}: {}", cfg_file.display(), e);
-                return ExitCode::FAILURE;
+                return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
+        if let Some(error) = unparsed_directive(&tlc_cfg, &spec) {
+            eprintln!("error applying {}: {}", cfg_file.display(), error);
+            return exit_with(ExitStatus::ErrorSpecParse);
+        }
         let cli_symmetry = config.symmetric_constants.clone();
         match apply_config(
             &tlc_cfg,
@@ -960,7 +969,7 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("error applying {}: {}", cfg_file.display(), e);
-                return ExitCode::FAILURE;
+                return exit_with(ExitStatus::ErrorConfigParse);
             }
         }
         if config.verbosity >= 2 && !config.json_output {
@@ -991,11 +1000,12 @@ fn main() -> ExitCode {
         println!("Validating spec: {}", spec_path);
         println!();
 
-        let mut has_issues = false;
+        let mut config_issue = false;
+        let mut parse_issue = false;
 
         if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
             eprintln!("  Warning: no VARIABLES declared");
-            has_issues = true;
+            config_issue = true;
         } else if spec.vars.is_empty() {
             println!("  Variables: none (a constant module, checked by its ASSUMEs)");
         } else {
@@ -1012,7 +1022,7 @@ fn main() -> ExitCode {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            has_issues = true;
+            config_issue = true;
         } else if !spec.constants.is_empty() {
             println!("  Constants: {} provided", spec.constants.len());
         }
@@ -1028,7 +1038,7 @@ fn main() -> ExitCode {
 
         for unparsed in &unparsed_definitions {
             eprintln!("  Parse error: {unparsed}");
-            has_issues = true;
+            parse_issue = true;
         }
         if let Some(message) = tla_checker::checker::unimported_standard_operator(
             &spec,
@@ -1036,24 +1046,28 @@ fn main() -> ExitCode {
             Some(Path::new(&spec_path)),
         ) {
             eprintln!("  Parse error: {message}");
-            has_issues = true;
+            parse_issue = true;
         }
 
         if let Some(message) =
             tla_checker::checker::liveness_property_error(&spec, &domains, &config)
         {
             eprintln!("  Liveness property: {message}");
-            has_issues = true;
+            config_issue = true;
         }
 
         if !spec.assumes.is_empty() {
             println!("  ASSUME expressions: {}", spec.assumes.len());
         }
 
-        if has_issues {
+        if parse_issue || config_issue {
             println!();
             println!("Validation found issues (see warnings above)");
-            return ExitCode::FAILURE;
+            return exit_with(if parse_issue {
+                ExitStatus::ErrorSpecParse
+            } else {
+                ExitStatus::ErrorConfigParse
+            });
         }
 
         println!();
@@ -1090,7 +1104,10 @@ fn main() -> ExitCode {
         let (env, defs) =
             match prepare_spec(&spec, &domains, Some(&PathBuf::from(&spec_path)), false) {
                 Ok(prepared) => prepared,
-                Err(error) => return report_prepare_error(error, &source, &colors),
+                Err(error) => {
+                    report_prepare_error(&error, &source, &colors);
+                    return exit_with(error.exit_status());
+                }
             };
         match execute_scenario_with(&spec, &scenario, &env, &defs) {
             Ok(result) => {
@@ -1175,18 +1192,11 @@ fn main() -> ExitCode {
         tla_checker::report_profiling_stats();
     }
 
+    let status = result.exit_status(config.quick_mode);
+
     if config.json_output {
         println!("{}", check_result_to_json(&result, &spec));
-        return match &result {
-            CheckResult::Ok(stats) | CheckResult::MaxStatesExceeded(stats)
-                if config.quick_mode && stats.violation_count == 0 =>
-            {
-                ExitCode::SUCCESS
-            }
-            CheckResult::Ok(stats) if stats.violation_count > 0 => ExitCode::FAILURE,
-            CheckResult::Ok(_) => ExitCode::SUCCESS,
-            _ => ExitCode::FAILURE,
-        };
+        return exit_with(status);
     }
 
     if let Some(ref trace_path) = config.trace_json_path {
@@ -1346,11 +1356,6 @@ fn main() -> ExitCode {
             println!("  Transitions: {}", stats.transitions);
             println!("  Max depth: {}", stats.max_depth_reached);
             println!("  Time: {:.3}s", stats.elapsed_secs);
-            if stats.violation_count > 0 {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
         }
         CheckResult::InvariantViolation(cex, stats) => {
             let inv_name = spec
@@ -1375,7 +1380,6 @@ fn main() -> ExitCode {
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
-            ExitCode::FAILURE
         }
         CheckResult::RefinementViolation(violation, stats) => {
             if violation.at_init {
@@ -1405,7 +1409,6 @@ fn main() -> ExitCode {
                 println!();
                 print_violations_before_end(&stats);
             }
-            ExitCode::FAILURE
         }
         CheckResult::LivenessViolation(violation, stats) => {
             println!("Liveness property violated: {}", violation.property);
@@ -1434,7 +1437,6 @@ fn main() -> ExitCode {
                 println!();
                 print_violations_before_end(&stats);
             }
-            ExitCode::FAILURE
         }
         CheckResult::PropertyViolation(violation, stats) => {
             match violation.kind {
@@ -1462,7 +1464,6 @@ fn main() -> ExitCode {
                 println!();
                 print_violations_before_end(&stats);
             }
-            ExitCode::FAILURE
         }
         CheckResult::Deadlock(trace, actions, stats) => {
             println!("Deadlock detected!");
@@ -1483,13 +1484,11 @@ fn main() -> ExitCode {
                 print_violations_before_end(&stats);
             }
             println!("Use --allow-deadlock to suppress this error.");
-            ExitCode::FAILURE
         }
         CheckResult::InitError(e) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating Init");
             eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
         }
         CheckResult::SuccessorError(check, e, trace, actions, _) => {
             let diag = eval_error_to_diagnostic(&e).with_note(format!(
@@ -1502,7 +1501,6 @@ fn main() -> ExitCode {
                 "{}",
                 format_trace_with_actions(&trace, &actions, &spec.vars)
             );
-            ExitCode::FAILURE
         }
         CheckResult::NextError(e, trace, actions, _) => {
             let diag =
@@ -1513,7 +1511,6 @@ fn main() -> ExitCode {
                 "{}",
                 format_trace_with_actions(&trace, &actions, &spec.vars)
             );
-            ExitCode::FAILURE
         }
         CheckResult::InvariantError(e, trace, actions, _) => {
             let diag =
@@ -1524,7 +1521,6 @@ fn main() -> ExitCode {
                 "{}",
                 format_trace_with_actions(&trace, &actions, &spec.vars)
             );
-            ExitCode::FAILURE
         }
         CheckResult::LivenessError(error, stats) => {
             let note = match &error.property {
@@ -1544,7 +1540,6 @@ fn main() -> ExitCode {
                 println!();
                 print_violations_before_end(&stats);
             }
-            ExitCode::FAILURE
         }
         CheckResult::MaxStatesExceeded(stats) => {
             if config.quick_mode {
@@ -1562,11 +1557,6 @@ fn main() -> ExitCode {
                     "  --max-states {}   Explore more states",
                     config.max_states * 2
                 );
-                if stats.violation_count > 0 {
-                    ExitCode::FAILURE
-                } else {
-                    ExitCode::SUCCESS
-                }
             } else {
                 println!("State limit reached ({} states)", config.max_states);
                 println!();
@@ -1587,7 +1577,6 @@ fn main() -> ExitCode {
                 println!(
                     "  --symmetry NAME      Enable symmetry reduction (e.g. --symmetry Serials)"
                 );
-                ExitCode::FAILURE
             }
         }
         CheckResult::MaxDepthExceeded(stats) => {
@@ -1601,7 +1590,6 @@ fn main() -> ExitCode {
                 print_violations_before_end(&stats);
             }
             println!("Increase with --max-depth N");
-            ExitCode::FAILURE
         }
         CheckResult::MaxTimeExceeded(stats) => {
             println!("Time limit exceeded ({:.3}s)", stats.elapsed_secs);
@@ -1613,7 +1601,6 @@ fn main() -> ExitCode {
                 println!();
                 print_violations_before_end(&stats);
             }
-            ExitCode::FAILURE
         }
         CheckResult::NoInitialStates => {
             let mut diag = Diagnostic::error("no initial states found");
@@ -1641,10 +1628,10 @@ fn main() -> ExitCode {
                     diag.with_help("verify Init predicate can be satisfied with the given domains");
             }
             eprintln!("{}", diag.render_colored(&source, &colors));
-            ExitCode::FAILURE
         }
-        CheckResult::PrepareError(error) => report_prepare_error(error, &source, &colors),
+        CheckResult::PrepareError(error) => report_prepare_error(&error, &source, &colors),
     }
+    exit_with(status)
 }
 
 fn print_violation_breakdown(stats: &CheckStats) {
@@ -1679,17 +1666,12 @@ fn print_violations_before_end(stats: &CheckStats) {
     print_violation_breakdown(stats);
 }
 
-fn report_prepare_error(
-    error: PrepareSpecError,
-    source: &Source,
-    colors: &ColorConfig,
-) -> ExitCode {
+fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &ColorConfig) {
     match error {
         PrepareSpecError::InstanceError(e) => {
             let diag =
-                eval_error_to_diagnostic(&e).with_note("error occurred while evaluating instance");
+                eval_error_to_diagnostic(e).with_note("error occurred while evaluating instance");
             eprintln!("{}", diag.render_colored(source, colors));
-            ExitCode::FAILURE
         }
         PrepareSpecError::MissingConstants(missing) => {
             let names: Vec<&str> = missing.iter().map(|c| c.as_ref()).collect();
@@ -1701,7 +1683,6 @@ fn report_prepare_error(
             let diag = Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
                 .with_help(format!("provide values with {}", example));
             eprintln!("{}", diag.render_colored(source, colors));
-            ExitCode::FAILURE
         }
         PrepareSpecError::AssumeViolation(idx) => {
             let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
@@ -1711,13 +1692,11 @@ fn report_prepare_error(
                 ))
                 .with_help("check that --constant values satisfy all ASSUME constraints");
             eprintln!("{}", diag.render_colored(source, colors));
-            ExitCode::FAILURE
         }
         PrepareSpecError::AssumeError(idx, e) => {
-            let diag = eval_error_to_diagnostic(&e)
+            let diag = eval_error_to_diagnostic(e)
                 .with_note(format!("error occurred while evaluating ASSUME {}", idx));
             eprintln!("{}", diag.render_colored(source, colors));
-            ExitCode::FAILURE
         }
         PrepareSpecError::InvalidSymmetry(name, reason) => {
             eprintln!(
@@ -1725,7 +1704,6 @@ fn report_prepare_error(
                 Diagnostic::error(format!("SYMMETRY '{name}': {reason}"))
                     .render_colored(source, colors)
             );
-            ExitCode::FAILURE
         }
         PrepareSpecError::NonModelValueSymmetry(name, members) => {
             let diag = Diagnostic::error(format!(
@@ -1740,7 +1718,6 @@ fn report_prepare_error(
                     .to_string(),
             );
             eprintln!("{}", diag.render_colored(source, colors));
-            ExitCode::FAILURE
         }
         PrepareSpecError::RefinementConfigError(message)
         | PrepareSpecError::ModuleParse(message)
@@ -1750,7 +1727,6 @@ fn report_prepare_error(
                 "{}",
                 Diagnostic::error(message).render_colored(source, colors)
             );
-            ExitCode::FAILURE
         }
     }
 }

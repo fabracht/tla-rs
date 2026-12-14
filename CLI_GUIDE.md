@@ -242,6 +242,8 @@ Model checking complete. No errors found.
 
 On invariant violation, you get a counterexample trace with state diffs marking changed variables, followed by `States explored` and `Transitions` counts. On deadlock, a trace to the deadlock state with a suggestion to use `--allow-deadlock`. Parse errors show source locations, and undefined variables suggest similar names.
 
+The exit status is TLC's for each outcome (12 invariant violation, 13 temporal property violation, 11 deadlock, 150 parse error, 151 cfg error, and so on); the [README](README.md#exit-status) lists them all.
+
 ## Counterexample Files
 
 Two flags write a counterexample to disk when a check fails:
