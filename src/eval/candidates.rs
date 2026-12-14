@@ -286,18 +286,48 @@ fn assigned_value(
     }
 }
 
-/// The truth of a guard that is reached and primes no variable (`evaluated`),
-/// its error returned; `None` for any other guard.
-fn guard_truth(
-    guard: &Expr,
+/// Whether TLC takes a branch behind `guards`: evaluated in order, each guard
+/// gives the truth paired with it. A guard that primes a variable, or whose
+/// evaluation could be observed, is not evaluated and the branch counts as not
+/// taken; the error of a guard evaluated is returned.
+fn branch_taken(guards: &[(&Expr, bool)], env: &mut Env, defs: &Definitions) -> Result<bool> {
+    for &(guard, taken_when) in guards {
+        if contains_prime_ref(guard, defs)
+            || super::ast_utils::evaluation_is_observable(guard, defs)
+        {
+            return Ok(false);
+        }
+        if super::helpers::eval_bool(guard, env, defs)? != taken_when {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The candidates of `branch`, which TLC reaches when the branch it sits in is
+/// reached and `guards` take it. The guards are evaluated only when collecting
+/// `branch` as reached fails, so no guard is evaluated more often than without
+/// the check: a failure behind a guard that does not take the branch is
+/// discarded and the branch collected again as not reached.
+fn collect_behind_guards<T: CandidateTarget>(
+    guards: &[(&Expr, bool)],
+    branch: &Expr,
     env: &mut Env,
     defs: &Definitions,
-    evaluated: bool,
-) -> Result<Option<bool>> {
-    if !evaluated {
-        return Ok(None);
+    target: &mut T,
+    expanding: &mut Vec<Arc<str>>,
+    reached: bool,
+) -> Result<()> {
+    match collect_candidates_impl(branch, env, defs, target, expanding, reached) {
+        Err(error) if reached => {
+            if branch_taken(guards, env, defs)? {
+                Err(error)
+            } else {
+                collect_candidates_impl(branch, env, defs, target, expanding, false)
+            }
+        }
+        collected => collected,
     }
-    super::helpers::eval_bool(guard, env, defs).map(Some)
 }
 
 /// A call of an instance operator: its parameters, the arguments it is called
@@ -342,10 +372,11 @@ fn collect_in_call<T: CandidateTarget>(
 /// the current state: every conjunct before it on its path is unprimed and
 /// holds, every `IF`/`CASE` guard and `=>` antecedent above it is unprimed and
 /// selects it, and every operator parameter it may read is bound. An evaluation
-/// error in a reached unprimed guard, or in the unprimed value of a reached
-/// `x' = value`, is the spec's own error and is returned. Anywhere else an error
-/// only means the expression gives no candidate, since the primed variables it
-/// reads are not bound yet or are bound to candidates of other branches.
+/// error in the unprimed value of a reached `x' = value` is the spec's own error
+/// and is returned. Anywhere else an error only means the expression gives no
+/// candidate, since the primed variables it reads are not bound yet or are bound
+/// to candidates of other branches. With `reached`, the guards below are taken
+/// to hold until an error says otherwise (see [`collect_behind_guards`]).
 fn collect_candidates_impl<T: CandidateTarget>(
     expr: &Expr,
     env: &mut Env,
@@ -391,20 +422,16 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
-            let left_primed = contains_prime_ref(l, defs);
-            let (left_reached, right_reached) = match expr {
-                Expr::And(..) | Expr::Implies(..) => (
-                    reached,
-                    guard_truth(l, env, defs, reached && !left_primed)? == Some(true),
-                ),
-                Expr::Or(..) => (reached, reached),
-                _ => (false, false),
-            };
-            if left_primed {
-                collect_candidates_impl(l, env, defs, target, expanding, left_reached)?;
+            let sides_reached = reached && !matches!(expr, Expr::Equiv(..));
+            if contains_prime_ref(l, defs) {
+                collect_candidates_impl(l, env, defs, target, expanding, sides_reached)?;
             }
             if contains_prime_ref(r, defs) {
-                collect_candidates_impl(r, env, defs, target, expanding, right_reached)?;
+                let guards: &[(&Expr, bool)] = match expr {
+                    Expr::Or(..) => &[],
+                    _ => &[(l, true)],
+                };
+                collect_behind_guards(guards, r, env, defs, target, expanding, sides_reached)?;
             }
         }
 
@@ -424,27 +451,27 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::If(condition, then_br, else_br) => {
-            let truth = guard_truth(
-                condition,
-                env,
-                defs,
-                reached && !contains_prime_ref(condition, defs),
-            )?;
-            collect_candidates_impl(then_br, env, defs, target, expanding, truth == Some(true))?;
-            collect_candidates_impl(else_br, env, defs, target, expanding, truth == Some(false))?;
+            for (taken_when, branch) in [(true, then_br), (false, else_br)] {
+                collect_behind_guards(
+                    &[(condition, taken_when)],
+                    branch,
+                    env,
+                    defs,
+                    target,
+                    expanding,
+                    reached,
+                )?;
+            }
         }
 
         Expr::Case(branches) => {
-            let mut undecided = reached;
-            for (guard, result) in branches {
-                let truth = guard_truth(
-                    guard,
-                    env,
-                    defs,
-                    undecided && !contains_prime_ref(guard, defs),
-                )?;
-                undecided = truth == Some(false);
-                collect_candidates_impl(result, env, defs, target, expanding, truth == Some(true))?;
+            for (index, (guard, result)) in branches.iter().enumerate() {
+                let guards: Vec<(&Expr, bool)> = branches[..index]
+                    .iter()
+                    .map(|(earlier, _)| (earlier, false))
+                    .chain(std::iter::once((guard, true)))
+                    .collect();
+                collect_behind_guards(&guards, result, env, defs, target, expanding, reached)?;
             }
         }
 

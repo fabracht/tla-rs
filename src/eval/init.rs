@@ -120,7 +120,9 @@ fn infer_init_candidates(
 /// on its path holds and every `IF`/`CASE` guard above it selects its branch.
 /// An evaluation error in a reached expression that reads no unassigned
 /// variable is the spec's own error and is returned; anywhere else an error
-/// only means the expression does not give a candidate.
+/// only means the expression does not give a candidate. The conjunct before a
+/// reached one is evaluated only when the latter fails, so no conjunct is
+/// evaluated more often than without the check.
 struct Collector<'v> {
     var: &'v Arc<str>,
     unassigned: &'v [Arc<str>],
@@ -215,6 +217,16 @@ impl Collector<'_> {
         eval_bool(guard, env, defs).map(Some)
     }
 
+    /// Whether TLC goes past the conjunct `guard` with the variables assigned so
+    /// far: it reads no unassigned variable, evaluating it once more could not be
+    /// observed, and it holds. Its error is returned.
+    fn passes_conjunct(&self, guard: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+        if !self.settled(guard, defs) || super::ast_utils::evaluation_is_observable(guard, defs) {
+            return Ok(false);
+        }
+        eval_bool(guard, env, defs)
+    }
+
     fn collect_node(
         &mut self,
         expr: &Expr,
@@ -267,9 +279,11 @@ impl Collector<'_> {
                 }
             }
             Expr::And(l, r) => {
-                let right_reached = self.guard_truth(l, env, defs, reached)? == Some(true);
                 let left = self.collect(l, env, defs, reached);
-                let right = self.collect(r, env, defs, right_reached);
+                let mut right = self.collect(r, env, defs, reached);
+                if reached && right.is_err() && !self.passes_conjunct(l, env, defs)? {
+                    right = self.collect(r, env, defs, false);
+                }
                 if !fixes_variable(r, var, env, defs) {
                     left?;
                 }

@@ -1904,6 +1904,26 @@ fn test_should_pass_inference_guarded_errors_on_both_engines() {
     }
 }
 
+/// Checking where an evaluation error is reached does not evaluate a guard of
+/// `Next` once more: its `TLCSet` runs as often as without the check, so
+/// `TLCGet(1) <= 2` holds, as in TLC (2 distinct states, no error).
+#[test]
+fn test_should_pass_inference_guard_tlcset_once_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/inference_guard_tlcset_once.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "inference_guard_tlcset_once.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn test_should_error_next_error() {
     let path = Path::new("test_cases/should_error/next_error.tla");
