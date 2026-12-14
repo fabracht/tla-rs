@@ -1976,13 +1976,18 @@ fn passes_action_constraints(
     Ok(true)
 }
 
-/// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
-/// definition is a union of, through zero-parameter definitions (each followed
-/// once), contributes `S`. Any other part of the union (an explicit
-/// permutation, an `IF`, an operator call) is ignored with a warning. As in TLC,
-/// a part certain to read a state variable (`{x}`, `Permutations({x})`), a set written out with an element no
-/// permutation can be, or a definition that is an empty set (not a union), is an
-/// error.
+/// The sets a cfg `SYMMETRY name` makes symmetric, following TLC, which evaluates
+/// the definition to a set of permutations. `Permutations(S)` contributes `S`
+/// without enumerating its functions, through unions, zero-parameter definitions
+/// (each followed once), `LET`s and inlined operator calls, and the taken branch
+/// of an `IF` on a constant condition; any other part is evaluated, and every
+/// domain on which it holds all the permutations contributes that domain. As in
+/// TLC, a part certain to read a state variable, a part that does not evaluate to
+/// a set of functions, a value that is not a function on model values, or a
+/// definition that is an empty set (not a union) is an error, and a definition
+/// whose operator has at least as many arguments as its value has permutations
+/// is not applied. A permutation that completes no set (a single swap, say) is
+/// not applied either, with a warning: TLC would apply the group it generates.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
@@ -1991,58 +1996,88 @@ fn symmetry_of_definition(
     vars: &[Arc<str>],
     quiet: bool,
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
-    let mut sets: Vec<BTreeSet<Value>> = Vec::new();
-    let mut ignored: Vec<&Expr> = Vec::new();
-    let mut repeated = 0usize;
-    let mut followed: Vec<&Arc<str>> = Vec::new();
-    let mut operands = vec![definition];
-    while let Some(operand) = operands.pop() {
-        match operand {
-            Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
-            Expr::Var(other) => match defs.get(other) {
-                Some((params, body)) if params.is_empty() => {
-                    if followed.contains(&other) {
-                        repeated += 1;
-                    } else {
-                        followed.push(other);
-                        operands.push(body.as_ref());
-                    }
-                }
-                _ => ignored.push(operand),
-            },
-            Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
-                Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
-                Ok(_) | Err(_) => ignored.push(operand),
-            },
-            _ => ignored.push(operand),
-        }
-    }
     let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
-    if ignored
-        .iter()
-        .any(|part| names_state_variable_directly(part, vars))
-    {
-        return Err(invalid(
-            "it must be a constant set of permutations, but it reads a state variable".to_string(),
-        ));
-    }
-    if let Some(element) = ignored.iter().find_map(|part| literal_non_function(part)) {
-        return Err(invalid(format!(
-            "its values must be permutations, functions on a set of model values, but it contains {element}"
-        )));
-    }
     if !matches!(definition, Expr::Union(..)) && is_empty_set_literal(definition) {
         return Err(invalid("it holds no permutation".to_string()));
     }
-    let ignored = ignored.len() + repeated;
-    if ignored > 0 && !quiet {
-        eprintln!(
-            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
-        );
+    let mut permuted: BTreeSet<BTreeSet<Value>> = BTreeSet::new();
+    let mut functions: BTreeSet<Value> = BTreeSet::new();
+    let mut followed: Vec<Arc<str>> = Vec::new();
+    let mut operands = vec![definition.clone()];
+    while let Some(operand) = operands.pop() {
+        let evaluate = |part: &Expr| evaluated_symmetry_part(part, constants, defs, vars);
+        match operand {
+            Expr::Union(left, right) => operands.extend([*left, *right]),
+            Expr::Var(ref other) => match defs.get(other) {
+                Some((params, body)) if params.is_empty() => {
+                    if !followed.contains(other) {
+                        followed.push(other.clone());
+                        operands.push(body.as_ref().clone());
+                    }
+                }
+                _ => functions.extend(evaluate(&operand).map_err(invalid)?),
+            },
+            Expr::Let(ref bound, ref binding, ref body)
+                if !matches!(**binding, Expr::Lambda(..)) =>
+            {
+                operands.push(crate::substitution::substitute_expr(
+                    body,
+                    &[(bound.clone(), binding.as_ref().clone())],
+                ))
+            }
+            Expr::Permutations(ref set) => match eval(set, &mut constants.clone(), defs) {
+                Ok(Value::Set(elements)) => {
+                    permuted.insert(elements.as_ref().clone());
+                }
+                _ => functions.extend(evaluate(&operand).map_err(invalid)?),
+            },
+            Expr::If(ref condition, ref then_branch, ref else_branch) => {
+                match eval(condition, &mut constants.clone(), defs) {
+                    Ok(Value::Bool(true)) => operands.push(then_branch.as_ref().clone()),
+                    Ok(Value::Bool(false)) => operands.push(else_branch.as_ref().clone()),
+                    _ => functions.extend(evaluate(&operand).map_err(invalid)?),
+                }
+            }
+            other => functions.extend(evaluate(&other).map_err(invalid)?),
+        }
     }
-    let non_model: BTreeSet<String> = sets
+    let maps: Vec<BTreeMap<Value, Value>> = functions
+        .iter()
+        .filter_map(Value::as_function_map)
+        .collect();
+    let permutation_count = permuted
+        .iter()
+        .map(|set| factorial(set.len()))
+        .chain(
+            maps.iter()
+                .filter(|map| !permuted.iter().any(|set| permutes(map, set)))
+                .map(|_| 1),
+        )
+        .fold(0usize, usize::saturating_add);
+    match tlc_argument_count(definition) {
+        _ if permutation_count == 0 => {
+            if !quiet {
+                eprintln!("  Warning: SYMMETRY '{name}' is not applied: it holds no permutation");
+            }
+            return Ok(None);
+        }
+        Some(arguments) if arguments >= permutation_count => {
+            if !quiet {
+                eprintln!(
+                    "  Warning: SYMMETRY '{name}' is not applied: its value holds {permutation_count} permutation(s), no more than the {arguments} argument(s) of its definition's operator, and TLC applies no symmetry then"
+                );
+            }
+            return Ok(None);
+        }
+        _ => {}
+    }
+    let non_model: BTreeSet<String> = permuted
         .iter()
         .flatten()
+        .chain(
+            maps.iter()
+                .flat_map(|map| map.iter().flat_map(|(k, v)| [k, v])),
+        )
         .filter(|element| !matches!(element, Value::Model(_)))
         .map(format_value)
         .collect();
@@ -2052,7 +2087,105 @@ fn symmetry_of_definition(
             non_model.into_iter().collect(),
         ));
     }
+    let mut bijections_by_domain: BTreeMap<BTreeSet<Value>, usize> = BTreeMap::new();
+    for map in &maps {
+        let domain: BTreeSet<Value> = map.keys().cloned().collect();
+        if permutes(map, &domain) {
+            *bijections_by_domain.entry(domain).or_default() += 1;
+        }
+    }
+    let sets: Vec<BTreeSet<Value>> = permuted
+        .into_iter()
+        .chain(
+            bijections_by_domain
+                .into_iter()
+                .filter(|(domain, count)| *count == factorial(domain.len()))
+                .map(|(domain, _)| domain),
+        )
+        .collect();
+    let merged = merged_sets(sets.clone());
+    let unapplied = maps
+        .iter()
+        .filter(|map| {
+            let domain: BTreeSet<Value> = map.keys().cloned().collect();
+            let moved: BTreeSet<&Value> = map
+                .iter()
+                .filter(|(from, to)| from != to)
+                .map(|(from, _)| from)
+                .collect();
+            !(permutes(map, &domain)
+                && merged
+                    .iter()
+                    .any(|set| moved.iter().all(|element| set.contains(*element))))
+        })
+        .count();
+    if unapplied > 0 && !quiet {
+        eprintln!(
+            "  Warning: SYMMETRY '{name}': {unapplied} permutation(s) that are not part of all the permutations of a set are not applied"
+        );
+    }
     Ok((!sets.is_empty()).then_some(sets))
+}
+
+/// The value of a `SYMMETRY` part that is not read structurally: a set of
+/// functions, or the reason TLC would refuse it.
+fn evaluated_symmetry_part(
+    part: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    vars: &[Arc<str>],
+) -> Result<BTreeSet<Value>, String> {
+    let not_permutation = |element: String| {
+        format!(
+            "its values must be permutations, functions on a set of model values, but it contains {element}"
+        )
+    };
+    if names_state_variable_directly(part, vars) {
+        return Err(
+            "it must be a constant set of permutations, but it reads a state variable".to_string(),
+        );
+    }
+    if let Some(element) = literal_non_function(part) {
+        return Err(not_permutation(element));
+    }
+    match eval(part, &mut constants.clone(), defs) {
+        Ok(Value::Set(values)) => match values.iter().find(|value| !value.is_function()) {
+            Some(value) => Err(not_permutation(format_value(value))),
+            None => Ok(values.as_ref().clone()),
+        },
+        Ok(other) => Err(format!(
+            "it must be a set of permutations, but it is {}",
+            format_value(&other)
+        )),
+        Err(error) => Err(format!(
+            "it must be a constant set of permutations, but evaluating it failed: {error}"
+        )),
+    }
+}
+
+/// The number of arguments SANY gives the operator applied at the top of a
+/// `SYMMETRY` definition, where tla-rs keeps that shape: TLC applies no symmetry
+/// when it is at least the number of permutations the definition holds.
+fn tlc_argument_count(definition: &Expr) -> Option<usize> {
+    match definition {
+        Expr::If(..) => Some(3),
+        Expr::Union(..) => Some(2),
+        Expr::Permutations(_) => Some(1),
+        Expr::Var(_) => Some(0),
+        Expr::SetEnum(elements) => Some(elements.len()),
+        Expr::Lit(Value::Set(elements)) => Some(elements.len()),
+        Expr::Case(arms) => Some(arms.len()),
+        _ => None,
+    }
+}
+
+/// Whether `map` is a function from `set` onto `set`.
+fn permutes(map: &BTreeMap<Value, Value>, set: &BTreeSet<Value>) -> bool {
+    map.keys().eq(set.iter()) && map.values().collect::<BTreeSet<_>>() == set.iter().collect()
+}
+
+fn factorial(n: usize) -> usize {
+    (1..=n).fold(1usize, usize::saturating_mul)
 }
 
 /// The first element of a set written out (`{<<a, b>>, 1}`) that is written as a

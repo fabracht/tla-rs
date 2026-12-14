@@ -329,6 +329,8 @@ active = {p2, p3}, queue = <<p1>>  -> order p2, p3, p1 -> active = {p1, p2}, que
 
 Symmetric sets must consist of model values. `--check-refinement` cannot be combined with symmetry.
 
+A cfg `SYMMETRY Name` is the value of `Name`, as TLC evaluates it (`checker::symmetry_of_definition`): each `Permutations(S)` it reaches through unions, zero-parameter definitions, `LET`s, operator calls and the taken branch of an `IF` on a constant contributes `S` without enumerating its functions; any other part is evaluated, and each domain on which it holds every permutation contributes that domain. As in TLC, the definition is not applied when the operator at its top has at least as many arguments as its value has permutations (a set of functions written out, `IF c THEN Permutations({a, b}) ELSE {}`, the same `Permutations` twice), and a part that reads a variable or is not a set of functions on model values is an error. A permutation that completes no set (a single swap) is not applied, with a warning, where TLC applies the group it generates.
+
 ### Refinement
 
 `refinement::RefinementSpec` resolves `Alias == INSTANCE M WITH ...` and, during the BFS, requires every initial state to satisfy `Alias!Init` and every transition to satisfy `Alias!Next` or leave the abstract variables unchanged.

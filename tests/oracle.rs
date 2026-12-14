@@ -3976,7 +3976,11 @@ fn test_should_pass_symmetry_definitions() {
 /// Symmetric sets given more than once, or overlapping, are one set: a constant
 /// naming the set the cfg `SYMMETRY` already permutes (as MCP's `symmetry` input
 /// adds one), or `--symmetry S --symmetry T` with `S` and `T` sharing an element,
-/// keeps the symmetry group small enough to check liveness on its expansion.
+/// keeps the symmetry group small enough to check liveness on its expansion. A
+/// recursive definition (`Sym == Permutations({a, b}) \cup Sym`, where TLC
+/// overflows its stack) is followed once: it holds the 2 permutations of
+/// `{a, b}`, no more than the 2 arguments of its union, so it is not applied, as
+/// TLC applies none then: 2 states.
 #[test]
 fn test_symmetry_sets_given_twice_or_overlapping() {
     for (name, constants, max_states) in [
@@ -3999,7 +4003,7 @@ fn test_symmetry_sets_given_twice_or_overlapping() {
     }
     let path = Path::new("test_cases/should_pass/symmetry_recursive/symmetry_recursive.tla");
     match check_spec_file(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
         other => panic!("symmetry_recursive.tla should pass, got: {other:?}"),
     }
 }
@@ -5684,7 +5688,7 @@ fn test_should_pass_permutations_functions() {
 
 /// A cfg `SYMMETRY` TLC rejects is an error, as in TLC: explicit sequences or
 /// numbers ("The symmetry values must be function records"), a definition reading
-/// a variable, and an empty definition.
+/// a variable (also through the condition of an `IF`), and an empty definition.
 #[test]
 fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
@@ -5693,6 +5697,7 @@ fn test_should_error_invalid_symmetry() {
         ("symmetry_variable", "reads a state variable"),
         ("symmetry_variable_set", "reads a state variable"),
         ("symmetry_empty", "holds no permutation"),
+        ("symmetry_if_variable", "evaluating it failed"),
     ] {
         let path = format!("test_cases/should_error/symmetry_invalid/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -5851,22 +5856,23 @@ fn test_should_pass_symmetry_function_set() {
     }
 }
 
-/// SYMMETRY parts TLC accepts stay accepted, with the state counts of main: a
-/// function stored as a sequence (`Permutations` of an empty constant, 2 states;
-/// a function on `{1, 2}`, 3 states) and a union of empty sets (2 states) as TLC.
-/// A variable that is not certainly read (an operator parameter named like it, a
-/// parameterized instance's operator, an untaken branch) does not refuse the
-/// definition: 1 state, where TLC finds 2 as it applies no reduction when a part
-/// is not a `Permutations` (#411). A variable passed to an operator that ignores
-/// it is not read: the definition is applied, 1 state, as TLC.
+/// SYMMETRY parts TLC accepts stay accepted, with TLC's state counts: a function
+/// stored as a sequence (`Permutations` of an empty constant, 2 states; a function
+/// on `{1, 2}`, 3 states) and a union of empty sets (2 states). A variable that is
+/// not certainly read (an operator parameter named like it, a parameterized
+/// instance's operator, an untaken branch) does not refuse the definition; each
+/// of those unions holds only the 2 permutations of `{a, b}`, no more than the 2
+/// arguments of the union, so TLC applies no reduction and neither does tla-rs:
+/// 2 states (#411). A variable passed to an operator that ignores it is not read:
+/// the definition is applied, 1 state, as TLC.
 #[test]
 fn test_should_pass_symmetry_functions_stored_as_sequences() {
     for (name, states) in [
         ("symmetry_emptyperm", 2),
         ("symmetry_one3", 3),
-        ("symmetry_parameter_named_variable", 1),
-        ("symmetry_parameterized_instance", 1),
-        ("symmetry_untaken_branch", 1),
+        ("symmetry_parameter_named_variable", 2),
+        ("symmetry_parameterized_instance", 2),
+        ("symmetry_untaken_branch", 2),
         ("symmetry_unused_argument", 1),
         ("symmetry_empty_union", 2),
     ] {
@@ -5875,6 +5881,67 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}.tla should pass, got: {other:?}"),
         }
+    }
+}
+
+/// A cfg `SYMMETRY` is the value of its definition, as in TLC, which evaluates
+/// it: `Permutations` reached through an `IF`, an operator call, a union through
+/// a call, an `IF` or `CASE` on a constant is applied, with TLC's distinct-state
+/// counts. As in TLC, a definition whose operator has at least as many arguments
+/// as its value has permutations is not applied (a small `IF`, a set of functions
+/// written out, the same `Permutations` twice: #411), nor is an `IF` whose
+/// constant condition yields no permutation.
+#[test]
+fn test_should_pass_symmetry_through_operators() {
+    for (name, states) in [
+        ("symmetry_if", 1),
+        ("symmetry_call", 1),
+        ("symmetry_union_call", 12),
+        ("symmetry_if_constant_on", 10),
+        ("symmetry_if_constant_off", 27),
+        ("symmetry_case", 1),
+        ("symmetry_if_extra_swap", 1),
+        ("symmetry_if_small", 3),
+        ("symmetry_explicit_functions", 3),
+        ("symmetry_duplicate_union", 3),
+    ] {
+        let path = format!("test_cases/should_pass/symmetry_through_operators/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// Liveness under a `SYMMETRY` reached through an `IF` and an operator call runs
+/// on the graph expanded by its group, under both engines: the property that
+/// holds passes, and `<>(x = p1)`, which TLC without `SYMMETRY` reports violated
+/// (TLC with it misses the cycle), is violated.
+#[test]
+fn test_liveness_symmetry_through_operators() {
+    for engine in [
+        tla_checker::checker::LivenessEngine::Tableau,
+        tla_checker::checker::LivenessEngine::Legacy,
+    ] {
+        let config = || CheckerConfig {
+            liveness_engine: engine,
+            ..Default::default()
+        };
+        let passing = Path::new(
+            "test_cases/should_pass/symmetry_through_operators/symmetry_liveness_call.tla",
+        );
+        match check_spec_file_with_config(passing, config()) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4, "{engine:?}"),
+            other => panic!("{engine:?}: symmetry_liveness_call.tla should pass, got: {other:?}"),
+        }
+        let violating = Path::new(
+            "test_cases/should_violate/symmetry_liveness_reach/symmetry_liveness_reach.tla",
+        );
+        let result = check_spec_file_with_config(violating, config());
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "{engine:?}: {result:?}"
+        );
     }
 }
 
