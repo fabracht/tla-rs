@@ -162,7 +162,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 
 Environment variable `TLA_ENGINE=inference` selects the legacy candidate-inference successor engine instead of the walker.
 
-Exit codes: `0` when the check completes without violations (also when `--quick` stops at its state limit, and for successful validate/list/scenario/replay/present runs); `1` for any violation, error, deadlock, or a state/depth limit reached outside quick mode.
+Exit codes are TLC's (`exit_status.rs`: `CheckResult::exit_status`, `PrepareSpecError::exit_status`, `ConfigError::exit_status`; the README lists them): `0` when the check completes without violations (also when `--quick` stops at its state limit, and for successful validate/list/scenario/replay/present runs), `10` to `14` for a violation, `75`, `76` and `255` for evaluation errors, `150`/`151` for parse and cfg errors; `1` for an invalid command line, a state/depth limit reached outside quick mode, and failed scenario/sweep/replay/present runs.
 
 ## Core Types (`ast.rs`)
 
