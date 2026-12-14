@@ -61,6 +61,7 @@ pub struct Parser {
     pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
     /// The name in the module's `MODULE` header.
     pub(super) module_name: Option<Arc<str>>,
+    pub(super) operator_segments: Vec<super::precedence::OperatorSegment>,
 }
 
 impl Parser {
@@ -136,6 +137,7 @@ impl Parser {
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
             module_name: super::module_name(input),
+            operator_segments: Vec::new(),
         })
     }
 

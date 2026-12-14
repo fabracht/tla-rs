@@ -786,7 +786,7 @@ impl Parser {
         let binder = self.parse_binder()?;
         if *self.peek() == Token::In {
             self.advance();
-            let domain = self.parse_range()?;
+            let domain = self.parse_bound_domain()?;
             self.expect(Token::Colon)?;
             let body = self.parse_expr()?;
             let (var, wrapped) = wrap_binder(self, binder, body)?;
@@ -830,7 +830,7 @@ impl Parser {
                 }
             }
             self.expect(Token::In)?;
-            let domain = self.parse_range()?;
+            let domain = self.parse_bound_domain()?;
             for b in binders {
                 bindings.push((b, domain.clone()));
             }
