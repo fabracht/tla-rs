@@ -1364,6 +1364,7 @@ fn main() -> ExitCode {
                 println!();
             }
 
+            print_tlc_statistics(&stats);
             println!("  Reachable states: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Max depth: {}", stats.max_depth_reached);
@@ -1389,6 +1390,9 @@ fn main() -> ExitCode {
                 format_trace_with_actions(&cex.trace, &cex.actions, &spec.vars)
             );
             println!();
+            if cex.trace.len() > 1 {
+                print_tlc_statistics(&stats);
+            }
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
@@ -1414,6 +1418,9 @@ fn main() -> ExitCode {
                 format_trace_with_actions(&violation.trace, &violation.actions, &spec.vars)
             );
             println!();
+            if !violation.at_init {
+                print_tlc_statistics(&stats);
+            }
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
@@ -1442,6 +1449,7 @@ fn main() -> ExitCode {
                 }
                 println!();
             }
+            print_tlc_statistics(&stats);
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
@@ -1469,6 +1477,9 @@ fn main() -> ExitCode {
                 format_trace_with_actions(&violation.trace, &violation.actions, &spec.vars)
             );
             println!();
+            if violation.kind == PropertyViolationKind::Action {
+                print_tlc_statistics(&stats);
+            }
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
@@ -1488,6 +1499,7 @@ fn main() -> ExitCode {
                 format_trace_with_actions(&trace, &actions, &spec.vars)
             );
             println!();
+            print_tlc_statistics(&stats);
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
@@ -1558,6 +1570,7 @@ fn main() -> ExitCode {
                 println!("Quick mode: explored {} states", stats.states_explored);
                 println!();
                 println!("Summary of explored state space:");
+                print_tlc_statistics(&stats);
                 println!("  States explored: {}", stats.states_explored);
                 println!("  Transitions: {}", stats.transitions);
                 println!("  Max depth: {}", stats.max_depth_reached);
@@ -1572,6 +1585,7 @@ fn main() -> ExitCode {
                 }
                 println!();
                 println!("Summary of explored state space:");
+                print_tlc_statistics(&stats);
                 println!("  States explored: {}", stats.states_explored);
                 println!("  Transitions: {}", stats.transitions);
                 println!("  Max depth: {}", stats.max_depth_reached);
@@ -1592,6 +1606,7 @@ fn main() -> ExitCode {
                 None => println!("Depth limit exceeded"),
             }
             println!();
+            print_tlc_statistics(&stats);
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Time: {:.3}s", stats.elapsed_secs);
@@ -1604,6 +1619,7 @@ fn main() -> ExitCode {
         CheckResult::MaxTimeExceeded(stats) => {
             println!("Time limit exceeded ({:.3}s)", stats.elapsed_secs);
             println!();
+            print_tlc_statistics(&stats);
             println!("  States explored: {}", stats.states_explored);
             println!("  Transitions: {}", stats.transitions);
             println!("  Max depth reached: {}", stats.max_depth_reached);
@@ -1642,6 +1658,13 @@ fn main() -> ExitCode {
         CheckResult::PrepareError(error) => report_prepare_error(&error, &source, &colors),
     }
     exit_with(status)
+}
+
+fn print_tlc_statistics(stats: &CheckStats) {
+    println!(
+        "{} states generated, {} distinct states found, {} states left on queue.",
+        stats.states_generated, stats.distinct_states, stats.states_left_on_queue
+    );
 }
 
 fn print_violation_breakdown(stats: &CheckStats) {
