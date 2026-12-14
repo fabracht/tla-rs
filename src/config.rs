@@ -909,6 +909,22 @@ pub fn override_operators(
     Ok(overridden)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    UnparsedDefinition(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::UnparsedDefinition(message) | ConfigError::Invalid(message) => {
+                write!(f, "{message}")
+            }
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDefinitions {
     let resolution = match &checker_config.spec_path {
@@ -998,10 +1014,51 @@ pub fn apply_config(
     cli_symmetry: &[Arc<str>],
     cli_allow_deadlock: bool,
 ) -> Result<Vec<String>, String> {
-    if let Some(error) = unparsed_directive(cfg, spec) {
-        return Err(error);
-    }
+    apply_config_checked(
+        cfg,
+        spec,
+        domains,
+        checker_config,
+        cli_constants,
+        cli_symmetry,
+        cli_allow_deadlock,
+    )
+    .map_err(|error| error.to_string())
+}
 
+pub fn apply_config_checked(
+    cfg: &TlcConfig,
+    spec: &mut Spec,
+    domains: &mut Env,
+    checker_config: &mut CheckerConfig,
+    cli_constants: &[(Arc<str>, Value)],
+    cli_symmetry: &[Arc<str>],
+    cli_allow_deadlock: bool,
+) -> Result<Vec<String>, ConfigError> {
+    if let Some(error) = unparsed_directive(cfg, spec) {
+        return Err(ConfigError::UnparsedDefinition(error));
+    }
+    apply_parsed_config(
+        cfg,
+        spec,
+        domains,
+        checker_config,
+        cli_constants,
+        cli_symmetry,
+        cli_allow_deadlock,
+    )
+    .map_err(ConfigError::Invalid)
+}
+
+fn apply_parsed_config(
+    cfg: &TlcConfig,
+    spec: &mut Spec,
+    domains: &mut Env,
+    checker_config: &mut CheckerConfig,
+    cli_constants: &[(Arc<str>, Value)],
+    cli_symmetry: &[Arc<str>],
+    cli_allow_deadlock: bool,
+) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
 
     let mut seen_constants: Vec<&Arc<str>> = Vec::new();
@@ -1474,7 +1531,13 @@ fn resolve_specification(
         ));
     }
     if let Some(next_expr) = next_relations.pop() {
-        spec.init = Some(collect_init(&inlined).unwrap_or(Expr::Lit(Value::Bool(true))));
+        spec.init = match collect_init(&inlined) {
+            Some(Expr::Lit(Value::Bool(false))) => None,
+            Some(Expr::Lit(Value::Bool(true))) | None => {
+                spec.vars.is_empty().then_some(Expr::Lit(Value::Bool(true)))
+            }
+            init => init,
+        };
         spec.next = Some(next_expr);
         let mut assumptions = Vec::new();
         let mut warnings = Vec::new();

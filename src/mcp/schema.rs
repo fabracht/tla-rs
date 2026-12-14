@@ -606,16 +606,8 @@ impl StructuredError {
             }
             _ => None,
         };
-        let span = match err {
-            EvalError::UndefinedVar { span, .. }
-            | EvalError::TypeMismatch { span, .. }
-            | EvalError::DivisionByZero { span }
-            | EvalError::EmptyChoose { span }
-            | EvalError::DomainError { span, .. }
-            | EvalError::NotEnumerable { span, .. }
-            | EvalError::Incomparable { span, .. } => *span,
-        };
-        let source_span = span
+        let source_span = err
+            .span()
             .filter(|s| !s.is_empty())
             .and_then(|s| source.map(|src| SourceSpan::from_span(s, src)));
         Self {

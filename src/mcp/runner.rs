@@ -6,11 +6,12 @@ use std::sync::Arc;
 use crate::Source;
 use crate::ast::{Env, Spec};
 use crate::checker::{
-    CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, PrepareSpecError,
-    PropertyStats, PropertyViolationKind, check,
+    CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, MISSING_INIT_MESSAGE,
+    PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
 use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_value};
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
+use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_with_warnings};
 use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
@@ -652,6 +653,13 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
         | PrepareSpecError::ConstantSubstitution(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
+        PrepareSpecError::MissingInit => (
+            ErrorPhase::Init,
+            StructuredError::from_eval(
+                &EvalError::domain_error(MISSING_INIT_MESSAGE),
+                Some(source),
+            ),
+        ),
     }
 }
 
