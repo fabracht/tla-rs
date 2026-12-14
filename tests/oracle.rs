@@ -5750,8 +5750,10 @@ fn test_should_pass_permutations_functions() {
 /// built from a function set or a `SUBSET`, which TLC does not enumerate ("The
 /// symmetry operator must specify a set of functions": a filter of one, a `UNION`
 /// of one or holding one, a `CHOOSE` among them, a tuple's, record's or built
-/// function's element, the `DOMAIN` of a function on one), and a `LET`, on which
-/// TLC fails.
+/// function's element, the `DOMAIN` of a function on one, a constant the cfg
+/// replaces by one, an instance operator given one as argument, a name bound to
+/// one where a later definition has the same name), and a `LET`, on which TLC
+/// fails.
 #[test]
 fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
@@ -5792,6 +5794,16 @@ fn test_should_error_invalid_symmetry() {
         ),
         (
             "symmetry_applied_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_substituted_constant",
+            "which TLC does not enumerate",
+        ),
+        ("symmetry_instance_argument", "which TLC does not enumerate"),
+        ("symmetry_bound_shadow", "which TLC does not enumerate"),
+        (
+            "symmetry_function_bound_shadow",
             "which TLC does not enumerate",
         ),
         ("symmetry_let", "but it is a LET"),
@@ -6029,6 +6041,19 @@ fn test_should_pass_symmetry_through_operators() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}.tla should pass, got: {other:?}"),
         }
+    }
+}
+
+/// A `SYMMETRY` reaching an instance operator defined by itself (`Op == A!Op` in
+/// the module `A` instances) has no value: it is not applied, and the check runs
+/// on every state.
+#[test]
+fn test_symmetry_instance_cycle_not_applied() {
+    let path =
+        Path::new("test_cases/should_pass/symmetry_instance_cycle/symmetry_instance_cycle.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("symmetry_instance_cycle.tla should pass, got: {other:?}"),
     }
 }
 

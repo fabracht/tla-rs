@@ -801,6 +801,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     let prep = prepare_spec(spec, domains, config.spec_path.as_ref(), config.quiet);
     #[cfg(target_arch = "wasm32")]
     let prep = prepare_spec(spec, domains);
+    let substituted_constants: BTreeMap<Arc<str>, Arc<str>> = spec
+        .constant_substitutions
+        .iter()
+        .filter(|(name, _)| !domains.contains_key(name))
+        .cloned()
+        .collect();
     let (domains, defs) = match prep {
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),
@@ -839,8 +845,11 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             name,
             definition,
             *arguments,
-            &domains,
-            &defs,
+            &TlcScope {
+                constants: &domains,
+                defs: &defs,
+                substituted: &substituted_constants,
+            },
             &spec.vars,
             config.quiet,
         ) {
@@ -2017,8 +2026,7 @@ fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
     arguments: Option<usize>,
-    constants: &Env,
-    defs: &Definitions,
+    scope: &TlcScope,
     vars: &[Arc<str>],
     quiet: bool,
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
@@ -2026,11 +2034,22 @@ fn symmetry_of_definition(
     if !matches!(definition, Expr::Union(..)) && is_empty_set_literal(definition) {
         return Err(invalid("it holds no permutation".to_string()));
     }
-    let form = tlc_set_form(definition, constants, defs, &mut Vec::new());
+    let TlcScope {
+        constants, defs, ..
+    } = *scope;
+    let form = TlcShapes::default().form(definition, scope);
     if form == TlcSet::Unenumerated {
         return Err(invalid(
             "it must be a set of functions TLC enumerates, but it is built from a function set `[S -> T]` or a `SUBSET`, which TLC does not enumerate".to_string(),
         ));
+    }
+    if form == TlcSet::Circular {
+        if !quiet {
+            eprintln!(
+                "  Warning: SYMMETRY '{name}' is not applied: its definition reaches an instance operator that is defined by itself, which has no value"
+            );
+        }
+        return Ok(None);
     }
     let mut permuted: BTreeSet<BTreeSet<Value>> = BTreeSet::new();
     let mut functions: BTreeSet<Value> = BTreeSet::new();
@@ -2211,18 +2230,21 @@ fn evaluated_symmetry_part(
 /// How TLC holds the set an expression evaluates to: enumerated, which a
 /// `SYMMETRY` must be, or left unenumerated, which TLC refuses ("The symmetry
 /// operator must specify a set of functions"). `Unknown` names a shape whose form
-/// tla-rs cannot tell.
+/// tla-rs cannot tell; `Circular` is an instance operator that reaches itself, which
+/// has no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TlcSet {
     Enumerated,
     Unenumerated,
     Unknown(&'static str),
+    Circular,
 }
 
 impl TlcSet {
     fn union(self, other: TlcSet) -> TlcSet {
         match (self, other) {
             (TlcSet::Unenumerated, _) | (_, TlcSet::Unenumerated) => TlcSet::Unenumerated,
+            (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
             (TlcSet::Enumerated, TlcSet::Enumerated) => TlcSet::Enumerated,
             (TlcSet::Unknown(reason), _) | (_, TlcSet::Unknown(reason)) => TlcSet::Unknown(reason),
         }
@@ -2230,6 +2252,7 @@ impl TlcSet {
 
     fn intersection(self, other: TlcSet) -> TlcSet {
         match (self, other) {
+            (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
             (TlcSet::Enumerated, _) | (_, TlcSet::Enumerated) => TlcSet::Enumerated,
             (TlcSet::Unenumerated, TlcSet::Unenumerated) => TlcSet::Unenumerated,
             (TlcSet::Unknown(reason), _) | (_, TlcSet::Unknown(reason)) => TlcSet::Unknown(reason),
@@ -2239,6 +2262,7 @@ impl TlcSet {
     fn all(forms: impl Iterator<Item = TlcSet>, mixed: &'static str) -> TlcSet {
         forms
             .reduce(|left, right| match (left, right) {
+                (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
                 (TlcSet::Unknown(reason), _) | (_, TlcSet::Unknown(reason)) => {
                     TlcSet::Unknown(reason)
                 }
@@ -2249,162 +2273,258 @@ impl TlcSet {
     }
 }
 
-/// The form in which TLC holds the value of a `SYMMETRY` definition `expr`,
-/// judged from its shape. Enumerated: `Permutations`, a set written out, a set
-/// of the form `{e : x \in S}`, a constant, a filter or difference of an
-/// enumerated set, a union of two, an intersection with one, `UNION` of an
-/// enumerated set of enumerated sets, a `CHOOSE` among enumerated sets or of a
-/// subset of an enumerated set, the `DOMAIN` of a function built over one.
-/// Unenumerated: a function set `[S -> T]`, a `SUBSET`, and what those rules
-/// build from them. Definitions, operators (of an instance too), `LET`s, the
-/// taken branch of a constant `IF` or `CASE`, a tuple's, record's or built
-/// function's element are followed; any other shape is `Unknown`.
-fn tlc_set_form(
-    expr: &Expr,
-    constants: &Env,
-    defs: &Definitions,
-    followed: &mut Vec<Arc<str>>,
-) -> TlcSet {
-    let mut form = |expr: &Expr| tlc_set_form(expr, constants, defs, followed);
-    let condition = |test: &Expr| eval(test, &mut constants.clone(), defs).ok();
-    match expr {
-        Expr::Permutations(_) | Expr::SetEnum(_) | Expr::SetMap(..) => TlcSet::Enumerated,
-        Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
-        Expr::FunctionSet(..) | Expr::Powerset(_) => TlcSet::Unenumerated,
-        Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => form(domain),
-        Expr::Union(left, right) => {
-            let left = form(left);
-            left.union(form(right))
-        }
-        Expr::Intersect(left, right) => {
-            let left = form(left);
-            left.intersection(form(right))
-        }
-        Expr::If(test, then_branch, else_branch) => match condition(test) {
-            Some(Value::Bool(true)) => form(then_branch),
-            Some(Value::Bool(false)) => form(else_branch),
-            _ => TlcSet::Unknown("an IF whose condition is not constant"),
-        },
-        Expr::Case(arms) => match arms
-            .iter()
-            .find(|(test, _)| matches!(condition(test), Some(Value::Bool(true))))
-        {
-            Some((_, body)) => form(body),
-            None => TlcSet::Unknown("a CASE with no constant arm that holds"),
-        },
-        Expr::BigUnion(sets) => match form(sets) {
-            TlcSet::Enumerated => tlc_member_form(sets, constants, defs, followed),
-            other => other,
-        },
-        Expr::Choose(_, domain, _) => match domain.as_ref() {
-            Expr::SetEnum(members) => TlcSet::all(
-                members.iter().map(form),
-                "a CHOOSE among sets TLC enumerates and sets it does not",
-            ),
-            Expr::Powerset(set) if form(set) == TlcSet::Enumerated => TlcSet::Enumerated,
-            _ => TlcSet::Unknown("a CHOOSE from a set whose members are not written out"),
-        },
-        Expr::TupleAccess(tuple, position) => match tuple.as_ref() {
-            Expr::TupleLit(items) => items
-                .get(*position)
-                .map_or(TlcSet::Unknown("an element of a tuple"), form),
-            Expr::FnDef(_, _, body) => form(body),
-            _ => TlcSet::Unknown("an element of a tuple or function"),
-        },
-        Expr::FnApp(function, _) => match function.as_ref() {
-            Expr::FnDef(_, _, body) => form(body),
-            _ => TlcSet::Unknown("a function application"),
-        },
-        Expr::RecordAccess(record, field) => match record.as_ref() {
-            Expr::RecordLit(fields) => fields
-                .iter()
-                .find(|(name, _)| name == field)
-                .map_or(TlcSet::Unknown("a field of a record"), |(_, value)| {
-                    form(value)
-                }),
-            _ => TlcSet::Unknown("a field of a record"),
-        },
-        Expr::Domain(function) => match function.as_ref() {
-            Expr::FnDef(_, domain, _) => form(domain),
-            _ => TlcSet::Unknown("the DOMAIN of a function"),
-        },
-        Expr::Let(bound, binding, body) if !matches!(**binding, Expr::Lambda(..)) => {
-            form(&crate::substitution::substitute_expr(
-                body,
-                &[(bound.clone(), binding.as_ref().clone())],
-            ))
-        }
-        Expr::Var(name) => tlc_call_form(name, &[], constants, defs, followed),
-        Expr::FnCall(name, args) => tlc_call_form(name, args, constants, defs, followed),
-        Expr::CustomOp(name, left, right) => tlc_call_form(
-            name,
-            &[left.as_ref().clone(), right.as_ref().clone()],
-            constants,
-            defs,
-            followed,
-        ),
-        Expr::QualifiedCall(instance, operator, _) => {
-            let found = match instance.as_ref() {
-                Expr::Var(alias) => crate::eval::resolved_instance_definitions(alias),
-                _ => None,
-            };
-            match found {
-                Some(instance_defs) => match instance_defs.get(operator) {
-                    Some((_, body)) => {
-                        tlc_set_form(body, constants, &instance_defs, &mut Vec::new())
-                    }
-                    None => TlcSet::Unknown("an operator of an instance"),
-                },
-                None => TlcSet::Unknown("an operator of a parameterized instance"),
+/// Where the names of an expression whose form [`TlcShapes::form`] judges are
+/// resolved: `constants` holds the constants with their values, `substituted`
+/// the constants the cfg replaced by a definition (`P <- Def`), judged by that
+/// definition's body. Inside an instance only its own definitions are seen.
+struct TlcScope<'a> {
+    constants: &'a Env,
+    defs: &'a Definitions,
+    substituted: &'a BTreeMap<Arc<str>, Arc<str>>,
+}
+
+/// The state of one judgment: the definitions of the current module being
+/// followed, which make a cycle `Unknown`, the instance operators being followed
+/// (`alias!Op`), which make a cycle `Circular`, and the form of each bound name,
+/// renamed apart so that no definition or constant can be taken for it.
+#[derive(Default)]
+struct TlcShapes {
+    followed: Vec<Arc<str>>,
+    instances: Vec<Arc<str>>,
+    bound: Vec<(Arc<str>, TlcSet)>,
+}
+
+impl TlcShapes {
+    /// The form in which TLC holds the value of a `SYMMETRY` definition `expr`,
+    /// judged from its shape. Enumerated: `Permutations`, a set written out, a
+    /// set of the form `{e : x \in S}`, a constant given a value, a filter or
+    /// difference of an enumerated set, a union of two, an intersection with one,
+    /// `UNION` of an enumerated set of enumerated sets, a `CHOOSE` among
+    /// enumerated sets or of a subset of an enumerated set, the `DOMAIN` of a
+    /// function built over one. Unenumerated: a function set `[S -> T]`, a
+    /// `SUBSET`, and what those rules build from them. Definitions, operators (of
+    /// an instance too), `LET`s, the taken branch of a constant `IF` or `CASE`, a
+    /// tuple's, record's or built function's element, and names bound by a set
+    /// map, function or `CHOOSE` (by the members of their domain) are followed;
+    /// any other shape is `Unknown`.
+    fn form(&mut self, expr: &Expr, scope: &TlcScope) -> TlcSet {
+        let condition = |test: &Expr| eval(test, &mut scope.constants.clone(), scope.defs).ok();
+        match expr {
+            Expr::Permutations(_) | Expr::SetEnum(_) | Expr::SetMap(..) => TlcSet::Enumerated,
+            Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
+            Expr::FunctionSet(..) | Expr::Powerset(_) => TlcSet::Unenumerated,
+            Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => self.form(domain, scope),
+            Expr::Union(left, right) => {
+                let left = self.form(left, scope);
+                left.union(self.form(right, scope))
             }
+            Expr::Intersect(left, right) => {
+                let left = self.form(left, scope);
+                left.intersection(self.form(right, scope))
+            }
+            Expr::If(test, then_branch, else_branch) => match condition(test) {
+                Some(Value::Bool(true)) => self.form(then_branch, scope),
+                Some(Value::Bool(false)) => self.form(else_branch, scope),
+                _ => TlcSet::Unknown("an IF whose condition is not constant"),
+            },
+            Expr::Case(arms) => match arms
+                .iter()
+                .find(|(test, _)| matches!(condition(test), Some(Value::Bool(true))))
+            {
+                Some((_, body)) => self.form(body, scope),
+                None => TlcSet::Unknown("a CASE with no constant arm that holds"),
+            },
+            Expr::BigUnion(sets) => match self.form(sets, scope) {
+                TlcSet::Enumerated => self.union_member_form(sets, scope),
+                other => other,
+            },
+            Expr::Choose(_, domain, _) => self.member_form(domain, scope),
+            Expr::TupleAccess(tuple, position) => match tuple.as_ref() {
+                Expr::TupleLit(items) => items
+                    .get(*position)
+                    .map_or(TlcSet::Unknown("an element of a tuple"), |item| {
+                        self.form(item, scope)
+                    }),
+                Expr::FnDef(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+                _ => TlcSet::Unknown("an element of a tuple or function"),
+            },
+            Expr::FnApp(function, _) => match function.as_ref() {
+                Expr::FnDef(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+                _ => TlcSet::Unknown("a function application"),
+            },
+            Expr::RecordAccess(record, field) => match record.as_ref() {
+                Expr::RecordLit(fields) => fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map_or(TlcSet::Unknown("a field of a record"), |(_, value)| {
+                        self.form(value, scope)
+                    }),
+                _ => TlcSet::Unknown("a field of a record"),
+            },
+            Expr::Domain(function) => match function.as_ref() {
+                Expr::FnDef(_, domain, _) => self.form(domain, scope),
+                _ => TlcSet::Unknown("the DOMAIN of a function"),
+            },
+            Expr::Let(bound, binding, body) if !matches!(**binding, Expr::Lambda(..)) => self.form(
+                &crate::substitution::substitute_expr(
+                    body,
+                    &[(bound.clone(), binding.as_ref().clone())],
+                ),
+                scope,
+            ),
+            Expr::Var(name) => match self.bound.iter().find(|(bound, _)| bound == name) {
+                Some((_, form)) => *form,
+                None => self.call_form(name, &[], scope),
+            },
+            Expr::FnCall(name, args) => self.call_form(name, args, scope),
+            Expr::CustomOp(name, left, right) => self.call_form(
+                name,
+                &[left.as_ref().clone(), right.as_ref().clone()],
+                scope,
+            ),
+            Expr::QualifiedCall(instance, operator, args) => {
+                self.instance_call_form(instance, operator, args)
+            }
+            _ => TlcSet::Unknown("computed by an operator whose result TLC may not enumerate"),
         }
-        _ => TlcSet::Unknown("computed by an operator whose result TLC may not enumerate"),
     }
-}
 
-/// The form of the value of the operator `name` applied to `args`: its body with
-/// the arguments in place of its parameters. A constant is enumerated.
-fn tlc_call_form(
-    name: &Arc<str>,
-    args: &[Expr],
-    constants: &Env,
-    defs: &Definitions,
-    followed: &mut Vec<Arc<str>>,
-) -> TlcSet {
-    match defs.get(name) {
-        Some(_) if followed.contains(name) => TlcSet::Unknown("a recursive definition"),
-        Some((params, body)) if params.len() == args.len() => {
-            followed.push(name.clone());
-            let substitutions: Vec<(Arc<str>, Expr)> =
-                params.iter().cloned().zip(args.iter().cloned()).collect();
-            let body = crate::substitution::substitute_expr(body, &substitutions);
-            let form = tlc_set_form(&body, constants, defs, followed);
-            followed.pop();
-            form
+    /// The form of `body` with `bound` ranging over the members of `domain`:
+    /// `bound` is renamed to a name no definition or constant has.
+    fn bound_form(
+        &mut self,
+        bound: &Arc<str>,
+        domain: &Expr,
+        body: &Expr,
+        scope: &TlcScope,
+    ) -> TlcSet {
+        let member = self.member_form(domain, scope);
+        let renamed: Arc<str> = Arc::from(format!("{bound}\u{0}{}", self.bound.len()));
+        self.bound.push((renamed.clone(), member));
+        let body =
+            crate::substitution::substitute_expr(body, &[(bound.clone(), Expr::Var(renamed))]);
+        self.form(&body, scope)
+    }
+
+    /// The form of the value of the operator `name` applied to `args`: its body
+    /// with the arguments in place of its parameters. A constant given a value is
+    /// enumerated; one the cfg replaced by a definition has that definition's form.
+    fn call_form(&mut self, name: &Arc<str>, args: &[Expr], scope: &TlcScope) -> TlcSet {
+        match scope.defs.get(name) {
+            Some(_) if self.followed.contains(name) => TlcSet::Unknown("a recursive definition"),
+            Some((params, body)) if params.len() == args.len() => {
+                let substitutions: Vec<(Arc<str>, Expr)> =
+                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                let body = crate::substitution::substitute_expr(body, &substitutions);
+                self.followed.push(name.clone());
+                let form = self.form(&body, scope);
+                self.followed.pop();
+                form
+            }
+            Some(_) => TlcSet::Unknown("an operator applied to a different number of arguments"),
+            None if !args.is_empty() => TlcSet::Unknown("an operator tla-rs does not see"),
+            None => match scope.substituted.get(name) {
+                Some(target) => match scope.defs.get(target) {
+                    Some((params, body))
+                        if params.is_empty() && !self.followed.contains(target) =>
+                    {
+                        self.followed.push(target.clone());
+                        let form = self.form(body, scope);
+                        self.followed.pop();
+                        form
+                    }
+                    _ => TlcSet::Unknown(
+                        "a constant replaced by a definition tla-rs does not follow",
+                    ),
+                },
+                None if scope.constants.contains_key(name) => TlcSet::Enumerated,
+                None => TlcSet::Unknown("an operator tla-rs does not see"),
+            },
         }
-        Some(_) => TlcSet::Unknown("an operator applied to a different number of arguments"),
-        None if args.is_empty() && constants.contains_key(name) => TlcSet::Enumerated,
-        None => TlcSet::Unknown("an operator tla-rs does not see"),
     }
-}
 
-/// The form of the members of `sets`, a set TLC enumerates, for its `UNION`:
-/// unenumerated when one is, as TLC's `UNION` then is.
-fn tlc_member_form(
-    sets: &Expr,
-    constants: &Env,
-    defs: &Definitions,
-    followed: &mut Vec<Arc<str>>,
-) -> TlcSet {
-    match sets {
-        Expr::SetEnum(members) => members
-            .iter()
-            .map(|member| tlc_set_form(member, constants, defs, followed))
-            .fold(TlcSet::Enumerated, TlcSet::union),
-        Expr::SetFilter(_, domain, _) => tlc_member_form(domain, constants, defs, followed),
-        Expr::SetMap(_, _, member) => tlc_set_form(member, constants, defs, followed),
-        Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
-        _ => TlcSet::Unknown("a UNION of a set whose members are not written out"),
+    /// The form of `alias!operator(args)`, judged among the instance's own
+    /// definitions, its `WITH` substitutions applied: no constant or definition of
+    /// the root is seen there.
+    fn instance_call_form(
+        &mut self,
+        instance: &Expr,
+        operator: &Arc<str>,
+        args: &[Expr],
+    ) -> TlcSet {
+        let Expr::Var(alias) = instance else {
+            return TlcSet::Unknown("an operator of a parameterized instance");
+        };
+        let Some(defs) = crate::eval::resolved_instance_definitions(alias) else {
+            return TlcSet::Unknown("an operator of a parameterized instance");
+        };
+        let qualified: Arc<str> = Arc::from(format!("{alias}!{operator}"));
+        if self.instances.contains(&qualified) {
+            return TlcSet::Circular;
+        }
+        let constants = Env::new();
+        let substituted = BTreeMap::new();
+        let scope = TlcScope {
+            constants: &constants,
+            defs: &defs,
+            substituted: &substituted,
+        };
+        self.instances.push(qualified);
+        let outer = std::mem::take(&mut self.followed);
+        let form = match defs.get(operator) {
+            Some(_) => self.call_form(operator, args, &scope),
+            None => TlcSet::Unknown("an operator of an instance"),
+        };
+        self.followed = outer;
+        self.instances.pop();
+        form
+    }
+
+    /// The form of the members of `sets`; members of different forms make it
+    /// `Unknown`, since which one is taken depends on the value.
+    fn member_form(&mut self, sets: &Expr, scope: &TlcScope) -> TlcSet {
+        let mixed = "a member of a set holding sets TLC enumerates and sets it does not";
+        match sets {
+            Expr::SetEnum(members) => {
+                let forms: Vec<TlcSet> = members
+                    .iter()
+                    .map(|member| self.form(member, scope))
+                    .collect();
+                TlcSet::all(forms.into_iter(), mixed)
+            }
+            Expr::Union(left, right) => {
+                let forms = [
+                    self.member_form(left, scope),
+                    self.member_form(right, scope),
+                ];
+                TlcSet::all(forms.into_iter(), mixed)
+            }
+            Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => {
+                self.member_form(domain, scope)
+            }
+            Expr::SetMap(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+            Expr::Powerset(set) if self.form(set, scope) == TlcSet::Enumerated => {
+                TlcSet::Enumerated
+            }
+            _ => TlcSet::Unknown("a member of a set whose members are not written out"),
+        }
+    }
+
+    /// The form of `UNION sets`, `sets` being enumerated: unenumerated when one of
+    /// its members is, as TLC's `UNION` then is.
+    fn union_member_form(&mut self, sets: &Expr, scope: &TlcScope) -> TlcSet {
+        match sets {
+            Expr::SetEnum(members) => members
+                .iter()
+                .map(|member| self.form(member, scope))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .fold(TlcSet::Enumerated, TlcSet::union),
+            Expr::SetFilter(_, domain, _) => self.union_member_form(domain, scope),
+            Expr::SetMap(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+            Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
+            _ => TlcSet::Unknown("a UNION of a set whose members are not written out"),
+        }
     }
 }
 
