@@ -64,17 +64,39 @@ fn extract_guards_from_expr(
     Ok(guards)
 }
 
+pub struct Successors {
+    pub transitions: Vec<Transition>,
+    pub generated: usize,
+}
+
+impl Successors {
+    fn distinct(generated: Vec<Transition>) -> Self {
+        let count = generated.len();
+        let transitions: indexmap::IndexSet<Transition> = generated.into_iter().collect();
+        Successors {
+            transitions: transitions.into_iter().collect(),
+            generated: count,
+        }
+    }
+}
+
 pub(crate) fn next_states_impl(
     next: &Expr,
     base_env: &mut Env,
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
-) -> Result<Vec<Transition>> {
-    let results = next_states_dispatch(next, base_env, vars, primed_vars, defs)?;
+) -> Result<Successors> {
+    let successors = next_states_dispatch(next, base_env, vars, primed_vars, defs)?;
     #[cfg(debug_assertions)]
-    debug_assert_successors_satisfy_next(next, base_env, primed_vars, defs, &results);
-    Ok(results)
+    debug_assert_successors_satisfy_next(
+        next,
+        base_env,
+        primed_vars,
+        defs,
+        &successors.transitions,
+    );
+    Ok(successors)
 }
 
 /// In debug builds, every emitted successor must actually satisfy the next-state
@@ -119,7 +141,7 @@ fn next_states_dispatch(
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
-) -> Result<Vec<Transition>> {
+) -> Result<Successors> {
     let ctx = EnumCtx {
         vars,
         primed_vars,
@@ -149,50 +171,41 @@ fn infer_next_states(
     effective: &Expr,
     base_env: &mut Env,
     ctx: &EnumCtx<'_>,
-) -> Result<Vec<Transition>> {
+) -> Result<Successors> {
     let defs = ctx.defs;
     if let Expr::Exists(_, _, _) = effective {
         let action = infer_action_name(effective, defs);
-        let mut all_results = indexmap::IndexSet::new();
         let mut results = Vec::new();
         expand_and_enumerate(effective, base_env, ctx, action, &mut results)?;
-        for transition in results {
-            all_results.insert(transition);
-        }
-        return Ok(all_results.into_iter().collect());
+        return Ok(Successors::distinct(results));
     }
     if let Expr::Or(_, _) = effective {
         let disjuncts = collect_disjuncts_with_labels(effective, defs);
-        let mut all_results = indexmap::IndexSet::new();
+        let mut results = Vec::new();
         for (disjunct, action) in &disjuncts {
             let disjunct = disjunct.as_ref();
             if let Expr::Exists(_, _, _) = disjunct {
-                let mut results = Vec::new();
                 expand_and_enumerate(disjunct, base_env, ctx, action.clone(), &mut results)?;
-                for transition in results {
-                    all_results.insert(transition);
-                }
             } else {
-                let mut results = Vec::new();
                 enumerate_next(disjunct, base_env, ctx, action.clone(), &mut results)?;
-                for transition in results {
-                    all_results.insert(transition);
-                }
             }
         }
-        return Ok(all_results.into_iter().collect());
+        return Ok(Successors::distinct(results));
     }
 
     let action = infer_action_name(effective, defs);
     let mut results = Vec::new();
     enumerate_next(effective, base_env, ctx, action, &mut results)?;
-    Ok(results)
+    Ok(Successors {
+        generated: results.len(),
+        transitions: results,
+    })
 }
 
 /// Walker engine: split the relation into labelled top-level
 /// disjuncts for action attribution, then walk each one. The walker handles all
 /// nested structure (`\E`, `\/`, `\in`, IF/CASE, dependent assignments) itself.
-fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Result<Vec<Transition>> {
+fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Result<Successors> {
     use super::walk::{Phase, WalkCtx, walk_next};
     let wctx = WalkCtx {
         vars: ctx.vars,
@@ -202,15 +215,11 @@ fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Resul
         require_total: true,
         partial_successors: false,
     };
-    let mut all = indexmap::IndexSet::new();
+    let mut results = Vec::new();
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {
-        let mut results = Vec::new();
         walk_next(disjunct.as_ref(), env, &wctx, action, &mut results)?;
-        for transition in results {
-            all.insert(transition);
-        }
     }
-    Ok(all.into_iter().collect())
+    Ok(Successors::distinct(results))
 }
 
 fn resolve_next<'a>(expr: &'a Expr, defs: &'a Definitions) -> &'a Expr {

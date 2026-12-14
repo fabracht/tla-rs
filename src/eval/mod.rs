@@ -47,6 +47,7 @@ pub(crate) fn eval_on_mismatch_false(
     compare::with_on_mismatch(compare::OnMismatch::False, || eval(expr, env, defs))
 }
 pub use self::diagnostics::explain_invariant_failure;
+pub use self::enumerate::Successors;
 pub use self::error::EvalError;
 pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
@@ -58,9 +59,10 @@ pub use self::global_state::{
 pub use self::global_state::{
     ProfilingStats, get_profiling_stats, report_profiling_stats, reset_profiling_stats,
 };
-pub use self::init::init_states;
+pub use self::init::{InitialStates, generate_initial_states, init_states};
 pub use self::state::{
-    is_action_enabled, make_primed_names, next_states, next_states_with_guards, state_to_env,
+    generate_next_states, is_action_enabled, make_primed_names, next_states,
+    next_states_with_guards, state_to_env,
 };
 
 pub(crate) use self::ast_utils::{

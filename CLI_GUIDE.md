@@ -234,6 +234,7 @@ On success (`tla examples/counter.tla --allow-deadlock`):
 ```
 Model checking complete. No errors found.
 
+6 states generated, 6 distinct states found, 0 states left on queue.
   Reachable states: 6
   Transitions: 5
   Max depth: 6
@@ -241,6 +242,14 @@ Model checking complete. No errors found.
 ```
 
 On invariant violation, you get a counterexample trace with state diffs marking changed variables, followed by `States explored` and `Transitions` counts. On deadlock, a trace to the deadlock state with a suggestion to use `--allow-deadlock`. Parse errors show source locations, and undefined variables suggest similar names.
+
+The line `N states generated, M distinct states found, K states left on queue.` is TLC's statistics line, with TLC's meaning, so tools that read TLC's output can read tla's:
+
+- **generated**: every initial state and successor computed, including those that reach a state already found, each witness of an action that gives the same successor, and states outside the `CONSTRAINT`.
+- **distinct**: the states kept, after `SYMMETRY` and `VIEW` deduplication; states outside the `CONSTRAINT` are not counted. A state that violates an invariant is counted.
+- **left on queue**: the states kept but not yet explored when the search ended: 0 on a complete run; after a violation, a deadlock, or when `--max-states` or `--max-depth` stops the search, those still waiting.
+
+It is printed after a complete run (also with `--continue`), a violation found by a step, a deadlock, a liveness violation and a limit. As in TLC, it is not printed when an initial state violates an invariant or a property. Unlike TLC, it is not printed after an evaluation error. With `TLA_ENGINE=inference`, initial states that `Init` gives more than once are counted once. `--json` reports the same numbers as `states_generated`, `distinct_states` and `states_left_on_queue` in `stats`.
 
 ## Counterexample Files
 

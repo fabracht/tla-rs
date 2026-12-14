@@ -15,8 +15,8 @@ use crate::ast::InstanceDecl;
 use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
-    eval, eval_with_context, expr_contains, expr_references, init_states, make_primed_names,
-    next_states, set_checker_level, update_checker_stats,
+    eval, eval_with_context, expr_contains, expr_references, generate_initial_states,
+    generate_next_states, make_primed_names, set_checker_level, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -200,6 +200,9 @@ pub struct CheckStats {
     /// stops the check, as in TLC.
     pub violations_by_property: Vec<(Arc<str>, usize)>,
     pub property_violation_traces: Vec<PropertyViolation>,
+    pub states_generated: usize,
+    pub distinct_states: usize,
+    pub states_left_on_queue: usize,
 }
 
 #[derive(Debug)]
@@ -897,10 +900,11 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     if !config.quiet {
         eprintln!("  Computing initial states...");
     }
-    let initial = match init_states(init_expr, &spec.vars, &domains, &defs) {
-        Ok(states) => states,
-        Err(e) => return CheckResult::InitError(e),
-    };
+    let (initial, initial_states_generated) =
+        match generate_initial_states(init_expr, &spec.vars, &domains, &defs) {
+            Ok(initial) => (initial.states, initial.generated),
+            Err(e) => return CheckResult::InitError(e),
+        };
     if !config.quiet {
         eprintln!("  Found {} initial states", initial.len());
     }
@@ -957,6 +961,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         properties_checked: Vec::new(),
         violations_by_property: Vec::new(),
         property_violation_traces: Vec::new(),
+        states_generated: initial_states_generated,
+        distinct_states: 0,
+        states_left_on_queue: 0,
     };
 
     let base_env: Env = domains.clone();
@@ -1208,6 +1215,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     all_edges.push(Vec::new());
                 }
                 queue.push_back((idx, 1));
+                stats.distinct_states = states.len();
+                stats.states_left_on_queue = queue.len();
             }
             (Some(idx), is_new)
         } else {
@@ -1319,6 +1328,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
 
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
+        stats.states_left_on_queue = queue.len();
         stats.max_depth_reached = stats.max_depth_reached.max(depth);
 
         update_checker_stats(EvalCheckerStats {
@@ -1327,7 +1337,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
             duration: elapsed_secs_i64(),
-            generated: (initial_generated + stats.transitions) as i64,
+            generated: stats.states_generated as i64,
         });
 
         let should_report = matches!(stats.states_explored, 1 | 10 | 100)
@@ -1363,6 +1373,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_left_on_queue += 1;
             return CheckResult::MaxStatesExceeded(stats);
         }
 
@@ -1375,6 +1386,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_left_on_queue += 1;
             return CheckResult::MaxDepthExceeded(stats);
         }
 
@@ -1389,6 +1401,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_left_on_queue += 1;
             return CheckResult::MaxTimeExceeded(stats);
         }
 
@@ -1432,7 +1445,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         let Some(current) = states.get_index(current_idx) else {
             continue;
         };
-        let successors = match next_states(
+        let successors = match generate_next_states(
             next_expr,
             current,
             &spec.vars,
@@ -1449,7 +1462,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
         };
 
-        if successors.is_empty() && !config.allow_deadlock {
+        if successors.transitions.is_empty() && !config.allow_deadlock {
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
@@ -1462,8 +1475,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             return CheckResult::Deadlock(trace, actions, stats);
         }
 
-        for transition in successors {
+        let duplicate_successors = successors.generated - successors.transitions.len();
+        for transition in successors.transitions {
             stats.transitions += 1;
+            stats.states_generated += 1;
             *stats
                 .transitions_by_action
                 .entry(transition.action.clone())
@@ -1484,7 +1499,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 diameter: kept_diameter as i64,
                 queue: queue.len() as i64,
                 duration: elapsed_secs_i64(),
-                generated: (initial_generated + stats.transitions) as i64,
+                generated: stats.states_generated as i64,
             });
             let within_constraints =
                 state_passes_constraints(&transition.state, &mut constraint_env)
@@ -1537,6 +1552,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             };
             if let Some((succ_idx, is_new)) = inserted {
                 if is_new {
+                    stats.distinct_states = states.len();
                     parent.push(Some(current_idx));
                     parent_action.push(transition.action.clone());
                     if collect_edges {
@@ -1566,7 +1582,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     diameter: kept_diameter as i64,
                     queue: queue.len() as i64,
                     duration: elapsed_secs_i64(),
-                    generated: (initial_generated + stats.transitions) as i64,
+                    generated: stats.states_generated as i64,
                 });
                 let violated = first_violated_invariant(spec, &transition.state, &base_env, &defs);
                 set_checker_level(depth as i64);
@@ -1699,8 +1715,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
             if let Some((succ_idx, true)) = inserted {
                 queue.push_back((succ_idx, depth + 1));
+                stats.states_left_on_queue = queue.len();
             }
         }
+        stats.states_generated += duplicate_successors;
     }
 
     stats.elapsed_secs = elapsed_secs();
@@ -3213,6 +3231,9 @@ fn stats_json(stats: &CheckStats) -> String {
     let mut stat_parts = vec![
         format!(r#""states_explored": {}"#, stats.states_explored),
         format!(r#""transitions": {}"#, stats.transitions),
+        format!(r#""states_generated": {}"#, stats.states_generated),
+        format!(r#""distinct_states": {}"#, stats.distinct_states),
+        format!(r#""states_left_on_queue": {}"#, stats.states_left_on_queue),
         format!(r#""max_depth": {}"#, stats.max_depth_reached),
         format!(r#""elapsed_secs": {:.3}"#, stats.elapsed_secs),
     ];

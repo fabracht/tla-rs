@@ -15,12 +15,26 @@ use super::global_state::{forget_walked_for_effects, without_effects};
 use super::helpers::eval_bool;
 use crate::ast::{Env, Expr, State, Value};
 
+pub struct InitialStates {
+    pub states: Vec<State>,
+    pub generated: usize,
+}
+
 pub fn init_states(
     init: &Expr,
     vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<State>> {
+    generate_initial_states(init, vars, domains, defs).map(|initial| initial.states)
+}
+
+pub fn generate_initial_states(
+    init: &Expr,
+    vars: &[Arc<str>],
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<InitialStates> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
 
@@ -45,7 +59,10 @@ pub fn init_states(
         stats.init_states_calls += 1;
     });
 
-    Ok(results)
+    Ok(InitialStates {
+        generated: results.len(),
+        states: results,
+    })
 }
 
 fn enumerate_init(
