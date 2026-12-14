@@ -205,6 +205,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `A(x) == INSTANCE M WITH p <- e` | Parameterized module instantiation |
 | `A!Op(args)` | Qualified call to instance operator |
 | `A(x)!Op(args)` | Qualified call to parameterized instance operator |
+| `LET I == INSTANCE M WITH p <- e IN body`, `LET I(x) == INSTANCE M ... IN body` | Instantiation in a `LET`, in the root or any module; the `WITH` expressions may use operator parameters, bound variables and earlier `LET` definitions, and a `LET` definition named like a constant or variable of M is substituted for it. Where an instance of the same name is already in scope, that one applies, as in TLC, with a warning |
 | `LOCAL` | Local definitions and instances (not exported) |
 | `Label::` | Action labels (consumed by parser, used for action naming) |
 
