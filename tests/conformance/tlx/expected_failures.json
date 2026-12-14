@@ -228,13 +228,6 @@
   "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
  },
  {
-  "id": "IR2",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: Computing initial states... Found 1 initial states Starting exploration (limit: 1000000 states)... Exploring states... thread 'main' (122729) panicked at src/eval/enumerate.rs:101:9: engine emitted a "
- },
- {
   "id": "InPlaceExcept",
   "tlc": "pass 33792",
   "observed": "timeout",
