@@ -127,6 +127,7 @@ fn a_cfg_error_exits_151() {
     assert_exit("MissingInit", &[], 151);
     assert_exit("SpecificationWithoutInit", &[], 151);
     assert_exit("SpecificationWithConstantInit", &[], 151);
+    assert_exit("SpecificationFalseWithoutVariables", &[], 151);
 }
 
 #[test]
