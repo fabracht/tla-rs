@@ -566,7 +566,11 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         ),
         Expr::CustomOp(name, l, r) => {
             let (l, r) = (substitute_expr(l, subs), substitute_expr(r, subs));
-            let key = crate::ast::infix_key(name);
+            let key = if name.starts_with('\\') {
+                name.clone()
+            } else {
+                crate::ast::infix_key(name)
+            };
             match subs.iter().find(|(param, _)| *param == key).map(|(_, r)| r) {
                 Some(Expr::Var(operator)) => {
                     Expr::CustomOp(operator.clone(), Box::new(l), Box::new(r))
@@ -575,6 +579,11 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                     if instance_args.is_empty() =>
                 {
                     Expr::QualifiedCall(instance.clone(), operator.clone(), vec![l, r])
+                }
+                Some(Expr::Lambda(params, body)) if params.len() == 2 => {
+                    let bindings: Vec<(Arc<str>, Expr)> =
+                        params.iter().cloned().zip([l, r]).collect();
+                    substitute_expr(body, &bindings)
                 }
                 _ => Expr::CustomOp(name.clone(), Box::new(l), Box::new(r)),
             }
