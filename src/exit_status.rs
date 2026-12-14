@@ -1,4 +1,5 @@
 use crate::checker::{CheckResult, CheckStats, PrepareSpecError};
+use crate::config::ConfigError;
 use crate::eval::EvalError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub enum ExitStatus {
     ViolationLiveness,
     ViolationAssert,
     FailureSpecEval,
+    FailureSafetyEval,
     ErrorSpecParse,
     ErrorConfigParse,
     Error,
@@ -27,6 +29,7 @@ impl ExitStatus {
             ExitStatus::ViolationLiveness => 13,
             ExitStatus::ViolationAssert => 14,
             ExitStatus::FailureSpecEval => 75,
+            ExitStatus::FailureSafetyEval => 76,
             ExitStatus::ErrorSpecParse => 150,
             ExitStatus::ErrorConfigParse => 151,
             ExitStatus::Error => 255,
@@ -71,8 +74,12 @@ impl CheckResult {
             | CheckResult::LivenessViolation(..)
             | CheckResult::PropertyViolation(..) => ExitStatus::ViolationLiveness,
             CheckResult::Deadlock(..) => ExitStatus::ViolationDeadlock,
-            CheckResult::NextError(EvalError::AssertionFailed { .. }, ..) => {
+            CheckResult::NextError(EvalError::AssertionFailed { .. }, ..)
+            | CheckResult::SuccessorError(_, EvalError::AssertionFailed { .. }, ..) => {
                 ExitStatus::ViolationAssert
+            }
+            CheckResult::InvariantError(error, trace, ..) if trace.len() > 1 => {
+                ExitStatus::of_eval_error(error, ExitStatus::FailureSafetyEval)
             }
             CheckResult::InitError(error)
             | CheckResult::NextError(error, ..)
@@ -111,6 +118,15 @@ impl PrepareSpecError {
             PrepareSpecError::InvalidSymmetry(..) | PrepareSpecError::NonModelValueSymmetry(..) => {
                 ExitStatus::Error
             }
+        }
+    }
+}
+
+impl ConfigError {
+    pub fn exit_status(&self) -> ExitStatus {
+        match self {
+            ConfigError::UnparsedDefinition(_) => ExitStatus::ErrorSpecParse,
+            ConfigError::Invalid(_) => ExitStatus::ErrorConfigParse,
         }
     }
 }
