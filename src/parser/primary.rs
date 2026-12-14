@@ -280,29 +280,17 @@ impl Parser {
     /// `Pair(b, 1)`); otherwise the call keeps the shape that names its action.
     fn inline_call(&self, params: &[Arc<str>], body: &Expr, args: Vec<Expr>) -> Expr {
         let no_defs = crate::eval::Definitions::new();
-        let operators: Vec<Option<Expr>> = args
-            .iter()
-            .map(|arg| self.operator_argument(arg, body))
-            .collect();
-        let operator_substitutions: Vec<(Arc<str>, Expr)> = params
-            .iter()
-            .zip(&operators)
-            .filter_map(|(param, operator)| Some((param.clone(), operator.clone()?)))
-            .collect();
-        let applied = crate::substitution::substitute_expr(body, &operator_substitutions);
         let primes = |param: &Arc<str>| {
-            crate::eval::primes_parameter(&applied, std::slice::from_ref(param), &no_defs)
-                || crate::eval::passes_to_operator_call(&applied, param)
+            crate::eval::primes_parameter(body, std::slice::from_ref(param), &no_defs)
         };
         let mut substitutions: Vec<(Arc<str>, Expr)> = Vec::new();
         let mut bindings: Vec<(Arc<str>, Expr)> = Vec::new();
-        for (index, ((param, arg), operator)) in params.iter().zip(&args).zip(operators).enumerate()
-        {
+        for (index, (param, arg)) in params.iter().zip(&args).enumerate() {
             let captured = args
                 .iter()
                 .enumerate()
                 .any(|(other, a)| other != index && crate::eval::expr_references(a, param));
-            match operator {
+            match self.operator_argument(arg, body) {
                 Some(operator) => substitutions.push((param.clone(), operator)),
                 None if primes(param) => substitutions.push((param.clone(), arg.clone())),
                 None if captured => {
@@ -946,8 +934,7 @@ impl Parser {
             let value = !matches!(binding, Expr::FnDef(..))
                 && crate::eval::parameterized_let_op(&binding).is_none();
             body = if value
-                && (crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
-                    || crate::eval::passes_to_operator_call(&body, &var))
+                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
             {
                 crate::substitution::substitute_expr(&body, &[(var, binding)])
             } else {

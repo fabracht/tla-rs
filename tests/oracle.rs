@@ -531,6 +531,29 @@ fn test_should_pass_unchanged_through_higher_order_operators_on_both_engines() {
     }
 }
 
+#[test]
+fn test_should_pass_let_operator_capture_and_random_argument_on_both_engines() {
+    for (name, states, transitions) in [
+        ("primed_parameter_let_operator", 2, 2),
+        ("random_element_argument", 5, 5),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats)
+                    if stats.states_explored == states && stats.transitions == transitions),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states and {transitions} transitions, got: {result:?}"
+            );
+        }
+    }
+}
+
 /// A parameterized `LET` operator (`LET Double(n) == n * 2 IN Double(x) < 8`)
 /// used in an invariant must resolve on both engines — the parser encodes it as a
 /// `_params` marker that the evaluator now expands into a definition.
