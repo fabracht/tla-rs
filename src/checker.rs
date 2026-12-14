@@ -2331,9 +2331,9 @@ impl TlcShapes {
     /// function built over one. Unenumerated: a function set `[S -> T]`, a
     /// `SUBSET`, and what those rules build from them. Definitions, operators (of
     /// an instance too), `LET`s, the taken branch of a constant `IF` or `CASE`, a
-    /// tuple's, record's or built function's element, and names bound by a set
-    /// map, function or `CHOOSE` (by the members of their domain) are followed;
-    /// any other shape is `Unknown`.
+    /// tuple's, record's or built function's element, and bound names (a set
+    /// map's by the members of its domain, an applied function's by its argument)
+    /// are followed; any other shape is `Unknown`.
     fn form(&mut self, expr: &Expr, scope: &TlcScope) -> TlcSet {
         let condition = |test: &Expr| eval(test, &mut scope.constants.clone(), scope.defs).ok();
         match expr {
@@ -2372,11 +2372,19 @@ impl TlcShapes {
                     .map_or(TlcSet::Unknown("an element of a tuple"), |item| {
                         self.form(item, scope)
                     }),
-                Expr::FnDef(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+                Expr::FnDef(bound, _, body) => self.bound_form(
+                    bound,
+                    TlcSet::Unknown("a function applied to a number"),
+                    body,
+                    scope,
+                ),
                 _ => TlcSet::Unknown("an element of a tuple or function"),
             },
-            Expr::FnApp(function, _) => match function.as_ref() {
-                Expr::FnDef(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+            Expr::FnApp(function, argument) => match function.as_ref() {
+                Expr::FnDef(bound, _, body) => {
+                    let argument = self.form(argument, scope);
+                    self.bound_form(bound, argument, body, scope)
+                }
                 _ => TlcSet::Unknown("a function application"),
             },
             Expr::RecordAccess(record, field) => match record.as_ref() {
@@ -2416,18 +2424,18 @@ impl TlcShapes {
         }
     }
 
-    /// The form of `body` with `bound` ranging over the members of `domain`:
-    /// `bound` is renamed to a name no definition or constant has.
+    /// The form of `body` with `bound` of the form `form`: the members of a set
+    /// map's domain, or the argument a built function is applied to, which TLC
+    /// binds as it is. `bound` is renamed to a name no definition or constant has.
     fn bound_form(
         &mut self,
         bound: &Arc<str>,
-        domain: &Expr,
+        form: TlcSet,
         body: &Expr,
         scope: &TlcScope,
     ) -> TlcSet {
-        let member = self.member_form(domain, scope);
         let renamed: Arc<str> = Arc::from(format!("{bound}\u{0}{}", self.bound.len()));
-        self.bound.push((renamed.clone(), member));
+        self.bound.push((renamed.clone(), form));
         let body =
             crate::substitution::substitute_expr(body, &[(bound.clone(), Expr::Var(renamed))]);
         self.form(&body, scope)
@@ -2529,7 +2537,10 @@ impl TlcShapes {
             Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => {
                 self.member_form(domain, scope)
             }
-            Expr::SetMap(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+            Expr::SetMap(bound, domain, body) => {
+                let member = self.member_form(domain, scope);
+                self.bound_form(bound, member, body, scope)
+            }
             Expr::Powerset(set) if self.form(set, scope) == TlcSet::Enumerated => {
                 TlcSet::Enumerated
             }
@@ -2548,7 +2559,10 @@ impl TlcShapes {
                 .into_iter()
                 .fold(TlcSet::Enumerated, TlcSet::union),
             Expr::SetFilter(_, domain, _) => self.union_member_form(domain, scope),
-            Expr::SetMap(bound, domain, body) => self.bound_form(bound, domain, body, scope),
+            Expr::SetMap(bound, domain, body) => {
+                let member = self.member_form(domain, scope);
+                self.bound_form(bound, member, body, scope)
+            }
             Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
             _ => TlcSet::Unknown("a UNION of a set whose members are not written out"),
         }

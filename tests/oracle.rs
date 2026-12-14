@@ -5755,7 +5755,8 @@ fn test_should_pass_permutations_functions() {
 /// of one or holding one, a `CHOOSE` among them, a tuple's, record's or built
 /// function's element, the `DOMAIN` of a function on one, a constant the cfg
 /// replaces by one, an instance operator given one as argument, a name bound to
-/// one where a later definition has the same name), and a `LET`, on which TLC
+/// one where a later definition has the same name, a built function applied to
+/// one, which TLC binds as it is, whatever its domain), and a `LET`, on which TLC
 /// fails.
 #[test]
 fn test_should_error_invalid_symmetry() {
@@ -5807,6 +5808,14 @@ fn test_should_error_invalid_symmetry() {
         ("symmetry_bound_shadow", "which TLC does not enumerate"),
         (
             "symmetry_function_bound_shadow",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_applied_function_argument",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_function_argument_function_set",
             "which TLC does not enumerate",
         ),
         ("symmetry_let", "but it is a LET"),
