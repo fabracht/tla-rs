@@ -7,6 +7,7 @@ mod spec;
 
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
+pub(crate) use self::spec::sany_argument_count;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
