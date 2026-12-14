@@ -4,7 +4,7 @@ use super::combinatorics::{
     detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
     permutations,
 };
-use super::compare::{membership_of_operand, operands_equal};
+use super::compare::{lenient, operands_equal};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -436,25 +436,25 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::Eq(l, r) => {
             let lv = eval(l, env, defs)?;
             let rv = eval(r, env, defs)?;
-            Ok(Value::Bool(operands_equal(l, r, &lv, &rv)?))
+            Ok(Value::Bool(operands_equal(&lv, &rv)?))
         }
 
         Expr::Neq(l, r) => {
             let lv = eval(l, env, defs)?;
             let rv = eval(r, env, defs)?;
-            Ok(Value::Bool(!operands_equal(l, r, &lv, &rv)?))
+            Ok(Value::Bool(!operands_equal(&lv, &rv)?))
         }
 
         Expr::In(elem, set) => {
             let ev = eval(elem, env, defs)?;
             let member = in_set_symbolic(&ev, set, env, defs);
-            Ok(Value::Bool(membership_of_operand(elem, member)?))
+            Ok(Value::Bool(lenient(member)?))
         }
 
         Expr::NotIn(elem, set) => {
             let ev = eval(elem, env, defs)?;
             let member = in_set_symbolic(&ev, set, env, defs);
-            Ok(Value::Bool(!membership_of_operand(elem, member)?))
+            Ok(Value::Bool(!lenient(member)?))
         }
 
         Expr::Add(l, r) => {

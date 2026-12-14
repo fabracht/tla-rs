@@ -50,11 +50,7 @@ fn enumerate_init(
     results: &mut Vec<State>,
 ) -> Result<()> {
     if var_idx >= vars.len() {
-        let candidates_variables = OnMismatch::FalseForVariables {
-            names: vars.to_vec(),
-            primed: false,
-        };
-        if with_on_mismatch(candidates_variables, || eval_bool(init, env, defs))? {
+        if with_on_mismatch(OnMismatch::False, || eval_bool(init, env, defs))? {
             let values: Vec<Value> = vars
                 .iter()
                 .filter_map(|var| env.get(var).cloned())

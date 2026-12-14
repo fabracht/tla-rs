@@ -6214,14 +6214,6 @@ fn test_should_error_comparing_values_of_different_kinds() {
             "Attempted to check equality of integer 0 with non-integer: \"a\"",
         ),
         (
-            "equality_kinds_in_init",
-            "Attempted to check equality of integer 0 with non-integer: \"z\"",
-        ),
-        (
-            "equality_kinds_in_next",
-            "Attempted to check equality of integer 1 with non-integer: \"z\"",
-        ),
-        (
             "equality_function_domain_kinds",
             "Attempted to check equality of integer 1 with non-integer: \"a\"",
         ),
@@ -6258,18 +6250,34 @@ fn test_should_error_comparing_values_of_different_kinds() {
     }
 }
 
-/// `y = "a" /\ y = <<1>>` in `Init` compares the value assigned to `y` with a
-/// sequence: TLC's error on the default engine. The inference engine cannot tell
-/// the assignment from the comparison, so it rejects the candidate instead.
+/// Comparisons of values of different kinds in `Init` and `Next`: TLC's error on
+/// the default engine. The inference engine tests every candidate value against
+/// the whole predicate and cannot tell an assignment from a comparison, so it
+/// takes them as FALSE instead.
 #[test]
-fn test_should_error_comparing_an_assigned_variable_with_another_kind() {
-    let path = Path::new("test_cases/should_error/equality_kinds_init_constraint.tla");
-    let result = check_loaded(path, CheckerConfig::default());
-    assert_eq!(
-        incomparable_message(&result).as_deref(),
-        Some("Attempted to check equality of string \"a\" with non-string: <<1>>"),
-        "{result:?}"
-    );
+fn test_should_error_comparing_values_of_different_kinds_in_init_and_next() {
+    for (name, message) in [
+        (
+            "equality_kinds_in_init",
+            "Attempted to check equality of integer 0 with non-integer: \"z\"",
+        ),
+        (
+            "equality_kinds_in_next",
+            "Attempted to check equality of integer 1 with non-integer: \"z\"",
+        ),
+        (
+            "equality_kinds_init_constraint",
+            "Attempted to check equality of string \"a\" with non-string: <<1>>",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        let result = check_loaded(Path::new(&path), CheckerConfig::default());
+        assert_eq!(
+            incomparable_message(&result).as_deref(),
+            Some(message),
+            "{name}: {result:?}"
+        );
+    }
 }
 
 /// Comparisons TLC makes without an error: a model value with anything, a
@@ -6366,6 +6374,28 @@ fn test_should_pass_comparisons_whose_error_depends_on_tlc_order() {
                 CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
                 other => panic!(
                     "{name}.tla (inference engine: {use_inference_engine}) is unequal in a part, so FALSE where TLC's order finds an error first, got: {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_candidates_compared_with_another_kind_through_parameters_and_lets() {
+    for name in [
+        "equality_kinds_inference_init_parameter",
+        "equality_kinds_inference_next_let",
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+                other => panic!(
+                    "{name}.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
                 ),
             }
         }

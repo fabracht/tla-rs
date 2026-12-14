@@ -26,7 +26,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use super::error::{EvalError, Result};
-use crate::ast::{Expr, IntDomain, Value};
+use crate::ast::{IntDomain, Value};
 use crate::checker::format_value_capped;
 
 /// What a comparison of values of different kinds evaluates to.
@@ -34,14 +34,11 @@ use crate::checker::format_value_capped;
 pub(crate) enum OnMismatch {
     /// TLC's error.
     Error,
-    /// FALSE: the scenario matcher tests each step against every successor, which
-    /// TLC never does.
+    /// FALSE: the scenario matcher tests each step against every successor, and
+    /// the inference engine tests every candidate value of a variable against the
+    /// whole predicate, so `y = "a" \/ y = <<>>` compares `<<>>` with `"a"`, which
+    /// TLC, assigning `y` in each disjunct, never does.
     False,
-    /// FALSE when an operand is one of `names` (primed when `primed`), the error
-    /// otherwise. The inference engine tests every candidate value of a variable
-    /// against the whole predicate, so `y = "a" \/ y = <<>>` compares `<<>>` with
-    /// `"a"`, which TLC, assigning `y` in each disjunct, never does.
-    FalseForVariables { names: Vec<Arc<str>>, primed: bool },
 }
 
 thread_local! {
@@ -67,34 +64,20 @@ pub(crate) fn with_on_mismatch<T>(mode: OnMismatch, body: impl FnOnce() -> T) ->
     result
 }
 
-fn mismatch_is_false(operands: &[&Expr]) -> bool {
-    ON_MISMATCH.with(|cell| match &*cell.borrow() {
-        OnMismatch::Error => false,
-        OnMismatch::False => true,
-        OnMismatch::FalseForVariables { names, primed } => {
-            operands.iter().any(|operand| match operand {
-                Expr::Var(name) if !primed => names.contains(name),
-                Expr::Prime(name) if *primed => names.contains(name),
-                _ => false,
-            })
-        }
-    })
+fn mismatch_is_false() -> bool {
+    ON_MISMATCH.with(|cell| matches!(&*cell.borrow(), OnMismatch::False))
 }
 
-/// `l = r` for the values `lv` of `l` and `rv` of `r`.
-pub(crate) fn operands_equal(l: &Expr, r: &Expr, lv: &Value, rv: &Value) -> Result<bool> {
-    match values_equal(lv, rv) {
-        Err(EvalError::Incomparable { .. }) if mismatch_is_false(&[l, r]) => Ok(false),
-        other => other,
-    }
+/// `left = right` as the `=` operator evaluates it in the current mode.
+pub(crate) fn operands_equal(left: &Value, right: &Value) -> Result<bool> {
+    lenient(values_equal(left, right))
 }
 
-/// The result of `elem \in S` (`membership`), with TLC's error for an element
-/// that cannot be compared with the members turned into FALSE where the current
-/// mode says so.
-pub(crate) fn membership_of_operand(elem: &Expr, membership: Result<bool>) -> Result<bool> {
-    match membership {
-        Err(EvalError::Incomparable { .. }) if mismatch_is_false(&[elem]) => Ok(false),
+/// The result of a comparison or membership test, with TLC's error for values
+/// it cannot compare turned into FALSE where the current mode says so.
+pub(crate) fn lenient(result: Result<bool>) -> Result<bool> {
+    match result {
+        Err(EvalError::Incomparable { .. }) if mismatch_is_false() => Ok(false),
         other => other,
     }
 }
@@ -104,7 +87,7 @@ pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
     if left == right {
         return Ok(true);
     }
-    match mismatch(left, right) {
+    match mismatch(left, right, true) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
@@ -124,20 +107,17 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     if below
         .into_iter()
         .chain(above)
-        .any(|member| mismatch(member, value).is_none())
+        .any(|member| mismatch(member, value, false).is_none())
     {
         return Ok(false);
     }
-    let mut first = None;
-    for member in set.iter() {
-        match mismatch(member, value) {
-            None => return Ok(false),
-            Some(message) => {
-                first.get_or_insert(message);
-            }
-        }
+    if set
+        .iter()
+        .any(|member| mismatch(member, value, false).is_none())
+    {
+        return Ok(false);
     }
-    match first {
+    match set.first().and_then(|member| mismatch(member, value, true)) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
@@ -218,77 +198,155 @@ pub(crate) fn not_in_interval(value: &Value, lo: i64, hi: i64) -> EvalError {
     ))
 }
 
-/// TLC's error for the first pair of `left` and `right` it would compare and
-/// cannot, when `left != right`; `None` when it finds them unequal first.
-fn mismatch(left: &Value, right: &Value) -> Option<String> {
+/// TLC's error when no order of comparing the parts of `left` and `right` finds
+/// them unequal, given `left != right`; `None` when they are unequal. Without
+/// `describe` the error is an empty message, so a search over many pairs formats
+/// only the one it reports.
+fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
     let shown = |value: &Value| match value {
         Value::Bool(true) => "TRUE".to_string(),
         Value::Bool(false) => "FALSE".to_string(),
         other => format_value_capped(other),
     };
+    let report = |text: &dyn Fn() -> String| Some(if describe { text() } else { String::new() });
     match (left, right) {
         (Value::Model(_), _) | (_, Value::Model(_)) => None,
         (Value::Bool(_), Value::Bool(_))
         | (Value::Int(_), Value::Int(_))
         | (Value::Str(_), Value::Str(_)) => None,
-        (Value::Bool(_), _) => Some(format!(
-            "Attempted to compare equality of boolean {} with non-boolean: {}",
-            shown(left),
-            shown(right)
-        )),
-        (Value::Int(_), _) => Some(format!(
-            "Attempted to check equality of integer {} with non-integer: {}",
-            shown(left),
-            shown(right)
-        )),
-        (Value::Str(_), _) => Some(format!(
-            "Attempted to check equality of string {} with non-string: {}",
-            shown(left),
-            shown(right)
-        )),
-        (Value::Set(l), Value::Set(r)) => sets_mismatch(l, r),
+        (Value::Bool(_), _) => report(&|| {
+            format!(
+                "Attempted to compare equality of boolean {} with non-boolean: {}",
+                shown(left),
+                shown(right)
+            )
+        }),
+        (Value::Int(_), _) => report(&|| {
+            format!(
+                "Attempted to check equality of integer {} with non-integer: {}",
+                shown(left),
+                shown(right)
+            )
+        }),
+        (Value::Str(_), _) => report(&|| {
+            format!(
+                "Attempted to check equality of string {} with non-string: {}",
+                shown(left),
+                shown(right)
+            )
+        }),
+        (Value::Set(l), Value::Set(r)) => sets_mismatch(l, r, describe),
         (Value::Set(_) | Value::IntSet(_), Value::Set(_) | Value::IntSet(_)) => None,
-        (Value::Set(_) | Value::IntSet(_), _) => Some(format!(
-            "Attempted to check equality of the set {} with the value: {}",
-            shown(left),
-            shown(right)
-        )),
-        (Value::Record(_), Value::Record(_)) => functions_mismatch(left, right),
+        (Value::Set(_) | Value::IntSet(_), _) => report(&|| {
+            format!(
+                "Attempted to check equality of the set {} with the value: {}",
+                shown(left),
+                shown(right)
+            )
+        }),
+        (Value::Record(_), Value::Record(_)) => functions_mismatch(left, right, describe),
         (Value::Record(_), Value::Tuple(t)) if t.is_empty() => None,
-        (Value::Record(_), _) => Some(format!(
-            "Attempted to check equality of record: {} with non-record {}",
-            shown(left),
-            shown(right)
-        )),
+        (Value::Record(_), _) => report(&|| {
+            format!(
+                "Attempted to check equality of record: {} with non-record {}",
+                shown(left),
+                shown(right)
+            )
+        }),
         (Value::Tuple(_) | Value::Fn(_), Value::Tuple(_) | Value::Fn(_) | Value::Record(_)) => {
-            functions_mismatch(left, right)
+            functions_mismatch(left, right, describe)
         }
-        (Value::Tuple(_) | Value::Fn(_), _) => Some(format!(
-            "Attempted to check equality of the function {} with the value: {}",
-            shown(left),
-            shown(right)
-        )),
+        (Value::Tuple(_) | Value::Fn(_), _) => report(&|| {
+            format!(
+                "Attempted to check equality of the function {} with the value: {}",
+                shown(left),
+                shown(right)
+            )
+        }),
     }
 }
 
-fn sets_mismatch(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Option<String> {
+/// A kind of value, as far as it decides how TLC compares two values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Bool,
+    Int,
+    Str,
+    Model,
+    Set,
+    Function,
+    Record,
+}
+
+const KINDS: [Kind; 7] = [
+    Kind::Bool,
+    Kind::Int,
+    Kind::Str,
+    Kind::Model,
+    Kind::Set,
+    Kind::Function,
+    Kind::Record,
+];
+
+fn kind(value: &Value) -> Kind {
+    match value {
+        Value::Bool(_) => Kind::Bool,
+        Value::Int(_) => Kind::Int,
+        Value::Str(_) => Kind::Str,
+        Value::Model(_) => Kind::Model,
+        Value::Set(_) | Value::IntSet(_) => Kind::Set,
+        Value::Tuple(_) | Value::Fn(_) => Kind::Function,
+        Value::Record(_) => Kind::Record,
+    }
+}
+
+/// How two different values of these kinds compare: `Some(true)` an error,
+/// `Some(false)` unequal, `None` decided by the values.
+fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
+    match (left, right) {
+        (Kind::Model, _) | (_, Kind::Model) => Some(false),
+        (Kind::Bool, Kind::Bool) | (Kind::Int, Kind::Int) | (Kind::Str, Kind::Str) => Some(false),
+        (Kind::Set, Kind::Set)
+        | (Kind::Record, Kind::Record | Kind::Function)
+        | (Kind::Function, Kind::Function | Kind::Record) => None,
+        _ => Some(true),
+    }
+}
+
+fn sets_mismatch(
+    left: &BTreeSet<Value>,
+    right: &BTreeSet<Value>,
+    describe: bool,
+) -> Option<String> {
     if left.len() != right.len() {
         return None;
     }
-    let mut first = None;
-    for l in left.difference(right) {
-        for r in right.difference(left) {
-            first.get_or_insert(mismatch(l, r)?);
+    let left_only: Vec<&Value> = left.difference(right).collect();
+    let right_only: Vec<&Value> = right.difference(left).collect();
+    let present = |values: &[&Value], wanted: Kind| values.iter().any(|v| kind(v) == wanted);
+    for left_kind in KINDS.into_iter().filter(|k| present(&left_only, *k)) {
+        for right_kind in KINDS.into_iter().filter(|k| present(&right_only, *k)) {
+            match kinds_incomparable(left_kind, right_kind) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => {
+                    for l in left_only.iter().filter(|v| kind(v) == left_kind) {
+                        for r in right_only.iter().filter(|v| kind(v) == right_kind) {
+                            mismatch(l, r, false)?;
+                        }
+                    }
+                }
+            }
         }
     }
-    first
+    mismatch(left_only.first()?, right_only.first()?, describe)
 }
 
 pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Result<bool> {
     if left == right {
         return Ok(true);
     }
-    match sets_mismatch(left, right) {
+    match sets_mismatch(left, right, true) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
@@ -297,12 +355,14 @@ pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) 
 /// TLC's error for the first differing pair when every differing pair gives it.
 fn every_difference_mismatches<'a>(
     pairs: impl Iterator<Item = (&'a Value, &'a Value)>,
+    describe: bool,
 ) -> Option<String> {
     let mut first = None;
     for (l, r) in pairs.filter(|(l, r)| l != r) {
-        first.get_or_insert(mismatch(l, r)?);
+        mismatch(l, r, false)?;
+        first.get_or_insert((l, r));
     }
-    first
+    first.and_then(|(l, r)| mismatch(l, r, describe))
 }
 
 /// The domain of a function, sorted, each element with its value.
@@ -319,19 +379,19 @@ fn function_entries(value: &Value) -> Vec<(Value, &Value)> {
     }
 }
 
-fn functions_mismatch(left: &Value, right: &Value) -> Option<String> {
+fn functions_mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
     match (left, right) {
         (Value::Tuple(l), Value::Tuple(r)) => {
             if l.len() != r.len() {
                 return None;
             }
-            every_difference_mismatches(l.iter().zip(r.iter()))
+            every_difference_mismatches(l.iter().zip(r.iter()), describe)
         }
         (Value::Record(l), Value::Record(r)) => {
             if !l.keys().eq(r.keys()) {
                 return None;
             }
-            every_difference_mismatches(l.values().zip(r.values()))
+            every_difference_mismatches(l.values().zip(r.values()), describe)
         }
         _ => {
             let (l, r) = (function_entries(left), function_entries(right));
@@ -341,6 +401,7 @@ fn functions_mismatch(left: &Value, right: &Value) -> Option<String> {
             if l.iter().map(|(k, _)| k).eq(r.iter().map(|(k, _)| k)) {
                 return every_difference_mismatches(
                     l.iter().zip(&r).map(|((_, lv), (_, rv))| (*lv, *rv)),
+                    describe,
                 );
             }
             let only_in =
@@ -351,7 +412,7 @@ fn functions_mismatch(left: &Value, right: &Value) -> Option<String> {
                         .map(|(k, _)| k.clone())
                         .collect()
                 };
-            sets_mismatch(&only_in(&l, &r), &only_in(&r, &l))
+            sets_mismatch(&only_in(&l, &r), &only_in(&r, &l), describe)
         }
     }
 }
