@@ -607,11 +607,18 @@ impl Parser {
     fn peek_infix(&self, level: InfixLevel) -> Option<Arc<str>> {
         let name = match self.peek() {
             Token::CustomOp(name) => name.clone(),
-            token => {
-                Self::infix_op_name(token).filter(|name| self.user_infix_ops.contains(name))?
-            }
+            token => Self::infix_op_name(token).filter(|name| {
+                self.user_infix_ops.contains(name) || self.infix_params.contains(name)
+            })?,
         };
-        (InfixLevel::of(&name) == level).then_some(name)
+        if InfixLevel::of(&name) != level {
+            return None;
+        }
+        Some(if self.infix_params.contains(&name) {
+            crate::ast::infix_key(&name)
+        } else {
+            name
+        })
     }
 
     pub(super) fn parse_fn_merge(&mut self) -> Result<Expr> {
@@ -850,10 +857,10 @@ impl Parser {
             let mut args = Vec::with_capacity(arity);
             if arity > 0 {
                 self.expect(Token::LParen)?;
-                args.push(self.parse_expr()?);
+                args.push(self.parse_argument()?);
                 while *self.peek() == Token::Comma {
                     self.advance();
-                    args.push(self.parse_expr()?);
+                    args.push(self.parse_argument()?);
                 }
                 self.expect(Token::RParen)?;
             }
@@ -999,7 +1006,7 @@ impl Parser {
                 self.expect(Token::LParen)?;
                 let seq = self.parse_expr()?;
                 self.expect(Token::Comma)?;
-                let cmp = self.parse_expr()?;
+                let cmp = self.parse_argument()?;
                 self.expect(Token::RParen)?;
                 self.parse_postfix_ops(Expr::SortSeq(Box::new(seq), Box::new(cmp)))
             }
@@ -1514,10 +1521,10 @@ impl Parser {
         if *self.peek() == Token::LParen {
             self.advance();
             if *self.peek() != Token::RParen {
-                args.push(self.parse_expr()?);
+                args.push(self.parse_argument()?);
                 while *self.peek() == Token::Comma {
                     self.advance();
-                    args.push(self.parse_expr()?);
+                    args.push(self.parse_argument()?);
                 }
             }
             self.expect(Token::RParen)?;
