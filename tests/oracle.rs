@@ -6253,3 +6253,281 @@ fn test_should_pass_angle_action_bound_subscript_and_fairness_outside_next() {
         }
     }
 }
+
+fn incomparable_message(result: &CheckResult) -> Option<String> {
+    match result {
+        CheckResult::InvariantError(
+            error @ tla_checker::eval::EvalError::Incomparable { .. },
+            ..,
+        )
+        | CheckResult::InitError(error @ tla_checker::eval::EvalError::Incomparable { .. })
+        | CheckResult::NextError(error @ tla_checker::eval::EvalError::Incomparable { .. }, ..) => {
+            Some(error.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Comparing values of kinds TLC cannot compare (`=`, `#`, `\in`, `\notin`, in an
+/// invariant, `Init`, `Next` and a recursive function) is TLC's error, under both
+/// engines, not FALSE (#284, #191). TLC 2026.10.03 stops on each with the message
+/// checked.
+#[test]
+fn test_should_error_comparing_values_of_different_kinds() {
+    for (name, message) in [
+        (
+            "equality_integer_with_set",
+            "Attempted to check equality of integer 1 with non-integer: {1}",
+        ),
+        (
+            "equality_string_with_sequence",
+            "Attempted to check equality of string \"\" with non-string: <<>>",
+        ),
+        (
+            "equality_boolean_with_integer",
+            "Attempted to compare equality of boolean TRUE with non-boolean: 1",
+        ),
+        (
+            "equality_sequence_with_set",
+            "Attempted to check equality of the function <<>> with the value: {}",
+        ),
+        (
+            "equality_set_with_integer",
+            "Attempted to check equality of the set {1} with the value: 1",
+        ),
+        (
+            "equality_record_with_tuple",
+            "Attempted to check equality of record: [a |-> 1] with non-record <<1>>",
+        ),
+        (
+            "equality_nested_kinds",
+            "Attempted to check equality of string \"a\" with non-string: 1",
+        ),
+        (
+            "inequality_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_kinds",
+            "Attempted to check equality of the function <<>> with the value: \"a\"",
+        ),
+        (
+            "nonmembership_kinds",
+            "Attempted to check equality of string \"a\" with non-string: 1",
+        ),
+        (
+            "membership_string_set_kinds",
+            "Attempted to check if the value: 1 is an element of STRING.",
+        ),
+        (
+            "membership_seq_kinds",
+            "Attempted to check if the value: \"ab\" is an element of a Seq.",
+        ),
+        (
+            "equality_kinds_recursive",
+            "Attempted to check equality of integer 0 with non-integer: \"a\"",
+        ),
+        (
+            "equality_function_domain_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_interval_kinds",
+            "Attempted to check if the value: \"a\" is in the integer interval 1..3",
+        ),
+        (
+            "membership_function_set_kinds",
+            "Attempted to check if 1 which is not a TLC function value, is in the set of functions",
+        ),
+        (
+            "membership_record_set_kinds",
+            "Attempted to check if non-record 1 is in the set of records",
+        ),
+        (
+            "equality_records_every_field_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_operand_kinds_in_init",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_operand_kinds_in_next",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_union_operand_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_union_right_operand_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert_eq!(
+                incomparable_message(&result).as_deref(),
+                Some(message),
+                "{name} (inference engine: {use_inference_engine}): {result:?}"
+            );
+        }
+    }
+}
+
+/// Comparisons of values of different kinds in `Init` and `Next`: TLC's error on
+/// the default engine. The inference engine tests every candidate value against
+/// the whole predicate and cannot tell an assignment from a comparison, so it
+/// takes them as FALSE instead.
+#[test]
+fn test_should_error_comparing_values_of_different_kinds_in_init_and_next() {
+    for (name, message) in [
+        (
+            "equality_kinds_in_init",
+            "Attempted to check equality of integer 0 with non-integer: \"z\"",
+        ),
+        (
+            "equality_kinds_in_next",
+            "Attempted to check equality of integer 1 with non-integer: \"z\"",
+        ),
+        (
+            "equality_kinds_init_constraint",
+            "Attempted to check equality of string \"a\" with non-string: <<1>>",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        let result = check_loaded(Path::new(&path), CheckerConfig::default());
+        assert_eq!(
+            incomparable_message(&result).as_deref(),
+            Some(message),
+            "{name}: {result:?}"
+        );
+    }
+}
+
+/// Comparisons TLC makes without an error: a model value with anything, a
+/// sequence with a function on `1..n`, a record with a function on strings,
+/// functions or sets of different sizes, a first differing pair of the same kind,
+/// and `Init`/`Next` assigning values of different kinds in separate disjuncts
+/// (TLC: 2 distinct states, under both engines).
+#[test]
+fn test_should_pass_comparisons_tlc_allows() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_allowed.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_allowed.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+/// TLC compares two functions' domains, and two records' field names, before
+/// their values, and pairs the members of two sets (and domains) in its own
+/// order, by size first: values of different kinds under different domains, or
+/// paired only by `Ord`, are unequal, not an error, including when the default
+/// engine compares an assigned variable (TLC: 2 distinct states).
+#[test]
+fn test_should_pass_comparisons_decided_by_domains_and_tlc_order() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_domains.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_domains.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_comparisons_paired_by_model_values_and_string_order() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_member_order.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_member_order.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_comparisons_unequal_in_some_part_whatever_the_order() {
+    let path = Path::new("test_cases/should_pass/equality_kinds_order_free.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+            other => panic!(
+                "equality_kinds_order_free.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_comparisons_whose_error_depends_on_tlc_order() {
+    for name in [
+        "equality_kinds_missed_tuple_order",
+        "equality_kinds_missed_model_value_order",
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+                other => panic!(
+                    "{name}.tla (inference engine: {use_inference_engine}) is unequal in a part, so FALSE where TLC's order finds an error first, got: {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_candidates_compared_with_another_kind_through_parameters_and_lets() {
+    for name in [
+        "equality_kinds_inference_init_parameter",
+        "equality_kinds_inference_next_let",
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            match check_loaded(Path::new(&path), config) {
+                CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+                other => panic!(
+                    "{name}.tla (inference engine: {use_inference_engine}) should pass, got: {other:?}"
+                ),
+            }
+        }
+    }
+}

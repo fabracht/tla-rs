@@ -4,6 +4,7 @@ use super::ast_utils::{
     infer_action_name,
 };
 use super::candidates::{action_needs_refinement, infer_all_candidates};
+use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
 #[cfg(feature = "profiling")]
@@ -99,7 +100,7 @@ fn debug_assert_successors_satisfy_next(
                 base_env.insert(primed.clone(), val.clone());
             }
         }
-        let holds = eval_bool(next, base_env, defs);
+        let holds = eval_with_candidates(next, base_env, defs);
         for primed in primed_vars {
             base_env.remove(primed);
         }
@@ -390,7 +391,7 @@ fn enumerate_combinations(
     results: &mut Vec<Transition>,
 ) -> Result<()> {
     if idx >= ctx.vars.len() {
-        if eval_bool(next, env, ctx.defs)? {
+        if eval_with_candidates(next, env, ctx.defs)? {
             results.push(Transition {
                 state: env_to_next_state(env, ctx.vars, ctx.primed_vars),
                 action: action.clone(),
@@ -407,4 +408,10 @@ fn enumerate_combinations(
     env.remove(primed);
 
     Ok(())
+}
+
+/// `next` with its primed variables bound to candidate successor values, which
+/// it may compare with values of another kind where TLC, assigning them, does not.
+fn eval_with_candidates(next: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    with_on_mismatch(OnMismatch::False, || eval_bool(next, env, defs))
 }

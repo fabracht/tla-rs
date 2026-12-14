@@ -2,6 +2,7 @@ mod ast_utils;
 mod bounded_integers;
 mod candidates;
 mod combinatorics;
+mod compare;
 mod context;
 mod core;
 mod diagnostics;
@@ -34,6 +35,17 @@ pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::{eval_with_context, eval_with_instances};
 pub use self::core::eval;
+
+/// [`eval`] with comparisons of values of different kinds FALSE instead of TLC's
+/// error: for predicates tested against states TLC would never compare them on,
+/// such as a scenario step against every successor.
+pub(crate) fn eval_on_mismatch_false(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<crate::ast::Value, EvalError> {
+    compare::with_on_mismatch(compare::OnMismatch::False, || eval(expr, env, defs))
+}
 pub use self::diagnostics::explain_invariant_failure;
 pub use self::error::EvalError;
 pub use self::global_state::{
@@ -164,7 +176,15 @@ mod tests {
             member(Value::Str("a".into()), &mut env).unwrap(),
             Value::Bool(true)
         );
-        assert_eq!(member(Value::Int(3), &mut env).unwrap(), Value::Bool(false));
+        let not_a_string = member(Value::Int(3), &mut env).unwrap_err().to_string();
+        assert_eq!(
+            not_a_string,
+            "Attempted to check if the value: 3 is an element of STRING."
+        );
+        assert_eq!(
+            member(Value::Model("m".into()), &mut env).unwrap(),
+            Value::Bool(false)
+        );
         let every = Expr::Forall(
             var("s"),
             Box::new(Expr::Var(var("STRING"))),

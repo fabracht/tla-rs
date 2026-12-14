@@ -1,5 +1,9 @@
 use super::Definitions;
-use super::bounded_integers::{contains_member, note_enumeration};
+use super::bounded_integers::note_enumeration;
+use super::compare::{
+    MembersKind, every_part_contained, infinite_set_contains, not_a_member_kind, not_in_interval,
+    operand, set_contains, set_values_equal,
+};
 use super::core::eval;
 use super::error::{EvalError, Result};
 use crate::ast::{Env, Expr, IntDomain, Value};
@@ -91,21 +95,23 @@ pub(crate) fn value_in_function_set(
     defs: &Definitions,
 ) -> Result<bool> {
     let Some(val_domain) = val.function_domain() else {
-        return Ok(false);
+        return match val {
+            Value::Model(_) => Ok(false),
+            _ => Err(not_a_member_kind(val, MembersKind::Functions)),
+        };
     };
-    let domain = eval_set(domain_expr, env, defs)?;
-    if val_domain != domain {
+    let domain = operand(eval_set(domain_expr, env, defs))?;
+    if !set_values_equal(&val_domain, &domain)? {
         return Ok(false);
     }
     let entries = val
         .as_function_map()
         .expect("function_domain succeeded, so the value is a function");
-    for v in entries.values() {
-        if !in_set_symbolic(v, codomain_expr, env, defs)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    every_part_contained(
+        entries
+            .values()
+            .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
+    )
 }
 
 pub(crate) fn is_structural_set_expr(expr: &Expr) -> bool {
@@ -199,11 +205,41 @@ impl ResolvedDomain {
         defs: &Definitions,
     ) -> Result<bool> {
         match self {
-            ResolvedDomain::Concrete(s) => Ok(contains_member(s, val)),
-            ResolvedDomain::Infinite(domain) => Ok(domain.contains(val)),
+            ResolvedDomain::Concrete(s) => set_contains(s, val),
+            ResolvedDomain::Infinite(domain) => infinite_set_contains(*domain, val),
             ResolvedDomain::Symbolic => in_set_symbolic(val, expr, env, defs),
         }
     }
+}
+
+/// `val`'s membership in both operands of a symbolic `\cup`, `\cap` or `\`,
+/// each operand evaluated as TLC builds both sets before testing membership: an
+/// error from evaluating an operand, or any error other than TLC's error for an
+/// element it cannot compare with the members, is returned; that error itself is
+/// kept for the operator to combine.
+fn membership_in_both(
+    val: &Value,
+    left: &Expr,
+    right: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<(Result<bool>, Result<bool>)> {
+    let mut side = |set: &Expr| {
+        let before = super::compare::operand_errors();
+        let result = in_set_symbolic(val, set, env, defs);
+        match result {
+            Err(error)
+                if super::compare::operand_errors() != before
+                    || !matches!(error, EvalError::Incomparable { .. }) =>
+            {
+                Err(error)
+            }
+            kept => Ok(kept),
+        }
+    };
+    let left = side(left)?;
+    let right = side(right)?;
+    Ok((left, right))
 }
 
 pub(crate) fn in_set_symbolic(
@@ -216,15 +252,13 @@ pub(crate) fn in_set_symbolic(
         Expr::Any => Ok(true),
         Expr::Powerset(inner) => {
             if let Value::Set(s) = val {
-                let inner_domain = ResolvedDomain::resolve(inner, env, defs)?;
-                for member in s.iter() {
-                    if !inner_domain.contains(member, inner, env, defs)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+                let inner_domain = operand(ResolvedDomain::resolve(inner, env, defs))?;
+                every_part_contained(
+                    s.iter()
+                        .map(|member| inner_domain.contains(member, inner, env, defs)),
+                )
             } else {
-                Ok(false)
+                Err(not_a_member_kind(val, MembersKind::Subsets))
             }
         }
         Expr::FunctionSet(domain_expr, codomain_expr) => {
@@ -237,15 +271,15 @@ pub(crate) fn in_set_symbolic(
                 _ => None,
             };
             if let Some(seq) = seq {
-                let domain = ResolvedDomain::resolve(domain_expr, env, defs)?;
-                for e in &seq {
-                    if !domain.contains(e, domain_expr, env, defs)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            } else {
+                let domain = operand(ResolvedDomain::resolve(domain_expr, env, defs))?;
+                every_part_contained(
+                    seq.iter()
+                        .map(|e| domain.contains(e, domain_expr, env, defs)),
+                )
+            } else if let Value::Model(_) = val {
                 Ok(false)
+            } else {
+                Err(not_a_member_kind(val, MembersKind::Sequences))
             }
         }
         Expr::RecordSet(fields) => {
@@ -253,44 +287,55 @@ pub(crate) fn in_set_symbolic(
                 if r.len() != fields.len() {
                     return Ok(false);
                 }
-                for (name, type_expr) in fields {
-                    match r.get(name) {
-                        Some(field_val) => {
-                            if !in_set_symbolic(field_val, type_expr, env, defs)? {
-                                return Ok(false);
-                            }
-                        }
-                        None => return Ok(false),
-                    }
-                }
-                Ok(true)
-            } else {
+                every_part_contained(fields.iter().map(|(name, type_expr)| match r.get(name) {
+                    Some(field_val) => in_set_symbolic(field_val, type_expr, env, defs),
+                    None => Ok(false),
+                }))
+            } else if matches!(val, Value::Model(_))
+                || matches!(val, Value::Tuple(t) if t.is_empty())
+            {
                 Ok(false)
+            } else {
+                Err(not_a_member_kind(val, MembersKind::Records))
             }
         }
-        Expr::Union(l, r) if set_op_is_symbolic(l, r, env, defs)? => {
-            Ok(in_set_symbolic(val, l, env, defs)? || in_set_symbolic(val, r, env, defs)?)
+        Expr::SetRange(lo, hi) if !matches!(val, Value::Int(_) | Value::Model(_)) => {
+            let lo = operand(eval_int(lo, env, defs))?;
+            let hi = operand(eval_int(hi, env, defs))?;
+            Err(not_in_interval(val, lo, hi))
         }
-        Expr::Intersect(l, r) if set_op_is_symbolic(l, r, env, defs)? => {
-            Ok(in_set_symbolic(val, l, env, defs)? && in_set_symbolic(val, r, env, defs)?)
-        }
-        Expr::SetMinus(l, r) if set_op_is_symbolic(l, r, env, defs)? => {
-            Ok(in_set_symbolic(val, l, env, defs)? && !in_set_symbolic(val, r, env, defs)?)
-        }
-        Expr::Cartesian(sets) if is_symbolic_set_expr(set_expr, env, defs)? => match val {
-            Value::Tuple(t) if t.len() == sets.len() => {
-                for (elem, op) in t.iter().zip(sets.iter()) {
-                    if !in_set_symbolic(elem, op, env, defs)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+        Expr::Union(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
+            match membership_in_both(val, l, r, env, defs)? {
+                (Ok(true), _) | (_, Ok(true)) => Ok(true),
+                (Ok(false), _) | (_, Ok(false)) => Ok(false),
+                (incomparable, _) => incomparable,
             }
+        }
+        Expr::Intersect(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
+            match membership_in_both(val, l, r, env, defs)? {
+                (Ok(false), _) | (_, Ok(false)) => Ok(false),
+                (Ok(true), Ok(true)) => Ok(true),
+                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
+            }
+        }
+        Expr::SetMinus(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
+            match membership_in_both(val, l, r, env, defs)? {
+                (Ok(false), _) | (_, Ok(true)) => Ok(false),
+                (Ok(true), Ok(false)) => Ok(true),
+                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
+            }
+        }
+        Expr::Cartesian(sets) if operand(is_symbolic_set_expr(set_expr, env, defs))? => match val {
+            Value::Tuple(t) if t.len() == sets.len() => every_part_contained(
+                t.iter()
+                    .zip(sets.iter())
+                    .map(|(elem, op)| in_set_symbolic(elem, op, env, defs)),
+            ),
             _ => Ok(false),
         },
-        _ => match eval(set_expr, env, defs)? {
-            Value::Set(s) => Ok(contains_member(&s, val)),
-            Value::IntSet(d) => Ok(d.contains(val)),
+        _ => match operand(eval(set_expr, env, defs))? {
+            Value::Set(s) => set_contains(&s, val),
+            Value::IntSet(d) => infinite_set_contains(d, val),
             other => Err(EvalError::type_mismatch("Set", other)),
         },
     }

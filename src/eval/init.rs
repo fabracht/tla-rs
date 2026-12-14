@@ -6,6 +6,7 @@ use std::time::Instant;
 use super::Definitions;
 use super::bounded_integers::note_enumeration;
 use super::candidates::restore_env;
+use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
@@ -49,7 +50,7 @@ fn enumerate_init(
     results: &mut Vec<State>,
 ) -> Result<()> {
     if var_idx >= vars.len() {
-        if eval_bool(init, env, defs)? {
+        if with_on_mismatch(OnMismatch::False, || eval_bool(init, env, defs))? {
             let values: Vec<Value> = vars
                 .iter()
                 .filter_map(|var| env.get(var).cloned())

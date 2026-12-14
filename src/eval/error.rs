@@ -35,6 +35,11 @@ pub enum EvalError {
         source: String,
         span: Option<Span>,
     },
+    /// A comparison of values TLC cannot compare, such as an integer with a string.
+    Incomparable {
+        message: String,
+        span: Option<Span>,
+    },
 }
 
 impl EvalError {
@@ -56,6 +61,7 @@ impl EvalError {
             Self::EmptyChoose { .. } => "CHOOSE found no satisfying value".to_string(),
             Self::DomainError { message, .. } => message.clone(),
             Self::NotEnumerable { source, .. } => source.clone(),
+            Self::Incomparable { message, .. } => message.clone(),
         }
     }
 
@@ -127,6 +133,13 @@ impl EvalError {
         }
     }
 
+    pub fn incomparable(message: impl Into<String>) -> Self {
+        Self::Incomparable {
+            message: message.into(),
+            span: None,
+        }
+    }
+
     pub fn with_span(mut self, span: Span) -> Self {
         match &mut self {
             Self::UndefinedVar { span: s, .. }
@@ -134,7 +147,8 @@ impl EvalError {
             | Self::DivisionByZero { span: s }
             | Self::EmptyChoose { span: s }
             | Self::DomainError { span: s, .. }
-            | Self::NotEnumerable { span: s, .. } => *s = Some(span),
+            | Self::NotEnumerable { span: s, .. }
+            | Self::Incomparable { span: s, .. } => *s = Some(span),
         }
         self
     }
@@ -146,7 +160,8 @@ impl EvalError {
             | Self::DivisionByZero { span }
             | Self::EmptyChoose { span }
             | Self::DomainError { span, .. }
-            | Self::NotEnumerable { span, .. } => *span,
+            | Self::NotEnumerable { span, .. }
+            | Self::Incomparable { span, .. } => *span,
         }
     }
 }
@@ -181,7 +196,9 @@ impl fmt::Display for EvalError {
             }
             Self::DivisionByZero { .. } => write!(f, "division by zero"),
             Self::EmptyChoose { .. } => write!(f, "CHOOSE found no matching value"),
-            Self::DomainError { message, .. } => write!(f, "{message}"),
+            Self::DomainError { message, .. } | Self::Incomparable { message, .. } => {
+                write!(f, "{message}")
+            }
             Self::NotEnumerable { var, source, .. } => write!(
                 f,
                 "cannot enumerate the values of {var}: the only source for it is {source}"

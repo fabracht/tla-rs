@@ -612,7 +612,8 @@ impl StructuredError {
             | EvalError::DivisionByZero { span }
             | EvalError::EmptyChoose { span }
             | EvalError::DomainError { span, .. }
-            | EvalError::NotEnumerable { span, .. } => *span,
+            | EvalError::NotEnumerable { span, .. }
+            | EvalError::Incomparable { span, .. } => *span,
         };
         let source_span = span
             .filter(|s| !s.is_empty())

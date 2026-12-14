@@ -855,9 +855,9 @@
  {
   "id": "SN12",
   "tlc": "pass 4",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Inv",
+  "observed": "error",
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: Attempted to check equality of integer 0 with non-integer: \"b\"",
   "issue": 440
  },
  {
@@ -874,7 +874,7 @@
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
   "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
-  "issue": 284
+  "issue": 491
  },
  {
   "id": "SN22",
@@ -882,7 +882,7 @@
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
   "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
-  "issue": 284
+  "issue": 491
  },
  {
   "id": "SN3",
@@ -898,22 +898,6 @@
   "group": "TLC reports an error, tla-rs reports a violation",
   "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
   "issue": 444
- },
- {
-  "id": "SN7",
-  "tlc": "error",
-  "observed": "pass 1",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 284
- },
- {
-  "id": "SN8",
-  "tlc": "error",
-  "observed": "violation property",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
-  "issue": 284
  },
  {
   "id": "SN9",
