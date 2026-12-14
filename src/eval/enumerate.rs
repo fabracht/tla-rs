@@ -66,16 +66,32 @@ fn extract_guards_from_expr(
 
 pub struct Successors {
     pub transitions: Vec<Transition>,
+    pub first_generated_at: Vec<usize>,
     pub generated: usize,
 }
 
 impl Successors {
     fn distinct(generated: Vec<Transition>) -> Self {
         let count = generated.len();
-        let transitions: indexmap::IndexSet<Transition> = generated.into_iter().collect();
+        let mut transitions = indexmap::IndexSet::with_capacity(count);
+        let mut first_generated_at = Vec::with_capacity(count);
+        for (position, transition) in generated.into_iter().enumerate() {
+            if transitions.insert(transition) {
+                first_generated_at.push(position);
+            }
+        }
         Successors {
             transitions: transitions.into_iter().collect(),
+            first_generated_at,
             generated: count,
+        }
+    }
+
+    fn all(generated: Vec<Transition>) -> Self {
+        Successors {
+            first_generated_at: (0..generated.len()).collect(),
+            generated: generated.len(),
+            transitions: generated,
         }
     }
 }
@@ -196,10 +212,7 @@ fn infer_next_states(
     let action = infer_action_name(effective, defs);
     let mut results = Vec::new();
     enumerate_next(effective, base_env, ctx, action, &mut results)?;
-    Ok(Successors {
-        generated: results.len(),
-        transitions: results,
-    })
+    Ok(Successors::all(results))
 }
 
 /// Walker engine: split the relation into labelled top-level

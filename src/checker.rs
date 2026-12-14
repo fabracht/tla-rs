@@ -1498,10 +1498,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             return CheckResult::Deadlock(trace, actions, stats);
         }
 
-        let duplicate_successors = successors.generated - successors.transitions.len();
-        for transition in successors.transitions {
+        let generated_before = stats.states_generated;
+        for (transition, first_generated_at) in successors
+            .transitions
+            .into_iter()
+            .zip(successors.first_generated_at)
+        {
             stats.transitions += 1;
-            stats.states_generated += 1;
+            stats.states_generated = generated_before + first_generated_at + 1;
             *stats
                 .transitions_by_action
                 .entry(transition.action.clone())
@@ -1745,7 +1749,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 stats.states_left_on_queue = queue.len();
             }
         }
-        stats.states_generated += duplicate_successors;
+        stats.states_generated = generated_before + successors.generated;
     }
 
     stats.elapsed_secs = elapsed_secs();

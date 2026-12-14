@@ -76,6 +76,30 @@ fn an_invariant_violation_counts_the_violating_state_as_distinct_but_not_queued(
 }
 
 #[test]
+fn duplicates_generated_before_the_violating_successor_are_counted() {
+    assert_tlc_statistics("EarlyDup.tla", 4, 3, 1);
+}
+
+#[test]
+fn witnesses_of_an_existential_before_the_violating_successor_are_counted() {
+    assert_tlc_statistics("EarlyDup2.tla", 6, 4, 1);
+}
+
+#[test]
+fn tlcget_generated_counts_each_successor_as_it_is_checked() {
+    let stdout = run(&["GenDup.tla"]);
+    assert!(
+        stdout.contains("Counterexample trace (2 states)"),
+        "stdout:\n{stdout}"
+    );
+    assert_eq!(
+        statistics_lines(&stdout),
+        vec!["5 states generated, 3 distinct states found, 1 states left on queue."],
+        "stdout:\n{stdout}"
+    );
+}
+
+#[test]
 fn a_violating_successor_outside_the_constraint_is_not_distinct() {
     assert_tlc_statistics("ConViol.tla", 3, 2, 1);
 }
