@@ -36,6 +36,7 @@ pub struct Parser {
     /// scope here must not be inlined from the top-level definitions — the local
     /// `LET` binding shadows it, and inlining would use the wrong (top-level) body.
     pub(super) let_scope: Vec<Arc<str>>,
+    pub(super) let_instances: Vec<(Arc<str>, Arc<str>)>,
     /// Bullet columns of the junction lists whose items are currently being
     /// parsed, innermost last. A token at or left of the innermost column ends the
     /// current item, so a nested expression — a `LET` body, an `IF` branch, an
@@ -126,6 +127,7 @@ impl Parser {
             warnings: Vec::new(),
             fresh_counter: 0,
             let_scope: Vec::new(),
+            let_instances: Vec::new(),
             list_col_stack: Vec::new(),
             warned_slash: false,
             user_infix_ops: BTreeSet::new(),
@@ -141,6 +143,20 @@ impl Parser {
         let n = self.fresh_counter;
         self.fresh_counter += 1;
         format!("__tup_{}", n).into()
+    }
+
+    pub(super) fn fresh_instance_alias(&mut self, name: &str) -> Arc<str> {
+        let n = self.fresh_counter;
+        self.fresh_counter += 1;
+        let module = self.module_name.as_deref().unwrap_or_default();
+        format!("{name}@{module}@{n}").into()
+    }
+
+    pub(super) fn let_instance_alias(&self, name: &str) -> Option<Arc<str>> {
+        self.let_instances
+            .iter()
+            .find(|(local, _)| local.as_ref() == name)
+            .map(|(_, alias)| alias.clone())
     }
 
     pub fn warnings(&self) -> &[Spanned<String>] {

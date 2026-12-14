@@ -1960,14 +1960,15 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
                 let (params, body) = instance_defs.get(op).ok_or_else(|| {
                     EvalError::domain_error(format!(
-                        "operator {op} not found in instance {instance_name}"
+                        "operator {op} not found in instance {}",
+                        crate::ast::instance_display(instance_name)
                     ))
                 })?;
 
                 if args.len() != params.len() {
                     return Err(EvalError::domain_error(format!(
                         "{}!{} expects {} args, got {}",
-                        instance_name,
+                        crate::ast::instance_display(instance_name),
                         op,
                         params.len(),
                         args.len()
@@ -1998,7 +1999,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     if instance_args.len() != param_inst.params.len() {
                         return Err(EvalError::domain_error(format!(
                             "parameterized instance {} expects {} args, got {}",
-                            instance_name,
+                            crate::ast::instance_display(instance_name),
                             param_inst.params.len(),
                             instance_args.len()
                         )));
@@ -2013,14 +2014,15 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     let scoped = crate::ast::instance_key(instance_name, op);
                     let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
                         EvalError::domain_error(format!(
-                            "operator {op} not found in instance {instance_name}"
+                            "operator {op} not found in instance {}",
+                            crate::ast::instance_display(instance_name)
                         ))
                     })?;
 
                     if args.len() != params.len() {
                         return Err(EvalError::domain_error(format!(
                             "{}(...)!{} expects {} args, got {}",
-                            instance_name,
+                            crate::ast::instance_display(instance_name),
                             op,
                             params.len(),
                             args.len()

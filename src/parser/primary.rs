@@ -174,11 +174,16 @@ impl Parser {
                         }
                     }
                     self.expect(Token::RParen)?;
-                    if overridden {
-                        Ok(Expr::FnCall(name, args))
-                    } else {
-                        self.apply_operator(name, args)
+                    match self.let_instance_alias(&name) {
+                        Some(alias) if *self.peek() == Token::Bang => Ok(Expr::FnCall(alias, args)),
+                        _ if overridden => Ok(Expr::FnCall(name, args)),
+                        _ => self.apply_operator(name, args),
                     }
+                } else if let Some(alias) = self
+                    .let_instance_alias(&name)
+                    .filter(|_| *self.peek() == Token::Bang)
+                {
+                    Ok(Expr::Var(alias))
                 } else if overridden {
                     Ok(Expr::Var(name))
                 } else if !self.let_scope.contains(&name)
@@ -729,7 +734,8 @@ impl Parser {
         } else {
             let var = self.expect_ident()?;
             let mut operand = match self.peek() {
-                Token::LBracket | Token::Dot | Token::Bang => Expr::Var(var),
+                Token::Bang => Expr::Var(self.let_instance_alias(&var).unwrap_or(var)),
+                Token::LBracket | Token::Dot => Expr::Var(var),
                 Token::LParen => {
                     self.advance();
                     let mut args = vec![self.parse_expr()?];
@@ -911,9 +917,11 @@ impl Parser {
     /// built in or defined at the top level.
     pub(super) fn parse_let(&mut self) -> Result<Expr> {
         let scope_start = self.let_scope.len();
+        let instances_start = self.let_instances.len();
         let infix_symbols = self.user_infix_ops.clone();
         let parsed = self.parse_let_parts();
         self.let_scope.truncate(scope_start);
+        self.let_instances.truncate(instances_start);
         self.user_infix_ops = infix_symbols;
         let (mut bindings, mut body) = parsed?;
 
@@ -995,13 +1003,20 @@ impl Parser {
                 }
                 self.expect(Token::RParen)?;
                 self.expect(Token::EqEq)?;
-                let body = self.parse_expr()?;
-                let fn_val = Expr::TupleLit(params.into_iter().map(Expr::Var).collect());
-                self.let_scope.push(var.clone());
-                bindings.push((
-                    var,
-                    Expr::Let("_params".into(), Box::new(fn_val), Box::new(body)),
-                ));
+                if *self.peek() == Token::Instance {
+                    self.parse_let_instance(var, params)?;
+                } else {
+                    let body = self.parse_expr()?;
+                    let fn_val = Expr::TupleLit(params.into_iter().map(Expr::Var).collect());
+                    self.let_scope.push(var.clone());
+                    bindings.push((
+                        var,
+                        Expr::Let("_params".into(), Box::new(fn_val), Box::new(body)),
+                    ));
+                }
+            } else if *self.peek() == Token::EqEq && *self.peek_n(1) == Token::Instance {
+                self.advance();
+                self.parse_let_instance(var, Vec::new())?;
             } else {
                 self.expect(Token::EqEq)?;
                 let binding = self.parse_expr()?;
@@ -1028,6 +1043,29 @@ impl Parser {
         self.expect(Token::Def)?;
         let body = self.parse_expr()?;
         Ok((bindings, body))
+    }
+
+    fn parse_let_instance(&mut self, name: Arc<str>, params: Vec<Arc<str>>) -> Result<()> {
+        let span = self.current_span();
+        self.expect(Token::Instance)?;
+        let alias = self.fresh_instance_alias(&name);
+        let instance = self.parse_instance(Some(alias.clone()), params)?;
+        let declared = self.let_instance_alias(&name).is_some()
+            || self
+                .instances
+                .iter()
+                .any(|declared| declared.alias.as_ref() == Some(&name));
+        if declared {
+            self.warnings.push(crate::span::Spanned::new(
+                format!("multiple definitions of the instance `{name}`; the first one applies"),
+                span,
+            ));
+            return Ok(());
+        }
+        self.instances.push(instance);
+        self.let_scope.push(name.clone());
+        self.let_instances.push((name, alias));
+        Ok(())
     }
 
     pub(super) fn parse_recursive_declaration(&mut self) -> Result<()> {
