@@ -271,14 +271,25 @@ impl Parser {
 
     /// Skips a theorem or proof up to the next unit. An `ASSUME ... PROVE` in it is
     /// part of the proof, not a module `ASSUME`, and a definition in a `LET` it
-    /// opened or after a proof step's `DEFINE` is local to it.
+    /// opened, after a proof step's `DEFINE` or right after a step label
+    /// (`<1> P(b) == ...`) is local to it, as is a `CONSTANT` or `VARIABLE`
+    /// declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
     pub(super) fn skip_to_next_definition(&mut self) {
         let mut open_lets = 0usize;
         let mut defining = false;
         loop {
-            let proof_local = (open_lets > 0 || defining) && matches!(self.peek(), Token::Ident(_));
+            let after_step = self
+                .pos
+                .checked_sub(1)
+                .is_some_and(|label| self.labels_step_on_line(label, self.pos));
+            let proof_local =
+                (open_lets > 0 || defining || after_step) && matches!(self.peek(), Token::Ident(_));
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
-            if self.at_unit_start() && !proof_local && !proof_assume {
+            if self.at_unit_start()
+                && !proof_local
+                && !proof_assume
+                && !self.declared_by_assume(self.pos)
+            {
                 return;
             }
             match self.advance() {
@@ -325,18 +336,58 @@ impl Parser {
         )
     }
 
+    fn previous_token(&self, index: usize) -> Option<&Token> {
+        index
+            .checked_sub(1)
+            .and_then(|previous| self.tokens.get(previous))
+            .map(|token| &token.value)
+    }
+
+    /// Whether the token at `label` is a proof step label, the first token of its
+    /// line, with the token at `index` on the same line: `<1> P(b) == ...`. A
+    /// step named in a `BY` (`BY <1>3`) is not a label.
+    fn labels_step_on_line(&self, label: usize, index: usize) -> bool {
+        let (Some(step), Some(token)) = (self.tokens.get(label), self.tokens.get(index)) else {
+            return false;
+        };
+        let line = self.line_of(step.span.start);
+        step.value == Token::ProofStep
+            && self.line_of(token.span.start) == line
+            && label
+                .checked_sub(1)
+                .and_then(|previous| self.tokens.get(previous))
+                .is_none_or(|previous| self.line_of(previous.span.end) != line)
+    }
+
+    /// Whether the token at `index` is a `CONSTANT` or `VARIABLE` that an
+    /// `ASSUME` declares (after `ASSUME`, `NEW` or a comma), not a module
+    /// declaration.
+    fn declared_by_assume(&self, index: usize) -> bool {
+        matches!(
+            self.tokens.get(index).map(|token| &token.value),
+            Some(Token::Constants | Token::Variables)
+        ) && matches!(
+            self.previous_token(index),
+            Some(Token::Assume | Token::New | Token::Comma)
+        )
+    }
+
     /// Whether a `PROVE` follows the `ASSUME` at the current position before the
-    /// next unit, making it an `ASSUME ... PROVE` statement of a proof.
+    /// next unit, making it an `ASSUME ... PROVE` statement of a proof. An
+    /// `ASSUME ... PROVE` nested in its assumptions is skipped over.
     fn assume_has_prove(&self) -> bool {
+        let mut nested = 0usize;
         for (index, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
             match &token.value {
-                Token::Prove => return true,
+                Token::Prove if nested == 0 => return true,
+                Token::Prove => nested -= 1,
+                Token::Assume => nested += 1,
+                Token::Constants | Token::Variables if self.declared_by_assume(index) => {}
                 Token::Eof
                 | Token::Module
                 | Token::Extends
                 | Token::Variables
                 | Token::Constants
-                | Token::Assume
                 | Token::Theorem
                 | Token::Lemma
                 | Token::ProofStep
@@ -378,6 +429,7 @@ impl Parser {
             | Token::Lemma
             | Token::ProofStep
             | Token::By
+            | Token::New
             | Token::Prove
             | Token::Qed
             | Token::ProofDef

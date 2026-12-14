@@ -6971,3 +6971,62 @@ fn test_should_error_instance_spec_property_reports_the_module_error() {
         "a property that does not use the missing instance is checked as before, got: {result:?}"
     );
 }
+
+/// An `ASSUME ... PROVE` nested in the assumptions of a theorem's `ASSUME`, as in
+/// the TLAPS modules `NaturalsInduction` and `FiniteSetTheorems`, is skipped with
+/// the theorem (#518). SANY accepts the spec and TLC finds 1 distinct state.
+#[test]
+fn test_should_pass_nested_assume_prove() {
+    let path = Path::new("test_cases/should_pass/proofs/nested_assume_prove.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// Theorem and proof syntax is skipped: `PROPOSITION`, nested and doubly nested
+/// `ASSUME ... PROVE`, `NEW CONSTANT`/`VARIABLE`/`STATE`/`ACTION`/`TEMPORAL`,
+/// every proof step form and `<+>`/`<*>` labels (#518). SANY accepts the spec and
+/// TLC finds 3 distinct states.
+#[test]
+fn test_should_pass_proof_shapes() {
+    let path = Path::new("test_cases/should_pass/proofs/proof_shapes.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// A definition right after a step label (`<1> InvStep == x = 7`) is local to the
+/// proof, so it is not checked as an invariant, while one after a step named in a
+/// `BY` (`BY <1>1` then `Flip(v) == ...`) is a module definition (#518). TLC with
+/// `TypeOK` as the invariant finds 2 distinct states.
+#[test]
+fn test_should_pass_proof_step_definition() {
+    let path = Path::new("test_cases/should_pass/proofs/proof_step_definition.tla");
+    let spec = parse(&fs::read_to_string(path).unwrap()).unwrap();
+    assert!(
+        !spec.definitions.contains_key("InvStep"),
+        "{:?}",
+        spec.definitions.keys().collect::<Vec<_>>()
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// A module `ASSUME` after a theorem with a nested `ASSUME ... PROVE` is still
+/// checked: `N > 5` is FALSE for `N = 2`, as TLC reports (#518).
+#[test]
+fn test_should_violate_nested_assume_then_assume() {
+    let path = Path::new("test_cases/should_violate/proofs/nested_assume_then_assume.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(
+            result,
+            CheckResult::PrepareError(PrepareSpecError::AssumeViolation(_))
+        ),
+        "got: {result:?}"
+    );
+}

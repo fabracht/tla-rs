@@ -151,6 +151,7 @@ impl Parser {
                 }
                 Token::ProofStep
                 | Token::By
+                | Token::New
                 | Token::Prove
                 | Token::Qed
                 | Token::ProofDef
