@@ -969,20 +969,6 @@
   "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"spec\""
  },
  {
-  "id": "TP6",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
- },
- {
-  "id": "TP7",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: init_error: temporal operator [A]_v (box action) reached eval — it should be inside the spec body referenced by cfg SPECIFICATION. Cannot be used as a state predicate."
- },
- {
   "id": "TSFCfgOps",
   "tlc": "pass 1",
   "observed": "error",

@@ -844,6 +844,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    config.spec_path = Some(PathBuf::from(&spec_path));
 
     let input = match fs::read_to_string(&spec_path) {
         Ok(s) => s,
@@ -989,8 +990,6 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-
-    config.spec_path = Some(PathBuf::from(&spec_path));
 
     if validate_only {
         println!("Validating spec: {}", spec_path);
