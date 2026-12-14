@@ -47,7 +47,7 @@ pub(crate) fn eval_on_mismatch_false(
     compare::with_on_mismatch(compare::OnMismatch::False, || eval(expr, env, defs))
 }
 pub use self::diagnostics::explain_invariant_failure;
-pub use self::error::{AssertionSite, EvalError};
+pub use self::error::EvalError;
 pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
     resolved_instance_def_names, resolved_instance_vars, set_checker_level, set_enum_caps,

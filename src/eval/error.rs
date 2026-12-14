@@ -7,14 +7,6 @@ use crate::span::Span;
 
 use super::Definitions;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssertionSite {
-    ConstantLevel,
-    Evaluation,
-    InitialStatePredicate,
-    Liveness,
-}
-
 #[derive(Debug, Clone)]
 pub enum EvalError {
     UndefinedVar {
@@ -51,7 +43,6 @@ pub enum EvalError {
     AssertionFailed {
         message: String,
         span: Option<Span>,
-        site: AssertionSite,
     },
     Unparsed {
         message: String,
@@ -149,37 +140,6 @@ impl EvalError {
 
     pub fn empty_choose() -> Self {
         Self::EmptyChoose { span: None }
-    }
-
-    pub fn assertion_failed(message: String, site: AssertionSite) -> Self {
-        Self::AssertionFailed {
-            message,
-            span: None,
-            site,
-        }
-    }
-
-    pub fn on_initial_state_predicate(self) -> Self {
-        self.resited(AssertionSite::InitialStatePredicate)
-    }
-
-    pub fn in_liveness(self) -> Self {
-        self.resited(AssertionSite::Liveness)
-    }
-
-    fn resited(self, to: AssertionSite) -> Self {
-        match self {
-            Self::AssertionFailed {
-                message,
-                span,
-                site: AssertionSite::Evaluation,
-            } => Self::AssertionFailed {
-                message,
-                span,
-                site: to,
-            },
-            other => other,
-        }
     }
 
     pub fn domain_error(msg: impl Into<String>) -> Self {

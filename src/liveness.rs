@@ -572,15 +572,9 @@ pub(crate) fn truth(
         graph
             .states
             .iter()
-            .enumerate()
-            .map(|(idx, state)| {
+            .map(|state| {
                 bindings.bind(state);
-                bindings.holds(expr, "liveness property").map_err(|error| {
-                    match graph.parents.get(idx) {
-                        Some(None) => error.on_initial_state_predicate(),
-                        _ => error,
-                    }
-                })
+                bindings.holds(expr, "liveness property")
             })
             .collect()
     })

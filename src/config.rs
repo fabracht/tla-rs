@@ -1532,6 +1532,7 @@ fn resolve_specification(
     }
     if let Some(next_expr) = next_relations.pop() {
         spec.init = collect_init(&inlined)
+            .filter(|init| !matches!(init, Expr::Lit(_)))
             .or_else(|| spec.vars.is_empty().then_some(Expr::Lit(Value::Bool(true))));
         spec.next = Some(next_expr);
         let mut assumptions = Vec::new();

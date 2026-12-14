@@ -1,6 +1,6 @@
 use crate::checker::{CheckResult, CheckStats, InvariantState, PrepareSpecError};
 use crate::config::ConfigError;
-use crate::eval::{AssertionSite, EvalError};
+use crate::eval::EvalError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitStatus {
@@ -90,13 +90,9 @@ impl CheckResult {
             | CheckResult::InvariantError(error, ..) => {
                 ExitStatus::of_eval_error(error, ExitStatus::FailureSpecEval)
             }
-            CheckResult::LivenessError(error, _) => match &error.error {
-                EvalError::AssertionFailed {
-                    site: AssertionSite::Liveness,
-                    ..
-                } => ExitStatus::ViolationAssert,
-                other => ExitStatus::of_eval_error(other, ExitStatus::Error),
-            },
+            CheckResult::LivenessError(error, _) => {
+                ExitStatus::of_eval_error(&error.error, ExitStatus::Error)
+            }
             CheckResult::NoInitialStates => ExitStatus::Error,
             CheckResult::MaxStatesExceeded(stats) => ExitStatus::of_limit(stats, quick_mode),
             CheckResult::MaxDepthExceeded(stats) | CheckResult::MaxTimeExceeded(stats) => {
