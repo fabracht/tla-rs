@@ -880,6 +880,8 @@ pub struct InstanceDefinitions {
     pub resolved: BTreeMap<Arc<str>, DefinitionMap>,
     pub parameterized: crate::eval::ParameterizedInstances,
     pub renaming_variables: BTreeSet<Arc<str>>,
+    pub resolution_error: Option<String>,
+    pub unresolved: BTreeMap<Arc<str>, String>,
 }
 
 /// How a `PROPERTY` is classified: rewritten into the shapes the property-shape
@@ -1050,6 +1052,18 @@ impl Normalizer<'_> {
             return call.clone();
         }
         let Some((alias, instance_defs)) = self.instance_definitions(instance) else {
+            let alias = match instance.as_ref() {
+                Expr::Var(alias) | Expr::FnCall(alias, _) => Some(alias),
+                _ => None,
+            };
+            let error = alias
+                .and_then(|alias| self.instances.unresolved.get(alias))
+                .or(self.instances.resolution_error.as_ref());
+            if let Some(error) = error {
+                self.unsupported
+                    .borrow_mut()
+                    .get_or_insert_with(|| error.clone());
+            }
             return call.clone();
         };
         let Some((params, body)) = instance_defs.get(&instance_key(&alias, op)) else {

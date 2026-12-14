@@ -716,31 +716,6 @@ pub fn is_value_definition(name: &str) -> bool {
     name.ends_with(VALUE_DEFINITION_SUFFIX)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn defined_through_extends(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
-    spec_path
-        .is_some_and(|spec_path| crate::modules::defined_through_extends(spec, name, spec_path))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn defined_through_extends(
-    _spec: &Spec,
-    _name: &str,
-    _spec_path: Option<&std::path::Path>,
-) -> bool {
-    false
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn definition_is_local(spec: &Spec, name: &str, spec_path: Option<&std::path::Path>) -> bool {
-    spec_path.is_some_and(|spec_path| crate::modules::definition_is_local(spec, name, spec_path))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn definition_is_local(_spec: &Spec, _name: &str, _spec_path: Option<&std::path::Path>) -> bool {
-    false
-}
-
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
@@ -780,7 +755,13 @@ pub fn override_operators(
                 && cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
                 && !cfg.substitutions.iter().any(|(other, _)| other == name)
                 && (root.definitions.contains_key(name)
-                    || !definition_is_local(&root, name, spec_path))
+                    || match spec_path {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Some(spec_path) => {
+                            !crate::modules::definition_is_local(&root, name, spec_path)
+                        }
+                        _ => true,
+                    })
         })
         .cloned()
         .collect();
@@ -821,7 +802,13 @@ pub fn override_operators(
             _ if spec.constants.contains(target) => {
                 if !root.definitions.contains_key(name)
                     && crate::parser::builtin_arity(name).is_none()
-                    && !defined_through_extends(&root, name, spec_path)
+                    && match spec_path {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Some(spec_path) => {
+                            !crate::modules::defined_through_extends(&root, name, spec_path)
+                        }
+                        _ => true,
+                    }
                 {
                     return Err(format!(
                         "substitution '{name} <- {target}': '{name}' comes from an instanced module, where a constant as the replacement is not supported yet (#340)"
@@ -930,13 +917,39 @@ fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
         }
         _ => return InstanceDefinitions::default(),
     };
+    let failure = |message: String| InstanceDefinitions {
+        resolution_error: Some(message),
+        ..InstanceDefinitions::default()
+    };
     match resolution {
-        Ok(Ok((resolved, parameterized, instance_vars))) => InstanceDefinitions {
-            resolved,
-            parameterized,
-            renaming_variables: instances_renaming_variables(spec, &instance_vars),
-        },
-        _ => InstanceDefinitions::default(),
+        Ok(Ok((resolved, parameterized, instance_vars))) => {
+            let unresolved = spec
+                .instances
+                .iter()
+                .filter_map(|instance| {
+                    let alias = instance.alias.clone()?;
+                    let missing = !resolved.contains_key(&alias)
+                        && !parameterized.contains_key(&alias)
+                        && !crate::stdlib::is_stdlib_module(&instance.module_name);
+                    missing.then(|| {
+                        let error =
+                            crate::modules::ModuleError::NotFound(instance.module_name.clone());
+                        (alias, error.describe(&instance.module_name))
+                    })
+                })
+                .collect();
+            InstanceDefinitions {
+                renaming_variables: instances_renaming_variables(spec, &instance_vars),
+                resolved,
+                parameterized,
+                resolution_error: None,
+                unresolved,
+            }
+        }
+        Ok(Err(error)) => failure(format!("could not resolve instances: {error:?}")),
+        Err(crate::checker::PrepareSpecError::ModuleParse(message)) => failure(message),
+        Err(crate::checker::PrepareSpecError::InstanceError(error)) => failure(error.to_string()),
+        Err(error) => failure(format!("could not resolve instances: {error:?}")),
     }
 }
 

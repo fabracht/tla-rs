@@ -6932,3 +6932,38 @@ fn test_should_error_fairness_of_an_instance_mapping_variables_to_expressions() 
         "{message}"
     );
 }
+
+#[test]
+fn test_should_error_instance_spec_property_reports_the_module_error() {
+    let path = Path::new("test_cases/should_error/refinement_instance/RefinementMissingModule.tla");
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the instanced module is missing, so A!Spec cannot be expanded");
+    };
+    assert!(
+        message.contains("module NoSuchAbstractModule not found"),
+        "{message}"
+    );
+    let root =
+        Path::new("test_cases/should_error/refinement_instance/RootPropertyMissingModule.tla");
+    let result = check_spec_file(root);
+    assert!(
+        matches!(result, CheckResult::Ok(_)),
+        "a property that does not use the missing instance is checked as before, got: {result:?}"
+    );
+}
