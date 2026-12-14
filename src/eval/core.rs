@@ -5,7 +5,7 @@ use super::combinatorics::{
     permutations,
 };
 use super::compare::{lenient_membership, operands_equal};
-use super::error::{EvalError, Result};
+use super::error::{AssertionSite, EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
@@ -1389,7 +1389,16 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 Ok(Value::Bool(true))
             } else {
                 let m = eval(msg, env, defs)?;
-                Err(EvalError::assertion_failed(format_value(&m)))
+                let site = match super::global_state::state_vars_in_scope() {
+                    Some(vars)
+                        if !super::ast_utils::references_state(cond, &vars, defs)
+                            && !super::ast_utils::references_state(msg, &vars, defs) =>
+                    {
+                        AssertionSite::ConstantLevel
+                    }
+                    _ => AssertionSite::Evaluation,
+                };
+                Err(EvalError::assertion_failed(format_value(&m), site))
             }
         }
 

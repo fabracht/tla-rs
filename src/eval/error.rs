@@ -9,8 +9,10 @@ use super::Definitions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssertionSite {
+    ConstantLevel,
     Evaluation,
-    LivenessStep,
+    InitialStatePredicate,
+    Liveness,
 }
 
 #[derive(Debug, Clone)]
@@ -149,20 +151,32 @@ impl EvalError {
         Self::EmptyChoose { span: None }
     }
 
-    pub fn assertion_failed(message: String) -> Self {
+    pub fn assertion_failed(message: String, site: AssertionSite) -> Self {
         Self::AssertionFailed {
             message,
             span: None,
-            site: AssertionSite::Evaluation,
+            site,
         }
     }
 
-    pub fn on_liveness_step(self) -> Self {
+    pub fn on_initial_state_predicate(self) -> Self {
+        self.resited(AssertionSite::InitialStatePredicate)
+    }
+
+    pub fn in_liveness(self) -> Self {
+        self.resited(AssertionSite::Liveness)
+    }
+
+    fn resited(self, to: AssertionSite) -> Self {
         match self {
-            Self::AssertionFailed { message, span, .. } => Self::AssertionFailed {
+            Self::AssertionFailed {
                 message,
                 span,
-                site: AssertionSite::LivenessStep,
+                site: AssertionSite::Evaluation,
+            } => Self::AssertionFailed {
+                message,
+                span,
+                site: to,
             },
             other => other,
         }

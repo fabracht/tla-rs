@@ -92,7 +92,7 @@ impl CheckResult {
             }
             CheckResult::LivenessError(error, _) => match &error.error {
                 EvalError::AssertionFailed {
-                    site: AssertionSite::LivenessStep,
+                    site: AssertionSite::Liveness,
                     ..
                 } => ExitStatus::ViolationAssert,
                 other => ExitStatus::of_eval_error(other, ExitStatus::Error),

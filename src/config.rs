@@ -1449,7 +1449,8 @@ fn resolve_specification(
         ));
     }
     if let Some(next_expr) = next_relations.pop() {
-        spec.init = Some(collect_init(&inlined).unwrap_or(Expr::Lit(Value::Bool(true))));
+        spec.init = collect_init(&inlined)
+            .or_else(|| spec.vars.is_empty().then_some(Expr::Lit(Value::Bool(true))));
         spec.next = Some(next_expr);
         let mut assumptions = Vec::new();
         let mut warnings = Vec::new();

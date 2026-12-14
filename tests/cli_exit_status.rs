@@ -91,8 +91,34 @@ fn an_assertion_failing_in_a_property_step_exits_14() {
 }
 
 #[test]
-fn an_evaluation_error_in_a_fairness_action_exits_255() {
+fn an_assertion_failing_in_a_liveness_state_predicate_past_the_initial_states_exits_14() {
+    assert_exit("AssertPropertyStateLater", &[], 14);
+    assert_exit("AssertEventuallyLater", &[], 14);
+    assert_exit("AssertEnabledAtom", &[], 14);
+}
+
+#[test]
+fn an_assertion_failing_in_a_temporal_assumption_exits_14() {
+    assert_exit("AssertTemporalAssumption", &[], 14);
+}
+
+#[test]
+fn an_assertion_failing_in_a_fairness_subscript_exits_14() {
+    assert_exit("AssertFairnessSubscript", &[], 14);
+}
+
+#[test]
+fn an_assertion_failing_in_a_liveness_action_on_an_initial_state_exits_14() {
+    assert_exit("AssertEnabledInitial", &[], 14);
+    assert_exit("AssertFairnessStepInitial", &[], 14);
+}
+
+#[test]
+fn a_liveness_error_that_is_not_a_search_assertion_exits_255() {
     assert_exit("FairnessError", &[], 255);
+    assert_exit("PropertyStateError", &[], 255);
+    assert_exit("AssertPropertyInitial", &[], 255);
+    assert_exit("AssertPropertyConstant", &[], 255);
 }
 
 #[test]
@@ -130,6 +156,7 @@ fn a_cfg_error_exits_151() {
     assert_exit("MissingConstant", &[], 151);
     assert_exit("MissingConstant", &["--validate"], 151);
     assert_exit("MissingInit", &[], 151);
+    assert_exit("SpecificationWithoutInit", &[], 151);
 }
 
 #[test]

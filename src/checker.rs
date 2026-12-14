@@ -2537,7 +2537,7 @@ fn check_liveness_properties(
     };
     if config.liveness_engine == LivenessEngine::Tableau {
         let table = liveness::FairnessTable::build(&graph, &fairness, &fairness_context)
-            .map_err(LivenessError::fairness)?;
+            .map_err(|error| LivenessError::fairness(error.in_liveness()))?;
         return tableau_liveness(
             spec,
             domains,
@@ -2560,7 +2560,7 @@ fn check_liveness_properties(
         .map_err(LivenessError::property(&property.name))?;
     }
     let table = liveness::FairnessTable::build(&graph, &fairness, &fairness_context)
-        .map_err(LivenessError::fairness)?;
+        .map_err(|error| LivenessError::fairness(error.in_liveness()))?;
 
     for (name, property) in &liveness_properties {
         if time_exceeded() {
@@ -2568,7 +2568,7 @@ fn check_liveness_properties(
         }
         if let Some(lasso) =
             liveness::find_violation(&graph, &table, property, &spec.vars, domains, defs)
-                .map_err(LivenessError::property(name))?
+                .map_err(|error| LivenessError::property(name)(error.in_liveness()))?
         {
             let states_at = |indices: &[usize]| -> Vec<State> {
                 indices
@@ -2675,7 +2675,7 @@ fn tableau_liveness(
             &model,
             time_exceeded,
         )
-        .map_err(LivenessError::property(&property.name))?;
+        .map_err(|error| LivenessError::property(&property.name)(error.in_liveness()))?;
         match search {
             crate::ltl_check::Search::Clean => {}
             crate::ltl_check::Search::OutOfTime => {

@@ -78,12 +78,12 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | 11 | Deadlock |
 | 12 | Invariant violated (also a `PROPERTY` of the form `[]P`) |
 | 13 | Temporal property violated: a liveness property, a `PROPERTY` action part `[][A]_v` or initial-state predicate, or the `--check-refinement` mapping |
-| 14 | `Assert` failed on a transition: in `Next`, a `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW` or `PROPERTY` action part, an invariant of a successor outside the `CONSTRAINT`, or an action evaluated for liveness (a `WF`/`SF` action, a `<<A>>_v` step of a `PROPERTY`) |
+| 14 | `Assert` failed on a transition: in `Next`, a `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW` or `PROPERTY` action part, or an invariant of a successor outside the `CONSTRAINT`; or while checking liveness: in a `WF`/`SF` action or subscript, an `ENABLED` or `<<A>>_v` of a fairness constraint, a `PROPERTY` or a `SPECIFICATION` temporal assumption, except a state predicate on an initial state and a constant-level `Assert` |
 | 75 | Evaluation error in `Init`, `Next` (also no next-state relation), an invariant on an initial state or on a successor outside the `CONSTRAINT`, a `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW`, action property or instance |
 | 76 | Evaluation error (also a failed `Assert`) in an invariant on an explored state past the initial states |
 | 150 | The spec or a module it uses does not parse, or a definition it uses did not parse |
-| 151 | cfg error: the cfg cannot be read or parsed, names something the spec does not define, leaves a constant without a value, has a `PROPERTY` tla-rs cannot check, or there is no initial predicate (no `Init` definition and no cfg `INIT`) |
-| 255 | Other errors: an evaluation error while checking liveness (other than a failed `Assert` in an action), an invalid `SYMMETRY`, no initial states |
+| 151 | cfg error: the cfg cannot be read or parsed, names something the spec does not define, leaves a constant without a value, has a `PROPERTY` tla-rs cannot check, or there is no initial predicate (no `Init` definition and no cfg `INIT`, or, in a spec with variables, a `SPECIFICATION` without an initial-state conjunct) |
+| 255 | Other errors: an evaluation error while checking liveness other than a failed `Assert` (also an `Assert` failing in a state predicate on an initial state, or a constant-level one), an invalid `SYMMETRY`, no initial states |
 
 Under `--continue`, a run that found violations exits 12 when one of them is an invariant violation and 13 otherwise (TLC `-continue` exits 0). `--quick` exits 0 when it stops at its state limit without a violation.
 
