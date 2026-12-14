@@ -63,7 +63,7 @@ fn enumerate_init(
 
     let candidates = match domains.get(var) {
         Some(Value::Set(s)) => s.iter().cloned().collect::<Vec<_>>(),
-        _ => infer_init_candidates(init, env, var, defs)?,
+        _ => infer_init_candidates(init, env, &vars[var_idx..], defs)?,
     };
 
     let var = var.clone();
@@ -86,20 +86,24 @@ const MAX_INIT_RECURSIVE_CALLS: usize = 100_000;
 /// which can grow at each call.
 const MAX_INIT_SUBSTITUTED_DEPTH: usize = 256;
 
+/// `unassigned` holds the variable whose candidates are collected, then the
+/// variables after it, none of which is assigned yet.
 fn infer_init_candidates(
     init: &Expr,
     env: &mut Env,
-    var: &Arc<str>,
+    unassigned: &[Arc<str>],
     defs: &Definitions,
 ) -> Result<Vec<Value>> {
+    let var = &unassigned[0];
     let mut collector = Collector {
         var,
+        unassigned,
         candidates: BTreeSet::new(),
         not_enumerable: None,
         expanding: Vec::new(),
         calls: 0,
     };
-    collector.collect(init, env, defs)?;
+    collector.collect(init, env, defs, true)?;
     if collector.candidates.is_empty()
         && let Some(source) = collector.not_enumerable
     {
@@ -110,8 +114,16 @@ fn infer_init_candidates(
 
 /// The values `var` is compared with or drawn from in an `Init`, gathered with
 /// the variables before it assigned.
+///
+/// A subexpression is *reached* when TLC evaluates it while generating the
+/// initial states with the variables assigned so far: every conjunct before it
+/// on its path holds and every `IF`/`CASE` guard above it selects its branch.
+/// An evaluation error in a reached expression that reads no unassigned
+/// variable is the spec's own error and is returned; anywhere else an error
+/// only means the expression does not give a candidate.
 struct Collector<'v> {
     var: &'v Arc<str>,
+    unassigned: &'v [Arc<str>],
     candidates: BTreeSet<Value>,
     not_enumerable: Option<String>,
     expanding: Vec<Arc<str>>,
@@ -154,25 +166,74 @@ fn enter_call(
 }
 
 impl Collector<'_> {
-    fn collect(&mut self, expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<()> {
+    fn collect(
+        &mut self,
+        expr: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Result<()> {
         stacker::maybe_grow(super::STACK_RED_ZONE, super::STACK_GROWTH, || {
-            self.collect_node(expr, env, defs)
+            self.collect_node(expr, env, defs, reached)
         })
     }
 
-    fn collect_node(&mut self, expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<()> {
+    /// Whether `expr` reads none of the variables not yet assigned, so that its
+    /// value, or its error, does not depend on them.
+    fn settled(&self, expr: &Expr, defs: &Definitions) -> bool {
+        !super::ast_utils::references_state(expr, self.unassigned, defs)
+    }
+
+    /// The value `var` takes from `var = value_side`: an error is returned when
+    /// the equation is reached and `value_side` reads no unassigned variable.
+    fn assigned_value(
+        &self,
+        value_side: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Result<Option<Value>> {
+        match eval(value_side, env, defs) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if reached && self.settled(value_side, defs) => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The truth of a reached guard that reads no unassigned variable, its error
+    /// returned; `None` when the guard is not reached or reads one.
+    fn guard_truth(
+        &self,
+        guard: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Result<Option<bool>> {
+        if !reached || !self.settled(guard, defs) {
+            return Ok(None);
+        }
+        eval_bool(guard, env, defs).map(Some)
+    }
+
+    fn collect_node(
+        &mut self,
+        expr: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Result<()> {
         let var = self.var;
         match expr {
             Expr::Eq(l, r) => {
                 if let Expr::Var(name) = l.as_ref()
                     && name == var
-                    && let Ok(val) = eval(r, env, defs)
+                    && let Some(val) = self.assigned_value(r, env, defs, reached)?
                 {
                     self.candidates.insert(val);
                 }
                 if let Expr::Var(name) = r.as_ref()
                     && name == var
-                    && let Ok(val) = eval(l, env, defs)
+                    && let Some(val) = self.assigned_value(l, env, defs, reached)?
                 {
                     self.candidates.insert(val);
                 }
@@ -206,8 +267,9 @@ impl Collector<'_> {
                 }
             }
             Expr::And(l, r) => {
-                let left = self.collect(l, env, defs);
-                let right = self.collect(r, env, defs);
+                let right_reached = self.guard_truth(l, env, defs, reached)? == Some(true);
+                let left = self.collect(l, env, defs, reached);
+                let right = self.collect(r, env, defs, right_reached);
                 if !fixes_variable(r, var, env, defs) {
                     left?;
                 }
@@ -216,10 +278,10 @@ impl Collector<'_> {
                 }
             }
             Expr::Or(l, r) => {
-                self.collect(l, env, defs)?;
-                self.collect(r, env, defs)?;
+                self.collect(l, env, defs, reached)?;
+                self.collect(r, env, defs, reached)?;
             }
-            Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs)?,
+            Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs, reached)?,
             Expr::QualifiedCall(instance_expr, op, args) => {
                 use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
 
@@ -271,12 +333,12 @@ impl Collector<'_> {
                 if let Some((params, body, merged_defs)) = instance_call {
                     match enter_call(&params, args, &body, env, defs) {
                         CallBody::Bound(saved) => {
-                            let collected = self.collect(&body, env, &merged_defs);
+                            let collected = self.collect(&body, env, &merged_defs, reached);
                             restore_env(env, saved);
                             collected?;
                         }
                         CallBody::Substituted(applied) => {
-                            self.collect(&applied, env, &merged_defs)?;
+                            self.collect(&applied, env, &merged_defs, reached)?;
                         }
                     }
                 }
@@ -289,7 +351,7 @@ impl Collector<'_> {
                     let mut collected = Ok(());
                     for val in domain.iter() {
                         env.insert(bound.clone(), val.clone());
-                        collected = self.collect(body, env, defs);
+                        collected = self.collect(body, env, defs, reached);
                         if collected.is_err() {
                             break;
                         }
@@ -302,18 +364,29 @@ impl Collector<'_> {
                 }
             }
             Expr::If(condition, then_branch, else_branch) => {
-                let condition = eval_bool(condition, env, defs);
+                let truth = self.guard_truth(condition, env, defs, reached)?;
+                let condition = match truth {
+                    Some(holds) => Ok(holds),
+                    None => eval_bool(condition, env, defs),
+                };
                 if !matches!(condition, Ok(false)) {
-                    self.collect(then_branch, env, defs)?;
+                    self.collect(then_branch, env, defs, truth == Some(true))?;
                 }
                 if !matches!(condition, Ok(true)) {
-                    self.collect(else_branch, env, defs)?;
+                    self.collect(else_branch, env, defs, truth == Some(false))?;
                 }
             }
             Expr::Case(branches) => {
+                let mut undecided = reached;
                 for (guard, result) in branches {
-                    if !matches!(eval_bool(guard, env, defs), Ok(false)) {
-                        self.collect(result, env, defs)?;
+                    let truth = self.guard_truth(guard, env, defs, undecided)?;
+                    undecided = truth == Some(false);
+                    let holds = match truth {
+                        Some(holds) => Ok(holds),
+                        None => eval_bool(guard, env, defs),
+                    };
+                    if !matches!(holds, Ok(false)) {
+                        self.collect(result, env, defs, truth == Some(true))?;
                     }
                 }
             }
@@ -321,10 +394,10 @@ impl Collector<'_> {
                 if let Some((params, op_body)) = super::ast_utils::let_definition(binding) {
                     let mut local_defs = defs.clone();
                     local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
-                    self.collect(body, env, &local_defs)?;
+                    self.collect(body, env, &local_defs, reached)?;
                 } else if let Ok(val) = eval(binding, env, defs) {
                     let prev = env.insert(bound.clone(), val);
-                    let collected = self.collect(body, env, defs);
+                    let collected = self.collect(body, env, defs, reached);
                     match prev {
                         Some(v) => env.insert(bound.clone(), v),
                         None => env.remove(bound),
@@ -335,7 +408,7 @@ impl Collector<'_> {
                         body,
                         &[(bound.clone(), (**binding).clone())],
                     );
-                    self.collect(&applied, env, defs)?;
+                    self.collect(&applied, env, defs, reached)?;
                 }
             }
             Expr::Var(name) => {
@@ -345,7 +418,7 @@ impl Collector<'_> {
                 {
                     let body = body.clone();
                     self.expanding.push(name.clone());
-                    let collected = self.collect(&body, env, defs);
+                    let collected = self.collect(&body, env, defs, reached);
                     self.expanding.pop();
                     collected?;
                 }
@@ -376,7 +449,7 @@ impl Collector<'_> {
                                 self.calls += 1;
                             }
                             self.expanding.push(name.clone());
-                            let collected = self.collect(&body, env, defs);
+                            let collected = self.collect(&body, env, defs, reached);
                             self.expanding.pop();
                             restore_env(env, saved);
                             collected
@@ -402,7 +475,7 @@ impl Collector<'_> {
                                 self.calls += 1;
                             }
                             self.expanding.push(name.clone());
-                            let collected = self.collect(&applied, env, defs);
+                            let collected = self.collect(&applied, env, defs, reached);
                             self.expanding.pop();
                             collected
                         }

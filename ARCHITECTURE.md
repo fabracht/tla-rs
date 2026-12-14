@@ -262,7 +262,7 @@ Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 
 The default engine (`eval/walk.rs`) walks `Next` over one partial successor, in source order as TLC does: `x' = e` binds `x'` at the conjunct that assigns it, `x' \in S`, `\/`, `\E`, `IF` and `CASE` branch, and a successor is emitted once the relation is discharged with every variable assigned. A variable left unassigned is an error unless `--allow-unassigned-stutter` is given. The same machine with bare (unprimed) variables generates initial states from `Init`. Each `Transition` carries the name of the action (disjunct, operator or label) that produced it.
 
-The legacy engine (`enumerate.rs`, `candidates.rs`) infers candidate values per primed variable and filters the product. It is selected only with `TLA_ENGINE=inference`. In debug builds every successor from either engine is re-checked against `Next`.
+The legacy engine (`enumerate.rs`, `candidates.rs`, and `init.rs` for `Init`) infers candidate values per primed variable and filters the product. It is selected only with `TLA_ENGINE=inference`. While inferring, an evaluation error only means an expression gives no candidate, except in an expression TLC evaluates on its way (*reached*: through conjuncts that hold, the `IF`/`CASE` branch and, in `Next`, the `=>` consequent their guards select, every disjunct and `\E` witness) that reads no variable not yet assigned: the value of `x' = e` (`x = e` in `Init`) or a guard. That error is the spec's own and is reported (#236, #297). In debug builds every successor from either engine is re-checked against `Next`.
 
 ### ENABLED
 

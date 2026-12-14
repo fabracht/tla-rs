@@ -292,7 +292,7 @@ fn enumerate_next_with_refinement(
         return Ok(());
     }
 
-    let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs)?;
+    let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true)?;
 
     if action_needs_refinement(next, ctx.defs) {
         let mut iterations = 0;
@@ -353,7 +353,7 @@ fn infer_under_bindings(
     refined: &mut [Vec<Value>],
 ) -> Result<()> {
     let Some(candidates) = choices.get(idx) else {
-        let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs)?;
+        let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs, false)?;
         for (known, found) in refined.iter_mut().zip(inferred) {
             for value in found {
                 if !known.contains(&value) {

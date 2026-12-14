@@ -147,11 +147,16 @@ fn apply_update(base: &Value, keys: &[Value], new_val: Value) -> Option<Value> {
     }
 }
 
+/// The candidates of every primed variable in `next`. With `strict`, an
+/// evaluation error that TLC would raise while generating the successors of the
+/// current state is returned (see [`collect_candidates_impl`]); without it,
+/// every error only means a subexpression gives no candidate.
 pub(crate) fn infer_all_candidates(
     next: &Expr,
     env: &mut Env,
     vars: &[Arc<str>],
     defs: &Definitions,
+    strict: bool,
 ) -> Result<Vec<Vec<Value>>> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
@@ -163,7 +168,7 @@ pub(crate) fn infer_all_candidates(
         all_candidates: &mut all_candidates,
         not_enumerable: &mut not_enumerable,
     };
-    collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new())?;
+    collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new(), strict)?;
 
     for (i, var) in vars.iter().enumerate() {
         if !all_candidates[i].is_empty() {
@@ -248,6 +253,8 @@ pub(crate) fn restore_env(env: &mut Env, saved: Vec<(Arc<str>, Option<Value>)>) 
     }
 }
 
+/// Binds each parameter whose argument evaluates; the others stay unbound, as
+/// an argument is evaluated only where its parameter is used.
 pub(crate) fn bind_params(
     params: &[Arc<str>],
     args: &[Expr],
@@ -264,27 +271,65 @@ pub(crate) fn bind_params(
     saved
 }
 
+/// The value a primed variable takes from `x' = value_side`: an error is
+/// returned when the equation is reached and `value_side` primes no variable.
+fn assigned_value(
+    value_side: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    reached: bool,
+) -> Result<Option<Value>> {
+    match eval(value_side, env, defs) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if reached && !contains_prime_ref(value_side, defs) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The truth of a guard that is reached and primes no variable (`evaluated`),
+/// its error returned; `None` for any other guard.
+fn guard_truth(
+    guard: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    evaluated: bool,
+) -> Result<Option<bool>> {
+    if !evaluated {
+        return Ok(None);
+    }
+    super::helpers::eval_bool(guard, env, defs).map(Some)
+}
+
+/// A call of an instance operator: its parameters, the arguments it is called
+/// with and its body.
+struct InstanceCall<'a> {
+    params: &'a [Arc<str>],
+    args: &'a [Expr],
+    body: &'a Arc<Expr>,
+}
+
 /// The candidates of a call of an instance operator: `body` with `params` bound to
 /// the values of `args` (evaluated with the caller's definitions), or with `args`
 /// substituted when `body` primes a parameter. `defs` holds the caller's
 /// definitions and those the body is read with.
 fn collect_in_call<T: CandidateTarget>(
-    params: &[Arc<str>],
-    args: &[Expr],
-    body: &Arc<Expr>,
+    InstanceCall { params, args, body }: InstanceCall<'_>,
     env: &mut Env,
     (caller_defs, defs): (&Definitions, &Definitions),
     target: &mut T,
     expanding: &mut Vec<Arc<str>>,
+    reached: bool,
 ) -> Result<()> {
     if super::ast_utils::operator_primes_parameter(params, body, defs) {
         let bindings: Vec<(Arc<str>, Expr)> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
         let applied = crate::substitution::substitute_expr(body, &bindings);
-        return collect_candidates_impl(&applied, env, defs, target, expanding);
+        return collect_candidates_impl(&applied, env, defs, target, expanding, reached);
     }
     let saved = bind_params(params, args, env, caller_defs);
-    let collected = collect_candidates_impl(body, env, defs, target, expanding);
+    let all_bound = saved.len() == params.len();
+    let collected =
+        collect_candidates_impl(body, env, defs, target, expanding, reached && all_bound);
     restore_env(env, saved);
     collected
 }
@@ -292,24 +337,34 @@ fn collect_in_call<T: CandidateTarget>(
 /// `expanding` holds the operators whose bodies are being substituted into, so a
 /// recursive operator called with a primed argument is expanded once rather than
 /// without end.
+///
+/// `expr` is *reached* when TLC evaluates it while generating the successors of
+/// the current state: every conjunct before it on its path is unprimed and
+/// holds, every `IF`/`CASE` guard and `=>` antecedent above it is unprimed and
+/// selects it, and every operator parameter it may read is bound. An evaluation
+/// error in a reached unprimed guard, or in the unprimed value of a reached
+/// `x' = value`, is the spec's own error and is returned. Anywhere else an error
+/// only means the expression gives no candidate, since the primed variables it
+/// reads are not bound yet or are bound to candidates of other branches.
 fn collect_candidates_impl<T: CandidateTarget>(
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
     target: &mut T,
     expanding: &mut Vec<Arc<str>>,
+    reached: bool,
 ) -> Result<()> {
     match expr {
         Expr::Eq(l, r) => {
             if let Expr::Prime(name) = l.as_ref()
                 && let Some(idx) = target.match_var(name)
-                && let Ok(val) = eval(r, env, defs)
+                && let Some(val) = assigned_value(r, env, defs, reached)?
             {
                 target.insert(idx, val);
             }
             if let Expr::Prime(name) = r.as_ref()
                 && let Some(idx) = target.match_var(name)
-                && let Ok(val) = eval(l, env, defs)
+                && let Some(val) = assigned_value(l, env, defs, reached)?
             {
                 target.insert(idx, val);
             }
@@ -336,11 +391,20 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
-            if contains_prime_ref(l, defs) {
-                collect_candidates_impl(l, env, defs, target, expanding)?;
+            let left_primed = contains_prime_ref(l, defs);
+            let (left_reached, right_reached) = match expr {
+                Expr::And(..) | Expr::Implies(..) => (
+                    reached,
+                    guard_truth(l, env, defs, reached && !left_primed)? == Some(true),
+                ),
+                Expr::Or(..) => (reached, reached),
+                _ => (false, false),
+            };
+            if left_primed {
+                collect_candidates_impl(l, env, defs, target, expanding, left_reached)?;
             }
             if contains_prime_ref(r, defs) {
-                collect_candidates_impl(r, env, defs, target, expanding)?;
+                collect_candidates_impl(r, env, defs, target, expanding, right_reached)?;
             }
         }
 
@@ -348,27 +412,39 @@ fn collect_candidates_impl<T: CandidateTarget>(
             if contains_prime_ref(body, defs)
                 && let Ok(dom) = eval_set(domain, env, defs)
             {
-                let bound = bound.clone();
-                let prev = env.get(&bound).cloned();
-                for val in dom {
+                let body_reached = reached && matches!(expr, Expr::Exists(..));
+                let prev = env.get(bound).cloned();
+                let collected = dom.into_iter().try_for_each(|val| {
                     env.insert(bound.clone(), val);
-                    collect_candidates_impl(body, env, defs, target, expanding)?;
-                }
-                match prev {
-                    Some(v) => env.insert(bound, v),
-                    None => env.remove(&bound),
-                };
+                    collect_candidates_impl(body, env, defs, target, expanding, body_reached)
+                });
+                restore_env(env, vec![(bound.clone(), prev)]);
+                collected?;
             }
         }
 
-        Expr::If(_, then_br, else_br) => {
-            collect_candidates_impl(then_br, env, defs, target, expanding)?;
-            collect_candidates_impl(else_br, env, defs, target, expanding)?;
+        Expr::If(condition, then_br, else_br) => {
+            let truth = guard_truth(
+                condition,
+                env,
+                defs,
+                reached && !contains_prime_ref(condition, defs),
+            )?;
+            collect_candidates_impl(then_br, env, defs, target, expanding, truth == Some(true))?;
+            collect_candidates_impl(else_br, env, defs, target, expanding, truth == Some(false))?;
         }
 
         Expr::Case(branches) => {
-            for (_, result) in branches {
-                collect_candidates_impl(result, env, defs, target, expanding)?;
+            let mut undecided = reached;
+            for (guard, result) in branches {
+                let truth = guard_truth(
+                    guard,
+                    env,
+                    defs,
+                    undecided && !contains_prime_ref(guard, defs),
+                )?;
+                undecided = truth == Some(false);
+                collect_candidates_impl(result, env, defs, target, expanding, truth == Some(true))?;
             }
         }
 
@@ -377,7 +453,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
         {
             let mut local_defs = defs.clone();
             local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
-            collect_candidates_impl(body, env, &local_defs, target, expanding)?;
+            collect_candidates_impl(body, env, &local_defs, target, expanding, reached)?;
         }
 
         Expr::Let(bound, binding, body)
@@ -386,18 +462,16 @@ fn collect_candidates_impl<T: CandidateTarget>(
         {
             let applied =
                 crate::substitution::substitute_expr(body, &[(bound.clone(), (**binding).clone())]);
-            collect_candidates_impl(&applied, env, defs, target, expanding)?;
+            collect_candidates_impl(&applied, env, defs, target, expanding, reached)?;
         }
 
         Expr::Let(bound, binding, body) => {
             if let Ok(val) = eval(binding, env, defs) {
-                let bound = bound.clone();
                 let prev = env.insert(bound.clone(), val);
-                collect_candidates_impl(body, env, defs, target, expanding)?;
-                match prev {
-                    Some(v) => env.insert(bound, v),
-                    None => env.remove(&bound),
-                };
+                let collected =
+                    collect_candidates_impl(body, env, defs, target, expanding, reached);
+                restore_env(env, vec![(bound.clone(), prev)]);
+                collected?;
             }
         }
 
@@ -419,7 +493,8 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 && contains_prime_ref(body, defs)
             {
                 expanding.push(name.clone());
-                let collected = collect_candidates_impl(body, env, defs, target, expanding);
+                let collected =
+                    collect_candidates_impl(body, env, defs, target, expanding, reached);
                 expanding.pop();
                 collected?;
             }
@@ -439,20 +514,24 @@ fn collect_candidates_impl<T: CandidateTarget>(
                         params.iter().cloned().zip(args.iter().cloned()).collect();
                     let applied = crate::substitution::substitute_expr(body, &bindings);
                     expanding.push(name.clone());
-                    let collected = collect_candidates_impl(&applied, env, defs, target, expanding);
+                    let collected =
+                        collect_candidates_impl(&applied, env, defs, target, expanding, reached);
                     expanding.pop();
                     collected?;
                 } else if contains_prime_ref(body, defs) {
                     let params: Vec<Arc<str>> = params.clone();
                     let saved = bind_params(&params, args, env, defs);
-                    collect_candidates_impl(body, env, defs, target, expanding)?;
+                    let body_reached = reached && saved.len() == params.len();
+                    let collected =
+                        collect_candidates_impl(body, env, defs, target, expanding, body_reached);
                     restore_env(env, saved);
+                    collected?;
                 }
             }
         }
 
         Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => {
-            collect_candidates_impl(action, env, defs, target, expanding)?;
+            collect_candidates_impl(action, env, defs, target, expanding, reached)?;
         }
 
         Expr::QualifiedCall(instance_expr, op, args) => {
@@ -473,13 +552,12 @@ fn collect_candidates_impl<T: CandidateTarget>(
                                 instance_defs,
                             );
                             collect_in_call(
-                                params,
-                                args,
-                                body,
+                                InstanceCall { params, args, body },
                                 env,
                                 (defs, &merged_defs),
                                 target,
                                 expanding,
+                                reached,
                             )?;
                         }
                         Ok(())
@@ -513,13 +591,12 @@ fn collect_candidates_impl<T: CandidateTarget>(
                                         &instance_defs,
                                     );
                                     collect_in_call(
-                                        params,
-                                        args,
-                                        body,
+                                        InstanceCall { params, args, body },
                                         env,
                                         (defs, &merged_defs),
                                         target,
                                         expanding,
+                                        reached,
                                     )?;
                                 }
                             }
