@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{
-    Classification, Env, Expr, LivenessProperty, PropertyPart, SafetyProperty, Spec, Value,
+    Classification, Env, Expr, InstanceDefinitions, LivenessProperty, PropertyPart, SafetyProperty,
+    Spec, Value,
 };
 use crate::checker::{CheckerConfig, LivenessEngine};
 
@@ -921,6 +922,60 @@ pub fn override_operators(
     Ok(overridden)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDefinitions {
+    let resolution = match &checker_config.spec_path {
+        Some(spec_path) if !spec.instances.is_empty() => {
+            crate::checker::resolve_spec_instances(spec, spec_path, true)
+        }
+        _ => return InstanceDefinitions::default(),
+    };
+    match resolution {
+        Ok(Ok((resolved, parameterized, instance_vars))) => InstanceDefinitions {
+            resolved,
+            parameterized,
+            renaming_variables: instances_renaming_variables(spec, &instance_vars),
+        },
+        _ => InstanceDefinitions::default(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instances_renaming_variables(
+    spec: &Spec,
+    instance_vars: &BTreeMap<Arc<str>, Vec<Arc<str>>>,
+) -> BTreeSet<Arc<str>> {
+    spec.instances
+        .iter()
+        .filter(|instance| instance.params.is_empty())
+        .filter_map(|instance| {
+            let alias = instance.alias.clone()?;
+            let module_vars = instance_vars.get(&alias)?;
+            let substituted = |var: &Arc<str>| {
+                instance
+                    .substitutions
+                    .iter()
+                    .find(|(name, _)| name == var)
+                    .map(|(_, expr)| expr)
+            };
+            let targets: Option<BTreeSet<&Arc<str>>> = module_vars
+                .iter()
+                .map(|var| {
+                    let target = match substituted(var) {
+                        None => Some(var),
+                        Some(Expr::Var(name)) => Some(name),
+                        Some(_) => None,
+                    };
+                    target.filter(|name| spec.vars.contains(*name))
+                })
+                .collect();
+            targets
+                .is_some_and(|targets| targets.len() == module_vars.len())
+                .then_some(alias)
+        })
+        .collect()
+}
+
 pub fn apply_config(
     cfg: &TlcConfig,
     spec: &mut Spec,
@@ -1085,6 +1140,10 @@ pub fn apply_config(
     }
 
     if !cfg.properties.is_empty() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let instances = property_instances(spec, checker_config);
+        #[cfg(target_arch = "wasm32")]
+        let instances = InstanceDefinitions::default();
         for prop_name in &cfg.properties {
             match cfg_definition(&spec.definitions, &spec.theorem_names, prop_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
@@ -1107,6 +1166,7 @@ pub fn apply_config(
                             &obligations,
                             &spec.vars,
                             &spec.definitions,
+                            &instances,
                             mode,
                         )
                         .map_err(|e| format!("PROPERTY '{prop_name}': {e}"))?;

@@ -996,7 +996,7 @@ fn substitute_definitions(
 }
 
 type InstanceVars = BTreeMap<Arc<str>, Vec<Arc<str>>>;
-type ResolvedInstances = (
+pub type InstanceResolution = (
     BTreeMap<Arc<str>, Definitions>,
     ParameterizedInstances,
     InstanceVars,
@@ -1130,7 +1130,7 @@ pub fn declared_instances(
 pub fn resolve_instances(
     spec: &Spec,
     registry: &ModuleRegistry,
-) -> std::result::Result<ResolvedInstances, ModuleError> {
+) -> std::result::Result<InstanceResolution, ModuleError> {
     resolve_instance_list(&spec.instances, registry)
 }
 
@@ -1141,7 +1141,7 @@ pub fn resolve_instances(
 pub fn resolve_instance_list(
     instances: &[InstanceDecl],
     registry: &ModuleRegistry,
-) -> std::result::Result<ResolvedInstances, ModuleError> {
+) -> std::result::Result<InstanceResolution, ModuleError> {
     let mut resolved = BTreeMap::new();
     let mut parameterized = BTreeMap::new();
     let mut instance_vars = BTreeMap::new();

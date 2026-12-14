@@ -841,10 +841,20 @@ pub fn classify_property(
     expr: &Expr,
     vars: &[Arc<str>],
     defs: &DefinitionMap,
+    instances: &InstanceDefinitions,
     mode: Classification,
 ) -> Result<Vec<PropertyPart>, String> {
-    let normalizer = Normalizer { vars, defs, mode };
+    let normalizer = Normalizer {
+        vars,
+        defs,
+        instances,
+        mode,
+        unsupported: std::cell::RefCell::new(None),
+    };
     let normalized = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
+    if let Some(message) = normalizer.unsupported.take() {
+        return Err(message);
+    }
     normalizer.require_constant_domains(&normalized)?;
     let mut parts = Vec::new();
     let mut levels = crate::level::LevelAnalysis::new(vars, defs);
@@ -858,9 +868,18 @@ pub fn inline_temporal_definitions(expr: &Expr, vars: &[Arc<str>], defs: &Defini
     let normalizer = Normalizer {
         vars,
         defs,
+        instances: &InstanceDefinitions::default(),
         mode: Classification::Syntactic,
+        unsupported: std::cell::RefCell::new(None),
     };
     normalizer.normalize(expr, &[], &mut Vec::new(), 0)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InstanceDefinitions {
+    pub resolved: BTreeMap<Arc<str>, DefinitionMap>,
+    pub parameterized: crate::eval::ParameterizedInstances,
+    pub renaming_variables: BTreeSet<Arc<str>>,
 }
 
 /// How a `PROPERTY` is classified: rewritten into the shapes the property-shape
@@ -887,7 +906,9 @@ type LocalOperator = (Arc<str>, Vec<Arc<str>>, Expr);
 struct Normalizer<'a> {
     vars: &'a [Arc<str>],
     defs: &'a DefinitionMap,
+    instances: &'a InstanceDefinitions,
     mode: Classification,
+    unsupported: std::cell::RefCell<Option<String>>,
 }
 
 impl Normalizer<'_> {
@@ -1010,7 +1031,90 @@ impl Normalizer<'_> {
             Expr::FnCall(name, args) if !bound.contains(name) => {
                 self.inline(expr, name, args, locals, bound, depth)
             }
+            Expr::QualifiedCall(..) => self.inline_qualified(expr, locals, bound, depth),
             _ => expr.clone(),
+        }
+    }
+
+    fn inline_qualified(
+        &self,
+        call: &Expr,
+        locals: &[LocalOperator],
+        bound: &mut Vec<Arc<str>>,
+        depth: usize,
+    ) -> Expr {
+        let Expr::QualifiedCall(instance, op, args) = call else {
+            return call.clone();
+        };
+        if depth >= MAX_INLINE_DEPTH {
+            return call.clone();
+        }
+        let Some((alias, instance_defs)) = self.instance_definitions(instance) else {
+            return call.clone();
+        };
+        let Some((params, body)) = instance_defs.get(&instance_key(&alias, op)) else {
+            return call.clone();
+        };
+        if params.len() != args.len() {
+            return call.clone();
+        }
+        let merged = crate::eval::with_instance_definitions(self.defs, &alias, &instance_defs);
+        if !crate::eval::reaches_temporal(body, &merged) {
+            return call.clone();
+        }
+        let reads_enabledness = |e: &Expr| {
+            matches!(
+                e,
+                Expr::WeakFairness(..) | Expr::StrongFairness(..) | Expr::EnabledOp(_)
+            )
+        };
+        if !self.instances.renaming_variables.contains(&alias)
+            && crate::eval::refers_through_definitions(body, &merged, &reads_enabledness)
+        {
+            let name = instance_display(&alias);
+            self.unsupported.borrow_mut().get_or_insert_with(|| {
+                format!(
+                    "`{name}!{op}` has a fairness condition or ENABLED over the variables of an \
+                     instance that maps them to expressions rather than to distinct variables; \
+                     TLA+ evaluates ENABLED there over the instance's variables, which tla-rs \
+                     does not support yet"
+                )
+            });
+            return call.clone();
+        }
+        let prefix = instance_key(&alias, "");
+        let qualified: Vec<(Arc<str>, Expr)> = instance_defs
+            .keys()
+            .filter_map(|key| {
+                let name = key.strip_prefix(&*prefix)?;
+                let call = Expr::QualifiedCall(instance.clone(), name.into(), Vec::new());
+                Some((key.clone(), call))
+            })
+            .collect();
+        let body = crate::substitution::substitute_expr(body, &qualified);
+        let arguments: Vec<(Arc<str>, Expr)> =
+            params.iter().cloned().zip(args.iter().cloned()).collect();
+        let body = crate::substitution::substitute_expr(&body, &arguments);
+        let inlined = self.normalize(&body, locals, bound, depth + 1);
+        if has_temporal_operator(&inlined) {
+            inlined
+        } else {
+            call.clone()
+        }
+    }
+
+    fn instance_definitions(&self, instance: &Expr) -> Option<(Arc<str>, DefinitionMap)> {
+        match instance {
+            Expr::Var(alias) => self
+                .instances
+                .resolved
+                .get(alias)
+                .map(|defs| (alias.clone(), defs.clone())),
+            Expr::FnCall(alias, args) => self.instances.parameterized.get(alias).map(|template| {
+                let defs = crate::eval::resolve_parameterized_defs_symbolic(template, args.clone());
+                (alias.clone(), defs)
+            }),
+            _ => None,
         }
     }
 

@@ -243,7 +243,7 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 | `<<A>>_v` | | Diamond action | ✓ An `A` step that changes `v`: in the next-state relation, under `ENABLED` and in temporal properties |
 | `\cdot` | | Action composition | Parsed, errors if evaluated |
 
-The subscript `v` of `WF_v`, `SF_v`, `[A]_v` and `<<A>>_v` may be a variable, a definition, or any parenthesized expression, tuple or record: `WF_<<x, y>>(A)`, `[A]_(x + y)`, `[A]_[a |-> x]`.
+The subscript `v` of `WF_v`, `SF_v`, `[A]_v` and `<<A>>_v` may be a variable, a definition, an instance definition (`[][Next]_M!vars`, `WF_M!vars(Next)`), or any parenthesized expression, tuple or record: `WF_<<x, y>>(A)`, `[A]_(x + y)`, `[A]_[a |-> x]`.
 
 ### Tableau Liveness Engine
 
@@ -267,6 +267,8 @@ A cfg `PROPERTY` is split into conjuncts, and each conjunct is checked the way T
 | `[]P` (state predicate) | an invariant, during the safety search | `invariant_violation` naming the property |
 | `[][A]_v` | every transition is an `A` step or leaves `v` unchanged | `property_violation`, kind `action` |
 | anything else | a liveness property (below), with `--check-liveness`, which a cfg `PROPERTY` turns on | `liveness_violation` naming the property |
+
+An instance operator whose body is temporal, such as `A!Spec` with `A == INSTANCE M WITH y <- f(x)` and `Spec == Init /\ [][Next]_vars /\ WF_vars(Next)` in `M`, is expanded before classification, with the `WITH` substitutions applied, as TLC does for a refinement property: `A!Init` is checked on the initial states, `[][A!Next]_(A!vars)` on every transition, and `WF_(A!vars)(A!Next)` is a liveness obligation (tableau engine only; the legacy engine rejects `WF`/`SF` in a `PROPERTY`). Parameterized instances (`\A p \in S : A(p)!Spec`) are expanded the same way. A fairness condition or `ENABLED` in the expanded body is supported only when the instance maps each of its variables to a distinct variable (`WITH y <- x`, or the same name); with a variable mapped to an expression (`y <- x % 2`), TLA+ evaluates `ENABLED` over the instance's variables, which tla-rs does not do yet, so the `PROPERTY` is rejected with an error rather than checked over the implementation's variables.
 
 With the legacy engine, before classification the property is normalized: operators and `LET` definitions whose bodies are temporal are expanded (parameterized ones included, as are tuple binders `\A <<i, j>> \in S \X S`), `[][]P` and `<><>P` collapse, negation is pushed through `[]`, `<>`, `/\`, `\/`, `=>` and quantifiers (`~<>P` becomes `[]~P`, and is then reported as an invariant violation where TLC reports a temporal property violation), and an antecedent or `IF` condition that does not depend on the state is moved inside the temporal operators (`g => <>P` becomes `<>(g => P)`). A condition depends on the state when it refers to a variable, `ENABLED`, `TLCGet`, `RandomElement` or the time, directly or through definitions. A quantifier around a temporal formula must range over a set that does not depend on the state (TLC rejects it too).
 

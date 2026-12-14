@@ -592,6 +592,57 @@ fn substitute_constants(
     Ok(())
 }
 
+/// The definitions of every `INSTANCE` of `spec`, nested ones included, with their
+/// `WITH` substitutions applied, loading the instanced modules next to `spec_path`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_spec_instances(
+    spec: &Spec,
+    spec_path: &std::path::Path,
+    quiet: bool,
+) -> Result<Result<crate::modules::InstanceResolution, ModuleError>, PrepareSpecError> {
+    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+    let mut loaded: BTreeSet<Arc<str>> = BTreeSet::new();
+    let mut pending: VecDeque<(InstanceDecl, Vec<Arc<str>>)> = spec
+        .instances
+        .iter()
+        .map(|inst| (inst.clone(), Vec::new()))
+        .collect();
+    let mut instances = Vec::new();
+    while let Some((inst, enclosing)) = pending.pop_front() {
+        if stdlib::is_stdlib_module(&inst.module_name) {
+            instances.push(inst);
+            continue;
+        }
+        if enclosing.contains(&inst.module_name) {
+            let error = ModuleError::CyclicDependency(inst.module_name.clone());
+            return Err(module_load_error(&inst.module_name, error));
+        }
+        load_instanced_module(
+            &mut registry,
+            &mut loaded,
+            &inst.module_name,
+            spec_path,
+            quiet,
+        )?;
+        if let Some(module) = registry.get(&inst.module_name)
+            && inst.params.is_empty()
+        {
+            let within: Vec<Arc<str>> = enclosing
+                .iter()
+                .cloned()
+                .chain(std::iter::once(inst.module_name.clone()))
+                .collect();
+            pending.extend(
+                declared_instances(&inst, module, &registry)
+                    .into_iter()
+                    .map(|nested| (nested, within.clone())),
+            );
+        }
+        instances.push(inst);
+    }
+    Ok(resolve_instance_list(&instances, &registry))
+}
+
 pub fn prepare_spec(
     spec: &Spec,
     domains: &Env,
@@ -654,47 +705,7 @@ pub fn prepare_spec(
     if !spec.instances.is_empty()
         && let Some(spec_path) = spec_path
     {
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
-        let mut loaded: BTreeSet<Arc<str>> = BTreeSet::new();
-        let mut pending: VecDeque<(InstanceDecl, Vec<Arc<str>>)> = spec
-            .instances
-            .iter()
-            .map(|inst| (inst.clone(), Vec::new()))
-            .collect();
-        let mut instances = Vec::new();
-        while let Some((inst, enclosing)) = pending.pop_front() {
-            if stdlib::is_stdlib_module(&inst.module_name) {
-                instances.push(inst);
-                continue;
-            }
-            if enclosing.contains(&inst.module_name) {
-                let error = ModuleError::CyclicDependency(inst.module_name.clone());
-                return Err(module_load_error(&inst.module_name, error));
-            }
-            load_instanced_module(
-                &mut registry,
-                &mut loaded,
-                &inst.module_name,
-                spec_path,
-                quiet,
-            )?;
-            if let Some(module) = registry.get(&inst.module_name)
-                && inst.params.is_empty()
-            {
-                let within: Vec<Arc<str>> = enclosing
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::once(inst.module_name.clone()))
-                    .collect();
-                pending.extend(
-                    declared_instances(&inst, module, &registry)
-                        .into_iter()
-                        .map(|nested| (nested, within.clone())),
-                );
-            }
-            instances.push(inst);
-        }
-        match resolve_instance_list(&instances, &registry) {
+        match resolve_spec_instances(spec, spec_path, quiet)? {
             Ok((static_instances, param_instances, instance_vars)) => {
                 let total = static_instances.len() + param_instances.len();
                 if total > 0 && !quiet {
