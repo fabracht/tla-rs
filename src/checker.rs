@@ -28,6 +28,8 @@ use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_in
 use crate::stdlib;
 use crate::symmetry::SymmetryConfig;
 
+const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
+
 #[derive(Debug)]
 pub struct CheckerConfig {
     pub max_states: Option<usize>,
@@ -274,8 +276,14 @@ pub enum CheckResult {
         InvariantState,
     ),
     LivenessError(LivenessError, CheckStats),
-    MaxStatesExceeded(CheckStats),
-    MaxDepthExceeded(CheckStats),
+    MaxStatesExceeded {
+        limit: usize,
+        stats: CheckStats,
+    },
+    MaxDepthExceeded {
+        limit: usize,
+        stats: CheckStats,
+    },
     MaxTimeExceeded(CheckStats),
     NoInitialStates,
     PrepareError(PrepareSpecError),
@@ -1387,9 +1395,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
         }
 
-        if config
-            .max_states
-            .is_some_and(|limit| stats.states_explored > limit)
+        if let Some(limit) = config.max_states
+            && stats.states_explored > limit
         {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
@@ -1400,10 +1407,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 &property_violation_counts,
             );
             stats.states_left_on_queue += 1;
-            return CheckResult::MaxStatesExceeded(stats);
+            return CheckResult::MaxStatesExceeded { limit, stats };
         }
 
-        if config.max_depth.is_some_and(|limit| depth > limit) {
+        if let Some(limit) = config.max_depth
+            && depth > limit
+        {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
             record_violation_breakdown(
@@ -1413,7 +1422,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 &property_violation_counts,
             );
             stats.states_left_on_queue += 1;
-            return CheckResult::MaxDepthExceeded(stats);
+            return CheckResult::MaxDepthExceeded { limit, stats };
         }
 
         if let Some(max_secs) = config.max_seconds
@@ -2296,7 +2305,7 @@ struct SymmetryExpansion {
 fn expand_by_symmetry(
     symmetry: &SymmetryConfig,
     reduced: &ReducedGraph<'_>,
-    limit: Option<usize>,
+    limit: usize,
     time_exceeded: &dyn Fn() -> bool,
 ) -> Result<SymmetryExpansion, ExpansionFailure> {
     use ExpansionFailure::{NotARenaming, OutOfTime, TooLarge};
@@ -2314,7 +2323,7 @@ fn expand_by_symmetry(
             .chain(renamed_successors.values()),
     );
     let group = symmetry
-        .group(limit.map_or(usize::MAX, |limit| limit / states.len().max(1)))
+        .group(limit / states.len().max(1))
         .ok_or(TooLarge)?;
     let position: HashMap<&crate::symmetry::Permutation, usize> =
         group.iter().enumerate().map(|(i, p)| (p, i)).collect();
@@ -2371,7 +2380,7 @@ fn expand_by_symmetry(
         }
     }
     while let Some(node) = queue.pop_front() {
-        if limit.is_some_and(|limit| expansion.states.len() > limit) {
+        if expansion.states.len() > limit {
             return Err(TooLarge);
         }
         if time_exceeded() {
@@ -2485,19 +2494,19 @@ fn check_liveness_properties(
             renamed_successors,
             excluded_successors,
         };
-        match expand_by_symmetry(symmetry, &reduced, config.max_states, &time_exceeded) {
+        let limit = config.max_states.unwrap_or(SYMMETRY_EXPANSION_STATES);
+        match expand_by_symmetry(symmetry, &reduced, limit, &time_exceeded) {
             Ok(expansion) => Some(expansion),
             Err(ExpansionFailure::OutOfTime) => return Ok(LivenessCheckOutcome::TimeExceeded),
             Err(failure) => {
                 if !config.quiet {
                     let reason = match failure {
-                        ExpansionFailure::TooLarge => {
-                            "the graph without symmetry reduction would exceed --max-states"
-                        }
-                        _ => {
-                            "a successor reached under SYMMETRY is not a renaming of the \
-                             representative it was stored as"
-                        }
+                        ExpansionFailure::TooLarge => format!(
+                            "the graph without symmetry reduction would exceed {limit} states"
+                        ),
+                        _ => "a successor reached under SYMMETRY is not a renaming of the \
+                              representative it was stored as"
+                            .to_string(),
                     };
                     eprintln!(
                         "  Warning: liveness under SYMMETRY is checked on representative \
@@ -3445,13 +3454,13 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 stats_json(stats)
             )
         }
-        CheckResult::MaxStatesExceeded(stats) => {
+        CheckResult::MaxStatesExceeded { stats, .. } => {
             format!(
                 r#"{{"status": "max_states_exceeded", "stats": {}}}"#,
                 stats_json(stats)
             )
         }
-        CheckResult::MaxDepthExceeded(stats) => {
+        CheckResult::MaxDepthExceeded { stats, .. } => {
             format!(
                 r#"{{"status": "max_depth_exceeded", "stats": {}}}"#,
                 stats_json(stats)

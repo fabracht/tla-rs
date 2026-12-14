@@ -1,4 +1,5 @@
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const DIR: &str = "test_cases/cli_limits";
 
@@ -62,5 +63,33 @@ fn the_cli_reports_no_state_limit_and_names_a_given_one() {
     assert!(
         stdout.contains("--max-states 100   Double the limit"),
         "{stdout}"
+    );
+}
+
+#[test]
+fn liveness_under_symmetry_without_a_state_limit_falls_back_instead_of_building_every_renaming() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .args(["SymGrow.tla", "--config", "SymGrow.cfg", "-s", "P"])
+        .current_dir(DIR)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("failed to run tla on SymGrow: {e}"));
+    let started = Instant::now();
+    while child.try_wait().expect("tla is waitable").is_none() {
+        if started.elapsed() > Duration::from_secs(20) {
+            child.kill().expect("tla can be stopped");
+            child.wait().expect("tla is waitable");
+            panic!("liveness under SYMMETRY with 10 symmetric elements ran past 20 s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().expect("tla output is readable");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("the graph without symmetry reduction would exceed 1000000 states"),
+        "{stderr}"
     );
 }

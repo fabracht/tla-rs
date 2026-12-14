@@ -512,11 +512,11 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             properties_checked: properties_checked(&stats),
             stats: summarize_stats(&stats),
         },
-        CheckResult::MaxStatesExceeded(stats) => CheckOutcome::LimitReached {
+        CheckResult::MaxStatesExceeded { stats, .. } => CheckOutcome::LimitReached {
             limit: LimitKind::MaxStates,
             stats: summarize_stats(&stats),
         },
-        CheckResult::MaxDepthExceeded(stats) => CheckOutcome::LimitReached {
+        CheckResult::MaxDepthExceeded { stats, .. } => CheckOutcome::LimitReached {
             limit: LimitKind::MaxDepth,
             stats: summarize_stats(&stats),
         },

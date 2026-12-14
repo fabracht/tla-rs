@@ -461,14 +461,14 @@ fn result_to_wasm(
             None,
             warnings,
         ),
-        CheckResult::MaxStatesExceeded(stats) => WasmCheckResult::err_with_stats(
+        CheckResult::MaxStatesExceeded { stats, .. } => WasmCheckResult::err_with_stats(
             "MaxStatesExceeded",
             format!("Max states exceeded: {}", stats.states_explored),
             stats,
             None,
             warnings,
         ),
-        CheckResult::MaxDepthExceeded(stats) => WasmCheckResult::err_with_stats(
+        CheckResult::MaxDepthExceeded { stats, .. } => WasmCheckResult::err_with_stats(
             "MaxDepthExceeded",
             format!("Max depth exceeded: {}", stats.max_depth_reached),
             stats,

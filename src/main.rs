@@ -162,8 +162,8 @@ fn format_value_short(val: &Value) -> String {
 fn extract_stats(result: &CheckResult) -> Option<&CheckStats> {
     match result {
         CheckResult::Ok(stats)
-        | CheckResult::MaxStatesExceeded(stats)
-        | CheckResult::MaxDepthExceeded(stats)
+        | CheckResult::MaxStatesExceeded { stats, .. }
+        | CheckResult::MaxDepthExceeded { stats, .. }
         | CheckResult::MaxTimeExceeded(stats)
         | CheckResult::LivenessError(_, stats) => Some(stats),
         CheckResult::InvariantViolation(_, stats) | CheckResult::LivenessViolation(_, stats) => {
@@ -176,11 +176,9 @@ fn extract_stats(result: &CheckResult) -> Option<&CheckStats> {
     }
 }
 
-fn print_more_states_hint(max_states: Option<usize>, action: &str) {
-    if let Some(limit) = max_states {
-        println!("To continue exploration:");
-        println!("  --max-states {}   {action}", limit.saturating_mul(2));
-    }
+fn print_more_states_hint(limit: usize, action: &str) {
+    println!("To continue exploration:");
+    println!("  --max-states {}   {action}", limit.saturating_mul(2));
 }
 
 fn run_sweep(
@@ -1565,7 +1563,7 @@ fn main() -> ExitCode {
                 print_violations_before_end(&stats);
             }
         }
-        CheckResult::MaxStatesExceeded(stats) => {
+        CheckResult::MaxStatesExceeded { limit, stats } => {
             if config.quick_mode {
                 println!("Quick mode: explored {} states", stats.states_explored);
                 println!();
@@ -1577,12 +1575,9 @@ fn main() -> ExitCode {
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
                 print_violations_before_end(&stats);
-                print_more_states_hint(config.max_states, "Explore more states");
+                print_more_states_hint(limit, "Explore more states");
             } else {
-                match config.max_states {
-                    Some(limit) => println!("State limit reached ({limit} states)"),
-                    None => println!("State limit reached"),
-                }
+                println!("State limit reached ({limit} states)");
                 println!();
                 println!("Summary of explored state space:");
                 print_tlc_statistics(&stats);
@@ -1592,7 +1587,7 @@ fn main() -> ExitCode {
                 println!("  Time: {:.3}s", stats.elapsed_secs);
                 println!();
                 print_violations_before_end(&stats);
-                print_more_states_hint(config.max_states, "Double the limit");
+                print_more_states_hint(limit, "Double the limit");
                 println!();
                 println!("To reduce state space:");
                 println!(
@@ -1600,11 +1595,8 @@ fn main() -> ExitCode {
                 );
             }
         }
-        CheckResult::MaxDepthExceeded(stats) => {
-            match config.max_depth {
-                Some(limit) => println!("Depth limit exceeded ({limit} levels)"),
-                None => println!("Depth limit exceeded"),
-            }
+        CheckResult::MaxDepthExceeded { limit, stats } => {
+            println!("Depth limit exceeded ({limit} levels)");
             println!();
             print_tlc_statistics(&stats);
             println!("  States explored: {}", stats.states_explored);

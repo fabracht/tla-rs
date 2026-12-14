@@ -5783,7 +5783,7 @@ fn test_continue_keeps_violations_at_deadlock_and_limit() {
         };
         let stats = match check_spec_file_with_config(path, config) {
             CheckResult::Deadlock(_, _, stats) if !allow_deadlock => stats,
-            CheckResult::MaxStatesExceeded(stats) if allow_deadlock => stats,
+            CheckResult::MaxStatesExceeded { stats, .. } if allow_deadlock => stats,
             other => panic!("unexpected result: {other:?}"),
         };
         assert_eq!(stats.violation_count, violations);
@@ -5830,7 +5830,7 @@ fn test_continue_keeps_violations_in_json_at_depth_limit() {
     };
     let result = check_spec_file_with_config(path, config);
     assert!(
-        matches!(result, CheckResult::MaxDepthExceeded(..)),
+        matches!(result, CheckResult::MaxDepthExceeded { .. }),
         "got: {result:?}"
     );
     assert!(
