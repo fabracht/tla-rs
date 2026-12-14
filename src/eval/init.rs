@@ -5,13 +5,13 @@ use std::time::Instant;
 
 use super::Definitions;
 use super::bounded_integers::note_enumeration;
-use super::candidates::{effects_before, replay_effects, restore_env};
+use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{Isolation, with_isolated_effects};
+use super::global_state::{forget_walked_for_effects, without_effects};
 use super::helpers::eval_bool;
 use crate::ast::{Env, Expr, State, Value};
 
@@ -25,17 +25,18 @@ pub fn init_states(
     let _start = Instant::now();
 
     let mut initial_env = domains.clone();
+    forget_walked_for_effects();
     if super::walk::walk_enabled() {
         return super::walk::walk_init(init, &mut initial_env, vars, defs);
     }
     let mut results = Vec::new();
-    let ctx = InitCtx {
-        vars,
-        domains,
-        defs,
-        observable: super::ast_utils::evaluation_is_observable(init, defs),
-    };
-    enumerate_init(init, &mut initial_env, 0, &ctx, &mut results)?;
+    let (enumerated, seen) = without_effects(|| {
+        enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)
+    });
+    if super::ast_utils::needs_effects_in_order(init, defs, seen) {
+        return super::walk::walk_init(init, &mut domains.clone(), vars, defs);
+    }
+    enumerated?;
 
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| {
@@ -47,26 +48,15 @@ pub fn init_states(
     Ok(results)
 }
 
-struct InitCtx<'a> {
-    vars: &'a [Arc<str>],
-    domains: &'a Env,
-    defs: &'a Definitions,
-    observable: bool,
-}
-
 fn enumerate_init(
     init: &Expr,
     env: &mut Env,
+    vars: &[Arc<str>],
     var_idx: usize,
-    ctx: &InitCtx<'_>,
+    domains: &Env,
+    defs: &Definitions,
     results: &mut Vec<State>,
 ) -> Result<()> {
-    let InitCtx {
-        vars,
-        domains,
-        defs,
-        observable,
-    } = *ctx;
     if var_idx >= vars.len() {
         if with_on_mismatch(OnMismatch::False, || eval_bool(init, env, defs))? {
             let values: Vec<Value> = vars
@@ -82,13 +72,13 @@ fn enumerate_init(
 
     let candidates = match domains.get(var) {
         Some(Value::Set(s)) => s.iter().cloned().collect::<Vec<_>>(),
-        _ => infer_init_candidates(init, env, &vars[var_idx..], defs, observable)?,
+        _ => infer_init_candidates(init, env, &vars[var_idx..], defs)?,
     };
 
     let var = var.clone();
     for candidate in candidates {
         env.insert(var.clone(), candidate);
-        enumerate_init(init, env, var_idx + 1, ctx, results)?;
+        enumerate_init(init, env, vars, var_idx + 1, domains, defs, results)?;
     }
     env.remove(&var);
 
@@ -112,7 +102,6 @@ fn infer_init_candidates(
     env: &mut Env,
     unassigned: &[Arc<str>],
     defs: &Definitions,
-    observable: bool,
 ) -> Result<Vec<Value>> {
     let var = &unassigned[0];
     let mut collector = Collector {
@@ -124,13 +113,7 @@ fn infer_init_candidates(
         expanding: Vec::new(),
         calls: 0,
     };
-    if observable {
-        with_isolated_effects(Isolation::Replaying, None, || {
-            collector.collect(init, env, defs, true)
-        })?;
-    } else {
-        collector.collect(init, env, defs, true)?;
-    }
+    collector.collect(init, env, defs, true)?;
     if let Some(error) = collector.pending_error {
         return Err(error);
     }
@@ -326,11 +309,9 @@ impl Collector<'_> {
                 }
             }
             Expr::And(l, r) => {
-                let effects = effects_before(l, defs);
                 let outer = self.pending_error.take();
                 let left = self.collect(l, env, defs, reached);
                 let left_pending = self.pending_error.take();
-                replay_effects(effects, l, env, defs);
                 let right = self.collect(r, env, defs, reached);
                 let kept = match self.pending_error.take() {
                     Some(error) => match self.passes_conjunct(l, env, defs) {
@@ -349,9 +330,7 @@ impl Collector<'_> {
                 }
             }
             Expr::Or(l, r) => {
-                let effects = effects_before(l, defs);
                 self.collect(l, env, defs, reached)?;
-                replay_effects(effects, l, env, defs);
                 self.collect(r, env, defs, reached)?;
             }
             Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs, reached)?,

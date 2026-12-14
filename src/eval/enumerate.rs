@@ -9,7 +9,7 @@ use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{RunEffects, capture_run_effects};
+use super::global_state::{remember_walked_for_effects, walked_for_effects, without_effects};
 use super::helpers::{eval_bool, eval_set};
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, GuardEval, Transition, Value};
@@ -131,11 +131,31 @@ fn next_states_dispatch(
         return walk_next_states(effective, base_env, &ctx);
     }
 
+    if walked_for_effects(effective) {
+        return walk_next_states(effective, base_env, &ctx);
+    }
+    let (inferred, seen) = without_effects(|| infer_next_states(effective, base_env, &ctx));
+    if super::ast_utils::needs_effects_in_order(effective, defs, seen) {
+        for primed in primed_vars {
+            base_env.remove(primed);
+        }
+        remember_walked_for_effects(effective);
+        return walk_next_states(effective, base_env, &ctx);
+    }
+    inferred
+}
+
+fn infer_next_states(
+    effective: &Expr,
+    base_env: &mut Env,
+    ctx: &EnumCtx<'_>,
+) -> Result<Vec<Transition>> {
+    let defs = ctx.defs;
     if let Expr::Exists(_, _, _) = effective {
         let action = infer_action_name(effective, defs);
         let mut all_results = indexmap::IndexSet::new();
         let mut results = Vec::new();
-        expand_and_enumerate(effective, base_env, &ctx, action, &mut results)?;
+        expand_and_enumerate(effective, base_env, ctx, action, &mut results)?;
         for transition in results {
             all_results.insert(transition);
         }
@@ -148,13 +168,13 @@ fn next_states_dispatch(
             let disjunct = disjunct.as_ref();
             if let Expr::Exists(_, _, _) = disjunct {
                 let mut results = Vec::new();
-                expand_and_enumerate(disjunct, base_env, &ctx, action.clone(), &mut results)?;
+                expand_and_enumerate(disjunct, base_env, ctx, action.clone(), &mut results)?;
                 for transition in results {
                     all_results.insert(transition);
                 }
             } else {
                 let mut results = Vec::new();
-                enumerate_next(disjunct, base_env, &ctx, action.clone(), &mut results)?;
+                enumerate_next(disjunct, base_env, ctx, action.clone(), &mut results)?;
                 for transition in results {
                     all_results.insert(transition);
                 }
@@ -165,7 +185,7 @@ fn next_states_dispatch(
 
     let action = infer_action_name(effective, defs);
     let mut results = Vec::new();
-    enumerate_next(effective, base_env, &ctx, action, &mut results)?;
+    enumerate_next(effective, base_env, ctx, action, &mut results)?;
     Ok(results)
 }
 
@@ -227,12 +247,12 @@ fn expand_and_enumerate_inner(
         Expr::Exists(var, domain, body) => {
             let dom = eval_set(domain, env, ctx.defs)?;
             let var = var.clone();
-            for val in dom {
+            let expanded = dom.into_iter().try_for_each(|val| {
                 env.insert(var.clone(), val);
-                expand_and_enumerate(body, env, ctx, action.clone(), results)?;
-            }
+                expand_and_enumerate(body, env, ctx, action.clone(), results)
+            });
             env.remove(&var);
-            Ok(())
+            expanded
         }
         Expr::Or(_, _) => {
             let disjuncts = collect_disjuncts_with_labels(expr, ctx.defs);
@@ -295,19 +315,18 @@ fn enumerate_next_with_refinement(
     action: Option<Arc<str>>,
     results: &mut Vec<Transition>,
 ) -> Result<()> {
-    let effects = capture_run_effects();
     if !evaluate_guards(next, env, ctx.defs)? {
         return Ok(());
     }
 
-    let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true, &effects)?;
+    let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true)?;
 
     if action_needs_refinement(next, ctx.defs) {
         let mut iterations = 0;
         let mut changed = true;
         while changed && iterations < 3 {
             iterations += 1;
-            let refined = refined_candidates(next, env, ctx, &all_candidates, &effects)?;
+            let refined = refined_candidates(next, env, ctx, &all_candidates)?;
             changed = refined != all_candidates;
             all_candidates = refined;
         }
@@ -331,7 +350,6 @@ fn refined_candidates(
     env: &mut Env,
     ctx: &EnumCtx<'_>,
     current: &[Vec<Value>],
-    effects: &RunEffects,
 ) -> Result<Vec<Vec<Value>>> {
     let combinations = current
         .iter()
@@ -346,7 +364,7 @@ fn refined_candidates(
             .collect(),
     };
     let mut refined: Vec<Vec<Value>> = current.to_vec();
-    infer_under_bindings(next, env, ctx, &choices, 0, &mut refined, effects)?;
+    infer_under_bindings(next, env, ctx, &choices, 0, &mut refined)?;
     for primed in ctx.primed_vars {
         env.remove(primed);
     }
@@ -360,10 +378,9 @@ fn infer_under_bindings(
     choices: &[&[Value]],
     idx: usize,
     refined: &mut [Vec<Value>],
-    effects: &RunEffects,
 ) -> Result<()> {
     let Some(candidates) = choices.get(idx) else {
-        let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs, false, effects)?;
+        let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs, false)?;
         for (known, found) in refined.iter_mut().zip(inferred) {
             for value in found {
                 if !known.contains(&value) {
@@ -376,11 +393,11 @@ fn infer_under_bindings(
     let primed = &ctx.primed_vars[idx];
     if candidates.is_empty() {
         env.remove(primed);
-        return infer_under_bindings(next, env, ctx, choices, idx + 1, refined, effects);
+        return infer_under_bindings(next, env, ctx, choices, idx + 1, refined);
     }
     for candidate in *candidates {
         env.insert(primed.clone(), candidate.clone());
-        infer_under_bindings(next, env, ctx, choices, idx + 1, refined, effects)?;
+        infer_under_bindings(next, env, ctx, choices, idx + 1, refined)?;
     }
     Ok(())
 }

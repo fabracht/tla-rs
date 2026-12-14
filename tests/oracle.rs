@@ -1945,6 +1945,26 @@ fn test_should_pass_inference_branch_tlcset_once_on_both_engines() {
 }
 
 #[test]
+fn test_should_error_tlcget_unset_after_tlcset_on_both_engines() {
+    let path = Path::new("test_cases/should_error/inference_init_tlcget_unset_after_tlcset.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::InitError(error) => assert!(
+                error.to_string().contains("TLCGet(2)"),
+                "inference_init_tlcget_unset_after_tlcset.tla (inference: {use_inference_engine}): {error}"
+            ),
+            other => panic!(
+                "inference_init_tlcget_unset_after_tlcset.tla (inference: {use_inference_engine}) must fail evaluating Init, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
 fn test_should_pass_effects_seen_in_order_on_both_engines() {
     for (name, states) in [
         ("inference_init_tlcget_after_tlcset", 1),
@@ -1956,6 +1976,15 @@ fn test_should_pass_effects_seen_in_order_on_both_engines() {
         ("inference_next_tlcget_in_if_branch", 3),
         ("inference_init_random_element", 1),
         ("inference_next_random_element", 2),
+        ("inference_next_tlcset_in_untaken_if_branch", 2),
+        ("inference_next_tlcset_in_untaken_case_branch", 2),
+        ("inference_init_tlcset_in_untaken_branch", 2),
+        ("inference_next_tlcset_after_primed_guard", 3),
+        ("inference_init_tlcset_counted_once", 2),
+        ("inference_init_random_element_two_variables", 2),
+        ("inference_next_random_element_two_variables", 3),
+        ("inference_init_tlcget_in_else_branch", 1),
+        ("inference_next_guard_tlcset_counted_once", 2),
     ] {
         let path = format!("test_cases/should_pass/{name}.tla");
         for use_inference_engine in [false, true] {

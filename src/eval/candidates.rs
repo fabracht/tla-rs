@@ -4,10 +4,6 @@ use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{
-    Isolation, RunEffects, capture_run_effects, isolation, restore_run_effects, run_state_reads,
-    with_isolated_effects,
-};
 use super::helpers::eval_set;
 use crate::ast::{Env, Expr, Value};
 use std::collections::BTreeSet;
@@ -169,26 +165,22 @@ pub(crate) fn infer_all_candidates(
     vars: &[Arc<str>],
     defs: &Definitions,
     strict: bool,
-    start: &RunEffects,
 ) -> Result<Vec<Vec<Value>>> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
 
-    let reads = run_state_reads();
-    let silent = collect_all_candidates(next, env, vars, defs, strict, Isolation::Silent, None);
-    let (mut all_candidates, mut not_enumerable) = if run_state_reads() == reads {
-        silent?
-    } else {
-        collect_all_candidates(
-            next,
-            env,
-            vars,
-            defs,
-            strict,
-            Isolation::Replaying,
-            Some(start.clone()),
-        )?
+    let mut all_candidates: Vec<BTreeSet<Value>> = vec![BTreeSet::new(); vars.len()];
+    let mut not_enumerable: Vec<Option<String>> = vec![None; vars.len()];
+    let mut target = AllVarsTarget {
+        vars,
+        all_candidates: &mut all_candidates,
+        not_enumerable: &mut not_enumerable,
+        pending_error: None,
     };
+    collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new(), strict)?;
+    if let Some(error) = target.pending_error.take() {
+        return Err(error);
+    }
 
     for (i, var) in vars.iter().enumerate() {
         if !all_candidates[i].is_empty() {
@@ -215,34 +207,6 @@ pub(crate) fn infer_all_candidates(
     });
 
     Ok(result)
-}
-
-type CollectedCandidates = (Vec<BTreeSet<Value>>, Vec<Option<String>>);
-
-fn collect_all_candidates(
-    next: &Expr,
-    env: &mut Env,
-    vars: &[Arc<str>],
-    defs: &Definitions,
-    strict: bool,
-    mode: Isolation,
-    start: Option<RunEffects>,
-) -> Result<CollectedCandidates> {
-    let mut all_candidates: Vec<BTreeSet<Value>> = vec![BTreeSet::new(); vars.len()];
-    let mut not_enumerable: Vec<Option<String>> = vec![None; vars.len()];
-    let mut target = AllVarsTarget {
-        vars,
-        all_candidates: &mut all_candidates,
-        not_enumerable: &mut not_enumerable,
-        pending_error: None,
-    };
-    with_isolated_effects(mode, start, || {
-        collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new(), strict)
-    })?;
-    if let Some(error) = target.pending_error.take() {
-        return Err(error);
-    }
-    Ok((all_candidates, not_enumerable))
 }
 
 pub(crate) fn action_needs_refinement(expr: &Expr, defs: &Definitions) -> bool {
@@ -289,24 +253,6 @@ fn candidate_sources_independent(expr: &Expr, defs: &Definitions) -> bool {
         }
         Expr::Unchanged(_) => true,
         _ => !contains_prime_ref(expr, defs),
-    }
-}
-
-pub(crate) fn effects_before(conjunct: &Expr, defs: &Definitions) -> Option<RunEffects> {
-    (isolation() == Isolation::Replaying
-        && super::ast_utils::evaluation_is_observable(conjunct, defs))
-    .then(capture_run_effects)
-}
-
-pub(crate) fn replay_effects(
-    before: Option<RunEffects>,
-    conjunct: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) {
-    if let Some(effects) = before {
-        restore_run_effects(effects);
-        let _ = eval(conjunct, env, defs);
     }
 }
 
@@ -499,11 +445,9 @@ fn collect_candidates_impl<T: CandidateTarget>(
 
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
             let sides_reached = reached && !matches!(expr, Expr::Equiv(..));
-            let effects = effects_before(l, defs);
             if contains_prime_ref(l, defs) {
                 collect_candidates_impl(l, env, defs, target, expanding, sides_reached)?;
             }
-            replay_effects(effects, l, env, defs);
             if contains_prime_ref(r, defs) {
                 let guards: &[(&Expr, bool)] = match expr {
                     Expr::Or(..) => &[],
@@ -529,7 +473,6 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::If(condition, then_br, else_br) => {
-            replay_effects(effects_before(condition, defs), condition, env, defs);
             for (taken_when, branch) in [(true, then_br), (false, else_br)] {
                 collect_behind_guards(
                     &[(condition, taken_when)],

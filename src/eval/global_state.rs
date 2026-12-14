@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{ParameterizedInstances, ResolvedInstances};
-use crate::ast::Value;
+use crate::ast::{Expr, Value};
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -81,77 +81,72 @@ thread_local! {
     pub(super) static PROFILING_STATS: RefCell<ProfilingStats> = const { RefCell::new(ProfilingStats::new()) };
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Isolation {
-    Off,
-    Silent,
-    Replaying,
-}
-
 thread_local! {
-    static ISOLATION: Cell<Isolation> = const { Cell::new(Isolation::Off) };
-    static RUN_STATE_READS: Cell<u64> = const { Cell::new(0) };
+    static EFFECTS_SILENCED: Cell<bool> = const { Cell::new(false) };
+    static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
+    static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
+    static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
 }
 
-#[derive(Clone)]
-pub(crate) struct RunEffects {
+pub(crate) fn walked_for_effects(action: &Expr) -> bool {
+    WALKED_FOR_EFFECTS.with(Cell::get) == std::ptr::from_ref(action) as usize
+}
+
+pub(crate) fn remember_walked_for_effects(action: &Expr) {
+    WALKED_FOR_EFFECTS.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
+}
+
+pub(crate) fn forget_walked_for_effects() {
+    WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
+}
+
+pub(crate) fn note_register_read() {
+    REGISTER_READS.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EffectsSeen {
+    pub(crate) effect_run: bool,
+    pub(crate) register_read: bool,
+}
+
+pub(crate) fn effects_silenced() -> bool {
+    EFFECTS_SILENCED.with(Cell::get)
+}
+
+pub(crate) fn note_effect() {
+    EFFECTS_RUN.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+struct UndoEffects {
+    silenced_outside: bool,
     registers: BTreeMap<i64, Value>,
     rng: fastrand::Rng,
 }
 
-pub(crate) fn capture_run_effects() -> RunEffects {
-    RunEffects {
+impl Drop for UndoEffects {
+    fn drop(&mut self) {
+        EFFECTS_SILENCED.with(|cell| cell.set(self.silenced_outside));
+        TLC_STATE.with(|state| *state.borrow_mut() = std::mem::take(&mut self.registers));
+        RNG.with(|rng| *rng.borrow_mut() = self.rng.clone());
+    }
+}
+
+pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
+    let undo = UndoEffects {
+        silenced_outside: EFFECTS_SILENCED.with(|cell| cell.replace(true)),
         registers: TLC_STATE.with(|state| state.borrow().clone()),
         rng: RNG.with(|rng| rng.borrow().clone()),
-    }
-}
-
-pub(crate) fn restore_run_effects(effects: RunEffects) {
-    TLC_STATE.with(|state| *state.borrow_mut() = effects.registers);
-    RNG.with(|rng| *rng.borrow_mut() = effects.rng);
-}
-
-pub(crate) fn isolation() -> Isolation {
-    ISOLATION.with(Cell::get)
-}
-
-pub(crate) fn note_run_state_read() {
-    RUN_STATE_READS.with(|reads| reads.set(reads.get().wrapping_add(1)));
-}
-
-pub(crate) fn run_state_reads() -> u64 {
-    RUN_STATE_READS.with(Cell::get)
-}
-
-struct EndIsolation {
-    outside: Isolation,
-    effects_outside: Option<RunEffects>,
-}
-
-impl Drop for EndIsolation {
-    fn drop(&mut self) {
-        ISOLATION.with(|cell| cell.set(self.outside));
-        if let Some(effects) = self.effects_outside.take() {
-            restore_run_effects(effects);
-        }
-    }
-}
-
-pub(crate) fn with_isolated_effects<T>(
-    mode: Isolation,
-    start: Option<RunEffects>,
-    body: impl FnOnce() -> T,
-) -> T {
-    let end = EndIsolation {
-        outside: ISOLATION.with(|cell| cell.replace(mode)),
-        effects_outside: Some(capture_run_effects()),
     };
-    if let Some(start) = start {
-        restore_run_effects(start);
-    }
+    let effects_before = EFFECTS_RUN.with(Cell::get);
+    let reads_before = REGISTER_READS.with(Cell::get);
     let result = body();
-    drop(end);
-    result
+    let seen = EffectsSeen {
+        effect_run: EFFECTS_RUN.with(Cell::get) != effects_before,
+        register_read: REGISTER_READS.with(Cell::get) != reads_before,
+    };
+    drop(undo);
+    (result, seen)
 }
 
 thread_local! {

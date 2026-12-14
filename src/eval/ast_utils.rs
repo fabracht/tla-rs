@@ -518,6 +518,29 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
     )
 }
 
+pub(crate) fn needs_effects_in_order(
+    expr: &Expr,
+    defs: &Definitions,
+    seen: super::global_state::EffectsSeen,
+) -> bool {
+    seen.effect_run
+        || (seen.register_read
+            && refers_through_defs(
+                expr,
+                defs,
+                &mut Visits::default(),
+                &|e: &Expr| matches!(e, Expr::TLCSet(..)),
+                Walk {
+                    substitutes_operators: true,
+                    lets: LetScope::Resolved,
+                    unknown_calls_match: true,
+                    operator_parameters_match: false,
+                    skips_enabled: false,
+                    skips_deferred: false,
+                },
+            ))
+}
+
 /// Whether `expr` uses a built-in whose value depends on the run rather than on the
 /// state (`TLCGet`, `RandomElement`, the time), directly or through definitions.
 pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> bool {

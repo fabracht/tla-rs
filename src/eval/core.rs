@@ -9,8 +9,8 @@ use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
-    CHECKER_STATS, Isolation, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE,
-    isolation, note_run_state_read,
+    CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, effects_silenced,
+    note_effect, note_register_read,
 };
 use super::helpers::{
     Sequence, apply_fn_value, cartesian_product_records, eval_bool, eval_fn, eval_int, eval_record,
@@ -1375,9 +1375,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         )),
 
         Expr::Print(val, result) => {
-            note_run_state_read();
+            note_effect();
             let v = eval(val, env, defs)?;
-            if isolation() == Isolation::Off {
+            if !effects_silenced() {
                 eprintln!("[Print] {}", format_value(&v));
             }
             eval(result, env, defs)
@@ -1489,9 +1489,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::PrintT(val) => {
-            note_run_state_read();
+            note_effect();
             let v = eval(val, env, defs)?;
-            if isolation() == Isolation::Off {
+            if !effects_silenced() {
                 eprintln!("[Print] {}", format_value(&v));
             }
             Ok(Value::Bool(true))
@@ -1503,7 +1503,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::RandomElement(set_expr) => {
-            note_run_state_read();
+            note_effect();
             let set = eval_set(set_expr, env, defs)?;
             if set.is_empty() {
                 return Err(EvalError::domain_error("RandomElement of empty set"));
@@ -1517,10 +1517,10 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::TLCGet(idx_expr) => {
-            note_run_state_read();
             let key = eval(idx_expr, env, defs)?;
             match key {
                 Value::Int(idx) => TLC_STATE.with(|state| {
+                    note_register_read();
                     state.borrow().get(&idx).cloned().ok_or_else(|| {
                         EvalError::domain_error(format!(
                             "TLCGet({idx}): no value was set at index {idx} with TLCSet"
@@ -1552,7 +1552,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::TLCSet(idx_expr, val_expr) => {
-            note_run_state_read();
+            note_effect();
             let index = eval(idx_expr, env, defs)?;
             let val = eval(val_expr, env, defs)?;
             let idx = match index {
