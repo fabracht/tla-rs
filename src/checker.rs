@@ -34,8 +34,10 @@ pub struct CheckerConfig {
     pub max_depth: usize,
     pub max_seconds: Option<u64>,
     pub symmetric_constants: Vec<Arc<str>>,
-    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model values.
-    pub symmetry_definition: Option<(Arc<str>, Expr)>,
+    /// The cfg `SYMMETRY` definition, by name: a set of permutations of model
+    /// values, with the number of arguments of the operator its body applies as
+    /// written (`None` for a `LET`), which TLC compares with its permutations.
+    pub symmetry_definition: Option<(Arc<str>, Expr, Option<usize>)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub export_dot_path: Option<PathBuf>,
     pub allow_deadlock: bool,
@@ -822,6 +824,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
     let prep = prepare_spec(spec, domains, config.spec_path.as_ref(), config.quiet);
     #[cfg(target_arch = "wasm32")]
     let prep = prepare_spec(spec, domains);
+    let substituted_constants: BTreeMap<Arc<str>, Arc<str>> = spec
+        .constant_substitutions
+        .iter()
+        .filter(|(name, _)| !domains.contains_key(name))
+        .cloned()
+        .collect();
     let (domains, defs) = match prep {
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),
@@ -855,8 +863,19 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             );
         }
     }
-    if let Some((name, definition)) = &config.symmetry_definition {
-        match symmetry_of_definition(name, definition, &domains, &defs, &spec.vars, config.quiet) {
+    if let Some((name, definition, arguments)) = &config.symmetry_definition {
+        match symmetry_of_definition(
+            name,
+            definition,
+            *arguments,
+            &TlcScope {
+                constants: &domains,
+                defs: &defs,
+                substituted: &substituted_constants,
+            },
+            &spec.vars,
+            config.quiet,
+        ) {
             Ok(Some(sets)) => symmetric_sets.extend(sets),
             Ok(None) => {}
             Err(error) => return CheckResult::PrepareError(error),
@@ -875,7 +894,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 config
                     .symmetry_definition
                     .iter()
-                    .map(|(name, _)| format!("SYMMETRY {name}")),
+                    .map(|(name, _, _)| format!("SYMMETRY {name}")),
             )
             .collect();
         eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
@@ -2036,73 +2055,142 @@ fn passes_action_constraints(
     Ok(true)
 }
 
-/// The sets a cfg `SYMMETRY name` makes symmetric: every `Permutations(S)` its
-/// definition is a union of, through zero-parameter definitions (each followed
-/// once), contributes `S`. Any other part of the union (an explicit
-/// permutation, an `IF`, an operator call) is ignored with a warning. As in TLC,
-/// a part certain to read a state variable (`{x}`, `Permutations({x})`), a set written out with an element no
-/// permutation can be, or a definition that is an empty set (not a union), is an
-/// error.
+/// The sets a cfg `SYMMETRY name` makes symmetric, following TLC, which evaluates
+/// the definition to a set of permutations. `Permutations(S)` contributes `S`
+/// without enumerating its functions, through unions, zero-parameter definitions
+/// (each followed once), `LET`s and inlined operator calls, and the taken branch
+/// of an `IF` on a constant condition; any other part is evaluated, and every
+/// domain on which it holds all the permutations contributes that domain. As in
+/// TLC, a part certain to read a state variable, a part that does not evaluate to
+/// a set of functions, a value that is not a function on model values, a
+/// definition that is an empty set (not a union), one whose value TLC does not
+/// enumerate and one that is a `LET` are errors ([`tlc_set_form`]). A definition
+/// whose operator has at least as many arguments as its value has permutations,
+/// counting the `arguments` of that operator as written, is not applied, as in
+/// TLC, and so is one whose value tla-rs cannot tell TLC enumerates: not applying
+/// a symmetry only explores more states. A permutation that completes no set (a
+/// single swap, say) is not applied either, with a warning: TLC would apply the
+/// group it generates.
 fn symmetry_of_definition(
     name: &Arc<str>,
     definition: &Expr,
-    constants: &Env,
-    defs: &Definitions,
+    arguments: Option<usize>,
+    scope: &TlcScope,
     vars: &[Arc<str>],
     quiet: bool,
 ) -> Result<Option<Vec<BTreeSet<Value>>>, PrepareSpecError> {
-    let mut sets: Vec<BTreeSet<Value>> = Vec::new();
-    let mut ignored: Vec<&Expr> = Vec::new();
-    let mut repeated = 0usize;
-    let mut followed: Vec<&Arc<str>> = Vec::new();
-    let mut operands = vec![definition];
-    while let Some(operand) = operands.pop() {
-        match operand {
-            Expr::Union(left, right) => operands.extend([left.as_ref(), right.as_ref()]),
-            Expr::Var(other) => match defs.get(other) {
-                Some((params, body)) if params.is_empty() => {
-                    if followed.contains(&other) {
-                        repeated += 1;
-                    } else {
-                        followed.push(other);
-                        operands.push(body.as_ref());
-                    }
-                }
-                _ => ignored.push(operand),
-            },
-            Expr::Permutations(set) => match eval(set, &mut constants.clone(), defs) {
-                Ok(Value::Set(elements)) => sets.push(elements.as_ref().clone()),
-                Ok(_) | Err(_) => ignored.push(operand),
-            },
-            _ => ignored.push(operand),
-        }
-    }
     let invalid = |reason: String| PrepareSpecError::InvalidSymmetry(name.clone(), reason);
-    if ignored
-        .iter()
-        .any(|part| names_state_variable_directly(part, vars))
-    {
-        return Err(invalid(
-            "it must be a constant set of permutations, but it reads a state variable".to_string(),
-        ));
-    }
-    if let Some(element) = ignored.iter().find_map(|part| literal_non_function(part)) {
-        return Err(invalid(format!(
-            "its values must be permutations, functions on a set of model values, but it contains {element}"
-        )));
-    }
     if !matches!(definition, Expr::Union(..)) && is_empty_set_literal(definition) {
         return Err(invalid("it holds no permutation".to_string()));
     }
-    let ignored = ignored.len() + repeated;
-    if ignored > 0 && !quiet {
-        eprintln!(
-            "  Warning: SYMMETRY '{name}': {ignored} part(s) that are not Permutations of a set of constants, or a definition that is a union of them, are ignored"
-        );
+    let TlcScope {
+        constants, defs, ..
+    } = *scope;
+    let form = TlcShapes::default().form(definition, scope);
+    if form == TlcSet::Unenumerated {
+        return Err(invalid(
+            "it must be a set of functions TLC enumerates, but it is built from a function set `[S -> T]` or a `SUBSET`, which TLC does not enumerate".to_string(),
+        ));
     }
-    let non_model: BTreeSet<String> = sets
+    if form == TlcSet::Circular {
+        if !quiet {
+            eprintln!(
+                "  Warning: SYMMETRY '{name}' is not applied: its definition reaches an instance operator that is defined by itself, which has no value"
+            );
+        }
+        return Ok(None);
+    }
+    let mut permuted: BTreeSet<BTreeSet<Value>> = BTreeSet::new();
+    let mut functions: BTreeSet<Value> = BTreeSet::new();
+    let mut followed: Vec<Arc<str>> = Vec::new();
+    let mut operands = vec![definition.clone()];
+    while let Some(operand) = operands.pop() {
+        let evaluate = |part: &Expr| evaluated_symmetry_part(part, constants, defs, vars);
+        match operand {
+            Expr::Union(left, right) => operands.extend([*left, *right]),
+            Expr::Var(ref other) => match defs.get(other) {
+                Some((params, body)) if params.is_empty() => {
+                    if !followed.contains(other) {
+                        followed.push(other.clone());
+                        operands.push(body.as_ref().clone());
+                    }
+                }
+                _ => functions.extend(evaluate(&operand).map_err(invalid)?),
+            },
+            Expr::Let(ref bound, ref binding, ref body)
+                if !matches!(**binding, Expr::Lambda(..)) =>
+            {
+                operands.push(crate::substitution::substitute_expr(
+                    body,
+                    &[(bound.clone(), binding.as_ref().clone())],
+                ))
+            }
+            Expr::Permutations(ref set) => match eval(set, &mut constants.clone(), defs) {
+                Ok(Value::Set(elements)) => {
+                    permuted.insert(elements.as_ref().clone());
+                }
+                _ => functions.extend(evaluate(&operand).map_err(invalid)?),
+            },
+            Expr::If(ref condition, ref then_branch, ref else_branch) => {
+                match eval(condition, &mut constants.clone(), defs) {
+                    Ok(Value::Bool(true)) => operands.push(then_branch.as_ref().clone()),
+                    Ok(Value::Bool(false)) => operands.push(else_branch.as_ref().clone()),
+                    _ => functions.extend(evaluate(&operand).map_err(invalid)?),
+                }
+            }
+            other => functions.extend(evaluate(&other).map_err(invalid)?),
+        }
+    }
+    let maps: Vec<BTreeMap<Value, Value>> = functions
+        .iter()
+        .filter_map(Value::as_function_map)
+        .collect();
+    let permutation_count = permuted
+        .iter()
+        .map(|set| factorial(set.len()))
+        .chain(
+            maps.iter()
+                .filter(|map| !permuted.iter().any(|set| permutes(map, set)))
+                .map(|_| 1),
+        )
+        .fold(0usize, usize::saturating_add);
+    let Some(arguments) = arguments else {
+        return Err(invalid(
+            "its definition must apply an operator, as TLC requires, but it is a LET".to_string(),
+        ));
+    };
+    if let TlcSet::Unknown(reason) = form {
+        if !quiet {
+            eprintln!(
+                "  Warning: SYMMETRY '{name}' is not applied: its value is {reason}, which tla-rs cannot tell TLC enumerates, and TLC refuses a set it does not enumerate"
+            );
+        }
+        return Ok(None);
+    }
+    match arguments {
+        _ if permutation_count == 0 => {
+            if !quiet {
+                eprintln!("  Warning: SYMMETRY '{name}' is not applied: it holds no permutation");
+            }
+            return Ok(None);
+        }
+        arguments if arguments >= permutation_count => {
+            if !quiet {
+                eprintln!(
+                    "  Warning: SYMMETRY '{name}' is not applied: its value holds {permutation_count} permutation(s), no more than the {arguments} argument(s) of its definition's operator, and TLC applies no symmetry then"
+                );
+            }
+            return Ok(None);
+        }
+        _ => {}
+    }
+    let non_model: BTreeSet<String> = permuted
         .iter()
         .flatten()
+        .chain(
+            maps.iter()
+                .flat_map(|map| map.iter().flat_map(|(k, v)| [k, v])),
+        )
         .filter(|element| !matches!(element, Value::Model(_)))
         .map(format_value)
         .collect();
@@ -2112,7 +2200,416 @@ fn symmetry_of_definition(
             non_model.into_iter().collect(),
         ));
     }
+    let mut bijections_by_domain: BTreeMap<BTreeSet<Value>, usize> = BTreeMap::new();
+    for map in &maps {
+        let domain: BTreeSet<Value> = map.keys().cloned().collect();
+        if permutes(map, &domain) {
+            *bijections_by_domain.entry(domain).or_default() += 1;
+        }
+    }
+    let sets: Vec<BTreeSet<Value>> = permuted
+        .into_iter()
+        .chain(
+            bijections_by_domain
+                .into_iter()
+                .filter(|(domain, count)| *count == factorial(domain.len()))
+                .map(|(domain, _)| domain),
+        )
+        .collect();
+    let merged = merged_sets(sets.clone());
+    let unapplied = maps
+        .iter()
+        .filter(|map| {
+            let domain: BTreeSet<Value> = map.keys().cloned().collect();
+            let moved: BTreeSet<&Value> = map
+                .iter()
+                .filter(|(from, to)| from != to)
+                .map(|(from, _)| from)
+                .collect();
+            !(permutes(map, &domain)
+                && merged
+                    .iter()
+                    .any(|set| moved.iter().all(|element| set.contains(*element))))
+        })
+        .count();
+    if unapplied > 0 && !quiet {
+        eprintln!(
+            "  Warning: SYMMETRY '{name}': {unapplied} permutation(s) that are not part of all the permutations of a set are not applied"
+        );
+    }
     Ok((!sets.is_empty()).then_some(sets))
+}
+
+/// The value of a `SYMMETRY` part that is not read structurally: a set of
+/// functions, or the reason TLC would refuse it.
+fn evaluated_symmetry_part(
+    part: &Expr,
+    constants: &Env,
+    defs: &Definitions,
+    vars: &[Arc<str>],
+) -> Result<BTreeSet<Value>, String> {
+    let not_permutation = |element: String| {
+        format!(
+            "its values must be permutations, functions on a set of model values, but it contains {element}"
+        )
+    };
+    if names_state_variable_directly(part, vars) {
+        return Err(
+            "it must be a constant set of permutations, but it reads a state variable".to_string(),
+        );
+    }
+    if let Some(element) = literal_non_function(part) {
+        return Err(not_permutation(element));
+    }
+    match eval(part, &mut constants.clone(), defs) {
+        Ok(Value::Set(values)) => match values.iter().find(|value| !value.is_function()) {
+            Some(value) => Err(not_permutation(format_value(value))),
+            None => Ok(values.as_ref().clone()),
+        },
+        Ok(other) => Err(format!(
+            "it must be a set of permutations, but it is {}",
+            format_value(&other)
+        )),
+        Err(error) => Err(format!(
+            "it must be a constant set of permutations, but evaluating it failed: {error}"
+        )),
+    }
+}
+
+/// How TLC holds the set an expression evaluates to: enumerated, which a
+/// `SYMMETRY` must be, or left unenumerated, which TLC refuses ("The symmetry
+/// operator must specify a set of functions"). `Unknown` names a shape whose form
+/// tla-rs cannot tell; `Circular` is an instance operator that reaches itself, which
+/// has no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TlcSet {
+    Enumerated,
+    Unenumerated,
+    Unknown(&'static str),
+    Circular,
+}
+
+impl TlcSet {
+    fn union(self, other: TlcSet) -> TlcSet {
+        match (self, other) {
+            (TlcSet::Unenumerated, _) | (_, TlcSet::Unenumerated) => TlcSet::Unenumerated,
+            (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
+            (TlcSet::Enumerated, TlcSet::Enumerated) => TlcSet::Enumerated,
+            (TlcSet::Unknown(reason), _) | (_, TlcSet::Unknown(reason)) => TlcSet::Unknown(reason),
+        }
+    }
+
+    fn intersection(self, other: TlcSet) -> TlcSet {
+        match (self, other) {
+            (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
+            (TlcSet::Enumerated, _) | (_, TlcSet::Enumerated) => TlcSet::Enumerated,
+            (TlcSet::Unenumerated, TlcSet::Unenumerated) => TlcSet::Unenumerated,
+            (TlcSet::Unknown(reason), _) | (_, TlcSet::Unknown(reason)) => TlcSet::Unknown(reason),
+        }
+    }
+
+    fn all(forms: impl Iterator<Item = TlcSet>, mixed: &'static str) -> TlcSet {
+        forms
+            .reduce(|left, right| match (left, right) {
+                (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
+                (TlcSet::Unknown(reason), _) | (_, TlcSet::Unknown(reason)) => {
+                    TlcSet::Unknown(reason)
+                }
+                (left, right) if left == right => left,
+                _ => TlcSet::Unknown(mixed),
+            })
+            .unwrap_or(TlcSet::Unknown(mixed))
+    }
+}
+
+/// Where the names of an expression whose form [`TlcShapes::form`] judges are
+/// resolved: `constants` holds the constants with their values, `substituted`
+/// the constants the cfg replaced by a definition (`P <- Def`), judged by that
+/// definition's body. Inside an instance only its own definitions are seen.
+struct TlcScope<'a> {
+    constants: &'a Env,
+    defs: &'a Definitions,
+    substituted: &'a BTreeMap<Arc<str>, Arc<str>>,
+}
+
+/// The state of one judgment: the definitions of the current module being
+/// followed, which make a cycle `Unknown`, the instance operators being followed
+/// (`alias!Op`), which make a cycle `Circular`, and the form of each bound name,
+/// renamed apart so that no definition or constant can be taken for it.
+#[derive(Default)]
+struct TlcShapes {
+    followed: Vec<Arc<str>>,
+    instances: Vec<Arc<str>>,
+    bound: Vec<(Arc<str>, TlcSet)>,
+}
+
+impl TlcShapes {
+    /// The form in which TLC holds the value of a `SYMMETRY` definition `expr`,
+    /// judged from its shape. Enumerated: `Permutations`, a set written out, a
+    /// set of the form `{e : x \in S}`, a constant given a value, a filter or
+    /// difference of an enumerated set, a union of two, an intersection with one,
+    /// `UNION` of an enumerated set of enumerated sets, a `CHOOSE` among
+    /// enumerated sets or of a subset of an enumerated set, the `DOMAIN` of a
+    /// function built over one. Unenumerated: a function set `[S -> T]`, a
+    /// `SUBSET`, and what those rules build from them. Definitions, operators (of
+    /// an instance too), `LET`s, the taken branch of a constant `IF` or `CASE`, a
+    /// tuple's, record's or built function's element, and bound names (a set
+    /// map's by the members of its domain, an applied function's by its argument
+    /// when the members of its domain have the same form, since TLC binds the one
+    /// or the other) are followed; any other shape is `Unknown`.
+    fn form(&mut self, expr: &Expr, scope: &TlcScope) -> TlcSet {
+        let condition = |test: &Expr| eval(test, &mut scope.constants.clone(), scope.defs).ok();
+        match expr {
+            Expr::Permutations(_) | Expr::SetEnum(_) | Expr::SetMap(..) => TlcSet::Enumerated,
+            Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
+            Expr::FunctionSet(..) | Expr::Powerset(_) => TlcSet::Unenumerated,
+            Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => self.form(domain, scope),
+            Expr::Union(left, right) => {
+                let left = self.form(left, scope);
+                left.union(self.form(right, scope))
+            }
+            Expr::Intersect(left, right) => {
+                let left = self.form(left, scope);
+                left.intersection(self.form(right, scope))
+            }
+            Expr::If(test, then_branch, else_branch) => match condition(test) {
+                Some(Value::Bool(true)) => self.form(then_branch, scope),
+                Some(Value::Bool(false)) => self.form(else_branch, scope),
+                _ => TlcSet::Unknown("an IF whose condition is not constant"),
+            },
+            Expr::Case(arms) => match arms
+                .iter()
+                .find(|(test, _)| matches!(condition(test), Some(Value::Bool(true))))
+            {
+                Some((_, body)) => self.form(body, scope),
+                None => TlcSet::Unknown("a CASE with no constant arm that holds"),
+            },
+            Expr::BigUnion(sets) => match self.form(sets, scope) {
+                TlcSet::Enumerated => self.union_member_form(sets, scope),
+                other => other,
+            },
+            Expr::Choose(_, domain, _) => self.member_form(domain, scope),
+            Expr::TupleAccess(tuple, position) => match tuple.as_ref() {
+                Expr::TupleLit(items) => items
+                    .get(*position)
+                    .map_or(TlcSet::Unknown("an element of a tuple"), |item| {
+                        self.form(item, scope)
+                    }),
+                Expr::FnDef(bound, _, body) => self.bound_form(
+                    bound,
+                    TlcSet::Unknown("a function applied to a number"),
+                    body,
+                    scope,
+                ),
+                _ => TlcSet::Unknown("an element of a tuple or function"),
+            },
+            Expr::FnApp(function, argument) => match function.as_ref() {
+                Expr::FnDef(bound, domain, body) => {
+                    let argument = self.form(argument, scope);
+                    let member = self.member_form(domain, scope);
+                    let bound_to = match (argument, member) {
+                        (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
+                        (left, right) if left == right && !matches!(left, TlcSet::Unknown(_)) => {
+                            left
+                        }
+                        _ => TlcSet::Unknown(
+                            "a built function applied to an argument, whose name TLC binds to the argument or to a member of the domain",
+                        ),
+                    };
+                    self.bound_form(bound, bound_to, body, scope)
+                }
+                _ => TlcSet::Unknown("a function application"),
+            },
+            Expr::RecordAccess(record, field) => match record.as_ref() {
+                Expr::RecordLit(fields) => fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map_or(TlcSet::Unknown("a field of a record"), |(_, value)| {
+                        self.form(value, scope)
+                    }),
+                _ => TlcSet::Unknown("a field of a record"),
+            },
+            Expr::Domain(function) => match function.as_ref() {
+                Expr::FnDef(_, domain, _) => self.form(domain, scope),
+                _ => TlcSet::Unknown("the DOMAIN of a function"),
+            },
+            Expr::Let(bound, binding, body) if !matches!(**binding, Expr::Lambda(..)) => self.form(
+                &crate::substitution::substitute_expr(
+                    body,
+                    &[(bound.clone(), binding.as_ref().clone())],
+                ),
+                scope,
+            ),
+            Expr::Var(name) => match self.bound.iter().find(|(bound, _)| bound == name) {
+                Some((_, form)) => *form,
+                None => self.call_form(name, &[], scope),
+            },
+            Expr::FnCall(name, args) => self.call_form(name, args, scope),
+            Expr::CustomOp(name, left, right) => self.call_form(
+                name,
+                &[left.as_ref().clone(), right.as_ref().clone()],
+                scope,
+            ),
+            Expr::QualifiedCall(instance, operator, args) => {
+                self.instance_call_form(instance, operator, args)
+            }
+            _ => TlcSet::Unknown("computed by an operator whose result TLC may not enumerate"),
+        }
+    }
+
+    /// The form of `body` with `bound` of the form `form`: the members of a set
+    /// map's domain, or the form shared by the argument a built function is applied
+    /// to and the members of its domain. `bound` is renamed to a name no definition
+    /// or constant has.
+    fn bound_form(
+        &mut self,
+        bound: &Arc<str>,
+        form: TlcSet,
+        body: &Expr,
+        scope: &TlcScope,
+    ) -> TlcSet {
+        let renamed: Arc<str> = Arc::from(format!("{bound}\u{0}{}", self.bound.len()));
+        self.bound.push((renamed.clone(), form));
+        let body =
+            crate::substitution::substitute_expr(body, &[(bound.clone(), Expr::Var(renamed))]);
+        self.form(&body, scope)
+    }
+
+    /// The form of the value of the operator `name` applied to `args`: its body
+    /// with the arguments in place of its parameters. A constant given a value is
+    /// enumerated; one the cfg replaced by a definition has that definition's form.
+    fn call_form(&mut self, name: &Arc<str>, args: &[Expr], scope: &TlcScope) -> TlcSet {
+        match scope.defs.get(name) {
+            Some(_) if self.followed.contains(name) => TlcSet::Unknown("a recursive definition"),
+            Some((params, body)) if params.len() == args.len() => {
+                let substitutions: Vec<(Arc<str>, Expr)> =
+                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                let body = crate::substitution::substitute_expr(body, &substitutions);
+                self.followed.push(name.clone());
+                let form = self.form(&body, scope);
+                self.followed.pop();
+                form
+            }
+            Some(_) => TlcSet::Unknown("an operator applied to a different number of arguments"),
+            None if !args.is_empty() => TlcSet::Unknown("an operator tla-rs does not see"),
+            None => match scope.substituted.get(name) {
+                Some(target) => match scope.defs.get(target) {
+                    Some((params, body))
+                        if params.is_empty() && !self.followed.contains(target) =>
+                    {
+                        self.followed.push(target.clone());
+                        let form = self.form(body, scope);
+                        self.followed.pop();
+                        form
+                    }
+                    _ => TlcSet::Unknown(
+                        "a constant replaced by a definition tla-rs does not follow",
+                    ),
+                },
+                None if scope.constants.contains_key(name) => TlcSet::Enumerated,
+                None => TlcSet::Unknown("an operator tla-rs does not see"),
+            },
+        }
+    }
+
+    /// The form of `alias!operator(args)`, judged among the instance's own
+    /// definitions, its `WITH` substitutions applied: no constant or definition of
+    /// the root is seen there.
+    fn instance_call_form(
+        &mut self,
+        instance: &Expr,
+        operator: &Arc<str>,
+        args: &[Expr],
+    ) -> TlcSet {
+        let Expr::Var(alias) = instance else {
+            return TlcSet::Unknown("an operator of a parameterized instance");
+        };
+        let Some(defs) = crate::eval::resolved_instance_definitions(alias) else {
+            return TlcSet::Unknown("an operator of a parameterized instance");
+        };
+        let qualified: Arc<str> = Arc::from(format!("{alias}!{operator}"));
+        if self.instances.contains(&qualified) {
+            return TlcSet::Circular;
+        }
+        let constants = Env::new();
+        let substituted = BTreeMap::new();
+        let scope = TlcScope {
+            constants: &constants,
+            defs: &defs,
+            substituted: &substituted,
+        };
+        self.instances.push(qualified);
+        let outer = std::mem::take(&mut self.followed);
+        let form = match defs.get(operator) {
+            Some(_) => self.call_form(operator, args, &scope),
+            None => TlcSet::Unknown("an operator of an instance"),
+        };
+        self.followed = outer;
+        self.instances.pop();
+        form
+    }
+
+    /// The form of the members of `sets`; members of different forms make it
+    /// `Unknown`, since which one is taken depends on the value.
+    fn member_form(&mut self, sets: &Expr, scope: &TlcScope) -> TlcSet {
+        let mixed = "a member of a set holding sets TLC enumerates and sets it does not";
+        match sets {
+            Expr::SetEnum(members) => {
+                let forms: Vec<TlcSet> = members
+                    .iter()
+                    .map(|member| self.form(member, scope))
+                    .collect();
+                TlcSet::all(forms.into_iter(), mixed)
+            }
+            Expr::Union(left, right) => {
+                let forms = [
+                    self.member_form(left, scope),
+                    self.member_form(right, scope),
+                ];
+                TlcSet::all(forms.into_iter(), mixed)
+            }
+            Expr::SetFilter(_, domain, _) | Expr::SetMinus(domain, _) => {
+                self.member_form(domain, scope)
+            }
+            Expr::SetMap(bound, domain, body) => {
+                let member = self.member_form(domain, scope);
+                self.bound_form(bound, member, body, scope)
+            }
+            Expr::Powerset(set) if self.form(set, scope) == TlcSet::Enumerated => {
+                TlcSet::Enumerated
+            }
+            _ => TlcSet::Unknown("a member of a set whose members are not written out"),
+        }
+    }
+
+    /// The form of `UNION sets`, `sets` being enumerated: unenumerated when one of
+    /// its members is, as TLC's `UNION` then is.
+    fn union_member_form(&mut self, sets: &Expr, scope: &TlcScope) -> TlcSet {
+        match sets {
+            Expr::SetEnum(members) => members
+                .iter()
+                .map(|member| self.form(member, scope))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .fold(TlcSet::Enumerated, TlcSet::union),
+            Expr::SetFilter(_, domain, _) => self.union_member_form(domain, scope),
+            Expr::SetMap(bound, domain, body) => {
+                let member = self.member_form(domain, scope);
+                self.bound_form(bound, member, body, scope)
+            }
+            Expr::Lit(Value::Set(_)) => TlcSet::Enumerated,
+            _ => TlcSet::Unknown("a UNION of a set whose members are not written out"),
+        }
+    }
+}
+
+/// Whether `map` is a function from `set` onto `set`.
+fn permutes(map: &BTreeMap<Value, Value>, set: &BTreeSet<Value>) -> bool {
+    map.keys().eq(set.iter()) && map.values().collect::<BTreeSet<_>>() == set.iter().collect()
+}
+
+fn factorial(n: usize) -> usize {
+    (1..=n).fold(1usize, usize::saturating_mul)
 }
 
 /// The first element of a set written out (`{<<a, b>>, 1}`) that is written as a
@@ -3679,6 +4176,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         let result = CheckResult::InitError(EvalError::domain_error("line one\nline \"two\"\t"));
         let json = check_result_to_json(&result, &spec);
@@ -3777,6 +4275,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -3822,6 +4321,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -3873,6 +4373,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         }
     }
 
@@ -3984,6 +4485,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -4025,6 +4527,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         assert!(
             unchecked_predicate_warning(&spec, &CheckerConfig::default()).is_none(),
@@ -4059,6 +4562,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4110,6 +4614,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4159,6 +4664,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4221,6 +4727,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4264,6 +4771,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let domains = Env::new();
@@ -4309,6 +4817,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let result = check(&spec, &Env::new(), &CheckerConfig::default());
@@ -4372,6 +4881,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let result1 = check(&spec1, &Env::new(), &CheckerConfig::default());
@@ -4424,6 +4934,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let result2 = check(&spec2, &Env::new(), &CheckerConfig::default());
