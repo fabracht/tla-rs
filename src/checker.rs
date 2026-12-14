@@ -2354,8 +2354,9 @@ impl TlcShapes {
     /// `SUBSET`, and what those rules build from them. Definitions, operators (of
     /// an instance too), `LET`s, the taken branch of a constant `IF` or `CASE`, a
     /// tuple's, record's or built function's element, and bound names (a set
-    /// map's by the members of its domain, an applied function's by its argument)
-    /// are followed; any other shape is `Unknown`.
+    /// map's by the members of its domain, an applied function's by its argument
+    /// when the members of its domain have the same form, since TLC binds the one
+    /// or the other) are followed; any other shape is `Unknown`.
     fn form(&mut self, expr: &Expr, scope: &TlcScope) -> TlcSet {
         let condition = |test: &Expr| eval(test, &mut scope.constants.clone(), scope.defs).ok();
         match expr {
@@ -2403,9 +2404,19 @@ impl TlcShapes {
                 _ => TlcSet::Unknown("an element of a tuple or function"),
             },
             Expr::FnApp(function, argument) => match function.as_ref() {
-                Expr::FnDef(bound, _, body) => {
+                Expr::FnDef(bound, domain, body) => {
                     let argument = self.form(argument, scope);
-                    self.bound_form(bound, argument, body, scope)
+                    let member = self.member_form(domain, scope);
+                    let bound_to = match (argument, member) {
+                        (TlcSet::Circular, _) | (_, TlcSet::Circular) => TlcSet::Circular,
+                        (left, right) if left == right && !matches!(left, TlcSet::Unknown(_)) => {
+                            left
+                        }
+                        _ => TlcSet::Unknown(
+                            "a built function applied to an argument, whose name TLC binds to the argument or to a member of the domain",
+                        ),
+                    };
+                    self.bound_form(bound, bound_to, body, scope)
                 }
                 _ => TlcSet::Unknown("a function application"),
             },
@@ -2447,8 +2458,9 @@ impl TlcShapes {
     }
 
     /// The form of `body` with `bound` of the form `form`: the members of a set
-    /// map's domain, or the argument a built function is applied to, which TLC
-    /// binds as it is. `bound` is renamed to a name no definition or constant has.
+    /// map's domain, or the form shared by the argument a built function is applied
+    /// to and the members of its domain. `bound` is renamed to a name no definition
+    /// or constant has.
     fn bound_form(
         &mut self,
         bound: &Arc<str>,
