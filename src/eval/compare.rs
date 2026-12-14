@@ -90,6 +90,11 @@ pub(crate) fn operand<T>(result: Result<T>) -> Result<T> {
     result
 }
 
+/// How many TLC errors from evaluating an operand have been raised so far.
+pub(crate) fn operand_errors() -> u64 {
+    OPERAND_ERRORS.with(Cell::get)
+}
+
 /// The membership test `test`, with TLC's error for an element it cannot compare
 /// with the members turned into FALSE where the current mode says so, unless the
 /// error came from evaluating an operand.

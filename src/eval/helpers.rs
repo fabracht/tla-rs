@@ -212,6 +212,36 @@ impl ResolvedDomain {
     }
 }
 
+/// `val`'s membership in both operands of a symbolic `\cup`, `\cap` or `\`,
+/// each operand evaluated as TLC builds both sets before testing membership: an
+/// error from evaluating an operand, or any error other than TLC's error for an
+/// element it cannot compare with the members, is returned; that error itself is
+/// kept for the operator to combine.
+fn membership_in_both(
+    val: &Value,
+    left: &Expr,
+    right: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<(Result<bool>, Result<bool>)> {
+    let mut side = |set: &Expr| {
+        let before = super::compare::operand_errors();
+        let result = in_set_symbolic(val, set, env, defs);
+        match result {
+            Err(error)
+                if super::compare::operand_errors() != before
+                    || !matches!(error, EvalError::Incomparable { .. }) =>
+            {
+                Err(error)
+            }
+            kept => Ok(kept),
+        }
+    };
+    let left = side(left)?;
+    let right = side(right)?;
+    Ok((left, right))
+}
+
 pub(crate) fn in_set_symbolic(
     val: &Value,
     set_expr: &Expr,
@@ -275,13 +305,25 @@ pub(crate) fn in_set_symbolic(
             Err(not_in_interval(val, lo, hi))
         }
         Expr::Union(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
-            Ok(in_set_symbolic(val, l, env, defs)? || in_set_symbolic(val, r, env, defs)?)
+            match membership_in_both(val, l, r, env, defs)? {
+                (Ok(true), _) | (_, Ok(true)) => Ok(true),
+                (Ok(false), _) | (_, Ok(false)) => Ok(false),
+                (incomparable, _) => incomparable,
+            }
         }
         Expr::Intersect(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
-            Ok(in_set_symbolic(val, l, env, defs)? && in_set_symbolic(val, r, env, defs)?)
+            match membership_in_both(val, l, r, env, defs)? {
+                (Ok(false), _) | (_, Ok(false)) => Ok(false),
+                (Ok(true), Ok(true)) => Ok(true),
+                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
+            }
         }
         Expr::SetMinus(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
-            Ok(in_set_symbolic(val, l, env, defs)? && !in_set_symbolic(val, r, env, defs)?)
+            match membership_in_both(val, l, r, env, defs)? {
+                (Ok(false), _) | (_, Ok(true)) => Ok(false),
+                (Ok(true), Ok(false)) => Ok(true),
+                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
+            }
         }
         Expr::Cartesian(sets) if operand(is_symbolic_set_expr(set_expr, env, defs))? => match val {
             Value::Tuple(t) if t.len() == sets.len() => every_part_contained(

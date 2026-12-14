@@ -6241,6 +6241,14 @@ fn test_should_error_comparing_values_of_different_kinds() {
             "membership_operand_kinds_in_next",
             "Attempted to check equality of integer 1 with non-integer: \"a\"",
         ),
+        (
+            "membership_union_operand_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
+        (
+            "membership_union_right_operand_kinds",
+            "Attempted to check equality of integer 1 with non-integer: \"a\"",
+        ),
     ] {
         let path = format!("test_cases/should_error/{name}.tla");
         for use_inference_engine in [false, true] {
