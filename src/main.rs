@@ -2,6 +2,7 @@
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -890,10 +891,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let unparsed_definitions: Vec<String> = spec
-        .unparsed_definitions()
-        .map(|unparsed| unparsed.to_string())
-        .collect();
+    let unparsed_definitions: BTreeSet<String> = if validate_only {
+        spec.unparsed_definitions()
+            .map(|unparsed| unparsed.to_string())
+            .chain(tla_checker::modules::module_parse_errors(
+                &spec,
+                Path::new(&spec_path),
+            ))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
 
     let mut domains = Env::new();
 

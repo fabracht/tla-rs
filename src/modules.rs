@@ -373,6 +373,40 @@ pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> boo
     false
 }
 
+pub fn module_parse_errors(spec: &Spec, spec_path: &Path) -> Vec<String> {
+    let root = spec_path.file_stem().map(|stem| stem.to_string_lossy());
+    let mut registry = ModuleRegistry::new();
+    let mut pending = referenced_modules(spec);
+    let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
+    let mut errors = Vec::new();
+    while let Some(module) = pending.pop() {
+        if crate::stdlib::is_stdlib_module(&module)
+            || root.as_deref() == Some(module.as_ref())
+            || !seen.insert(module.clone())
+        {
+            continue;
+        }
+        match registry.load(&module, spec_path) {
+            Ok(loaded) => {
+                errors.extend(loaded.unparsed_definitions().map(ToString::to_string));
+                pending.extend(referenced_modules(loaded));
+            }
+            Err(error @ ModuleError::ParseError(_)) => errors.push(error.describe(&module)),
+            Err(_) => continue,
+        }
+    }
+    errors
+}
+
+fn referenced_modules(spec: &Spec) -> Vec<Arc<str>> {
+    spec.extends
+        .iter()
+        .chain(spec.instances.iter().map(|inst| &inst.module_name))
+        .rev()
+        .cloned()
+        .collect()
+}
+
 fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
     let unnamed = instances
         .iter()

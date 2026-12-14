@@ -202,26 +202,45 @@ pub fn validate_spec(input: &ValidateSpecInput) -> ValidateSpecOutput {
         &input.constants,
         liveness_engine(input.liveness_engine),
     ) {
-        Ok(loaded) => match crate::checker::unimported_standard_operator(
-            &loaded.spec,
-            &loaded.spec.definitions,
-            Some(std::path::Path::new(&input.spec_path)),
-        ) {
-            Some(message) => ValidateSpecOutput::error(StructuredError::parse(message, None))
-                .with_warnings(loaded.warnings),
-            None => match crate::checker::liveness_property_error(
+        Ok(loaded) => {
+            let spec_path = Path::new(&input.spec_path);
+            let module_warnings: Vec<ParseWarning> =
+                crate::modules::module_parse_errors(&loaded.spec, spec_path)
+                    .into_iter()
+                    .filter(|message| {
+                        !loaded
+                            .warnings
+                            .iter()
+                            .any(|warning| &warning.message == message)
+                    })
+                    .map(|message| ParseWarning {
+                        message,
+                        span: None,
+                    })
+                    .collect();
+            let warnings: Vec<ParseWarning> =
+                loaded.warnings.into_iter().chain(module_warnings).collect();
+            match crate::checker::unimported_standard_operator(
                 &loaded.spec,
-                &loaded.domains,
-                &loaded.checker_config,
+                &loaded.spec.definitions,
+                Some(spec_path),
             ) {
-                Some(message) => ValidateSpecOutput::error(StructuredError::config(message))
-                    .with_warnings(loaded.warnings),
-                None => ValidateSpecOutput::ok(
-                    summarize_spec(&loaded.spec, &loaded.domains),
-                    loaded.warnings,
-                ),
-            },
-        },
+                Some(message) => ValidateSpecOutput::error(StructuredError::parse(message, None))
+                    .with_warnings(warnings),
+                None => match crate::checker::liveness_property_error(
+                    &loaded.spec,
+                    &loaded.domains,
+                    &loaded.checker_config,
+                ) {
+                    Some(message) => ValidateSpecOutput::error(StructuredError::config(message))
+                        .with_warnings(warnings),
+                    None => ValidateSpecOutput::ok(
+                        summarize_spec(&loaded.spec, &loaded.domains),
+                        warnings,
+                    ),
+                },
+            }
+        }
         Err(failed) => ValidateSpecOutput::error(failed.error).with_warnings(failed.warnings),
     }
 }

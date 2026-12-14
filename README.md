@@ -61,7 +61,7 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | `--export-md FILE` | With `--present`: write a Markdown walkthrough |
 | `--export-html FILE` | With `--present`: write a self-contained HTML walkthrough |
 | `--explorable` | With `--export-html`: embed the wasm engine for in-browser state exploration |
-| `--validate` | Parse and validate the spec without model checking |
+| `--validate` | Parse and validate the spec, and every module it reaches through `EXTENDS` or `INSTANCE`, without model checking |
 | `--json` | JSON output |
 | `-v`, `--verbose` | Verbose output (depth breakdowns, etc.) |
 | `-V`, `--version` | Show version information |
