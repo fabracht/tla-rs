@@ -16,12 +16,16 @@ trait CandidateTarget {
     fn insert(&mut self, idx: usize, val: Value);
     fn var_at(&self, idx: usize) -> &Arc<str>;
     fn note_not_enumerable(&mut self, idx: usize, source: String);
+    /// The first error raised where TLC may reach it, kept until the guards
+    /// above it decide whether TLC does (see [`collect_behind_guards`]).
+    fn pending_error(&mut self) -> &mut Option<EvalError>;
 }
 
 struct AllVarsTarget<'a> {
     vars: &'a [Arc<str>],
     all_candidates: &'a mut [BTreeSet<Value>],
     not_enumerable: &'a mut [Option<String>],
+    pending_error: Option<EvalError>,
 }
 
 impl CandidateTarget for AllVarsTarget<'_> {
@@ -39,6 +43,10 @@ impl CandidateTarget for AllVarsTarget<'_> {
 
     fn note_not_enumerable(&mut self, idx: usize, source: String) {
         self.not_enumerable[idx].get_or_insert(source);
+    }
+
+    fn pending_error(&mut self) -> &mut Option<EvalError> {
+        &mut self.pending_error
     }
 }
 
@@ -167,8 +175,12 @@ pub(crate) fn infer_all_candidates(
         vars,
         all_candidates: &mut all_candidates,
         not_enumerable: &mut not_enumerable,
+        pending_error: None,
     };
     collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new(), strict)?;
+    if let Some(error) = target.pending_error.take() {
+        return Err(error);
+    }
 
     for (i, var) in vars.iter().enumerate() {
         if !all_candidates[i].is_empty() {
@@ -271,18 +283,24 @@ pub(crate) fn bind_params(
     saved
 }
 
-/// The value a primed variable takes from `x' = value_side`: an error is
-/// returned when the equation is reached and `value_side` primes no variable.
-fn assigned_value(
+/// The value a primed variable takes from `x' = value_side`: an error is kept
+/// pending in `target` when the equation is reached and `value_side` primes no
+/// variable.
+fn assigned_value<T: CandidateTarget>(
     value_side: &Expr,
     env: &mut Env,
     defs: &Definitions,
     reached: bool,
-) -> Result<Option<Value>> {
+    target: &mut T,
+) -> Option<Value> {
     match eval(value_side, env, defs) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if reached && !contains_prime_ref(value_side, defs) => Err(error),
-        Err(_) => Ok(None),
+        Ok(value) => Some(value),
+        Err(error) => {
+            if reached && !contains_prime_ref(value_side, defs) {
+                target.pending_error().get_or_insert(error);
+            }
+            None
+        }
     }
 }
 
@@ -305,10 +323,11 @@ fn branch_taken(guards: &[(&Expr, bool)], env: &mut Env, defs: &Definitions) -> 
 }
 
 /// The candidates of `branch`, which TLC reaches when the branch it sits in is
-/// reached and `guards` take it. The guards are evaluated only when collecting
-/// `branch` as reached fails, so no guard is evaluated more often than without
-/// the check: a failure behind a guard that does not take the branch is
-/// discarded and the branch collected again as not reached.
+/// reached and `guards` take it. `branch` is collected once, as without the
+/// check, with its guards taken to hold; an error it raises is kept pending,
+/// and only then are the guards evaluated: it stays pending when they take the
+/// branch and is dropped when they do not. A guard's own error takes its place.
+/// So the check evaluates nothing in `branch` and no guard more often.
 fn collect_behind_guards<T: CandidateTarget>(
     guards: &[(&Expr, bool)],
     branch: &Expr,
@@ -318,16 +337,18 @@ fn collect_behind_guards<T: CandidateTarget>(
     expanding: &mut Vec<Arc<str>>,
     reached: bool,
 ) -> Result<()> {
-    match collect_candidates_impl(branch, env, defs, target, expanding, reached) {
-        Err(error) if reached => {
-            if branch_taken(guards, env, defs)? {
-                Err(error)
-            } else {
-                collect_candidates_impl(branch, env, defs, target, expanding, false)
-            }
-        }
-        collected => collected,
-    }
+    let outer = target.pending_error().take();
+    collect_candidates_impl(branch, env, defs, target, expanding, reached)?;
+    let kept = match target.pending_error().take() {
+        Some(error) => match branch_taken(guards, env, defs) {
+            Ok(true) => Some(error),
+            Ok(false) => None,
+            Err(guard_error) => Some(guard_error),
+        },
+        None => None,
+    };
+    *target.pending_error() = outer.or(kept);
+    Ok(())
 }
 
 /// A call of an instance operator: its parameters, the arguments it is called
@@ -373,10 +394,11 @@ fn collect_in_call<T: CandidateTarget>(
 /// holds, every `IF`/`CASE` guard and `=>` antecedent above it is unprimed and
 /// selects it, and every operator parameter it may read is bound. An evaluation
 /// error in the unprimed value of a reached `x' = value` is the spec's own error
-/// and is returned. Anywhere else an error only means the expression gives no
-/// candidate, since the primed variables it reads are not bound yet or are bound
-/// to candidates of other branches. With `reached`, the guards below are taken
-/// to hold until an error says otherwise (see [`collect_behind_guards`]).
+/// and is kept pending in `target`. Anywhere else an error only means the
+/// expression gives no candidate, since the primed variables it reads are not
+/// bound yet or are bound to candidates of other branches. With `reached`, the
+/// guards below are taken to hold until an error says otherwise (see
+/// [`collect_behind_guards`]); the collection never stops or repeats for it.
 fn collect_candidates_impl<T: CandidateTarget>(
     expr: &Expr,
     env: &mut Env,
@@ -389,13 +411,13 @@ fn collect_candidates_impl<T: CandidateTarget>(
         Expr::Eq(l, r) => {
             if let Expr::Prime(name) = l.as_ref()
                 && let Some(idx) = target.match_var(name)
-                && let Some(val) = assigned_value(r, env, defs, reached)?
+                && let Some(val) = assigned_value(r, env, defs, reached, target)
             {
                 target.insert(idx, val);
             }
             if let Expr::Prime(name) = r.as_ref()
                 && let Some(idx) = target.match_var(name)
-                && let Some(val) = assigned_value(l, env, defs, reached)?
+                && let Some(val) = assigned_value(l, env, defs, reached, target)
             {
                 target.insert(idx, val);
             }

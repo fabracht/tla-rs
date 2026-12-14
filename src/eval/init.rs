@@ -100,10 +100,14 @@ fn infer_init_candidates(
         unassigned,
         candidates: BTreeSet::new(),
         not_enumerable: None,
+        pending_error: None,
         expanding: Vec::new(),
         calls: 0,
     };
     collector.collect(init, env, defs, true)?;
+    if let Some(error) = collector.pending_error {
+        return Err(error);
+    }
     if collector.candidates.is_empty()
         && let Some(source) = collector.not_enumerable
     {
@@ -120,14 +124,16 @@ fn infer_init_candidates(
 /// on its path holds and every `IF`/`CASE` guard above it selects its branch.
 /// An evaluation error in a reached expression that reads no unassigned
 /// variable is the spec's own error and is returned; anywhere else an error
-/// only means the expression does not give a candidate. The conjunct before a
-/// reached one is evaluated only when the latter fails, so no conjunct is
-/// evaluated more often than without the check.
+/// only means the expression does not give a candidate. A conjunct is taken to
+/// hold for the one after it, whose error is kept in `pending_error`; the
+/// conjunct is evaluated only then, to keep the error or drop it. Nothing is
+/// collected twice, so the check evaluates nothing more often.
 struct Collector<'v> {
     var: &'v Arc<str>,
     unassigned: &'v [Arc<str>],
     candidates: BTreeSet<Value>,
     not_enumerable: Option<String>,
+    pending_error: Option<EvalError>,
     expanding: Vec<Arc<str>>,
     calls: usize,
 }
@@ -186,35 +192,50 @@ impl Collector<'_> {
         !super::ast_utils::references_state(expr, self.unassigned, defs)
     }
 
-    /// The value `var` takes from `var = value_side`: an error is returned when
-    /// the equation is reached and `value_side` reads no unassigned variable.
+    /// The value `var` takes from `var = value_side`: an error is kept pending
+    /// when the equation is reached and `value_side` reads no unassigned
+    /// variable.
     fn assigned_value(
-        &self,
+        &mut self,
         value_side: &Expr,
         env: &mut Env,
         defs: &Definitions,
         reached: bool,
-    ) -> Result<Option<Value>> {
+    ) -> Option<Value> {
         match eval(value_side, env, defs) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if reached && self.settled(value_side, defs) => Err(error),
-            Err(_) => Ok(None),
+            Ok(value) => Some(value),
+            Err(error) => {
+                if reached && self.settled(value_side, defs) {
+                    self.pending_error.get_or_insert(error);
+                }
+                None
+            }
         }
     }
 
-    /// The truth of a reached guard that reads no unassigned variable, its error
-    /// returned; `None` when the guard is not reached or reads one.
-    fn guard_truth(
-        &self,
+    /// Evaluates the guard of an `IF` or `CASE` branch, once, as without the
+    /// check. When the guard is reached and reads no unassigned variable, its
+    /// truth decides whether its branches are reached and its error is kept
+    /// pending; otherwise its truth is `None`.
+    fn guard(
+        &mut self,
         guard: &Expr,
         env: &mut Env,
         defs: &Definitions,
         reached: bool,
-    ) -> Result<Option<bool>> {
+    ) -> (Result<bool>, Option<bool>) {
+        let holds = eval_bool(guard, env, defs);
         if !reached || !self.settled(guard, defs) {
-            return Ok(None);
+            return (holds, None);
         }
-        eval_bool(guard, env, defs).map(Some)
+        let truth = match &holds {
+            Ok(value) => Some(*value),
+            Err(error) => {
+                self.pending_error.get_or_insert(error.clone());
+                None
+            }
+        };
+        (holds, truth)
     }
 
     /// Whether TLC goes past the conjunct `guard` with the variables assigned so
@@ -239,13 +260,13 @@ impl Collector<'_> {
             Expr::Eq(l, r) => {
                 if let Expr::Var(name) = l.as_ref()
                     && name == var
-                    && let Some(val) = self.assigned_value(r, env, defs, reached)?
+                    && let Some(val) = self.assigned_value(r, env, defs, reached)
                 {
                     self.candidates.insert(val);
                 }
                 if let Expr::Var(name) = r.as_ref()
                     && name == var
-                    && let Some(val) = self.assigned_value(l, env, defs, reached)?
+                    && let Some(val) = self.assigned_value(l, env, defs, reached)
                 {
                     self.candidates.insert(val);
                 }
@@ -279,11 +300,19 @@ impl Collector<'_> {
                 }
             }
             Expr::And(l, r) => {
+                let outer = self.pending_error.take();
                 let left = self.collect(l, env, defs, reached);
-                let mut right = self.collect(r, env, defs, reached);
-                if reached && right.is_err() && !self.passes_conjunct(l, env, defs)? {
-                    right = self.collect(r, env, defs, false);
-                }
+                let left_pending = self.pending_error.take();
+                let right = self.collect(r, env, defs, reached);
+                let kept = match self.pending_error.take() {
+                    Some(error) => match self.passes_conjunct(l, env, defs) {
+                        Ok(true) => Some(error),
+                        Ok(false) => None,
+                        Err(guard_error) => Some(guard_error),
+                    },
+                    None => None,
+                };
+                self.pending_error = outer.or(left_pending).or(kept);
                 if !fixes_variable(r, var, env, defs) {
                     left?;
                 }
@@ -378,11 +407,7 @@ impl Collector<'_> {
                 }
             }
             Expr::If(condition, then_branch, else_branch) => {
-                let truth = self.guard_truth(condition, env, defs, reached)?;
-                let condition = match truth {
-                    Some(holds) => Ok(holds),
-                    None => eval_bool(condition, env, defs),
-                };
+                let (condition, truth) = self.guard(condition, env, defs, reached);
                 if !matches!(condition, Ok(false)) {
                     self.collect(then_branch, env, defs, truth == Some(true))?;
                 }
@@ -393,12 +418,8 @@ impl Collector<'_> {
             Expr::Case(branches) => {
                 let mut undecided = reached;
                 for (guard, result) in branches {
-                    let truth = self.guard_truth(guard, env, defs, undecided)?;
+                    let (holds, truth) = self.guard(guard, env, defs, undecided);
                     undecided = truth == Some(false);
-                    let holds = match truth {
-                        Some(holds) => Ok(holds),
-                        None => eval_bool(guard, env, defs),
-                    };
                     if !matches!(holds, Ok(false)) {
                         self.collect(result, env, defs, truth == Some(true))?;
                     }
