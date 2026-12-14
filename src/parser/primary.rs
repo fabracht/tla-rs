@@ -6,6 +6,8 @@ use crate::lexer::Token;
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
 
+type LetBindings = Vec<(Arc<str>, Expr)>;
+
 #[derive(Debug, Clone)]
 pub(super) enum Binder {
     Name(Arc<str>),
@@ -901,9 +903,59 @@ impl Parser {
         }
     }
 
+    /// `LET defs IN body`. An infix definition `a \op b == e` is bound under
+    /// `ast::infix_key` of its symbol, a name no identifier can have, and its uses
+    /// from that definition to the end of `body` are renamed to it, so it does not
+    /// take the place of an operator `op` of the `LET` or around it. From the next
+    /// definition on, its symbol parses as that operator, also where the symbol is
+    /// built in or defined at the top level.
     pub(super) fn parse_let(&mut self) -> Result<Expr> {
-        let mut bindings = Vec::new();
         let scope_start = self.let_scope.len();
+        let infix_symbols = self.user_infix_ops.clone();
+        let parsed = self.parse_let_parts();
+        self.let_scope.truncate(scope_start);
+        self.user_infix_ops = infix_symbols;
+        let (mut bindings, mut body) = parsed?;
+
+        for defined in 0..bindings.len() {
+            let key = bindings[defined].0.clone();
+            if !key.starts_with('\\') {
+                continue;
+            }
+            let renaming = [(key.clone(), Expr::Var(key))];
+            for (_, binding) in bindings.iter_mut().skip(defined) {
+                *binding = crate::substitution::substitute_expr(binding, &renaming);
+            }
+            body = crate::substitution::substitute_expr(&body, &renaming);
+        }
+
+        let no_defs = crate::eval::Definitions::new();
+        for (var, binding) in bindings.into_iter().rev() {
+            let value = !matches!(binding, Expr::FnDef(..))
+                && crate::eval::parameterized_let_op(&binding).is_none();
+            body = if value
+                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
+            {
+                crate::substitution::substitute_expr(&body, &[(var, binding)])
+            } else {
+                Expr::Let(var, Box::new(binding), Box::new(body))
+            };
+        }
+
+        Ok(body)
+    }
+
+    /// The symbol of an infix definition `lhs \op rhs ==` whose `\op` is `offset`
+    /// tokens ahead.
+    fn infix_definition_at(&self, offset: usize) -> Option<Arc<str>> {
+        let symbol = Self::infix_op_name(self.peek_n(offset))?;
+        (matches!(self.peek_n(offset + 1), Token::Ident(_))
+            && *self.peek_n(offset + 2) == Token::EqEq)
+            .then_some(symbol)
+    }
+
+    fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
+        let mut bindings = Vec::new();
 
         loop {
             if *self.peek() == Token::Recursive {
@@ -914,7 +966,18 @@ impl Parser {
 
             let var = self.expect_ident()?;
 
-            if *self.peek() == Token::LBracket {
+            if let Some(symbol) = self.infix_definition_at(0) {
+                self.advance();
+                let rhs = self.expect_ident()?;
+                self.expect(Token::EqEq)?;
+                let body = self.parse_expr()?;
+                let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
+                bindings.push((
+                    crate::ast::infix_key(&symbol),
+                    Expr::Let("_params".into(), Box::new(params), Box::new(body)),
+                ));
+                self.user_infix_ops.insert(symbol);
+            } else if *self.peek() == Token::LBracket {
                 self.advance();
                 let binders = self.parse_function_binders()?;
                 self.expect(Token::RBracket)?;
@@ -951,11 +1014,10 @@ impl Parser {
             }
 
             if let Token::Ident(_) = self.peek()
-                && self.pos + 1 < self.tokens.len()
-                && matches!(
-                    self.tokens[self.pos + 1].value,
+                && (matches!(
+                    self.peek_n(1),
                     Token::EqEq | Token::LBracket | Token::LParen
-                )
+                ) || self.infix_definition_at(1).is_some())
             {
                 continue;
             }
@@ -964,24 +1026,8 @@ impl Parser {
         }
 
         self.expect(Token::Def)?;
-        let body_result = self.parse_expr();
-        self.let_scope.truncate(scope_start);
-        let mut body = body_result?;
-
-        let no_defs = crate::eval::Definitions::new();
-        for (var, binding) in bindings.into_iter().rev() {
-            let value = !matches!(binding, Expr::FnDef(..))
-                && crate::eval::parameterized_let_op(&binding).is_none();
-            body = if value
-                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
-            {
-                crate::substitution::substitute_expr(&body, &[(var, binding)])
-            } else {
-                Expr::Let(var, Box::new(binding), Box::new(body))
-            };
-        }
-
-        Ok(body)
+        let body = self.parse_expr()?;
+        Ok((bindings, body))
     }
 
     pub(super) fn parse_recursive_declaration(&mut self) -> Result<()> {

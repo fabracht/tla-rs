@@ -131,7 +131,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 |-------|-------------|
 | `IF P THEN e1 ELSE e2` | Conditional |
 | `CASE p1 -> e1 [] p2 -> e2` | Case expression |
-| `LET x == e IN body` | Local definition |
+| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`) or an infix operator (`a \succ b == e`, `a ** b == e`) |
 
 ### State Operators
 | ASCII | Description |
@@ -315,7 +315,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 | Feature | Description |
 |---------|-------------|
 | Unbounded `\E` / `\A` | `\E x : P` / `\A x : P` without domain (the universe cannot be enumerated). Unbounded `CHOOSE` is supported for the `x \notin S` and `x = e` patterns. |
-| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Symbol operators have SANY's precedence; backslash names that tla-rs does not build in, such as `\prec` and `\star`, parse at the additive level ([#468](https://github.com/fabracht/tla-rs/issues/468)); inside a `LET` they do not parse ([#261](https://github.com/fabracht/tla-rs/issues/261)). |
+| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Symbol operators have SANY's precedence; backslash names that tla-rs does not build in, such as `\prec` and `\star`, parse at the additive level ([#468](https://github.com/fabracht/tla-rs/issues/468)). Infix definitions work in a `LET` too (`LET a \succ b == a > b IN 2 \succ 1`). |
 | Temporal quantifiers | `\EE x : F` and `\AA x : F` do not parse. |
 | `-+->` | The "while-plus" operator does not parse. |
 
