@@ -494,6 +494,78 @@ fn test_should_pass_init_through_operators_on_both_engines() {
     }
 }
 
+#[test]
+fn test_should_pass_unchanged_bound_name_on_both_engines() {
+    let path = Path::new("test_cases/should_pass/unchanged_bound_name/unchanged_bound_name.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(path, config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats)
+                if stats.states_explored == 192 && stats.transitions == 704),
+            "unchanged_bound_name.tla (inference engine: {use_inference_engine}): expected 192 \
+             states and 704 transitions, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_of_value_bound_name_under_inference() {
+    let path = Path::new(
+        "test_cases/should_error/unchanged_value_bound_name/unchanged_value_bound_name.tla",
+    );
+    let walker = check_loaded(path, CheckerConfig::default());
+    assert!(
+        matches!(&walker, CheckResult::Ok(stats)
+            if stats.states_explored == 1 && stats.transitions == 0),
+        "unchanged_value_bound_name.tla (default engine): expected 1 state, got: {walker:?}"
+    );
+    let inference = check_loaded(
+        path,
+        CheckerConfig {
+            use_inference_engine: true,
+            ..Default::default()
+        },
+    );
+    match inference {
+        CheckResult::NextError(e, ..) => {
+            assert!(e.to_string().contains("undefined variable"), "got: {e}")
+        }
+        other => panic!(
+            "unchanged_value_bound_name.tla (inference engine): expected an undefined variable \
+             error, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_let_operator_capture_and_operator_arguments_on_both_engines() {
+    for (name, states, transitions) in [
+        ("primed_parameter_let_operator", 2, 2),
+        ("random_element_argument", 5, 5),
+        ("higher_order_inner_binder", 3, 2),
+        ("higher_order_free_name", 3, 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats)
+                    if stats.states_explored == states && stats.transitions == transitions),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states and {transitions} transitions, got: {result:?}"
+            );
+        }
+    }
+}
+
 /// A parameterized `LET` operator (`LET Double(n) == n * 2 IN Double(x) < 8`)
 /// used in an invariant must resolve on both engines — the parser encodes it as a
 /// `_params` marker that the evaluator now expands into a definition.
