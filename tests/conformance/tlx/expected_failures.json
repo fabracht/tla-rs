@@ -124,14 +124,6 @@
   "reason": "module DyadicRationals is not shipped: instance_error: module DyadicRationals not found (no file DyadicRationals.tla in spec directory)"
  },
  {
-  "id": "E4",
-  "tlc": "error",
-  "observed": "pass 4",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 299
- },
- {
   "id": "E5",
   "tlc": "error",
   "observed": "pass 3",

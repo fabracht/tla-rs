@@ -5,6 +5,7 @@ use crate::lexer::Token;
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
+use super::precedence::{self, Fixity, OperatorSegment, OperatorUse};
 
 #[derive(Clone, Copy, PartialEq)]
 enum InfixLevel {
@@ -37,7 +38,36 @@ impl InfixLevel {
 
 impl Parser {
     pub fn parse_expr(&mut self) -> Result<Expr> {
-        self.parse_implies()
+        self.in_own_segment(Self::parse_implies)
+    }
+
+    pub(super) fn in_own_segment(&mut self, parse: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        self.operator_segments.push(OperatorSegment::default());
+        let parsed = parse(self);
+        self.operator_segments.pop();
+        parsed
+    }
+
+    pub(super) fn parse_bound_domain(&mut self) -> Result<Expr> {
+        self.in_own_segment(Self::parse_range)
+    }
+
+    fn advance_operator(&mut self, fixity: Fixity) -> Result<Token> {
+        if let Some(operator) = precedence::operator(self.peek(), fixity) {
+            let span = self.current_span();
+            let conflict = self
+                .operator_segments
+                .last_mut()
+                .and_then(|segment| segment.take(OperatorUse { operator, span }));
+            if let Some(left) = conflict {
+                return Err(ParseError::new(format!(
+                    "precedence conflict between `{}` and `{}`: parenthesize",
+                    left.operator.symbol, operator.symbol
+                ))
+                .with_span(left.span.merge(span)));
+            }
+        }
+        Ok(self.advance())
     }
 
     fn parse_implies(&mut self) -> Result<Expr> {
@@ -49,13 +79,13 @@ impl Parser {
     /// condition as an infix conjunction, and `=>` or `<=>` after it takes the
     /// whole conjunction, as in SANY.
     pub(super) fn parse_if_condition(&mut self) -> Result<Expr> {
-        self.parse_implication(Self::parse_continued_disjunction)
+        self.in_own_segment(|parser| parser.parse_implication(Self::parse_continued_disjunction))
     }
 
     fn parse_continued_disjunction(&mut self) -> Result<Expr> {
         let mut left = self.parse_or()?;
         while *self.peek() == Token::And && !self.at_enclosing_bullet() {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_and_conjunct(None)?;
             left = Expr::And(Box::new(left), Box::new(right));
         }
@@ -69,7 +99,7 @@ impl Parser {
     fn parse_implication(&mut self, operand: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
         let mut left = self.parse_equivalence(operand)?;
         while *self.peek() == Token::Implies && !self.at_enclosing_bullet() {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_equivalence(operand)?;
             left = Expr::Implies(Box::new(left), Box::new(right));
         }
@@ -87,7 +117,7 @@ impl Parser {
             if self.at_enclosing_bullet() {
                 break;
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = operand(self)?;
             left = combine(Box::new(left), Box::new(right));
         }
@@ -100,6 +130,9 @@ impl Parser {
         };
         let separator = self.label_separator_offset()?;
         self.pos += separator + 1;
+        if let Some(segment) = self.operator_segments.last_mut() {
+            segment.mark_labeled();
+        }
         Some(name)
     }
 
@@ -147,7 +180,10 @@ impl Parser {
                     break;
                 }
             }
-            self.advance();
+            match bullet {
+                Some(_) => self.advance(),
+                None => self.advance_operator(Fixity::Infix)?,
+            };
             let label = self.consume_label();
             item_line = self.current_line();
             let right = match bullet {
@@ -180,7 +216,7 @@ impl Parser {
     /// implications included, that ends at the first token at or left of `column`.
     pub(super) fn parse_bullet_item(&mut self, column: u32) -> Result<Expr> {
         self.list_col_stack.push(column);
-        let item = self.parse_implies();
+        let item = self.in_own_segment(Self::parse_implies);
         self.list_col_stack.pop();
         item
     }
@@ -212,7 +248,7 @@ impl Parser {
             {
                 break;
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_comparison()?;
             result = Expr::And(Box::new(result), Box::new(right));
         }
@@ -229,7 +265,7 @@ impl Parser {
             {
                 break;
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let label = self.consume_label();
             let right = self.parse_and_conjunct(Some(list_col))?;
             let right = wrap_with_label(right, label);
@@ -271,7 +307,11 @@ impl Parser {
                     } else {
                         list_anchor = Some((self.current_column(), self.current_line()));
                     }
-                    self.advance();
+                    if bulleted {
+                        self.advance();
+                    } else {
+                        self.advance_operator(Fixity::Infix)?;
+                    }
                     let label = self.consume_label();
                     let right = match list_anchor {
                         Some((lc, _)) if bulleted => self.parse_bullet_item(lc)?,
@@ -282,7 +322,7 @@ impl Parser {
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_and_conjunct(list_anchor.map(|(c, _)| c))?;
                     left = Expr::ActionCompose(Box::new(left), Box::new(right));
                 }
@@ -322,7 +362,7 @@ impl Parser {
             if chain.as_ref().is_some_and(|taken| *taken != operator) {
                 return Err(self.junction_conflict());
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let label = self.consume_label();
             let mut right = match operator {
                 Token::Or if *self.peek() == Token::And => self.parse_and_list(false)?,
@@ -330,7 +370,7 @@ impl Parser {
                 _ => self.parse_and_conjunct(None)?,
             };
             while *self.peek() == Token::ActionCompose {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let composed = self.parse_and_conjunct(None)?;
                 right = Expr::ActionCompose(Box::new(right), Box::new(composed));
             }
@@ -357,7 +397,7 @@ impl Parser {
     }
 
     fn parse_single_implies(&mut self) -> Result<Expr> {
-        self.parse_implication(Self::parse_single_or)
+        self.in_own_segment(|parser| parser.parse_implication(Self::parse_single_or))
     }
 
     fn parse_single_or(&mut self) -> Result<Expr> {
@@ -366,7 +406,7 @@ impl Parser {
             if self.at_enclosing_bullet() {
                 break;
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = match self.consume_label() {
                 Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
                 None if *self.peek() == Token::And => {
@@ -418,7 +458,7 @@ impl Parser {
                     if self.at_enclosing_bullet() {
                         break;
                     }
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = match self.consume_label() {
                         Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
                         None => self.parse_comparison()?,
@@ -426,7 +466,7 @@ impl Parser {
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_comparison()?;
                     left = Expr::ActionCompose(Box::new(left), Box::new(right));
                 }
@@ -437,7 +477,7 @@ impl Parser {
     }
 
     pub(super) fn parse_quantifier_body(&mut self) -> Result<Expr> {
-        self.parse_implication(Self::parse_quantifier_or)
+        self.in_own_segment(|parser| parser.parse_implication(Self::parse_quantifier_or))
     }
 
     fn parse_quantifier_or(&mut self) -> Result<Expr> {
@@ -446,7 +486,7 @@ impl Parser {
             if self.at_enclosing_bullet() {
                 break;
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = match self.consume_label() {
                 Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
                 None => self.parse_quantifier_and()?,
@@ -464,7 +504,7 @@ impl Parser {
                     if self.at_enclosing_bullet() {
                         break;
                     }
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = match self.consume_label() {
                         Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
                         None => self.parse_comparison()?,
@@ -472,7 +512,7 @@ impl Parser {
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
                 Token::ActionCompose => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_comparison()?;
                     left = Expr::ActionCompose(Box::new(left), Box::new(right));
                 }
@@ -484,79 +524,79 @@ impl Parser {
 
     pub(super) fn parse_comparison(&mut self) -> Result<Expr> {
         if matches!(self.peek(), Token::Not) {
-            self.advance();
+            self.advance_operator(Fixity::Prefix)?;
             let expr = self.parse_comparison()?;
             return Ok(Expr::Not(Box::new(expr)));
         }
         let left = self.parse_fn_merge()?;
         if let Some(name) = self.peek_infix(InfixLevel::Relation) {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_fn_merge()?;
             return Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)));
         }
         match self.peek() {
             Token::Eq => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Eq(Box::new(left), Box::new(right)))
             }
             Token::Neq => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Neq(Box::new(left), Box::new(right)))
             }
             Token::Lt => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Lt(Box::new(left), Box::new(right)))
             }
             Token::Le => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Le(Box::new(left), Box::new(right)))
             }
             Token::Gt => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Gt(Box::new(left), Box::new(right)))
             }
             Token::Ge => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Ge(Box::new(left), Box::new(right)))
             }
             Token::In => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::In(Box::new(left), Box::new(right)))
             }
             Token::NotIn => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::NotIn(Box::new(left), Box::new(right)))
             }
             Token::Subseteq => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Subset(Box::new(left), Box::new(right)))
             }
             Token::ProperSubset => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::ProperSubset(Box::new(left), Box::new(right)))
             }
             Token::Supseteq => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::Subset(Box::new(right), Box::new(left)))
             }
             Token::ProperSupset => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::ProperSubset(Box::new(right), Box::new(left)))
             }
             Token::SqSubseteq => {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_fn_merge()?;
                 Ok(Expr::SqSubseteq(Box::new(left), Box::new(right)))
             }
@@ -588,7 +628,7 @@ impl Parser {
             if user.is_none() && *self.peek() != Token::AtAt {
                 return Ok(left);
             }
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = Box::new(self.parse_maps_to()?);
             left = match user {
                 Some(name) => Expr::CustomOp(name, Box::new(left), right),
@@ -600,11 +640,11 @@ impl Parser {
     fn parse_maps_to(&mut self) -> Result<Expr> {
         let left = self.parse_range()?;
         if let Some(name) = self.peek_infix(InfixLevel::MapsTo) {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_range()?;
             Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)))
         } else if *self.peek() == Token::ColonGt {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_range()?;
             Ok(Expr::SingleFn(Box::new(left), Box::new(right)))
         } else {
@@ -615,11 +655,11 @@ impl Parser {
     pub(super) fn parse_range(&mut self) -> Result<Expr> {
         let left = self.parse_additive()?;
         if let Some(name) = self.peek_infix(InfixLevel::Range) {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_additive()?;
             Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)))
         } else if *self.peek() == Token::DotDot {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let right = self.parse_additive()?;
             Ok(Expr::SetRange(Box::new(left), Box::new(right)))
         } else {
@@ -635,7 +675,7 @@ impl Parser {
                 .into_iter()
                 .find_map(|level| self.peek_infix(level).map(|name| (level, name)));
             if let Some((level, name)) = user {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_difference(level == InfixLevel::Sum)?;
                 left = Expr::CustomOp(name, Box::new(left), Box::new(right));
                 in_product = false;
@@ -643,32 +683,32 @@ impl Parser {
             }
             match self.peek() {
                 Token::Plus => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::Add(Box::new(left), Box::new(right));
                 }
                 Token::Minus => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::Sub(Box::new(left), Box::new(right));
                 }
                 Token::Union => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::Union(Box::new(left), Box::new(right));
                 }
                 Token::Intersect => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::Intersect(Box::new(left), Box::new(right));
                 }
                 Token::SetMinus => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::SetMinus(Box::new(left), Box::new(right));
                 }
                 Token::Times => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = match left {
                         Expr::Cartesian(mut sets) if in_product => {
@@ -681,17 +721,17 @@ impl Parser {
                     continue;
                 }
                 Token::Concat => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::Concat(Box::new(left), Box::new(right));
                 }
                 Token::BagAdd => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::BagAdd(Box::new(left), Box::new(right));
                 }
                 Token::BagSub => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_difference(false)?;
                     left = Expr::BagSub(Box::new(left), Box::new(right));
                 }
@@ -706,11 +746,11 @@ impl Parser {
         let mut left = self.parse_multiplicative()?;
         loop {
             if let Some(name) = self.peek_infix(InfixLevel::Difference) {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_multiplicative()?;
                 left = Expr::CustomOp(name, Box::new(left), Box::new(right));
             } else if takes_minus && *self.peek() == Token::Minus {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_multiplicative()?;
                 left = Expr::Sub(Box::new(left), Box::new(right));
             } else {
@@ -722,7 +762,7 @@ impl Parser {
     fn parse_multiplicative(&mut self) -> Result<Expr> {
         let first = match self.peek() {
             Token::Minus => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 self.parse_negated_product()?
             }
             _ => self.parse_exponential()?,
@@ -733,7 +773,7 @@ impl Parser {
     fn parse_negated_product(&mut self) -> Result<Expr> {
         let operand = match self.peek() {
             Token::Minus => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 self.parse_negated_product()?
             }
             _ => {
@@ -748,14 +788,14 @@ impl Parser {
         let mut left = first;
         loop {
             if let Some(name) = self.peek_infix(InfixLevel::Product) {
-                self.advance();
+                self.advance_operator(Fixity::Infix)?;
                 let right = self.parse_exponential()?;
                 left = Expr::CustomOp(name, Box::new(left), Box::new(right));
                 continue;
             }
             match self.peek() {
                 Token::Star => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_exponential()?;
                     left = Expr::Mul(Box::new(left), Box::new(right));
                 }
@@ -769,22 +809,22 @@ impl Parser {
                             .to_string(),
                         span,
                     ));
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_exponential()?;
                     left = Expr::Div(Box::new(left), Box::new(right));
                 }
                 Token::Div | Token::Slash => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_exponential()?;
                     left = Expr::Div(Box::new(left), Box::new(right));
                 }
                 Token::Mod if with_mod => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_exponential()?;
                     left = Expr::Mod(Box::new(left), Box::new(right));
                 }
                 Token::Ampersand => {
-                    self.advance();
+                    self.advance_operator(Fixity::Infix)?;
                     let right = self.parse_exponential()?;
                     left = Expr::BitwiseAnd(Box::new(left), Box::new(right));
                 }
@@ -797,11 +837,11 @@ impl Parser {
     fn parse_exponential(&mut self) -> Result<Expr> {
         let base = self.parse_unary()?;
         if let Some(name) = self.peek_infix(InfixLevel::Power) {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let exp = self.parse_exponential()?;
             Ok(Expr::CustomOp(name, Box::new(base), Box::new(exp)))
         } else if matches!(self.peek(), Token::Caret) {
-            self.advance();
+            self.advance_operator(Fixity::Infix)?;
             let exp = self.parse_exponential()?;
             Ok(Expr::Exp(Box::new(base), Box::new(exp)))
         } else {
@@ -833,27 +873,27 @@ impl Parser {
         }
         match self.peek() {
             Token::Not => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Not(Box::new(expr)))
             }
             Token::Minus => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Neg(Box::new(expr)))
             }
             Token::Domain => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Domain(Box::new(expr)))
             }
             Token::Subset => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Powerset(Box::new(expr)))
             }
             Token::BigUnion => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::BigUnion(Box::new(expr)))
             }
@@ -1092,7 +1132,7 @@ impl Parser {
                 self.parse_postfix_ops(Expr::CopiesIn(Box::new(elem), Box::new(bag)))
             }
             Token::Unchanged => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 self.parse_unchanged()
             }
             Token::Choose => {
@@ -1124,12 +1164,12 @@ impl Parser {
                 self.parse_let()
             }
             Token::Eventually => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let inner = self.parse_unary()?;
                 Ok(Expr::Eventually(Box::new(inner)))
             }
             Token::Always => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 if *self.peek() == Token::LBracket {
                     self.advance();
                     let action = self.parse_expr()?;
@@ -1145,7 +1185,7 @@ impl Parser {
                 Ok(Expr::Always(Box::new(inner)))
             }
             Token::Enabled => {
-                self.advance();
+                self.advance_operator(Fixity::Prefix)?;
                 let action = self.parse_unary()?;
                 Ok(Expr::EnabledOp(Box::new(action)))
             }
@@ -1428,7 +1468,7 @@ impl Parser {
         loop {
             match self.peek() {
                 Token::Prime => {
-                    self.advance();
+                    self.advance_operator(Fixity::Postfix)?;
                     expr = self.prime_distribute(&expr, &mut Vec::new());
                 }
                 Token::LBracket => {
@@ -1458,11 +1498,11 @@ impl Parser {
                     expr = Expr::RecordAccess(Box::new(expr), field);
                 }
                 Token::TransitiveClosure => {
-                    self.advance();
+                    self.advance_operator(Fixity::Postfix)?;
                     expr = Expr::TransitiveClosure(Box::new(expr));
                 }
                 Token::ReflexiveTransitiveClosure => {
-                    self.advance();
+                    self.advance_operator(Fixity::Postfix)?;
                     expr = Expr::ReflexiveTransitiveClosure(Box::new(expr));
                 }
                 Token::Bang => {
