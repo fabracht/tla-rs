@@ -133,3 +133,75 @@ fn a_dropped_temporal_part_names_the_specification() {
         "stderr: {stderr}"
     );
 }
+
+fn validate_instanced_module_case(spec: &str, expected: &str) {
+    let output = validate("test_cases/should_error/validate_instanced_modules", spec);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success(),
+        "{spec}: stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches(expected).count(),
+        1,
+        "{spec}: stderr: {stderr}"
+    );
+}
+
+const INNER_BAD: &str =
+    "Parse error: `Bad` is defined, but its definition did not parse: inner.tla:3:12";
+
+#[test]
+fn validate_reports_a_module_reached_only_through_a_named_instance() {
+    validate_instanced_module_case("Named.tla", INNER_BAD);
+}
+
+#[test]
+fn validate_reports_a_module_instanced_by_an_extended_module() {
+    validate_instanced_module_case("Nested.tla", INNER_BAD);
+}
+
+#[test]
+fn validate_reports_a_module_reached_through_a_parameterized_instance() {
+    validate_instanced_module_case("Param.tla", INNER_BAD);
+}
+
+#[test]
+fn validate_reports_a_module_reached_through_a_let_instance() {
+    validate_instanced_module_case("LetInstance.tla", INNER_BAD);
+}
+
+#[test]
+fn validate_reports_an_extended_definition_the_root_redefines() {
+    validate_instanced_module_case(
+        "Redefined.tla",
+        "Parse error: `Unused` is defined, but its definition did not parse: ulib.tla:4:15",
+    );
+}
+
+#[test]
+fn validate_reports_an_instanced_module_that_does_not_parse() {
+    validate_instanced_module_case(
+        "BrokenModule.tla",
+        "Parse error: parse error in module broken: broken.tla:4:1",
+    );
+}
+
+#[test]
+fn validate_reports_unparsed_definitions_in_definition_order() {
+    let output = validate("test_cases/should_error", "let_recursive_redeclared.tla");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let position = |name: &str| {
+        stderr
+            .find(&format!(
+                "`{name}` is defined, but its definition did not parse"
+            ))
+            .unwrap_or(usize::MAX)
+    };
+    assert!(
+        position("DeclaredTwice") < position("DeclaredTwiceInOne"),
+        "{stderr}"
+    );
+    assert!(position("DeclaredTwiceInOne") < usize::MAX, "{stderr}");
+}

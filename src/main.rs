@@ -911,10 +911,22 @@ fn main() -> ExitCode {
         return exit_with(ExitStatus::ErrorSpecParse);
     }
 
-    let unparsed_definitions: Vec<String> = spec
-        .unparsed_definitions()
-        .map(|unparsed| unparsed.to_string())
-        .collect();
+    let unparsed_definitions: Vec<String> = if validate_only {
+        spec.unparsed_definitions()
+            .map(|unparsed| unparsed.to_string())
+            .chain(tla_checker::modules::module_parse_errors(
+                &spec,
+                Path::new(&spec_path),
+            ))
+            .fold(Vec::new(), |mut reported, message| {
+                if !reported.contains(&message) {
+                    reported.push(message);
+                }
+                reported
+            })
+    } else {
+        Vec::new()
+    };
 
     let mut domains = Env::new();
 
