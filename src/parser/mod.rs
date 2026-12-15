@@ -17,17 +17,21 @@ use crate::span::Spanned;
 
 pub(crate) type Result<T> = std::result::Result<T, ParseError>;
 
-/// Operator substitutions from a cfg (`Op <- Def`), keyed by `Op`.
-pub type OperatorOverrides = BTreeMap<Arc<str>, Override>;
+/// Operator substitutions from a cfg (`Op <- Def`, `Op <- [M] Def`), keyed by
+/// `Op`: one for each definition of `Op` that is replaced.
+pub type OperatorOverrides = BTreeMap<Arc<str>, Vec<Override>>;
 
-/// The replacement of one operator, and the module whose definition of it the
-/// root module sees (`None` for a built-in). As in TLC, that definition is replaced
-/// wherever it is used; a module that defines an operator of the same name itself
-/// keeps its own.
+/// The replacement of one definition of an operator: the module holding it
+/// (`None` for a built-in) and the modules whose uses of the operator name it,
+/// those that see no other definition of it. As in TLC, that definition is
+/// replaced wherever it is used; a module that sees another definition of the
+/// same name keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Override {
     pub target: Arc<str>,
     pub home: Option<Arc<str>>,
+    pub users: BTreeSet<Arc<str>>,
+    pub seen_by_root: bool,
 }
 
 /// The name in the `---- MODULE Name ----` header of `input`, which the lexer

@@ -379,6 +379,246 @@ pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> boo
     false
 }
 
+/// The modules of the spec whose root module is `spec`: those it extends and
+/// instances, transitively, standard modules included, as TLC lists the modules a
+/// cfg directive scoped to a module (`Op <- [M] Def`) can name.
+pub struct SpecModules {
+    registry: ModuleRegistry,
+    spec_path: PathBuf,
+    modules: Vec<Arc<str>>,
+}
+
+impl SpecModules {
+    pub fn new(spec: &Spec, spec_path: &Path) -> Self {
+        let mut registry = ModuleRegistry::new();
+        let mut modules: Vec<Arc<str>> = Vec::new();
+        let mut pending = used_modules(&spec.extends, &spec.instances);
+        while let Some(module) = pending.pop() {
+            if modules.contains(&module) {
+                continue;
+            }
+            modules.push(module.clone());
+            if crate::stdlib::is_stdlib_module(&module) {
+                continue;
+            }
+            if let Ok(loaded) = registry.load(&module, spec_path) {
+                pending.extend(used_modules(&loaded.extends, &loaded.instances));
+            }
+        }
+        Self {
+            registry,
+            spec_path: spec_path.to_path_buf(),
+            modules,
+        }
+    }
+
+    pub fn contains(&self, module: &str) -> bool {
+        self.modules.iter().any(|known| known.as_ref() == module)
+    }
+
+    /// The module `module` loaded, `None` for a standard module or one that does
+    /// not load.
+    fn load(&mut self, module: &str) -> Option<&Spec> {
+        if crate::stdlib::is_stdlib_module(module) {
+            return None;
+        }
+        self.registry.load(module, &self.spec_path).ok()
+    }
+
+    /// Whether `module` declares `name` a `CONSTANT`.
+    pub fn declares_constant(&mut self, module: &str, name: &str) -> bool {
+        self.load(module)
+            .is_some_and(|loaded| loaded.constants.iter().any(|c| c.as_ref() == name))
+    }
+
+    /// The parameters of the definition of `name` written in `module`.
+    pub fn parameter_count(&mut self, module: &str, name: &str) -> Option<usize> {
+        self.load(module)
+            .and_then(|loaded| loaded.definitions.get(name))
+            .map(|(params, _)| params.len())
+    }
+
+    /// The module holding the definition of `name` that `module` sees: `module`
+    /// itself when it defines `name`, else the one it extends or instances without
+    /// a name, as [`definition_home`] finds it for the root.
+    pub fn home_seen_by(
+        &mut self,
+        module: &str,
+        name: &str,
+        visible_only: bool,
+    ) -> Option<Arc<str>> {
+        let loaded = self.load(module)?;
+        if loaded.definitions.contains_key(name) {
+            return Some(Arc::from(module));
+        }
+        let imported = imported_modules(&loaded.extends, &loaded.instances);
+        home_among(
+            &imported,
+            name,
+            &self.spec_path,
+            &mut self.registry,
+            &mut vec![Arc::from(module)],
+            visible_only,
+        )
+    }
+
+    /// The modules other than the root whose uses of `name` refer to its
+    /// definition in `home` (`None`: the built-in operator).
+    pub fn users(
+        &mut self,
+        name: &str,
+        home: Option<&Arc<str>>,
+        visible_only: bool,
+    ) -> BTreeSet<Arc<str>> {
+        let modules = self.modules.clone();
+        modules
+            .into_iter()
+            .filter(|module| !crate::stdlib::is_stdlib_module(module))
+            .filter(|module| {
+                !self.declares_constant(module, name)
+                    && self.home_seen_by(module, name, visible_only).as_ref() == home
+            })
+            .collect()
+    }
+
+    /// The definitions of `name` the module `module` reaches, nearest first, as
+    /// TLC builds them: a module extending another, or instancing it without
+    /// substituting anything, shares its definition; one instancing it with
+    /// substitutions holds a copy of it, which a replacement of the copy changes
+    /// and a replacement of what it copies changes too. The last is the module
+    /// whose text defines `name`, `None` for a built-in operator. Empty when
+    /// `module` reaches no definition of `name`.
+    pub fn definition_chain(&mut self, module: &str, name: &str) -> Vec<Option<Arc<str>>> {
+        let Some(loaded) = self.load(module) else {
+            return Vec::new();
+        };
+        let defines = loaded.definitions.contains_key(name);
+        let declares = loaded.constants.iter().any(|c| c.as_ref() == name);
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        if declares {
+            return Vec::new();
+        }
+        if defines {
+            return vec![Some(Arc::from(module))];
+        }
+        self.imported_chain(
+            module,
+            &extends,
+            &instances,
+            name,
+            &mut vec![Arc::from(module)],
+        )
+    }
+
+    /// [`Self::definition_chain`] for the root module `root`, named `root_name`.
+    pub fn root_definition_chain(
+        &mut self,
+        root: &Spec,
+        root_name: &Arc<str>,
+        name: &str,
+    ) -> Vec<Option<Arc<str>>> {
+        if root.constants.iter().any(|c| c.as_ref() == name) {
+            return Vec::new();
+        }
+        if root.definitions.contains_key(name) {
+            return vec![Some(root_name.clone())];
+        }
+        self.imported_chain(
+            root_name,
+            &root.extends,
+            &root.instances,
+            name,
+            &mut vec![root_name.clone()],
+        )
+    }
+
+    fn imported_chain(
+        &mut self,
+        module: &str,
+        extends: &[Arc<str>],
+        instances: &[InstanceDecl],
+        name: &str,
+        visiting: &mut Vec<Arc<str>>,
+    ) -> Vec<Option<Arc<str>>> {
+        let shared = extends.iter().map(|module| (module, None));
+        let instanced = instances
+            .iter()
+            .filter(|inst| inst.alias.is_none())
+            .map(|inst| (&inst.module_name, Some(!inst.substitutions.is_empty())));
+        let mut chain = Vec::new();
+        for (imported, substituted) in shared.chain(instanced) {
+            if visiting.contains(imported) {
+                continue;
+            }
+            let reached = if crate::stdlib::is_stdlib_module(imported) {
+                match crate::parser::builtin_arity(name) {
+                    Some(_) => vec![None],
+                    None => Vec::new(),
+                }
+            } else {
+                let Some(loaded) = self.load(imported) else {
+                    continue;
+                };
+                let copied = substituted.is_some_and(|substituted| {
+                    substituted || !loaded.constants.is_empty() || !loaded.vars.is_empty()
+                });
+                let defines = loaded.definitions.contains_key(name);
+                let declares = loaded.constants.iter().any(|c| c.as_ref() == name);
+                let (next_extends, next_instances) =
+                    (loaded.extends.clone(), loaded.instances.clone());
+                let reached = match (declares, defines) {
+                    (true, _) => Vec::new(),
+                    (false, true) => vec![Some(imported.clone())],
+                    (false, false) => {
+                        visiting.push(imported.clone());
+                        let reached = self.imported_chain(
+                            imported,
+                            &next_extends,
+                            &next_instances,
+                            name,
+                            visiting,
+                        );
+                        visiting.pop();
+                        reached
+                    }
+                };
+                if copied && !reached.is_empty() {
+                    std::iter::once(Some(Arc::from(module)))
+                        .chain(reached)
+                        .collect()
+                } else {
+                    reached
+                }
+            };
+            if !reached.is_empty() {
+                chain = reached;
+            }
+        }
+        chain
+    }
+
+    /// The modules other than the root whose uses of `name` reach its
+    /// definition in `home`, the copy it holds or the definition it is written
+    /// in (`None`: the built-in operator), per [`Self::definition_chain`].
+    pub fn reaching(&mut self, name: &str, home: Option<&Arc<str>>) -> BTreeSet<Arc<str>> {
+        let modules = self.modules.clone();
+        let home = home.cloned();
+        modules
+            .into_iter()
+            .filter(|module| !crate::stdlib::is_stdlib_module(module))
+            .filter(|module| self.definition_chain(module, name).contains(&home))
+            .collect()
+    }
+}
+
+fn used_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
+    extends
+        .iter()
+        .chain(instances.iter().map(|inst| &inst.module_name))
+        .cloned()
+        .collect()
+}
+
 fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
     let unnamed = instances
         .iter()

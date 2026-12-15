@@ -595,13 +595,6 @@
   "issue": 442
  },
  {
-  "id": "OvrEntryM",
-  "tlc": "pass 3",
-  "observed": "error",
-  "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing OvrEntryM.cfg: expected '|->' after record field, got Some(RBracket)"
- },
- {
   "id": "OvrEntryMod",
   "tlc": "pass 3",
   "observed": "memory",

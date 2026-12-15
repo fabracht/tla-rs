@@ -383,9 +383,8 @@ impl Parser {
 
     /// The definition a cfg `name <- target` substitution puts in place of `name`.
     fn replacement(&self, name: &Arc<str>) -> Option<Arc<str>> {
-        self.operator_overrides
-            .get(name)
-            .filter(|replaced| self.holds(replaced))
+        self.override_here(name)
+            .filter(|replaced| replaced.home.is_some() && replaced.home == self.module_name)
             .map(|replaced| replaced.target.clone())
     }
 
