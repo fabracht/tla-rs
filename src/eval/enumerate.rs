@@ -227,6 +227,9 @@ fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Resul
         phase: Phase::Next,
         require_total: true,
         partial_successors: false,
+        side_effects: super::global_state::action_side_effects(effective, || {
+            super::walk::performs_side_effect(effective, ctx.defs)
+        }),
     };
     let mut results = Vec::new();
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {

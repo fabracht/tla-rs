@@ -926,6 +926,28 @@ fn test_walker_hoists_guard_with_recursive_operator() {
     );
 }
 
+/// A cliff guard followed by a side effect: TLC evaluates the constant `Guard`
+/// once before the search and uses its value, so its `\/` under the wide `\A`
+/// is not walked even though `TLCSet` follows it (#345). Walker only.
+#[test]
+fn test_walker_constant_guard_before_side_effect_is_not_walked() {
+    if inference_engine_selected() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let result =
+        check_spec_file_allow_deadlock(Path::new("test_cases/walker/cliff_guard_side_effect.tla"));
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_generated == 3),
+        "TLC generates 3 states, got: {result:?}"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "the constant guard must be evaluated as a value; took {elapsed:?}"
+    );
+}
+
 /// A variable an action leaves unassigned is a malformed action: TLC raises a
 /// hard error, and the inference engine silently drops the successor (a false
 /// pass). The walker must fail loudly by default, and `--allow-unassigned-stutter`
@@ -5190,6 +5212,19 @@ fn test_should_violate_next_disjunct_side_effect() {
             "{name}: got {result:?}"
         );
     }
+}
+
+/// A definition without arguments that reads no state is a value TLC computes
+/// once before the search, so `TLCSet(1, 5)` in `G == TRUE \/ TLCSet(1, 5)` never
+/// runs and `TLCGet(1) = 0` holds, as in TLC (#345). Walker only.
+#[test]
+fn test_should_pass_next_constant_definition_is_a_value() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new("test_cases/should_pass/next_constant_definition_is_a_value.tla");
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
 
 /// In `Next`, a `\/` or `\E` reached through `\A`, `IF`, `CASE`, `LET`, `=>`,

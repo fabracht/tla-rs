@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{
-    collect_disjuncts_with_labels, contains_prime_ref, let_definition, refers_through_definitions,
+    collect_disjuncts_with_labels, contains_prime_ref, let_definition, references_state,
+    refers_through_definitions,
 };
 use super::compare::values_equal;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, expand_unchanged_vars};
@@ -114,6 +115,9 @@ pub(crate) struct WalkCtx<'a> {
     /// needs it: TLC evaluates `v` on the partial successor, so `A` may leave the
     /// variables outside `v` unassigned, and only those.
     pub partial_successors: bool,
+    /// Whether the action walked can run a side effect at all
+    /// (`performs_side_effect`); without one no branch is walked for its effects.
+    pub side_effects: bool,
 }
 
 impl WalkCtx<'_> {
@@ -234,6 +238,7 @@ pub(crate) fn walk_init(
         phase: Phase::Init,
         require_total: true,
         partial_successors: false,
+        side_effects: false,
     };
     let mut results = Vec::new();
     {
@@ -276,6 +281,7 @@ pub(crate) fn walk_action_enabled(
         phase: Phase::Next,
         require_total: false,
         partial_successors: false,
+        side_effects: performs_side_effect(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -311,6 +317,7 @@ pub(crate) fn walk_action_successors(
         phase: Phase::Next,
         require_total: true,
         partial_successors: true,
+        side_effects: performs_side_effect(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -360,7 +367,7 @@ fn walk_inner(
         && !contains_prime_ref(node, ctx.defs);
     let walks_primeless = primeless
         && branches_as_action(node, ctx.defs, &mut Vec::new())
-        && branch_runs_side_effect(node, cont, ctx.defs);
+        && branch_runs_side_effect(node, cont, ctx);
     if primeless
         && !walks_primeless
         && let Ok(b) = eval_bool(node, env, ctx.defs)
@@ -375,7 +382,7 @@ fn walk_inner(
         && every_variable_assigned(env, ctx, run)
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
-                && !branch_runs_side_effect(node, cont, ctx.defs)))
+                && !branch_runs_side_effect(node, cont, ctx)))
     {
         return if eval_bool(node, env, ctx.defs)? {
             advance(cont, env, ctx, run)
@@ -505,6 +512,7 @@ fn walk_inner(
                     phase: ctx.phase,
                     require_total: ctx.require_total,
                     partial_successors: ctx.partial_successors,
+                    side_effects: ctx.side_effects,
                 };
                 return walk(body, cont, env, &sub_ctx, run);
             }
@@ -556,6 +564,14 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
         })
 }
 
+/// Whether `node` is the body of a definition without arguments that reads no
+/// state, as the parser inlines it.
+fn is_constant_definition(node: &Expr, ctx: &WalkCtx<'_>) -> bool {
+    ctx.defs.values().any(|(params, body)| {
+        params.is_empty() && body.as_ref() == node && !references_state(body, ctx.vars, ctx.defs)
+    })
+}
+
 /// Whether evaluating `node` can run a side effect TLC makes observable
 /// (`TLCSet`, `Print`, `PrintT`, `Assert`), directly or through the definitions
 /// and instance operators it calls. TLC's `getNextStates` takes every disjunct
@@ -563,23 +579,45 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 /// action whose branches run such a side effect is walked branch by branch; any
 /// other is evaluated as one boolean, which yields the same successors without the
 /// exponential walk.
-fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(node, defs, &|expr| {
-        matches!(
-            expr,
-            Expr::TLCSet(_, _)
-                | Expr::Print(_, _)
-                | Expr::PrintT(_)
-                | Expr::Assert(_, _)
-                | Expr::QualifiedCall(..)
-        )
+pub(crate) fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(node, defs, &|expr| match expr {
+        Expr::TLCSet(_, _) | Expr::Print(_, _) | Expr::PrintT(_) | Expr::Assert(_, _) => true,
+        Expr::QualifiedCall(instance, _, _) => instance_performs_side_effect(instance),
+        _ => false,
+    })
+}
+
+/// Whether a definition of the instance `instance` can run a side effect; an
+/// instance that is not resolved statically (a parameterized one) is assumed to.
+fn instance_performs_side_effect(instance: &Expr) -> bool {
+    let Expr::Var(alias) = instance else {
+        return true;
+    };
+    super::global_state::resolved_instance_definitions(alias).is_none_or(|instance_defs| {
+        instance_defs.values().any(|(_, body)| {
+            refers_through_definitions(body, &instance_defs, &|expr| {
+                matches!(
+                    expr,
+                    Expr::TLCSet(_, _)
+                        | Expr::Print(_, _)
+                        | Expr::PrintT(_)
+                        | Expr::Assert(_, _)
+                        | Expr::QualifiedCall(..)
+                )
+            })
+        })
     })
 }
 
 /// Whether `node` or the rest of the action after it, `cont`, can run a side
 /// effect (`performs_side_effect`): TLC runs that rest once for every disjunct and
-/// every witness of `node`.
-fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, defs: &Definitions) -> bool {
+/// every witness of `node`, unless `node` is a constant definition, which TLC
+/// evaluates once, before the search, and uses as a value.
+fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> bool {
+    if !ctx.side_effects || is_constant_definition(node, ctx) {
+        return false;
+    }
+    let defs = ctx.defs;
     let mut current = cont;
     let mut runs = performs_side_effect(node, defs);
     while !runs {
@@ -1100,6 +1138,7 @@ fn walk_qualified_call(
         phase: ctx.phase,
         require_total: ctx.require_total,
         partial_successors: ctx.partial_successors,
+        side_effects: ctx.side_effects,
     };
     walk(&bound_body, cont, env, &sub_ctx, run)
 }
