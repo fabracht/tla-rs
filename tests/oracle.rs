@@ -3467,6 +3467,7 @@ fn test_should_pass_module_scoped_substitutions() {
         ("module_scoped_beside_unscoped_value", 1),
         ("module_scoped_nearest_copy", 1),
         ("operator_substitution_instance_access", 1),
+        ("module_scoped_let_beside_unscoped", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let result = check_spec_file(Path::new(&path));

@@ -247,7 +247,8 @@ impl ModuleRegistry {
 /// definitions as their modules write them: a substitution without a module,
 /// which replaces the definition the root sees, never reaches it, and one
 /// scoped to a module, which TLC records on the body of the definition,
-/// reaches it for a definition with parameters, and for a number or string
+/// reaches it for a definition with parameters (also where a substitution
+/// without a module replaces the uses), and for a number or string
 /// literal (`literal_writer` is the module that writes it) only through the
 /// value given to the definition of that module, which TLC records on the
 /// literal itself.
@@ -258,10 +259,13 @@ fn let_instance_body(
     literal_writer: Option<Arc<str>>,
     written: Arc<Expr>,
 ) -> Option<Arc<Expr>> {
-    if parser::scoped_replacement_in(replacements, module).is_none() {
+    let Some(scoped) = parser::scoped_replacement_in(replacements, module) else {
         return Some(written);
-    }
+    };
+    let beside_unscoped =
+        parser::replacement_in(replacements, module).is_some_and(|found| found.names_for_root);
     match (params.is_empty(), literal_writer) {
+        (false, _) if beside_unscoped => Some(Arc::new(replacement_call(&scoped.target, params))),
         (false, _) => None,
         (true, None) => Some(written),
         (true, Some(writer)) => Some(
