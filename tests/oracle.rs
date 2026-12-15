@@ -2005,6 +2005,77 @@ fn test_should_pass_unbounded_choose_override() {
     }
 }
 
+/// Unbounded `\A`, `\E`, `\AA` and `\EE` parse (#216): in definitions that are
+/// never used, a `THEOREM` and an instanced module's `ASSUME` (Nano's
+/// `\A data, oldHash, newHash : ...`) they are not evaluated, as in TLC (3
+/// states).
+#[test]
+fn test_should_pass_unbounded_quantifiers() {
+    let path = Path::new("test_cases/should_pass/unbounded_quantifiers/unbounded_quantifiers.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("unbounded_quantifiers.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A root `ASSUME` with an unbounded `\A` is evaluated and fails (#216), as TLC's
+/// "attempted to evaluate an unbounded \A" with exit code 10.
+#[test]
+fn test_should_error_unbounded_quantifier_assume() {
+    let path = Path::new("test_cases/should_error/unbounded_quantifier_assume.tla");
+    let result = check_spec_file(path);
+    match &result {
+        CheckResult::PrepareError(PrepareSpecError::AssumeError(_, e)) => {
+            assert!(e.to_string().contains("unbounded \\A a"), "got: {e}")
+        }
+        other => panic!("the ASSUME must fail to evaluate, got: {other:?}"),
+    }
+    assert_eq!(result.exit_status(false).code(), 10);
+}
+
+/// An unbounded `\E` in an invariant and an unbounded `\A` in `Init` fail when
+/// evaluated (#216), as in TLC (exit code 75).
+#[test]
+fn test_should_error_unbounded_quantifier_evaluated() {
+    let invariant = check_spec_file(Path::new(
+        "test_cases/should_error/unbounded_quantifier_invariant.tla",
+    ));
+    match &invariant {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("unbounded \\E y"), "got: {e}")
+        }
+        other => panic!("the invariant must fail to evaluate, got: {other:?}"),
+    }
+    assert_eq!(invariant.exit_status(false).code(), 75);
+    let init = check_spec_file(Path::new(
+        "test_cases/should_error/unbounded_quantifier_init.tla",
+    ));
+    match &init {
+        CheckResult::InitError(e) => {
+            assert!(e.to_string().contains("unbounded \\A a"), "got: {e}")
+        }
+        other => panic!("Init must fail to evaluate, got: {other:?}"),
+    }
+    assert_eq!(init.exit_status(false).code(), 75);
+}
+
+/// SANY rejects an unbounded quantifier that binds a name twice or mixes bound and
+/// unbounded names (#216).
+#[test]
+fn test_unbounded_quantifier_parse_errors() {
+    let input =
+        "---- MODULE M ----\nTwice == \\A a, a : a = a\nMixed == \\A a \\in {1}, b : a = b\n====\n";
+    let spec = parse(input).expect("a definition that fails to parse does not fail the module");
+    let twice = spec
+        .unparsed_definition("Twice")
+        .expect("Twice is recorded as unparsed");
+    assert!(
+        twice.message.contains("multiply-defined symbol 'a'"),
+        "{twice:?}"
+    );
+    assert!(spec.unparsed_definition("Mixed").is_some());
+}
+
 #[test]
 fn test_official_twophase() {
     let path = Path::new("test_cases/official/TwoPhase.tla");
@@ -3616,10 +3687,9 @@ fn test_should_pass_proofs_with_assume_prove() {
 
 #[test]
 fn test_should_error_invariant_that_did_not_parse() {
-    let spec = parse(
-        "VARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInvBounded == x < 3 /\\ \\EE y : y = 1",
-    )
-    .expect("spec parses");
+    let spec =
+        parse("VARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInvBounded == x < 3 /\\ (x -+-> x)")
+            .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
         CheckResult::InvariantError(e, ..) => {
             let msg = e.to_string();
@@ -3710,6 +3780,11 @@ fn test_should_error_extends_definition_parse_error_named_by_cfg() {
 #[test]
 fn test_should_pass_unused_unsupported_definitions() {
     let path = Path::new("test_cases/should_pass/unused_unsupported_definitions.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(
+        spec.unparsed_definition("Hidden").is_some(),
+        "Hidden must not parse"
+    );
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
         other => {
@@ -5335,6 +5410,8 @@ fn test_should_pass_named_assume_theorem() {
 #[test]
 fn test_should_violate_theorem_paren_failure() {
     let path = Path::new("test_cases/should_violate/theorem_paren_failure.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(!spec.definitions.contains_key("T"), "T must not parse");
     let result = check_spec_file(path);
     assert!(
         matches!(result, CheckResult::InvariantViolation(..)),
@@ -5346,6 +5423,11 @@ fn test_should_violate_theorem_paren_failure() {
 #[test]
 fn test_should_violate_definition_paren_failure() {
     let path = Path::new("test_cases/should_violate/definition_paren_failure.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(
+        spec.unparsed_definition("Foo").is_some(),
+        "Foo must not parse"
+    );
     let result = check_spec_file(path);
     assert!(
         matches!(result, CheckResult::InvariantViolation(..)),

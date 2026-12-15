@@ -21,7 +21,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{Env, Expr, Value};
+use crate::ast::{Env, Expr, Quantifier, Value};
 use crate::checker::format_value;
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -890,6 +890,17 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             }
             Err(EvalError::empty_choose())
         }
+
+        Expr::Unbounded(quantifier @ (Quantifier::Forall | Quantifier::Exists), var) => {
+            Err(EvalError::domain_error(format!(
+                "attempted to evaluate the unbounded {quantifier} {var} : ..., which TLC does not \
+                 evaluate: bound it ({quantifier} {var} \\in S : ...)"
+            )))
+        }
+        Expr::Unbounded(quantifier, var) => Err(EvalError::domain_error(format!(
+            "attempted to evaluate the temporal quantifier {quantifier} {var} : ..., which TLC \
+             cannot handle"
+        ))),
 
         Expr::ChooseUnbounded(var, _) => Err(EvalError::domain_error(format!(
             "attempted to evaluate the unbounded CHOOSE {var} : ..., which TLC does not evaluate: \

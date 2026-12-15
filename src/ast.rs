@@ -141,6 +141,25 @@ fn is_rec_domain(m: &BTreeMap<Value, Value>) -> bool {
         && matches!(m.keys().next_back(), Some(Value::Str(_)))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quantifier {
+    Forall,
+    Exists,
+    TemporalForall,
+    TemporalExists,
+}
+
+impl std::fmt::Display for Quantifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Quantifier::Forall => "\\A",
+            Quantifier::Exists => "\\E",
+            Quantifier::TemporalForall => "\\AA",
+            Quantifier::TemporalExists => "\\EE",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Lit(Value),
@@ -194,6 +213,7 @@ pub enum Expr {
     Forall(Arc<str>, Box<Expr>, Box<Expr>),
     Choose(Arc<str>, Box<Expr>, Box<Expr>),
     ChooseUnbounded(Arc<str>, Box<Expr>),
+    Unbounded(Quantifier, Arc<str>),
 
     FnApp(Box<Expr>, Box<Expr>),
     FnDef(Arc<str>, Box<Expr>, Box<Expr>),

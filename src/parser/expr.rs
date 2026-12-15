@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ast::{Expr, Value};
+use crate::ast::{Expr, Quantifier, Value};
 use crate::lexer::Token;
 
 use super::error::{ParseError, Result};
@@ -478,6 +478,46 @@ impl Parser {
 
     pub(super) fn parse_quantifier_body(&mut self) -> Result<Expr> {
         self.in_own_segment(|parser| parser.parse_implication(Self::parse_quantifier_or))
+    }
+
+    fn unbounded_binders_at(&self, offset: usize) -> bool {
+        let mut at = offset;
+        while matches!(self.peek_n(at), Token::Ident(_)) {
+            match self.peek_n(at + 1) {
+                Token::Colon => return true,
+                Token::Comma => at += 2,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn parse_unbounded_quantifier(&mut self, quantifier: Quantifier) -> Result<Expr> {
+        let mut names = vec![self.expect_ident()?];
+        while *self.peek() == Token::Comma {
+            self.advance();
+            let span = self.current_span();
+            let name = self.expect_ident()?;
+            if names.contains(&name) {
+                return Err(
+                    ParseError::new(format!("multiply-defined symbol '{name}'")).with_span(span)
+                );
+            }
+            names.push(name);
+        }
+        self.expect(Token::Colon)?;
+        let body = self.parse_quantifier_body()?;
+        Ok(names.into_iter().rev().fold(body, |body, name| {
+            let domain = Box::new(Expr::Unbounded(quantifier, name.clone()));
+            match quantifier {
+                Quantifier::Forall | Quantifier::TemporalForall => {
+                    Expr::Forall(name, domain, Box::new(body))
+                }
+                Quantifier::Exists | Quantifier::TemporalExists => {
+                    Expr::Exists(name, domain, Box::new(body))
+                }
+            }
+        }))
     }
 
     fn parse_quantifier_or(&mut self) -> Result<Expr> {
@@ -1143,6 +1183,25 @@ impl Parser {
                 self.advance();
                 self.parse_lambda()
             }
+            Token::Exists if self.unbounded_binders_at(1) => {
+                self.advance();
+                self.parse_unbounded_quantifier(Quantifier::Exists)
+            }
+            Token::Forall if self.unbounded_binders_at(1) => {
+                self.advance();
+                self.parse_unbounded_quantifier(Quantifier::Forall)
+            }
+            Token::CustomOp(name)
+                if matches!(&**name, "AA" | "EE") && self.unbounded_binders_at(1) =>
+            {
+                let quantifier = if &**name == "AA" {
+                    Quantifier::TemporalForall
+                } else {
+                    Quantifier::TemporalExists
+                };
+                self.advance();
+                self.parse_unbounded_quantifier(quantifier)
+            }
             Token::Exists => {
                 self.advance();
                 self.parse_quantifier(true)
@@ -1252,6 +1311,7 @@ impl Parser {
             Prime(v) => Prime(v.clone()),
             Lit(x) => Lit(x.clone()),
             OldValue => OldValue,
+            Unbounded(quantifier, name) => Unbounded(*quantifier, name.clone()),
             Unparsed(unparsed) => Unparsed(unparsed.clone()),
             JavaTime => JavaTime,
             SystemTime => SystemTime,

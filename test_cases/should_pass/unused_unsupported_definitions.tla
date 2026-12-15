@@ -3,7 +3,7 @@ EXTENDS Integers
 VARIABLE x
 Init == x = 0
 Next == x' = 1 - x
-Hidden == \EE y : x = y
+Hidden == x -+-> x
 Local == LET I == INSTANCE Naturals IN 1
 Inv == x \in {0, 1}
 ====

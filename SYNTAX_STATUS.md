@@ -84,6 +84,8 @@ Cross-checked against:
 | `CHOOSE x \in S : P` | | Bounded Hilbert choice |
 | `CHOOSE x : x \notin S` | | Unbounded: an error, as in TLC; replace the definition with a model value in the cfg (`CONSTANT NoVal = NoVal`) |
 | `CHOOSE x : x = e` | | Unbounded: an error, as in TLC; bound it (`CHOOSE x \in S : x = e`) |
+| `\A x, y : P`, `\E x : P` | | Unbounded: parsed, and an error when evaluated, as in TLC ("attempted to evaluate the unbounded \A x"), so a module that states one in an unused definition, a `THEOREM` or an instanced module's `ASSUME` loads; a root `ASSUME` is evaluated, as in TLC. Bound and unbounded names do not mix (`\A x \in S, y : P`), as in SANY |
+| `\AA x : F`, `\EE x : F` | | Temporal quantifiers: parsed, and an error when evaluated or checked as a property, as in TLC |
 
 ### Function Operators
 | ASCII | Unicode | Description |
@@ -321,9 +323,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ### Other Missing
 | Feature | Description |
 |---------|-------------|
-| Unbounded `\E` / `\A` | `\E x : P` / `\A x : P` without domain (the universe cannot be enumerated). Unbounded `CHOOSE` is supported for the `x \notin S` and `x = e` patterns. |
 | User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Symbol operators have SANY's precedence; backslash names that tla-rs does not build in, such as `\prec` and `\star`, parse at the additive level ([#468](https://github.com/fabracht/tla-rs/issues/468)). Infix definitions work in a `LET` too (`LET a \succ b == a > b IN 2 \succ 1`). |
-| Temporal quantifiers | `\EE x : F` and `\AA x : F` do not parse. |
 | `-+->` | The "while-plus" operator does not parse. |
 
 ---
