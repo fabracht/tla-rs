@@ -11,8 +11,14 @@ use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
+use super::global_state::{forget_walked_for_effects, without_effects};
 use super::helpers::eval_bool;
 use crate::ast::{Env, Expr, State, Value};
+
+pub struct InitialStates {
+    pub states: Vec<State>,
+    pub generated: usize,
+}
 
 pub fn init_states(
     init: &Expr,
@@ -20,15 +26,31 @@ pub fn init_states(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<State>> {
+    generate_initial_states(init, vars, domains, defs).map(|initial| initial.states)
+}
+
+pub fn generate_initial_states(
+    init: &Expr,
+    vars: &[Arc<str>],
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<InitialStates> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
 
     let mut initial_env = domains.clone();
+    forget_walked_for_effects();
     if super::walk::walk_enabled() {
         return super::walk::walk_init(init, &mut initial_env, vars, defs);
     }
     let mut results = Vec::new();
-    enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)?;
+    let (enumerated, seen) = without_effects(|| {
+        enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)
+    });
+    if super::ast_utils::needs_effects_in_order(init, defs, seen) {
+        return super::walk::walk_init(init, &mut domains.clone(), vars, defs);
+    }
+    enumerated?;
 
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| {
@@ -37,7 +59,10 @@ pub fn init_states(
         stats.init_states_calls += 1;
     });
 
-    Ok(results)
+    Ok(InitialStates {
+        generated: results.len(),
+        states: results,
+    })
 }
 
 fn enumerate_init(

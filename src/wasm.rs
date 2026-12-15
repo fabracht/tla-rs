@@ -225,10 +225,10 @@ pub fn check_spec_with_options(spec_source: &str, options_json: &str) -> String 
     let mut domains = Env::new();
     let mut config = CheckerConfig::default();
     if let Some(v) = options.max_states {
-        config.max_states = v;
+        config.max_states = Some(v);
     }
     if let Some(v) = options.max_depth {
-        config.max_depth = v;
+        config.max_depth = Some(v);
     }
     if let Some(v) = options.allow_deadlock {
         config.allow_deadlock = v;
@@ -350,8 +350,8 @@ fn build_config(
     export_dot: bool,
 ) -> CheckerConfig {
     CheckerConfig {
-        max_states,
-        max_depth,
+        max_states: Some(max_states),
+        max_depth: Some(max_depth),
         allow_deadlock,
         export_dot_string: export_dot,
         ..Default::default()
@@ -442,7 +442,7 @@ fn result_to_wasm(
             dot,
             warnings,
         ),
-        CheckResult::InvariantError(e, trace, _, dot) => WasmCheckResult::err_with_trace(
+        CheckResult::InvariantError(e, trace, _, dot, _) => WasmCheckResult::err_with_trace(
             "InvariantError",
             format_eval_error(&e),
             vec![format_trace(&trace, vars)],
@@ -461,14 +461,14 @@ fn result_to_wasm(
             None,
             warnings,
         ),
-        CheckResult::MaxStatesExceeded(stats) => WasmCheckResult::err_with_stats(
+        CheckResult::MaxStatesExceeded { stats, .. } => WasmCheckResult::err_with_stats(
             "MaxStatesExceeded",
             format!("Max states exceeded: {}", stats.states_explored),
             stats,
             None,
             warnings,
         ),
-        CheckResult::MaxDepthExceeded(stats) => WasmCheckResult::err_with_stats(
+        CheckResult::MaxDepthExceeded { stats, .. } => WasmCheckResult::err_with_stats(
             "MaxDepthExceeded",
             format!("Max depth exceeded: {}", stats.max_depth_reached),
             stats,
@@ -544,6 +544,11 @@ fn result_to_wasm(
         CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
             WasmCheckResult::err("ParseError", message, warnings)
         }
+        CheckResult::PrepareError(PrepareSpecError::MissingInit) => WasmCheckResult::err(
+            "InitError",
+            crate::checker::MISSING_INIT_MESSAGE.to_string(),
+            warnings,
+        ),
     }
 }
 

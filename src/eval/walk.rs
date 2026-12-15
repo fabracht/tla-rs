@@ -218,14 +218,15 @@ pub(crate) fn walk_next(
 }
 
 /// Walk the Init predicate over one partial state, binding unprimed variables,
-/// and return the distinct initial states. The same machine as `walk_next`, so
-/// `\E`/`IF`/`LET`/operator calls in Init branch exactly as they do in Next.
+/// and return the distinct initial states with the number generated. The same
+/// machine as `walk_next`, so `\E`/`IF`/`LET`/operator calls in Init branch
+/// exactly as they do in Next.
 pub(crate) fn walk_init(
     init: &Expr,
     env: &mut Env,
     vars: &[Arc<str>],
     defs: &Definitions,
-) -> Result<Vec<crate::ast::State>> {
+) -> Result<super::init::InitialStates> {
     let ctx = WalkCtx {
         vars,
         state_keys: vars,
@@ -249,11 +250,13 @@ pub(crate) fn walk_init(
         };
         walk(init, &Cont::Nil, env, &ctx, &mut run)?;
     }
-    let mut seen = indexmap::IndexSet::new();
-    for t in results {
-        seen.insert(t.state);
-    }
-    Ok(seen.into_iter().collect())
+    let generated = results.len();
+    let states: indexmap::IndexSet<crate::ast::State> =
+        results.into_iter().map(|t| t.state).collect();
+    Ok(super::init::InitialStates {
+        states: states.into_iter().collect(),
+        generated,
+    })
 }
 
 /// `ENABLED action` in the current state: does the action have any successor?

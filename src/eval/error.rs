@@ -40,6 +40,14 @@ pub enum EvalError {
         message: String,
         span: Option<Span>,
     },
+    AssertionFailed {
+        message: String,
+        span: Option<Span>,
+    },
+    Unparsed {
+        message: String,
+        span: Option<Span>,
+    },
 }
 
 impl EvalError {
@@ -62,12 +70,17 @@ impl EvalError {
             Self::DomainError { message, .. } => message.clone(),
             Self::NotEnumerable { source, .. } => source.clone(),
             Self::Incomparable { message, .. } => message.clone(),
+            Self::AssertionFailed { message, .. } => format!("Assertion failed: {message}"),
+            Self::Unparsed { message, .. } => message.clone(),
         }
     }
 
     /// The error for a use of a definition that did not parse.
     pub fn unparsed(unparsed: &crate::ast::UnparsedDefinition) -> Self {
-        Self::domain_error(unparsed.to_string())
+        Self::Unparsed {
+            message: unparsed.to_string(),
+            span: None,
+        }
     }
 
     /// The error for an instance `name` that was not loaded: the parse failure of
@@ -151,7 +164,9 @@ impl EvalError {
             | Self::EmptyChoose { span: s }
             | Self::DomainError { span: s, .. }
             | Self::NotEnumerable { span: s, .. }
-            | Self::Incomparable { span: s, .. } => *s = Some(span),
+            | Self::Incomparable { span: s, .. }
+            | Self::AssertionFailed { span: s, .. }
+            | Self::Unparsed { span: s, .. } => *s = Some(span),
         }
         self
     }
@@ -164,7 +179,9 @@ impl EvalError {
             | Self::EmptyChoose { span }
             | Self::DomainError { span, .. }
             | Self::NotEnumerable { span, .. }
-            | Self::Incomparable { span, .. } => *span,
+            | Self::Incomparable { span, .. }
+            | Self::AssertionFailed { span, .. }
+            | Self::Unparsed { span, .. } => *span,
         }
     }
 }
@@ -199,9 +216,10 @@ impl fmt::Display for EvalError {
             }
             Self::DivisionByZero { .. } => write!(f, "division by zero"),
             Self::EmptyChoose { .. } => write!(f, "CHOOSE found no matching value"),
-            Self::DomainError { message, .. } | Self::Incomparable { message, .. } => {
-                write!(f, "{message}")
-            }
+            Self::DomainError { message, .. }
+            | Self::Incomparable { message, .. }
+            | Self::Unparsed { message, .. } => write!(f, "{message}"),
+            Self::AssertionFailed { message, .. } => write!(f, "Assertion failed: {message}"),
             Self::NotEnumerable { var, source, .. } => write!(
                 f,
                 "cannot enumerate the values of {var}: the only source for it is {source}"

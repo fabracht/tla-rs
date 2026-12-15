@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{ParameterizedInstances, ResolvedInstances};
-use crate::ast::Value;
+use crate::ast::{Expr, Value};
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -79,6 +79,74 @@ thread_local! {
     pub(super) static RESOLVED_INSTANCE_VARS: RefCell<BTreeMap<Arc<str>, Vec<Arc<str>>>> = const { RefCell::new(BTreeMap::new()) };
     #[cfg(feature = "profiling")]
     pub(super) static PROFILING_STATS: RefCell<ProfilingStats> = const { RefCell::new(ProfilingStats::new()) };
+}
+
+thread_local! {
+    static EFFECTS_SILENCED: Cell<bool> = const { Cell::new(false) };
+    static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
+    static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
+    static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn walked_for_effects(action: &Expr) -> bool {
+    WALKED_FOR_EFFECTS.with(Cell::get) == std::ptr::from_ref(action) as usize
+}
+
+pub(crate) fn remember_walked_for_effects(action: &Expr) {
+    WALKED_FOR_EFFECTS.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
+}
+
+pub(crate) fn forget_walked_for_effects() {
+    WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
+}
+
+pub(crate) fn note_register_read() {
+    REGISTER_READS.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EffectsSeen {
+    pub(crate) effect_run: bool,
+    pub(crate) register_read: bool,
+}
+
+pub(crate) fn effects_silenced() -> bool {
+    EFFECTS_SILENCED.with(Cell::get)
+}
+
+pub(crate) fn note_effect() {
+    EFFECTS_RUN.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+struct UndoEffects {
+    silenced_outside: bool,
+    registers: BTreeMap<i64, Value>,
+    rng: fastrand::Rng,
+}
+
+impl Drop for UndoEffects {
+    fn drop(&mut self) {
+        EFFECTS_SILENCED.with(|cell| cell.set(self.silenced_outside));
+        TLC_STATE.with(|state| *state.borrow_mut() = std::mem::take(&mut self.registers));
+        RNG.with(|rng| *rng.borrow_mut() = self.rng.clone());
+    }
+}
+
+pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
+    let undo = UndoEffects {
+        silenced_outside: EFFECTS_SILENCED.with(|cell| cell.replace(true)),
+        registers: TLC_STATE.with(|state| state.borrow().clone()),
+        rng: RNG.with(|rng| rng.borrow().clone()),
+    };
+    let effects_before = EFFECTS_RUN.with(Cell::get);
+    let reads_before = REGISTER_READS.with(Cell::get);
+    let result = body();
+    let seen = EffectsSeen {
+        effect_run: EFFECTS_RUN.with(Cell::get) != effects_before,
+        register_read: REGISTER_READS.with(Cell::get) != reads_before,
+    };
+    drop(undo);
+    (result, seen)
 }
 
 thread_local! {
@@ -239,6 +307,12 @@ pub fn resolved_instance_def_names(alias: &str) -> Option<Vec<Arc<str>>> {
             .get(alias)
             .map(|defs| defs.keys().cloned().collect())
     })
+}
+
+/// The definitions resolved for a non-parameterized `INSTANCE` alias, or `None`
+/// if the alias was not resolved.
+pub fn resolved_instance_definitions(alias: &str) -> Option<super::Definitions> {
+    RESOLVED_INSTANCES.with(|inst| inst.borrow().get(alias).cloned())
 }
 
 /// The declared variables of a non-parameterized `INSTANCE` alias's abstract

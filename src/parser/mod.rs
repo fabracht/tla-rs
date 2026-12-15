@@ -7,6 +7,7 @@ mod spec;
 
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
+pub(crate) use self::spec::sany_argument_count;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -232,6 +233,16 @@ mod tests {
         } else {
             panic!("expected Unchanged");
         }
+    }
+
+    #[test]
+    fn primed_unchanged_operand_error_ends_at_the_operand() {
+        let source = "UNCHANGED (x' + 1) /\\ y = 1";
+        let span = parse_expr(source)
+            .err()
+            .and_then(|error| error.span)
+            .expect("a primed UNCHANGED operand is rejected with a span");
+        assert_eq!(&source[span.start as usize..span.end as usize], "(x' + 1)");
     }
 
     #[test]

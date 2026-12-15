@@ -103,6 +103,200 @@ fn test_should_pass_recursive_fn_under_operator() {
 }
 
 #[test]
+fn test_should_pass_let_recursive_after_definition() {
+    let path = Path::new("test_cases/should_pass/let_recursive_after_definition.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 14),
+        other => panic!(
+            "RECURSIVE after another LET definition declares the operators defined after it (TLC: 14 states), got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_set_map_multi_name_binder() {
+    let path = Path::new("test_cases/should_pass/set_map_multi_name_binder.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 29),
+        other => panic!(
+            "each name of `a, b \\in S` in a set map ranges over S (TLC: 29 states), got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_selector() {
+    let path = Path::new("test_cases/should_pass/subexpression_selector.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 5),
+        other => panic!("`Op!:` is the body of Op (TLC: 5 states), got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_selector_binder_arguments() {
+    let path = Path::new("test_cases/should_pass/subexpression_selector_binder_arguments.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!(
+            "`Op(\\E a \\in S, b \\in T : P)!:` and `Ap(LAMBDA a, b : e, x)!:` give Op one argument (TLC: 2 states), got: {other:?}"
+        ),
+    }
+}
+
+/// The definitions of a `test_cases/should_error` fixture that SANY rejects, each
+/// with the message and the line and column tla-rs reports it at, are recorded as
+/// unparsed, and the fixture's cfg invariant, which uses only the definitions
+/// that parse, holds in its one state.
+fn assert_rejected_definitions(fixture: &str, rejected: &[(&str, &str, usize, usize)]) {
+    let path = format!("test_cases/should_error/{fixture}.tla");
+    let input = fs::read_to_string(&path).expect("fixture read");
+    let spec = parse(&input).expect("a definition that fails to parse does not fail the module");
+    for (name, message, line, column) in rejected {
+        let unparsed = spec
+            .unparsed_definition(name)
+            .unwrap_or_else(|| panic!("{name} must not parse, as in SANY"));
+        assert!(unparsed.message.contains(message), "{name}: {unparsed:?}");
+        assert_eq!((unparsed.line, unparsed.column), (*line, *column), "{name}");
+    }
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("the definitions that parse must hold, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_bound_name_defined_twice() {
+    let twice = "multiply-defined symbol 'a'";
+    assert_rejected_definitions(
+        "bound_name_defined_twice",
+        &[
+            ("MapNames", twice, 4, 21),
+            ("MapBounds", twice, 5, 31),
+            ("MapTuple", twice, 6, 43),
+            ("ForallNames", twice, 7, 22),
+            ("ForallBounds", twice, 8, 32),
+            ("ExistsTuple", twice, 9, 44),
+            ("FnNames", twice, 10, 16),
+            ("FnBounds", twice, 11, 26),
+            ("fn", twice, 12, 16),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_tuple_binder_with_names() {
+    let shared = "a tuple of bound names cannot share its `\\in` with other names";
+    assert_rejected_definitions(
+        "tuple_binder_with_names",
+        &[
+            ("MapTupleFirst", shared, 4, 31),
+            ("MapTupleLast", shared, 5, 33),
+            ("FnTupleFirst", shared, 6, 18),
+            ("ForallTupleFirst", shared, 7, 24),
+            ("ExistsTupleLast", shared, 8, 26),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_let_recursive_redeclared() {
+    let multiple = "multiple declarations or definitions for symbol G";
+    let defined = "operator G already defined or declared";
+    assert_rejected_definitions(
+        "let_recursive_redeclared",
+        &[
+            ("DefinedThenDeclared", multiple, 4, 49),
+            ("DefinedTwice", defined, 5, 29),
+            ("RecursiveDefinedTwice", defined, 6, 57),
+            ("DeclaredTwice", multiple, 7, 48),
+            ("DeclaredTwiceInOne", multiple, 8, 43),
+            (
+                "OtherArity",
+                "definition of G has different arity than its RECURSIVE declaration",
+                9,
+                35,
+            ),
+            (
+                "DeclaredNotDefined",
+                "symbol G declared in RECURSIVE statement but not defined",
+                10,
+                45,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_subexpression_selector_misuse() {
+    assert_rejected_definitions(
+        "subexpression_selector_misuse",
+        &[
+            ("OfVariable", "cannot take subexpression of `x`", 7, 15),
+            ("OfConstant", "cannot take subexpression of `C`", 8, 15),
+            ("OfQuantified", "cannot take subexpression of `b`", 9, 33),
+            ("OfFiltered", "cannot take subexpression of `b`", 10, 29),
+            ("OfMapped", "cannot take subexpression of `b`", 11, 14),
+            (
+                "OfFunctionBound",
+                "cannot take subexpression of `b`",
+                12,
+                36,
+            ),
+            ("OfParameter", "cannot take subexpression of `p`", 13, 19),
+            (
+                "NoArguments",
+                "the operator Op requires 1 arguments",
+                14,
+                16,
+            ),
+            (
+                "TooManyArguments",
+                "function Op expects 1 args, got 2",
+                15,
+                1,
+            ),
+            (
+                "ArgumentsOfConstantOperator",
+                "the operator Y requires 0 arguments",
+                16,
+                33,
+            ),
+            (
+                "LetNoArguments",
+                "the operator L requires 1 arguments",
+                17,
+                36,
+            ),
+            (
+                "LetTooManyArguments",
+                "the operator L requires 1 arguments",
+                18,
+                42,
+            ),
+            (
+                "Twice",
+                "`!:` can be used only after the name of an operator",
+                19,
+                12,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_subexpression_selector_not_a_name() {
+    let not_a_name = "`!:` can be used only after the name of an operator";
+    assert_rejected_definitions(
+        "subexpression_selector_not_a_name",
+        &[
+            ("Parenthesized", not_a_name, 5, 21),
+            ("Primed", not_a_name, 6, 13),
+        ],
+    );
+}
+
+#[test]
 fn test_should_pass_fn_constructor_let_binding() {
     let path = Path::new("test_cases/should_pass/fn_constructor_let_binding.tla");
     let result = check_spec_file_allow_deadlock(path);
@@ -248,6 +442,28 @@ fn test_should_violate_symbol_infix_invariant() {
             assert_eq!(x, Some(&Value::Int(1)));
         }
         other => panic!("symbol_infix_invariant.tla should violate at x = 1, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_pass_invariant_identifier() {
+    let path = Path::new("test_cases/should_pass/invariant_identifier.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("Invariant is an ordinary identifier, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_violate_invariant_identifier() {
+    let path = Path::new("test_cases/should_violate/invariant_identifier.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.trace.len(), 3);
+            let x = cex.trace.last().and_then(|s| s.values.first());
+            assert_eq!(x, Some(&Value::Int(2)));
+        }
+        other => panic!("Inv2 through Invariant should fail at x = 2, got: {other:?}"),
     }
 }
 
@@ -1335,8 +1551,11 @@ fn test_should_error_no_init() {
     let path = Path::new("test_cases/should_error/no_init.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(result, CheckResult::InitError(_)),
-        "no_init.tla should produce InitError for missing Init, got: {:?}",
+        matches!(
+            result,
+            CheckResult::PrepareError(PrepareSpecError::MissingInit)
+        ),
+        "no_init.tla should report the missing Init, got: {:?}",
         result
     );
 }
@@ -1751,7 +1970,10 @@ Next == \E <<a, a>> \in Pairs : x' = a
     let next = spec
         .unparsed_definition("Next")
         .expect("Next is recorded as unparsed");
-    assert!(next.message.contains("duplicate name 'a'"), "{next:?}");
+    assert!(
+        next.message.contains("multiply-defined symbol 'a'"),
+        "{next:?}"
+    );
     assert_eq!((next.line, next.column), (5, 12), "points at the binder");
 }
 
@@ -2012,6 +2234,64 @@ fn test_should_pass_inference_branch_tlcset_once_on_both_engines() {
             other => panic!(
                 "inference_branch_tlcset_once.tla (inference: {use_inference_engine}) should pass, got: {other:?}"
             ),
+        }
+    }
+}
+
+#[test]
+fn test_should_error_tlcget_unset_after_tlcset_on_both_engines() {
+    let path = Path::new("test_cases/should_error/inference_init_tlcget_unset_after_tlcset.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        match check_loaded(path, config) {
+            CheckResult::InitError(error) => assert!(
+                error.to_string().contains("TLCGet(2)"),
+                "inference_init_tlcget_unset_after_tlcset.tla (inference: {use_inference_engine}): {error}"
+            ),
+            other => panic!(
+                "inference_init_tlcget_unset_after_tlcset.tla (inference: {use_inference_engine}) must fail evaluating Init, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_pass_effects_seen_in_order_on_both_engines() {
+    for (name, states) in [
+        ("inference_init_tlcget_after_tlcset", 1),
+        ("inference_init_tlcget_counter_operator", 1),
+        ("inference_init_tlcget_in_exists", 2),
+        ("inference_init_tlcget_two_variables", 4),
+        ("inference_init_tlcget_after_disjunct", 2),
+        ("inference_next_tlcget_after_primed_tlcset", 3),
+        ("inference_next_tlcget_in_if_branch", 3),
+        ("inference_init_random_element", 1),
+        ("inference_next_random_element", 2),
+        ("inference_next_tlcset_in_untaken_if_branch", 2),
+        ("inference_next_tlcset_in_untaken_case_branch", 2),
+        ("inference_init_tlcset_in_untaken_branch", 2),
+        ("inference_next_tlcset_after_primed_guard", 3),
+        ("inference_init_tlcset_counted_once", 2),
+        ("inference_init_random_element_two_variables", 2),
+        ("inference_next_random_element_two_variables", 3),
+        ("inference_init_tlcget_in_else_branch", 1),
+        ("inference_next_guard_tlcset_counted_once", 2),
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+                "{name}.tla (inference engine: {use_inference_engine}): expected {states} \
+                 states, got: {result:?}"
+            );
         }
     }
 }
@@ -3976,7 +4256,11 @@ fn test_should_pass_symmetry_definitions() {
 /// Symmetric sets given more than once, or overlapping, are one set: a constant
 /// naming the set the cfg `SYMMETRY` already permutes (as MCP's `symmetry` input
 /// adds one), or `--symmetry S --symmetry T` with `S` and `T` sharing an element,
-/// keeps the symmetry group small enough to check liveness on its expansion.
+/// keeps the symmetry group small enough to check liveness on its expansion. A
+/// recursive definition (`Sym == Permutations({a, b}) \cup Sym`, where TLC
+/// overflows its stack) is followed once: it holds the 2 permutations of
+/// `{a, b}`, no more than the 2 arguments of its union, so it is not applied, as
+/// TLC applies none then: 2 states.
 #[test]
 fn test_symmetry_sets_given_twice_or_overlapping() {
     for (name, constants, max_states) in [
@@ -3986,7 +4270,7 @@ fn test_symmetry_sets_given_twice_or_overlapping() {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let config = CheckerConfig {
             symmetric_constants: constants.into_iter().map(Into::into).collect(),
-            max_states,
+            max_states: Some(max_states),
             ..Default::default()
         };
         assert!(
@@ -3999,7 +4283,7 @@ fn test_symmetry_sets_given_twice_or_overlapping() {
     }
     let path = Path::new("test_cases/should_pass/symmetry_recursive/symmetry_recursive.tla");
     match check_spec_file(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
         other => panic!("symmetry_recursive.tla should pass, got: {other:?}"),
     }
 }
@@ -4892,14 +5176,11 @@ fn test_should_violate_unchanged_function_application() {
 #[test]
 fn test_should_error_unchanged_primed_application() {
     let input = "---- MODULE M ----\nVARIABLE f\nInit == f = <<0, 0>>\nNext == f' = f /\\ UNCHANGED f[1]'\n====\n";
-    let error = match parse(input) {
-        Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
-            Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
-            other => panic!("Next must not parse, got: {other:?}"),
-        },
-        Err(error) => error.message,
-    };
-    assert!(error.contains("cannot be primed"), "{error}");
+    let error = next_parse_error(input);
+    assert!(
+        error.contains("precedence conflict between `UNCHANGED` and `'`"),
+        "SANY reports a precedence conflict between UNCHANGED and ', got: {error}"
+    );
 }
 
 /// Text after a `----` separator on its line is module text, as in SANY
@@ -5684,7 +5965,14 @@ fn test_should_pass_permutations_functions() {
 
 /// A cfg `SYMMETRY` TLC rejects is an error, as in TLC: explicit sequences or
 /// numbers ("The symmetry values must be function records"), a definition reading
-/// a variable, and an empty definition.
+/// a variable (also through the condition of an `IF`), an empty definition, a set
+/// built from a function set or a `SUBSET`, which TLC does not enumerate ("The
+/// symmetry operator must specify a set of functions": a filter of one, a `UNION`
+/// of one or holding one, a `CHOOSE` among them, a tuple's, record's or built
+/// function's element, the `DOMAIN` of a function on one, a constant the cfg
+/// replaces by one, an instance operator given one as argument, a name bound to
+/// one where a later definition has the same name), and a `LET`, on which TLC
+/// fails.
 #[test]
 fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
@@ -5693,6 +5981,51 @@ fn test_should_error_invalid_symmetry() {
         ("symmetry_variable", "reads a state variable"),
         ("symmetry_variable_set", "reads a state variable"),
         ("symmetry_empty", "holds no permutation"),
+        ("symmetry_if_variable", "evaluating it failed"),
+        (
+            "symmetry_function_set_filter",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_union_of_subset_filter",
+            "which TLC does not enumerate",
+        ),
+        ("symmetry_union_subset", "which TLC does not enumerate"),
+        (
+            "symmetry_union_with_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_choose_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_tuple_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_domain_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_record_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_applied_function_set",
+            "which TLC does not enumerate",
+        ),
+        (
+            "symmetry_substituted_constant",
+            "which TLC does not enumerate",
+        ),
+        ("symmetry_instance_argument", "which TLC does not enumerate"),
+        ("symmetry_bound_shadow", "which TLC does not enumerate"),
+        (
+            "symmetry_function_bound_shadow",
+            "which TLC does not enumerate",
+        ),
+        ("symmetry_let", "but it is a LET"),
     ] {
         let path = format!("test_cases/should_error/symmetry_invalid/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -5712,7 +6045,7 @@ fn test_should_error_invalid_symmetry() {
 #[test]
 fn test_continue_keeps_violations_at_deadlock_and_limit() {
     let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
-    let expected_by_limit = [(false, usize::MAX, 2usize), (true, 3, 2)];
+    let expected_by_limit = [(false, None, 2usize), (true, Some(3), 2)];
     for (allow_deadlock, max_states, violations) in expected_by_limit {
         let config = CheckerConfig {
             continue_on_violation: true,
@@ -5722,7 +6055,7 @@ fn test_continue_keeps_violations_at_deadlock_and_limit() {
         };
         let stats = match check_spec_file_with_config(path, config) {
             CheckResult::Deadlock(_, _, stats) if !allow_deadlock => stats,
-            CheckResult::MaxStatesExceeded(stats) if allow_deadlock => stats,
+            CheckResult::MaxStatesExceeded { stats, .. } if allow_deadlock => stats,
             other => panic!("unexpected result: {other:?}"),
         };
         assert_eq!(stats.violation_count, violations);
@@ -5764,12 +6097,12 @@ fn test_continue_keeps_violations_in_json_at_depth_limit() {
     let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
     let config = CheckerConfig {
         continue_on_violation: true,
-        max_depth: 3,
+        max_depth: Some(3),
         ..Default::default()
     };
     let result = check_spec_file_with_config(path, config);
     assert!(
-        matches!(result, CheckResult::MaxDepthExceeded(..)),
+        matches!(result, CheckResult::MaxDepthExceeded { .. }),
         "got: {result:?}"
     );
     assert!(
@@ -5851,22 +6184,23 @@ fn test_should_pass_symmetry_function_set() {
     }
 }
 
-/// SYMMETRY parts TLC accepts stay accepted, with the state counts of main: a
-/// function stored as a sequence (`Permutations` of an empty constant, 2 states;
-/// a function on `{1, 2}`, 3 states) and a union of empty sets (2 states) as TLC.
-/// A variable that is not certainly read (an operator parameter named like it, a
-/// parameterized instance's operator, an untaken branch) does not refuse the
-/// definition: 1 state, where TLC finds 2 as it applies no reduction when a part
-/// is not a `Permutations` (#411). A variable passed to an operator that ignores
-/// it is not read: the definition is applied, 1 state, as TLC.
+/// SYMMETRY parts TLC accepts stay accepted, with TLC's state counts: a function
+/// stored as a sequence (`Permutations` of an empty constant, 2 states; a function
+/// on `{1, 2}`, 3 states) and a union of empty sets (2 states). A variable that is
+/// not certainly read (an operator parameter named like it, a parameterized
+/// instance's operator, an untaken branch) does not refuse the definition; each
+/// of those unions holds only the 2 permutations of `{a, b}`, no more than the 2
+/// arguments of the union, so TLC applies no reduction and neither does tla-rs:
+/// 2 states (#411). A variable passed to an operator that ignores it is not read:
+/// the definition is applied, 1 state, as TLC.
 #[test]
 fn test_should_pass_symmetry_functions_stored_as_sequences() {
     for (name, states) in [
         ("symmetry_emptyperm", 2),
         ("symmetry_one3", 3),
-        ("symmetry_parameter_named_variable", 1),
-        ("symmetry_parameterized_instance", 1),
-        ("symmetry_untaken_branch", 1),
+        ("symmetry_parameter_named_variable", 2),
+        ("symmetry_parameterized_instance", 2),
+        ("symmetry_untaken_branch", 2),
         ("symmetry_unused_argument", 1),
         ("symmetry_empty_union", 2),
     ] {
@@ -5875,6 +6209,175 @@ fn test_should_pass_symmetry_functions_stored_as_sequences() {
             CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
             other => panic!("{name}.tla should pass, got: {other:?}"),
         }
+    }
+}
+
+/// A cfg `SYMMETRY` is the value of its definition, as in TLC, which evaluates
+/// it: `Permutations` reached through an `IF`, an operator call, a union through
+/// a call, an `IF` or `CASE` on a constant is applied, with TLC's distinct-state
+/// counts. As in TLC, a definition whose operator, as written, has at least as
+/// many arguments as its value has permutations is not applied (a small `IF`, a
+/// set of functions written out, the same `Permutations` twice, a call with an
+/// unused second argument, a function application, a set difference: #411), nor
+/// is an `IF` whose constant condition yields no permutation. A definition that
+/// only names another applies it to no argument, so it is applied, in parentheses
+/// too, and so is a filter of `Permutations`. A cfg `Sym <- Other` counts the
+/// arguments of `Other` as written. Values TLC enumerates are applied: the
+/// `DOMAIN` of a function on `Permutations`, a `UNION` of singletons, a user
+/// infix operator's value, a `CHOOSE` of a subset of `Permutations`. A `CHOOSE`
+/// between a function set and `{}`, whose form depends on TLC's order, is not
+/// applied, with a warning: 2 states, as TLC, which picks `{}`.
+#[test]
+fn test_should_pass_symmetry_through_operators() {
+    for (name, states) in [
+        ("symmetry_if", 1),
+        ("symmetry_call", 1),
+        ("symmetry_union_call", 12),
+        ("symmetry_if_constant_on", 10),
+        ("symmetry_if_constant_off", 27),
+        ("symmetry_case", 1),
+        ("symmetry_if_extra_swap", 1),
+        ("symmetry_if_small", 3),
+        ("symmetry_explicit_functions", 3),
+        ("symmetry_duplicate_union", 3),
+        ("symmetry_call_extra_argument", 3),
+        ("symmetry_parenthesized_call", 3),
+        ("symmetry_function_application", 3),
+        ("symmetry_set_difference", 3),
+        ("symmetry_definition_union", 2),
+        ("symmetry_definition_enumeration", 2),
+        ("symmetry_parenthesized_definition", 2),
+        ("symmetry_filter_of_permutations", 1),
+        ("symmetry_override_reverse", 1),
+        ("symmetry_domain_of_permutations", 1),
+        ("symmetry_union_of_singletons", 1),
+        ("symmetry_infix_operator", 1),
+        ("symmetry_choose_subset", 1),
+        ("symmetry_choose_mixed", 2),
+    ] {
+        let path = format!("test_cases/should_pass/symmetry_through_operators/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// A `SYMMETRY` whose value is a built function applied to an argument, where
+/// the argument and the members of the function's domain differ in form (one a
+/// function set TLC does not enumerate, the other `Permutations` or a set
+/// written out), is not applied: TLC binds the function's name to the argument
+/// when the function is written inline and to a member of its domain when it is
+/// a definition, which the parser inlines, so tla-rs cannot tell which. TLC
+/// refuses all four ("The symmetry operator must specify a set of functions");
+/// not applying them explores every state, which hides none.
+#[test]
+fn test_symmetry_applied_function_not_applied() {
+    for name in [
+        "symmetry_applied_function_argument",
+        "symmetry_function_argument_function_set",
+        "symmetry_definition_function_domain",
+        "symmetry_nested_definition_function_domain",
+    ] {
+        let path = format!("test_cases/should_pass/symmetry_not_applied/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2, "{name}"),
+            other => panic!("{name}.tla should pass, got: {other:?}"),
+        }
+    }
+}
+
+/// A `SYMMETRY` reaching an instance operator defined by itself (`Op == A!Op` in
+/// the module `A` instances) has no value: it is not applied, and the check runs
+/// on every state.
+#[test]
+fn test_symmetry_instance_cycle_not_applied() {
+    let path =
+        Path::new("test_cases/should_pass/symmetry_instance_cycle/symmetry_instance_cycle.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("symmetry_instance_cycle.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A `SYMMETRY` whose operator, as written, has at least as many arguments as
+/// its value has permutations is not applied, as in TLC, so the state it would
+/// merge with the initial one is explored and violates the invariant: a call
+/// with an unused argument, one defined in a module the spec extends, and a
+/// definition the cfg replaces (`Sym <- Other`) by such a call, also when `Other`
+/// is defined in a module the spec extends.
+#[test]
+fn test_should_violate_symmetry_operator_arguments() {
+    for path in [
+        "test_cases/should_violate/symmetry_call_extra_argument/symmetry_call_extra_argument_invariant.tla",
+        "test_cases/should_violate/symmetry_extends/symmetry_extends_invariant.tla",
+        "test_cases/should_violate/symmetry_override/symmetry_override_invariant.tla",
+        "test_cases/should_violate/symmetry_override_extends/symmetry_override_extends_invariant.tla",
+    ] {
+        match check_spec_file(Path::new(path)) {
+            CheckResult::InvariantViolation(..) => {}
+            other => panic!("{path} should violate Inv, got: {other:?}"),
+        }
+    }
+}
+
+/// A cfg value for the `SYMMETRY` definition (`Sym = {a, b}`) is refused, as TLC
+/// refuses it ("The symmetry function Sym must specify a set of permutations").
+#[test]
+fn test_should_error_symmetry_value_override() {
+    let path = Path::new("test_cases/should_error/symmetry_invalid/symmetry_value_override.tla");
+    let input = fs::read_to_string(path).expect("failed to read spec file");
+    let spec = parse(&input).expect("spec parses");
+    let cfg_input =
+        fs::read_to_string(path.with_extension("cfg")).expect("failed to read cfg file");
+    let tlc_cfg = parse_cfg(&cfg_input).expect("failed to parse cfg");
+    let mut spec =
+        override_operators(&tlc_cfg, spec, &input, Some(path), &[]).expect("overrides apply");
+    let mut config = CheckerConfig::default();
+    let result = apply_config(
+        &tlc_cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    );
+    assert!(
+        matches!(&result, Err(message) if message.contains("is given a value in the cfg")),
+        "{result:?}"
+    );
+}
+
+/// Liveness under a `SYMMETRY` reached through an `IF` and an operator call runs
+/// on the graph expanded by its group, under both engines: the property that
+/// holds passes, and `<>(x = p1)`, which TLC without `SYMMETRY` reports violated
+/// (TLC with it misses the cycle), is violated.
+#[test]
+fn test_liveness_symmetry_through_operators() {
+    for engine in [
+        tla_checker::checker::LivenessEngine::Tableau,
+        tla_checker::checker::LivenessEngine::Legacy,
+    ] {
+        let config = || CheckerConfig {
+            liveness_engine: engine,
+            ..Default::default()
+        };
+        let passing = Path::new(
+            "test_cases/should_pass/symmetry_through_operators/symmetry_liveness_call.tla",
+        );
+        match check_spec_file_with_config(passing, config()) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4, "{engine:?}"),
+            other => panic!("{engine:?}: symmetry_liveness_call.tla should pass, got: {other:?}"),
+        }
+        let violating = Path::new(
+            "test_cases/should_violate/symmetry_liveness_reach/symmetry_liveness_reach.tla",
+        );
+        let result = check_spec_file_with_config(violating, config());
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "{engine:?}: {result:?}"
+        );
     }
 }
 
@@ -6746,5 +7249,415 @@ fn test_should_pass_candidates_compared_with_another_kind_through_parameters_and
                 ),
             }
         }
+    }
+}
+
+const BOTH_LIVENESS_ENGINES: [tla_checker::checker::LivenessEngine; 2] = [
+    tla_checker::checker::LivenessEngine::Tableau,
+    tla_checker::checker::LivenessEngine::Legacy,
+];
+
+fn check_with_engine(path: &str, engine: tla_checker::checker::LivenessEngine) -> CheckResult {
+    let config = CheckerConfig {
+        liveness_engine: engine,
+        ..Default::default()
+    };
+    check_spec_file_with_config(Path::new(path), config)
+}
+
+#[test]
+fn test_should_pass_property_naming_an_instance_spec() {
+    let cases = [
+        ("RefinementRepro", 2),
+        ("RefinementMapped", 6),
+        ("RefinementParameterized", 9),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/refinement_instance/{name}.tla");
+        for engine in BOTH_LIVENESS_ENGINES {
+            match check_with_engine(&path, engine) {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.states_explored, states, "{name} {engine:?}")
+                }
+                other => panic!("{name} {engine:?}: TLC finds no error, got: {other:?}"),
+            }
+        }
+    }
+    let path = "test_cases/should_pass/refinement_instance/RefinementFair.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 6),
+        other => panic!("RefinementFair: TLC finds no error, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_violate_safety_part_of_an_instance_spec() {
+    use tla_checker::checker::PropertyViolationKind;
+    let cases = [
+        ("RefinementStep", PropertyViolationKind::Action, 2),
+        ("RefinementParameterized", PropertyViolationKind::Action, 4),
+        ("RefinementInit", PropertyViolationKind::Init, 1),
+    ];
+    for (name, kind, trace) in cases {
+        let path = format!("test_cases/should_violate/refinement_instance/{name}.tla");
+        for engine in BOTH_LIVENESS_ENGINES {
+            match check_with_engine(&path, engine) {
+                CheckResult::PropertyViolation(violation, _) => {
+                    assert_eq!(
+                        violation.property.as_ref(),
+                        "Refinement",
+                        "{name} {engine:?}"
+                    );
+                    assert_eq!(violation.kind, kind, "{name} {engine:?}");
+                    assert_eq!(violation.trace.len(), trace, "{name} {engine:?}");
+                }
+                other => {
+                    panic!("{name} {engine:?}: TLC reports Refinement violated, got: {other:?}")
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_should_violate_fairness_of_an_instance_spec() {
+    let path = "test_cases/should_violate/refinement_instance/RefinementFairness.tla";
+    let result = check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau);
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
+        "TLC reports Refinement violated by stuttering, got: {result:?}"
+    );
+}
+
+#[test]
+fn test_qualified_name_as_action_subscript() {
+    let fair = "test_cases/should_pass/qualified_subscript/QualifiedSubscriptFairness.tla";
+    let boxed = "test_cases/should_violate/qualified_subscript/QualifiedSubscriptBox.tla";
+    for engine in BOTH_LIVENESS_ENGINES {
+        match check_with_engine(fair, engine) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3, "{engine:?}"),
+            other => panic!("{engine:?}: TLC finds no error, got: {other:?}"),
+        }
+        match check_with_engine(boxed, engine) {
+            CheckResult::PropertyViolation(violation, _) => {
+                assert_eq!(violation.trace.len(), 4, "{engine:?}")
+            }
+            other => panic!("{engine:?}: TLC reports Prop violated, got: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_should_error_fairness_of_an_instance_mapping_variables_to_expressions() {
+    let path = "test_cases/should_error/refinement_instance/RefinementMappedFairness.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::LivenessError(error, _) => {
+            let message = tla_checker::checker::format_eval_error(&error.error);
+            assert!(
+                message.contains("over the instance's variables"),
+                "{message}"
+            );
+            assert_eq!(error.property.as_deref(), Some("Refinement"));
+        }
+        other => panic!(
+            "TLC reports Refinement violated by stuttering, which needs ENABLED over the instance's variables, got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_violate_init_part_of_an_instance_spec_with_mapped_fairness() {
+    use tla_checker::checker::PropertyViolationKind;
+    let path = "test_cases/should_violate/refinement_instance/RefinementInitMappedFairness.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::PropertyViolation(violation, _) => {
+            assert_eq!(violation.property.as_ref(), "Refinement");
+            assert_eq!(violation.kind, PropertyViolationKind::Init);
+            assert_eq!(violation.trace.len(), 1);
+        }
+        other => panic!("TLC reports the initial state violates Refinement, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_instance_spec_property_reports_the_module_error() {
+    let path = Path::new("test_cases/should_error/refinement_instance/RefinementMissingModule.tla");
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the instanced module is missing, so A!Spec cannot be expanded");
+    };
+    assert!(
+        message.contains("module NoSuchAbstractModule not found"),
+        "{message}"
+    );
+    let root =
+        Path::new("test_cases/should_error/refinement_instance/RootPropertyMissingModule.tla");
+    let result = check_spec_file(root);
+    assert!(
+        matches!(result, CheckResult::Ok(_)),
+        "a property that does not use the missing instance is checked as before, got: {result:?}"
+    );
+}
+
+/// An `ASSUME ... PROVE` nested in the assumptions of a theorem's `ASSUME`, as in
+/// the TLAPS modules `NaturalsInduction` and `FiniteSetTheorems`, is skipped with
+/// the theorem (#518). SANY accepts the spec and TLC finds 1 distinct state.
+#[test]
+fn test_should_pass_nested_assume_prove() {
+    let path = Path::new("test_cases/should_pass/proofs/nested_assume_prove.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// Theorem and proof syntax is skipped: `PROPOSITION`, nested and doubly nested
+/// `ASSUME ... PROVE`, `NEW CONSTANT`/`VARIABLE`/`STATE`/`ACTION`/`TEMPORAL`,
+/// every proof step form and `<+>`/`<*>` labels (#518). SANY accepts the spec and
+/// TLC finds 3 distinct states.
+#[test]
+fn test_should_pass_proof_shapes() {
+    let path = Path::new("test_cases/should_pass/proofs/proof_shapes.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// A definition that follows a step label is local to the proof, whether on the
+/// label's line (`<1> InvStep == ...`, `<1>4. InvAfterObvious == ...` after an
+/// `OBVIOUS`) or on the next one (`<1>2.` then `InvNextLine == ...`), so none is
+/// auto-detected as an invariant. A step named in a `BY` list, also on its own
+/// line (`BY <1>1,` then `<1>3`, or `BY` then `<1>1`), is not a label, so the
+/// definition after it (`Flip`, `Next`) stays a module definition (#518). The
+/// spec has no cfg, so `TypeOK` is the only invariant detected; TLC with
+/// `INVARIANT TypeOK` finds 2 distinct states.
+#[test]
+fn test_should_pass_proof_step_definition() {
+    let path = Path::new("test_cases/should_pass/proofs/proof_step_definition.tla");
+    let spec = parse(&fs::read_to_string(path).unwrap()).unwrap();
+    let names: Vec<&str> = spec.definitions.keys().map(|name| name.as_ref()).collect();
+    for local in ["InvStep", "InvNextLine", "InvAfterObvious"] {
+        assert!(!names.contains(&local), "{local} leaked: {names:?}");
+    }
+    for module in ["Flip", "Next"] {
+        assert!(names.contains(&module), "{module} missing: {names:?}");
+    }
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// A `LET` in a theorem's assumptions (`ASSUME NEW c \in Nat, LET a == 1 IN ...
+/// PROVE TRUE`) does not end the `ASSUME ... PROVE`: its definition is local to
+/// it (#518). SANY accepts the spec and TLC finds 1 distinct state.
+#[test]
+fn test_should_pass_assume_let_definition() {
+    let path = Path::new("test_cases/should_pass/proofs/assume_let_definition.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// A module `ASSUME` after a theorem with a nested `ASSUME ... PROVE` is still
+/// checked: `N > 5` is FALSE for `N = 2`, as TLC reports (#518).
+#[test]
+fn test_should_violate_nested_assume_then_assume() {
+    let path = Path::new("test_cases/should_violate/proofs/nested_assume_then_assume.tla");
+    let result = check_spec_file(path);
+    assert!(
+        matches!(
+            result,
+            CheckResult::PrepareError(PrepareSpecError::AssumeViolation(_))
+        ),
+        "got: {result:?}"
+    );
+}
+
+fn check_on_both_engines(path: &str) -> [(bool, CheckResult); 2] {
+    [false, true].map(|use_inference_engine| {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        (use_inference_engine, check_loaded(Path::new(path), config))
+    })
+}
+
+#[test]
+fn test_should_pass_unchanged_builtin_call() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_builtin_call.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 4),
+            "inference engine: {inference}: TLC finds 4 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_cardinality() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_cardinality.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_sum_action_property() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_sum_property.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_violate_unchanged_sum_action_property() {
+    use tla_checker::checker::PropertyViolationKind;
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/unchanged_sum_property_violated.tla")
+    {
+        match result {
+            CheckResult::PropertyViolation(violation, _) => {
+                assert_eq!(
+                    violation.property.as_ref(),
+                    "Preserved",
+                    "inference: {inference}"
+                );
+                assert_eq!(
+                    violation.kind,
+                    PropertyViolationKind::Action,
+                    "inference: {inference}"
+                );
+                assert_eq!(violation.trace.len(), 2, "inference: {inference}");
+            }
+            other => panic!(
+                "inference engine: {inference}: TLC reports Preserved violated, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_violate_unchanged_tuple_of_application() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/unchanged_tuple_application.tla")
+    {
+        match result {
+            CheckResult::InvariantViolation(cex, _) => {
+                assert_eq!(cex.trace.len(), 3, "inference: {inference}")
+            }
+            other => {
+                panic!("inference engine: {inference}: TLC reports Inv violated, got: {other:?}")
+            }
+        }
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_expression_leaves_variables_unassigned() {
+    let path = Path::new("test_cases/should_error/unchanged_expression_unassigned.tla");
+    let result = check_loaded(path, CheckerConfig::default());
+    match result {
+        CheckResult::NextError(error, ..) => {
+            assert!(error.to_string().contains("x'"), "{error}")
+        }
+        other => panic!("TLC reports x' undefined, got: {other:?}"),
+    }
+}
+
+fn next_parse_error(input: &str) -> String {
+    match parse(input) {
+        Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
+            Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
+            other => panic!("Next must not parse, got: {other:?}"),
+        },
+        Err(error) => error.message,
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_expression_with_prime() {
+    let input = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x /\\ UNCHANGED (x' + 1)\n====\n";
+    let error = next_parse_error(input);
+    assert!(error.contains("cannot be primed"), "{error}");
+}
+
+#[test]
+fn test_should_error_unchanged_of_primed_operand_in_any_form() {
+    for name in [
+        "unchanged_primed_operator_argument",
+        "unchanged_primed_index",
+        "unchanged_primed_definition_in_tuple",
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        let input = fs::read_to_string(&path).expect("failed to read spec file");
+        let error = next_parse_error(&input);
+        assert!(
+            error.contains("cannot be primed"),
+            "{name}: SANY reports a level error in applying UNCHANGED, got: {error}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_of_suffixed_parentheses_and_tuple() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_suffix_after_parentheses.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_of_let_reducing_to_variable() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_let_of_variable.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_tuple_of_index_and_variable() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_tuple_of_index.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {inference}: TLC finds 2 distinct states, got: {result:?}"
+        );
     }
 }

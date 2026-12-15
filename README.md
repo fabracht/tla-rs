@@ -44,8 +44,8 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | `-c`, `--constant NAME=VALUE` | Set a constant value |
 | `-s`, `--symmetry CONST` | Enable symmetry reduction for a set constant |
 | `--config PATH` | Load TLC-style cfg file (auto-discovers `Spec.cfg` next to `Spec.tla`) |
-| `--max-states N` | Maximum states to explore (default: 1000000) |
-| `--max-depth N` | Maximum trace depth (default: 100) |
+| `--max-states N` | Maximum states to explore (default: no limit) |
+| `--max-depth N` | Maximum trace depth (default: no limit) |
 | `-q`, `--quick` | Quick exploration (limit: 10,000 states) |
 | `--export-dot FILE` | Export state graph to DOT format |
 | `--dot-mode MODE` | DOT mode: `full`, `trace`, `clean` (default), `choices` |
@@ -65,6 +65,27 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | `--json` | JSON output |
 | `-v`, `--verbose` | Verbose output (depth breakdowns, etc.) |
 | `-V`, `--version` | Show version information |
+
+## Exit status
+
+`tla` exits with TLC's statuses (`tlc2.output.EC.ExitStatus`), so a script or tool that reads TLC's verdict from its exit status reads tla-rs's the same way:
+
+| Status | Outcome |
+|--------|---------|
+| 0 | No error found |
+| 1 | Invalid command line; `--max-states` or `--max-depth` reached with no violation found; a failed `--scenario`, `--sweep`, `--replay` or `--present` run |
+| 10 | An `ASSUME` is FALSE or fails to evaluate |
+| 11 | Deadlock |
+| 12 | Invariant violated (also a `PROPERTY` of the form `[]P`) |
+| 13 | Temporal property violated: a liveness property, a `PROPERTY` action part `[][A]_v` or initial-state predicate, or the `--check-refinement` mapping |
+| 14 | `Assert` failed on a transition during the state search: in `Next`, a `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW` or `PROPERTY` action part, or an invariant of a successor outside the `CONSTRAINT` |
+| 75 | Evaluation error in `Init`, `Next` (also no next-state relation), an invariant on an initial state or on a successor outside the `CONSTRAINT`, a `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW`, action property or instance |
+| 76 | Evaluation error (also a failed `Assert`) in an invariant on an explored state past the initial states |
+| 150 | The spec or a module it uses does not parse, or a definition it uses did not parse |
+| 151 | cfg error: the cfg cannot be read or parsed, names something the spec does not define, leaves a constant without a value, has a `PROPERTY` tla-rs cannot check, or there is no initial predicate (no `Init` definition and no cfg `INIT`, a `SPECIFICATION` whose initial-state conjunct is `FALSE`, or, in a spec with variables, missing or `TRUE`) |
+| 255 | Other errors: any evaluation error while checking liveness, including a failed `Assert` (TLC exits 14 for some of those), an invalid `SYMMETRY`, no initial states |
+
+Under `--continue`, a run that found violations exits 12 when one of them is an invariant violation and 13 otherwise (TLC `-continue` exits 0). `--quick` exits 0 when it stops at its state limit without a violation.
 
 ## Documentation
 

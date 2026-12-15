@@ -66,6 +66,7 @@ Cross-checked against:
 | `{e : x \in S}` | | Set map |
 | `{<<x, y>> \in S : P}` | | Set filter with tuple binder |
 | `{e : <<x, y>> \in S}` | | Set map with tuple binder |
+| `{e : x, y \in S, z \in T}` | | Set map with several names per bound, each ranging over its set; a name bound twice, or a tuple binder sharing its `\in` with other names, is an error, as in SANY |
 | `Cardinality(S)` | | Set cardinality (FiniteSets) |
 | `IsFiniteSet(S)` | | Finiteness test (FiniteSets): TRUE for every set tla-rs can enumerate, including the default bounded `Nat` and `Int`; FALSE for `STRING`, and for `Nat`/`Int` under `--symbolic-integers`; an error for `Seq(S)` |
 | `BOOLEAN` | | The set `{FALSE, TRUE}` |
@@ -137,7 +138,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | ASCII | Description |
 |-------|-------------|
 | `x'` | Primed variable (next state); prime distributes over expressions and defined operators, so `Op'` and `(f[i])'` prime every state variable within; bound variables and constants keep their value, and a primed operator parameter primes its argument |
-| `UNCHANGED <<x, y>>` | Variables unchanged |
+| `UNCHANGED <<x, y>>` | Variables unchanged; `UNCHANGED e` for any expression `e` of the current state is `e' = e` (`UNCHANGED Len(q)`, `UNCHANGED (a + b)`, `UNCHANGED <<x, f[i]>>`, `UNCHANGED (f)[1]`), each component of a tuple separately; an operand that unfolds through `LET` to a variable assigns it; a primed operand is rejected |
 
 ### Relation Operators
 | ASCII | Unicode | Description |
@@ -199,13 +200,14 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
 | `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
-| `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`) |
+| `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`), at the top level or anywhere in a `LET`; in a `LET`, a name defined or declared twice, or declared and not defined with the declared arguments, is an error, as in SANY |
 | `Op(F(_, _), _ \oplus _, x) == e` | Operator parameters, also infix ones named by a symbol a module may define (`_ \oplus _`, `_ \prec _`, `_ ** _`); the argument for one is an operator name, a `LAMBDA`, or an infix operator written alone (`Op(\cup, +, 1)`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
 | `I == INSTANCE M WITH p <- e` | Named instantiation, in the root, in a module it extends, or in an instanced module (one per instance of that module, with its `WITH` applied); `I!Op` reaches every definition of M, those M gets through `EXTENDS` and unnamed `INSTANCE` included |
 | `A(x) == INSTANCE M WITH p <- e` | Parameterized module instantiation |
 | `A!Op(args)` | Qualified call to instance operator |
 | `A(x)!Op(args)` | Qualified call to parameterized instance operator |
+| `Op!:` | The body of `Op` (a definition, theorem or named assumption), applied to as many arguments as `Op` takes; after a variable, constant, bound name or parameter it is an error, as in SANY. `I!Op!:` has the arity of `I!Op` checked when evaluated. The other subexpression selectors (`Op!1`, `Op!<<`, labels) do not parse |
 | `LET I == INSTANCE M WITH p <- e IN body`, `LET I(x) == INSTANCE M ... IN body` | Instantiation in a `LET`, in the root or any module; the `WITH` expressions may use operator parameters, bound variables and earlier `LET` definitions, and a `LET` definition named like a constant or variable of M is substituted for it. Where an instance of the same name is already in scope, that one applies, as in TLC, with a warning. A `WITH` expression cannot use a `LAMBDA` parameter ("undefined variable"), and a `LET` instance in the module of a parameterized instance is not found, as for any named instance there ([#254](https://github.com/fabracht/tla-rs/issues/254)) |
 | `LOCAL` | Local definitions and instances (not exported) |
 | `Label::` | Action labels (consumed by parser, used for action naming) |
@@ -243,7 +245,7 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 | `<<A>>_v` | | Diamond action | ✓ An `A` step that changes `v`: in the next-state relation, under `ENABLED` and in temporal properties |
 | `\cdot` | | Action composition | Parsed, errors if evaluated |
 
-The subscript `v` of `WF_v`, `SF_v`, `[A]_v` and `<<A>>_v` may be a variable, a definition, or any parenthesized expression, tuple or record: `WF_<<x, y>>(A)`, `[A]_(x + y)`, `[A]_[a |-> x]`.
+The subscript `v` of `WF_v`, `SF_v`, `[A]_v` and `<<A>>_v` may be a variable, a definition, an instance definition (`[][Next]_M!vars`, `WF_M!vars(Next)`), or any parenthesized expression, tuple or record: `WF_<<x, y>>(A)`, `[A]_(x + y)`, `[A]_[a |-> x]`.
 
 ### Tableau Liveness Engine
 
@@ -255,7 +257,7 @@ With the tableau engine:
 - The `SPECIFICATION`'s temporal conjuncts other than `WF`/`SF` are enforced as assumptions: only behaviors that satisfy them are checked.
 - The `SPECIFICATION`'s assumptions may have any temporal shape (`\E x \in S : <>[]P`, `P => <>Q`, `~<>[]P`, calls to temporal operators); with either engine they are no longer folded into the initial predicate.
 - A property is translated, and its tableau built, before the state search; one it cannot express is reported as `liveness_property_error`: one that uses `TLCGet`, `RandomElement` or the time built-ins (their value depends on the run, not on a state). `ENABLED` may appear in state predicates; `ENABLED A` holds when `A` has a successor from the state, and `ENABLED <<A>>_v` when one of those successors changes `v` (`A` may leave unassigned only variables that `v` does not depend on, as in TLC). An operator passed as an argument to another operator (`Gen(A(_), k) == ENABLED A(k)`, called as `Gen(Step, 2)` or with a `LAMBDA`) is substituted into the operator's body. `WF_v(A)` inside a property is an obligation, checked as `[]<>~ENABLED <<A>>_v \/ []<><<A>>_v`, and `SF_v(A)` as `<>[]~ENABLED <<A>>_v \/ []<><<A>>_v`. As in TLC, the top of the negation is split into disjuncts searched one at a time, and conjuncts `[]<>p` and `<>[]p` over a state formula `p` are conditions on the accepting cycle rather than tableau formulas, so a conjunction of many of them stays cheap; a disjunct whose remaining tableau needs more than 4096 nodes is rejected as too large.
-- Known differences from TLC: when one search level holds both a state violating a `[]P` conjunct and a transition violating a `[][A]_v` conjunct, tla-rs may report the action property where TLC reports the invariant (the verdict is the same); tla-rs accepts action formulas, `WF`/`SF` included, anywhere in a temporal formula, where TLC accepts only `[]<>A` and `<>[]A`; under `SYMMETRY`, liveness is checked on the graph expanded by the symmetry group (every renaming of every reachable representative state), so tla-rs gives the verdict TLC gives without `SYMMETRY`, while TLC with `SYMMETRY` can report violations that do not exist or miss ones that do (it warns that symmetry is unsound for liveness); when the expanded graph would exceed `--max-states`, liveness falls back to the representative states with a warning, where a property stated per element of a symmetric set can be reported violated when it is not. Classification of `\A x \in S : []P(x)` and of operator calls follows current TLC (2026), which treats them as invariants when their level bound, arguments included, is that of a state; TLC 2.19 treated them as temporal properties.
+- Known differences from TLC: when one search level holds both a state violating a `[]P` conjunct and a transition violating a `[][A]_v` conjunct, tla-rs may report the action property where TLC reports the invariant (the verdict is the same); tla-rs accepts action formulas, `WF`/`SF` included, anywhere in a temporal formula, where TLC accepts only `[]<>A` and `<>[]A`; under `SYMMETRY`, liveness is checked on the graph expanded by the symmetry group (every renaming of every reachable representative state), so tla-rs gives the verdict TLC gives without `SYMMETRY`, while TLC with `SYMMETRY` can report violations that do not exist or miss ones that do (it warns that symmetry is unsound for liveness); when the symmetry group's order times the representative states, or the expanded graph, exceeds `--max-states` (1,000,000 states when none is given), or a `VIEW` is also set, the liveness properties are not checked and the run ends with a liveness error (exit 255), where TLC without `SYMMETRY` gives a verdict. Classification of `\A x \in S : []P(x)` and of operator calls follows current TLC (2026), which treats them as invariants when their level bound, arguments included, is that of a state; TLC 2.19 treated them as temporal properties.
 
 ### Property Classification
 
@@ -267,6 +269,8 @@ A cfg `PROPERTY` is split into conjuncts, and each conjunct is checked the way T
 | `[]P` (state predicate) | an invariant, during the safety search | `invariant_violation` naming the property |
 | `[][A]_v` | every transition is an `A` step or leaves `v` unchanged | `property_violation`, kind `action` |
 | anything else | a liveness property (below), with `--check-liveness`, which a cfg `PROPERTY` turns on | `liveness_violation` naming the property |
+
+An instance operator whose body is temporal, such as `A!Spec` with `A == INSTANCE M WITH y <- f(x)` and `Spec == Init /\ [][Next]_vars /\ WF_vars(Next)` in `M`, is expanded before classification, with the `WITH` substitutions applied, as TLC does for a refinement property: `A!Init` is checked on the initial states, `[][A!Next]_(A!vars)` on every transition, and `WF_(A!vars)(A!Next)` is a liveness obligation (tableau engine only; the legacy engine rejects `WF`/`SF` in a `PROPERTY`). Parameterized instances (`\A p \in S : A(p)!Spec`) are expanded the same way. A fairness condition or `ENABLED` in the expanded body is supported only when the instance maps each of its variables to a distinct variable (`WITH y <- x`, or the same name); with a variable mapped to an expression (`y <- x % 2`), TLA+ evaluates `ENABLED` over the instance's variables, which tla-rs does not do yet, so such a fairness condition is reported as an error when the liveness check would evaluate it, after the state search has checked the property's initial and action parts (a violation of those is reported first, as in TLC), and an `ENABLED` in the expanded body is rejected when the cfg is applied; neither is checked over the implementation's variables.
 
 With the legacy engine, before classification the property is normalized: operators and `LET` definitions whose bodies are temporal are expanded (parameterized ones included, as are tuple binders `\A <<i, j>> \in S \X S`), `[][]P` and `<><>P` collapse, negation is pushed through `[]`, `<>`, `/\`, `\/`, `=>` and quantifiers (`~<>P` becomes `[]~P`, and is then reported as an invariant violation where TLC reports a temporal property violation), and an antecedent or `IF` condition that does not depend on the state is moved inside the temporal operators (`g => <>P` becomes `<>(g => P)`). A condition depends on the state when it refers to a variable, `ENABLED`, `TLCGet`, `RandomElement` or the time, directly or through definitions. A quantifier around a temporal formula must range over a set that does not depend on the state (TLC rejects it too).
 
@@ -309,9 +313,10 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ## Not Implemented ✗
 
 ### Proof Constructs
-- `THEOREM`, `LEMMA`, `COROLLARY` - `THEOREM Name == e` defines `Name` for expressions (as in SANY), but a cfg directive cannot name it (as in TLC); the proof and unnamed theorems are skipped
-- `PROOF`, `BY`, `QED` - Parsed and skipped
-- Proof steps (`<1>1.`, etc.) - Parsed and skipped
+- `THEOREM`, `LEMMA`, `PROPOSITION`, `COROLLARY` - `THEOREM Name == e` defines `Name` for expressions (as in SANY), but a cfg directive cannot name it (as in TLC); the proof and unnamed theorems are skipped
+- `ASSUME ... PROVE`, also nested in the assumptions of another (`ASSUME NEW P(_), ASSUME NEW n \in Nat, P(n) PROVE P(n+1) PROVE ...`), with `NEW`, `CONSTANT`, `VARIABLE`, `STATE`, `ACTION` and `TEMPORAL` declarations and `LET` in the assumptions - Parsed and skipped
+- `PROOF`, `BY`, `OBVIOUS`, `OMITTED`, `QED`, `SUFFICES`, `HAVE`, `TAKE`, `WITNESS`, `PICK`, `CASE`, `USE`, `HIDE`, `DEF`, `DEFS`, `ONLY` - Parsed and skipped
+- Proof steps (`<1>1.`, `<1>a.`, `<+>`, `<*>`, etc.) - Parsed and skipped; a definition in a step (`<1> DEFINE f == ...`, `<1> f == ...`, or `f == ...` on the line after a lone `<1>1.`) is local to the proof
 
 ### Other Missing
 | Feature | Description |

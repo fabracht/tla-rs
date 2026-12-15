@@ -6,11 +6,12 @@ use std::sync::Arc;
 use crate::Source;
 use crate::ast::{Env, Spec};
 use crate::checker::{
-    CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, PrepareSpecError,
-    PropertyStats, PropertyViolationKind, check,
+    CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, MISSING_INIT_MESSAGE,
+    PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
 use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_value};
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
+use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_with_warnings};
 use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
@@ -336,8 +337,8 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
         }
     };
 
-    loaded.checker_config.max_states = input.max_states as usize;
-    loaded.checker_config.max_depth = input.max_depth as usize;
+    loaded.checker_config.max_states = Some(input.max_states as usize);
+    loaded.checker_config.max_depth = Some(input.max_depth as usize);
     loaded.checker_config.max_seconds = Some(input.max_seconds);
     if let Some(allow_deadlock) = input.allow_deadlock {
         loaded.checker_config.allow_deadlock = allow_deadlock;
@@ -530,11 +531,11 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             properties_checked: properties_checked(&stats),
             stats: summarize_stats(&stats),
         },
-        CheckResult::MaxStatesExceeded(stats) => CheckOutcome::LimitReached {
+        CheckResult::MaxStatesExceeded { stats, .. } => CheckOutcome::LimitReached {
             limit: LimitKind::MaxStates,
             stats: summarize_stats(&stats),
         },
-        CheckResult::MaxDepthExceeded(stats) => CheckOutcome::LimitReached {
+        CheckResult::MaxDepthExceeded { stats, .. } => CheckOutcome::LimitReached {
             limit: LimitKind::MaxDepth,
             stats: summarize_stats(&stats),
         },
@@ -671,6 +672,13 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
         | PrepareSpecError::ConstantSubstitution(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
+        PrepareSpecError::MissingInit => (
+            ErrorPhase::Init,
+            StructuredError::from_eval(
+                &EvalError::domain_error(MISSING_INIT_MESSAGE),
+                Some(source),
+            ),
+        ),
     }
 }
 
