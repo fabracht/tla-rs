@@ -18,6 +18,7 @@ pub struct Parser {
     pub(super) fn_definitions: BTreeMap<Arc<str>, (Vec<Arc<str>>, Expr)>,
     pub(super) recursive_names: BTreeSet<Arc<str>>,
     pub(super) function_names: BTreeSet<Arc<str>>,
+    pub(super) variables: Vec<Arc<str>>,
     pub(super) constants: Vec<Arc<str>>,
     pub(super) extends: Vec<Arc<str>>,
     pub(super) assumes: Vec<Expr>,
@@ -37,6 +38,8 @@ pub struct Parser {
     /// `LET` binding shadows it, and inlining would use the wrong (top-level) body.
     pub(super) let_scope: Vec<Arc<str>>,
     pub(super) let_instances: Vec<(Arc<str>, Arc<str>)>,
+    pub(super) let_arities: Vec<(Arc<str>, usize)>,
+    pub(super) call_arguments: Option<(usize, usize)>,
     /// Bullet columns of the junction lists whose items are currently being
     /// parsed, innermost last. A token at or left of the innermost column ends the
     /// current item, so a nested expression — a `LET` body, an `IF` branch, an
@@ -120,6 +123,7 @@ impl Parser {
             fn_definitions: BTreeMap::new(),
             recursive_names: BTreeSet::new(),
             function_names: BTreeSet::new(),
+            variables: Vec::new(),
             constants: Vec::new(),
             extends: Vec::new(),
             assumes: Vec::new(),
@@ -131,6 +135,8 @@ impl Parser {
             fresh_counter: 0,
             let_scope: Vec::new(),
             let_instances: Vec::new(),
+            let_arities: Vec::new(),
+            call_arguments: None,
             list_col_stack: Vec::new(),
             warned_slash: false,
             user_infix_ops: BTreeSet::new(),
