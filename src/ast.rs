@@ -439,6 +439,15 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
     format!("{alias}.{name}").into()
 }
 
+/// Whether `alias` is the one the parser gives a `LET L == INSTANCE M`, and
+/// not that of an instance named inside the module such an instance makes.
+pub fn is_let_instance_alias(alias: &str) -> bool {
+    alias
+        .rsplit('!')
+        .next()
+        .is_some_and(|last| last.contains('@'))
+}
+
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')

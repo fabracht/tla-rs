@@ -92,8 +92,9 @@
   "id": "CC1",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing CC1.cfg: expected '|->' after record field, got Some(RBracket)"
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: the cfg value for the variable x (CONSTANT x = 99) leaves no initial state, where TLC ignores it",
+  "issue": 552
  },
  {
   "id": "CMP73B",
@@ -579,14 +580,6 @@
   "issue": 340
  },
  {
-  "id": "OvrEntryLet",
-  "tlc": "violation property",
-  "observed": "memory",
-  "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: the override Ok <- WeakOk reaches CC!Ok, which WeakOk calls, so the call never ends",
-  "issue": 442
- },
- {
   "id": "OvrEntryLocal",
   "tlc": "pass 6",
   "observed": "violation assumption",
@@ -595,35 +588,12 @@
   "issue": 442
  },
  {
-  "id": "OvrEntryM",
-  "tlc": "pass 3",
-  "observed": "error",
-  "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing OvrEntryM.cfg: expected '|->' after record field, got Some(RBracket)"
- },
- {
   "id": "OvrEntryMod",
   "tlc": "pass 3",
   "observed": "memory",
   "group": "stopped at the memory limit",
   "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
   "flaky": true
- },
- {
-  "id": "OvrEntryVal",
-  "tlc": "pass 6",
-  "observed": "violation assumption",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:",
-  "issue": 442
- },
- {
-  "id": "OvrInstDirect",
-  "tlc": "violation property",
-  "observed": "pass 4",
-  "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:",
-  "issue": 442
  },
  {
   "id": "PC2",

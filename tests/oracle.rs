@@ -3425,6 +3425,83 @@ fn test_should_pass_operator_substitution_fairness() {
     }
 }
 
+/// cfg substitutions scoped to a module (`Op <- [M] Def`, `Op = [M] value`)
+/// replace the definition of `Op` that `M` sees wherever it is used, `I!Op` of
+/// a copy `M` holds included, and leave a definition of the same name elsewhere
+/// alone, as TLC does (#519). `L!Op` through a `LET L == INSTANCE` keeps the
+/// written `Op` when it takes no arguments and is not a literal, and a literal
+/// takes the value given to the module that writes it, while the uses inside
+/// the module and `L!Op(args)` are replaced. Of two directives replacing the
+/// same definition, a `<-` wins over a `=`, then the one scoped to the module
+/// TLC processes last, then the last in the cfg; a module reaching a replaced
+/// copy and the definition it copies sees the copy's. A substitution without a
+/// module replaces the uses of a definition but not `I!Op` of an instance,
+/// which shows a scoped one beside it. A cfg directive naming the definition
+/// itself keeps its own body, and a value for a built-in operator is ignored.
+/// The state counts are TLC's.
+#[test]
+fn test_should_pass_module_scoped_substitutions() {
+    for (name, states) in [
+        ("module_scoped_substitution", 3),
+        ("module_scoped_instanced", 18),
+        ("module_scoped_extended_chain", 9),
+        ("module_scoped_instance_copy", 6),
+        ("module_scoped_value", 6),
+        ("module_scoped_builtin", 1),
+        ("module_scoped_beside_unscoped", 18),
+        ("module_scoped_held_copy", 24),
+        ("module_scoped_held_copy_value", 3),
+        ("module_scoped_named_directive", 4),
+        ("module_scoped_builtin_value", 1),
+        ("module_scoped_standard_module", 1),
+        ("module_scoped_substituted_constant", 1),
+        ("module_scoped_nested_copy", 16),
+        ("module_scoped_let_instance", 48),
+        ("module_scoped_let_instance_value", 12),
+        ("module_scoped_own_copy", 1),
+        ("module_scoped_let_held_literal", 1),
+        ("module_scoped_let_chain_literal", 1),
+        ("module_scoped_let_extended_literal", 1),
+        ("module_scoped_module_order", 1),
+        ("module_scoped_precedence", 1),
+        ("module_scoped_beside_unscoped_value", 1),
+        ("module_scoped_nearest_copy", 1),
+        ("operator_substitution_instance_access", 1),
+        ("module_scoped_let_beside_unscoped", 1),
+    ] {
+        let path = format!("test_cases/should_pass/{name}/{name}.tla");
+        let result = check_spec_file(Path::new(&path));
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+            "{name}.tla: expected TLC's {states} states, got: {result:?}"
+        );
+    }
+}
+
+/// A substitution scoped to a module the spec does not have, or naming an
+/// operator that module does not see, is an error, as in TLC (#519).
+#[test]
+fn test_should_error_module_scoped_substitutions() {
+    for (name, expected) in [
+        (
+            "module_scoped_unknown_module",
+            "the module name Nope is not a module in the specification",
+        ),
+        (
+            "module_scoped_missing_name",
+            "In the configuration file, the identifier MCBallot does not appear in the specification.",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{name}/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) => {
+                assert!(message.contains(expected), "{name}.tla: {message}")
+            }
+            other => panic!("{name}.tla: expected the substitution error, got: {other:?}"),
+        }
+    }
+}
+
 /// An instance operator whose argument is not yet evaluable reads it, not a
 /// binding of the same name around the call, on both engines.
 #[test]

@@ -70,27 +70,25 @@ pub struct Parser {
 }
 
 impl Parser {
-    /// Whether the cfg replaces the operator `name` refers to in this module: one
-    /// the module neither declares a constant nor defines itself, unless the module
-    /// holds the definition that is replaced.
-    pub(super) fn overrides_here(&self, name: &str) -> bool {
-        if self.operator_overrides.is_empty() {
-            return false;
-        }
-        let Some(replaced) = self.operator_overrides.get(name) else {
-            return false;
-        };
-        let defines = self.definitions.contains_key(name) || self.fn_definitions.contains_key(name);
-        !self
+    /// The cfg's replacement of the definition `name` refers to in this module:
+    /// none when the module declares `name` a constant.
+    pub(super) fn override_here(&self, name: &str) -> Option<&super::Override> {
+        let replacements = self.operator_overrides.get(name)?;
+        let module = self.module_name.as_ref()?;
+        if self
             .constants
             .iter()
             .any(|constant| constant.as_ref() == name)
-            && (!defines || self.holds(replaced))
+        {
+            return None;
+        }
+        super::replacement_in(replacements, module)
+            .filter(|replaced| replaced.users.contains(module))
     }
 
-    /// Whether this module holds the definition `replaced` replaces.
-    pub(super) fn holds(&self, replaced: &super::Override) -> bool {
-        replaced.home.is_some() && replaced.home == self.module_name
+    /// Whether the cfg replaces the operator `name` refers to in this module.
+    pub(super) fn overrides_here(&self, name: &str) -> bool {
+        self.override_here(name).is_some()
     }
 
     /// Renames every unbound use of an operator the cfg replaces in this module to
@@ -98,9 +96,12 @@ impl Parser {
     pub(super) fn rename_overridden(&self, expr: &Expr, params: &[Arc<str>]) -> Expr {
         let renames: Vec<(Arc<str>, Expr)> = self
             .operator_overrides
-            .iter()
-            .filter(|(name, _)| !params.contains(name) && self.overrides_here(name))
-            .map(|(name, replaced)| (name.clone(), Expr::Var(replaced.target.clone())))
+            .keys()
+            .filter(|name| !params.contains(name))
+            .filter_map(|name| {
+                self.override_here(name)
+                    .map(|replaced| (name.clone(), Expr::Var(replaced.target.clone())))
+            })
             .collect();
         if renames.is_empty() {
             expr.clone()

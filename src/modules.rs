@@ -37,6 +37,20 @@ pub struct ModuleRegistry {
     search_paths: Vec<PathBuf>,
     loading_stack: Vec<Arc<str>>,
     overrides: parser::OperatorOverrides,
+    written: BTreeMap<Arc<str>, WrittenDefinitions>,
+}
+
+/// The definitions of a loaded module that a cfg substitution replaces, as an
+/// instance of the module reaches them through `I!Op` (see
+/// [`ModuleRegistry::record_written`]).
+#[derive(Debug, Clone, Default)]
+pub struct WrittenDefinitions {
+    /// Through `I` of a `LET I == INSTANCE`.
+    pub let_instance: DefinitionMap,
+    /// Through `I` of any other named instance: the definitions only a
+    /// substitution without a module replaces, which TLC applies to the names
+    /// the root module looks up, not to the definitions an instance copies.
+    pub named_instance: DefinitionMap,
 }
 
 impl ModuleRegistry {
@@ -51,6 +65,7 @@ impl ModuleRegistry {
             search_paths: Vec::new(),
             loading_stack: Vec::new(),
             overrides,
+            written: BTreeMap::new(),
         }
     }
 
@@ -155,7 +170,113 @@ impl ModuleRegistry {
             return Ok(());
         };
         module.operator_overrides = overrides;
-        merge_module_declarations(module, base_path, &source_path)
+        merge_module_declarations(module, base_path, &source_path)?;
+        self.record_written(name, base_path, &source_path)
+    }
+
+    /// Keeps, for the loaded module `name`, the definitions a cfg substitution
+    /// replaces as they are written, with the uses inside them replaced, that a
+    /// `LET L == INSTANCE M` reaches through `L!Op`. TLC makes a `LET` instance
+    /// only when it evaluates it, after it has applied the substitutions to the
+    /// definitions of the modules, so `L!Op` keeps the written `Op` (see
+    /// [`let_instance_body`]).
+    fn record_written(
+        &mut self,
+        name: &str,
+        base_path: &Path,
+        source_path: &Path,
+    ) -> Result<(), String> {
+        if self.overrides.is_empty() {
+            return Ok(());
+        }
+        let uses_only: parser::OperatorOverrides = self
+            .overrides
+            .iter()
+            .map(|(overridden, replacements)| {
+                let replacements = replacements
+                    .iter()
+                    .map(|replaced| parser::Override {
+                        home: None,
+                        ..replaced.clone()
+                    })
+                    .collect();
+                (overridden.clone(), replacements)
+            })
+            .collect();
+        let content = std::fs::read_to_string(source_path)
+            .map_err(|error| format!("{}: {error}", source_path.display()))?;
+        let (mut written, _) = parser::parse_with_overrides(&content, &uses_only)
+            .map_err(|error| format!("{}: {error}", source_path.display()))?;
+        written.operator_overrides = uses_only;
+        merge_module_declarations(&mut written, base_path, source_path)?;
+        let mut modules = SpecModules::unlisted(base_path);
+        let mut definitions = WrittenDefinitions::default();
+        for (defined, (params, body)) in written.definitions {
+            let Some(replacements) = self.overrides.get(&defined) else {
+                continue;
+            };
+            if parser::replacement_in(replacements, name).is_some_and(|r| r.names_for_root) {
+                let seen = match parser::scoped_replacement_in(replacements, name) {
+                    Some(scoped) => Arc::new(replacement_call(&scoped.target, &params)),
+                    None => body.clone(),
+                };
+                definitions
+                    .named_instance
+                    .insert(defined.clone(), (params.clone(), seen));
+            }
+            let writer = modules.literal_writer(name, &defined);
+            if let Some(seen) = let_instance_body(replacements, name, &params, writer, body) {
+                definitions.let_instance.insert(defined, (params, seen));
+            }
+        }
+        self.written.insert(name.into(), definitions);
+        Ok(())
+    }
+
+    /// The definitions of the loaded module `name` a cfg substitution replaces,
+    /// as written (see [`ModuleRegistry::record_written`]).
+    pub fn written(&self, name: &str) -> Option<&WrittenDefinitions> {
+        self.written.get(name)
+    }
+}
+
+/// The body `L!Op` has through a `LET L == INSTANCE` of the module `module`,
+/// whose definition of `Op` (with `params`) is `written` and that
+/// `replacements` replace; `None` when it is the replacement the module's uses
+/// see. TLC makes a `LET` instance only when it evaluates it, from the
+/// definitions as their modules write them: a substitution without a module,
+/// which replaces the definition the root sees, never reaches it, and one
+/// scoped to a module, which TLC records on the body of the definition,
+/// reaches it for a definition with parameters (also where a substitution
+/// without a module replaces the uses), and for a number or string
+/// literal (`literal_writer` is the module that writes it) only through the
+/// value given to the definition of that module, which TLC records on the
+/// literal itself.
+fn let_instance_body(
+    replacements: &[parser::Override],
+    module: &str,
+    params: &[Arc<str>],
+    literal_writer: Option<Arc<str>>,
+    written: Arc<Expr>,
+) -> Option<Arc<Expr>> {
+    let Some(scoped) = parser::scoped_replacement_in(replacements, module) else {
+        return Some(written);
+    };
+    let beside_unscoped =
+        parser::replacement_in(replacements, module).is_some_and(|found| found.names_for_root);
+    match (params.is_empty(), literal_writer) {
+        (false, _) if beside_unscoped => Some(Arc::new(replacement_call(&scoped.target, params))),
+        (false, _) => None,
+        (true, None) => Some(written),
+        (true, Some(writer)) => Some(
+            match replacements
+                .iter()
+                .find(|origin| !origin.names_for_root && origin.home.as_ref() == Some(&writer))
+            {
+                Some(origin) => Arc::new(Expr::Var(origin.target.clone())),
+                None => written,
+            },
+        ),
     }
 }
 
@@ -277,6 +398,7 @@ fn merge_module_declarations(
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
     spec.definitions = declarations.definitions;
+    replace_held_copies(spec, source_path);
     spec.operator_arities = declarations.operator_arities;
     spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
@@ -298,6 +420,40 @@ fn merge_module_declarations(
         }
     }
     Ok(())
+}
+
+/// Points the definitions the module `spec` (read from `source_path`) holds as
+/// copies, through an `INSTANCE` with substitutions, at their cfg replacement
+/// when one replaces the copy (`Op <- [M] Def` with `M` this module, or a
+/// module whose copy this one holds in turn): as in TLC, the copy is replaced
+/// for every use of it, `I!Op` included, while the definition it copies is not.
+fn replace_held_copies(spec: &mut Spec, source_path: &Path) {
+    let Some(module) = source_path.file_stem().and_then(|stem| stem.to_str()) else {
+        return;
+    };
+    for (name, replacements) in &spec.operator_overrides {
+        let Some(replaced) = parser::replacement_in(replacements, module).filter(|replaced| {
+            replaced.home.as_deref() == Some(module)
+                || (replaced.home.is_some() && !replaced.names_for_root)
+        }) else {
+            continue;
+        };
+        if let Some((params, body)) = spec.definitions.get_mut(name) {
+            *body = Arc::new(replacement_call(&replaced.target, params));
+        }
+    }
+}
+
+/// The body of a definition with `params` that a cfg replacement by `target`
+/// gives it.
+fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
+    match params.is_empty() {
+        true => Expr::Var(target.clone()),
+        false => Expr::FnCall(
+            target.clone(),
+            params.iter().cloned().map(Expr::Var).collect(),
+        ),
+    }
 }
 
 /// The module whose definition of `name` the module `spec` sees through the
@@ -377,6 +533,289 @@ pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> boo
         pending.extend(loaded.extends.iter().cloned());
     }
     false
+}
+
+/// The modules of the spec whose root module is `spec`: those it extends and
+/// instances, transitively, standard modules included, as TLC lists the modules a
+/// cfg directive scoped to a module (`Op <- [M] Def`) can name.
+pub(crate) struct SpecModules {
+    registry: ModuleRegistry,
+    spec_path: PathBuf,
+    modules: Vec<Arc<str>>,
+}
+
+impl SpecModules {
+    /// The modules of the spec, in the order SANY processes them: a module
+    /// after the modules it extends, then those it instances, in the order it
+    /// names them.
+    pub(crate) fn new(spec: &Spec, spec_path: &Path) -> Self {
+        let mut found = Self::unlisted(spec_path);
+        for module in used_modules(&spec.extends, &spec.instances) {
+            found.visit(module, &mut Vec::new());
+        }
+        found
+    }
+
+    /// The modules found next to `spec_path`, none of them listed yet.
+    fn unlisted(spec_path: &Path) -> Self {
+        Self {
+            registry: ModuleRegistry::new(),
+            spec_path: spec_path.to_path_buf(),
+            modules: Vec::new(),
+        }
+    }
+
+    fn visit(&mut self, module: Arc<str>, visiting: &mut Vec<Arc<str>>) {
+        if self.modules.contains(&module) || visiting.contains(&module) {
+            return;
+        }
+        let used = match crate::stdlib::is_stdlib_module(&module) {
+            true => Vec::new(),
+            false => self
+                .registry
+                .load(&module, &self.spec_path)
+                .map(|loaded| used_modules(&loaded.extends, &loaded.instances))
+                .unwrap_or_default(),
+        };
+        visiting.push(module.clone());
+        for used in used {
+            self.visit(used, visiting);
+        }
+        visiting.pop();
+        self.modules.push(module);
+    }
+
+    pub(crate) fn contains(&self, module: &str) -> bool {
+        self.modules.iter().any(|known| known.as_ref() == module)
+    }
+
+    /// The place of `module` in the order SANY processes the modules.
+    pub(crate) fn rank(&self, module: &str) -> Option<usize> {
+        self.modules
+            .iter()
+            .position(|known| known.as_ref() == module)
+    }
+
+    /// The module whose text writes the definition of `name` that `module`
+    /// reaches, when that definition takes no parameters and is a number or
+    /// string literal.
+    fn literal_writer(&mut self, module: &str, name: &str) -> Option<Arc<str>> {
+        let writer = self.definition_chain(module, name).pop()??;
+        let (params, body) = self.load(&writer)?.definitions.get(name)?;
+        let literal = matches!(
+            body.as_ref(),
+            Expr::Lit(crate::ast::Value::Int(_) | crate::ast::Value::Str(_))
+        );
+        (params.is_empty() && literal).then_some(writer)
+    }
+
+    /// The module `module` loaded, `None` for a standard module or one that does
+    /// not load.
+    fn load(&mut self, module: &str) -> Option<&Spec> {
+        if crate::stdlib::is_stdlib_module(module) {
+            return None;
+        }
+        self.registry.load(module, &self.spec_path).ok()
+    }
+
+    /// Whether `module` declares `name` a `CONSTANT`.
+    pub(crate) fn declares_constant(&mut self, module: &str, name: &str) -> bool {
+        self.load(module)
+            .is_some_and(|loaded| loaded.constants.iter().any(|c| c.as_ref() == name))
+    }
+
+    /// The parameters of the definition of `name` written in `module`.
+    pub(crate) fn parameter_count(&mut self, module: &str, name: &str) -> Option<usize> {
+        self.load(module)
+            .and_then(|loaded| loaded.definitions.get(name))
+            .map(|(params, _)| params.len())
+    }
+
+    /// The module holding the definition of `name` that `module` sees: `module`
+    /// itself when it defines `name`, else the one it extends or instances without
+    /// a name, as [`definition_home`] finds it for the root.
+    pub(crate) fn home_seen_by(
+        &mut self,
+        module: &str,
+        name: &str,
+        visible_only: bool,
+    ) -> Option<Arc<str>> {
+        let loaded = self.load(module)?;
+        if loaded.definitions.contains_key(name) {
+            return Some(Arc::from(module));
+        }
+        let imported = imported_modules(&loaded.extends, &loaded.instances);
+        home_among(
+            &imported,
+            name,
+            &self.spec_path,
+            &mut self.registry,
+            &mut vec![Arc::from(module)],
+            visible_only,
+        )
+    }
+
+    /// The modules other than the root whose uses of `name` refer to its
+    /// definition in `home` (`None`: the built-in operator).
+    pub(crate) fn users(
+        &mut self,
+        name: &str,
+        home: Option<&Arc<str>>,
+        visible_only: bool,
+    ) -> BTreeSet<Arc<str>> {
+        let modules = self.modules.clone();
+        modules
+            .into_iter()
+            .filter(|module| !crate::stdlib::is_stdlib_module(module))
+            .filter(|module| {
+                !self.declares_constant(module, name)
+                    && self.home_seen_by(module, name, visible_only).as_ref() == home
+            })
+            .collect()
+    }
+
+    /// The definitions of `name` the module `module` reaches, nearest first, as
+    /// TLC builds them: a module extending another, or instancing it without
+    /// substituting anything, shares its definition; one instancing it with
+    /// substitutions holds a copy of it, which a replacement of the copy changes
+    /// and a replacement of what it copies changes too. The last is the module
+    /// whose text defines `name`, `None` for a built-in operator. Empty when
+    /// `module` reaches no definition of `name`.
+    pub(crate) fn definition_chain(&mut self, module: &str, name: &str) -> Vec<Option<Arc<str>>> {
+        if crate::stdlib::is_stdlib_module(module) {
+            return match crate::parser::builtin_arity(name) {
+                Some(_) => vec![None],
+                None => Vec::new(),
+            };
+        }
+        let Some(loaded) = self.load(module) else {
+            return Vec::new();
+        };
+        let defines = loaded.definitions.contains_key(name);
+        let declares = loaded.constants.iter().any(|c| c.as_ref() == name);
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        if declares {
+            return Vec::new();
+        }
+        if defines {
+            return vec![Some(Arc::from(module))];
+        }
+        self.imported_chain(
+            module,
+            &extends,
+            &instances,
+            name,
+            &mut vec![Arc::from(module)],
+        )
+    }
+
+    /// [`Self::definition_chain`] for the root module `root`, named `root_name`.
+    pub(crate) fn root_definition_chain(
+        &mut self,
+        root: &Spec,
+        root_name: &Arc<str>,
+        name: &str,
+    ) -> Vec<Option<Arc<str>>> {
+        if root.constants.iter().any(|c| c.as_ref() == name) {
+            return Vec::new();
+        }
+        if root.definitions.contains_key(name) {
+            return vec![Some(root_name.clone())];
+        }
+        self.imported_chain(
+            root_name,
+            &root.extends,
+            &root.instances,
+            name,
+            &mut vec![root_name.clone()],
+        )
+    }
+
+    fn imported_chain(
+        &mut self,
+        module: &str,
+        extends: &[Arc<str>],
+        instances: &[InstanceDecl],
+        name: &str,
+        visiting: &mut Vec<Arc<str>>,
+    ) -> Vec<Option<Arc<str>>> {
+        let shared = extends.iter().map(|module| (module, None));
+        let instanced = instances
+            .iter()
+            .filter(|inst| inst.alias.is_none())
+            .map(|inst| (&inst.module_name, Some(!inst.substitutions.is_empty())));
+        let mut chain = Vec::new();
+        for (imported, substituted) in shared.chain(instanced) {
+            if visiting.contains(imported) {
+                continue;
+            }
+            let reached = if crate::stdlib::is_stdlib_module(imported) {
+                match crate::parser::builtin_arity(name) {
+                    Some(_) => vec![None],
+                    None => Vec::new(),
+                }
+            } else {
+                let Some(loaded) = self.load(imported) else {
+                    continue;
+                };
+                let copied = substituted.is_some_and(|substituted| {
+                    substituted || !loaded.constants.is_empty() || !loaded.vars.is_empty()
+                });
+                let defines = loaded.definitions.contains_key(name);
+                let declares = loaded.constants.iter().any(|c| c.as_ref() == name);
+                let (next_extends, next_instances) =
+                    (loaded.extends.clone(), loaded.instances.clone());
+                let reached = match (declares, defines) {
+                    (true, _) => Vec::new(),
+                    (false, true) => vec![Some(imported.clone())],
+                    (false, false) => {
+                        visiting.push(imported.clone());
+                        let reached = self.imported_chain(
+                            imported,
+                            &next_extends,
+                            &next_instances,
+                            name,
+                            visiting,
+                        );
+                        visiting.pop();
+                        reached
+                    }
+                };
+                if copied && !reached.is_empty() {
+                    std::iter::once(Some(Arc::from(module)))
+                        .chain(reached)
+                        .collect()
+                } else {
+                    reached
+                }
+            };
+            if !reached.is_empty() {
+                chain = reached;
+            }
+        }
+        chain
+    }
+
+    /// The modules other than the root whose uses of `name` reach its
+    /// definition in `home`, the copy it holds or the definition it is written
+    /// in (`None`: the built-in operator), per [`Self::definition_chain`].
+    pub(crate) fn reaching(&mut self, name: &str, home: Option<&Arc<str>>) -> BTreeSet<Arc<str>> {
+        let modules = self.modules.clone();
+        let home = home.cloned();
+        modules
+            .into_iter()
+            .filter(|module| !crate::stdlib::is_stdlib_module(module))
+            .filter(|module| self.definition_chain(module, name).contains(&home))
+            .collect()
+    }
+}
+
+fn used_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
+    extends
+        .iter()
+        .chain(instances.iter().map(|inst| &inst.module_name))
+        .cloned()
+        .collect()
 }
 
 pub fn module_parse_errors(spec: &Spec, spec_path: &Path) -> Vec<String> {
@@ -1222,8 +1661,21 @@ pub fn resolve_instance_list(
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &declared_names(module));
                 substitutions.extend(renames);
-                let scoped =
-                    scope_definitions(&alias, &module.definitions, &declared_names(module));
+                let written = match (registry.written(&inst.module_name), &inst.alias) {
+                    (Some(written), Some(_)) if crate::ast::is_let_instance_alias(&alias) => {
+                        Some(&written.let_instance)
+                    }
+                    (Some(written), Some(_)) => Some(&written.named_instance),
+                    _ => None,
+                };
+                let mut definitions = module.definitions.clone();
+                definitions.extend(
+                    written
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, definition)| (name.clone(), definition.clone())),
+                );
+                let scoped = scope_definitions(&alias, &definitions, &declared_names(module));
                 let substituted = apply_substitutions(&scoped, &substitutions);
                 resolved.insert(alias.clone(), substituted);
                 instance_vars.insert(alias, module.vars.clone());

@@ -1,0 +1,5 @@
+---- MODULE MSHB ----
+CONSTANT Kb
+INSTANCE MSHC WITH Kc <- Kb
+UseB == Op
+====

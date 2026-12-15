@@ -14,6 +14,8 @@ pub struct TlcConfig {
     pub specification: Option<Arc<str>>,
     pub constants: Vec<(Arc<str>, Value)>,
     pub substitutions: Vec<(Arc<str>, Arc<str>)>,
+    pub module_substitutions: Vec<ModuleScoped<Arc<str>>>,
+    pub module_constants: Vec<ModuleScoped<Value>>,
     pub invariants: Vec<Arc<str>>,
     pub properties: Vec<Arc<str>>,
     pub symmetry: Option<Arc<str>>,
@@ -33,6 +35,8 @@ impl TlcConfig {
             specification: None,
             constants: Vec::new(),
             substitutions: Vec::new(),
+            module_substitutions: Vec::new(),
+            module_constants: Vec::new(),
             invariants: Vec::new(),
             properties: Vec::new(),
             symmetry: None,
@@ -44,6 +48,15 @@ impl TlcConfig {
             action_constraints: Vec::new(),
         }
     }
+}
+
+/// A cfg `Name <- [Module] Def` or `Name = [Module] value`: the definition of
+/// `Name` that `Module` sees is replaced, wherever it is used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleScoped<T> {
+    pub name: Arc<str>,
+    pub module: Arc<str>,
+    pub replacement: T,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -555,25 +568,34 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                     pos += 1;
                     while pos < tokens.len() && !is_keyword(&tokens[pos]) {
                         let name = expect_ident(&tokens, &mut pos)?;
+                        let name: Arc<str> = Arc::from(name.as_str());
                         if pos < tokens.len() && tokens[pos] == Token::Eq {
                             pos += 1;
+                            let module = module_scope(&tokens, &mut pos);
                             let val = parse_constant_value_from_tokens(&tokens, &mut pos)?;
-                            cfg.constants.push((Arc::from(name.as_str()), val));
+                            match module {
+                                Some(module) => cfg.module_constants.push(ModuleScoped {
+                                    name,
+                                    module,
+                                    replacement: val,
+                                }),
+                                None => cfg.constants.push((name, val)),
+                            }
                         } else if pos < tokens.len() && tokens[pos] == Token::Substitute {
                             pos += 1;
-                            if tokens.get(pos) == Some(&Token::LBracket) {
-                                return Err(format!(
-                                    "substitution '{name} <- [Module] ...' into another module is not supported"
-                                ));
+                            let module = module_scope(&tokens, &mut pos);
+                            let target: Arc<str> =
+                                Arc::from(expect_ident(&tokens, &mut pos)?.as_str());
+                            match module {
+                                Some(module) => cfg.module_substitutions.push(ModuleScoped {
+                                    name,
+                                    module,
+                                    replacement: target,
+                                }),
+                                None => cfg.substitutions.push((name, target)),
                             }
-                            let target = expect_ident(&tokens, &mut pos)?;
-                            cfg.substitutions
-                                .push((Arc::from(name.as_str()), Arc::from(target.as_str())));
                         } else {
-                            cfg.constants.push((
-                                Arc::from(name.as_str()),
-                                Value::Str(Arc::from(name.as_str())),
-                            ));
+                            cfg.constants.push((name.clone(), Value::Str(name)));
                         }
                     }
                 }
@@ -660,6 +682,18 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
     }
 
     Ok(cfg)
+}
+
+/// The `Module` of a `[Module]` scope at `pos`, which is then past it; `None`
+/// (and `pos` unmoved) when `pos` holds none, as at a record value `[f |-> 1]`.
+fn module_scope(tokens: &[Token], pos: &mut usize) -> Option<Arc<str>> {
+    match tokens.get(*pos..*pos + 3) {
+        Some([Token::LBracket, Token::Ident(module), Token::RBracket]) => {
+            *pos += 3;
+            Some(Arc::from(module.as_str()))
+        }
+        _ => None,
+    }
 }
 
 fn expect_ident(tokens: &[Token], pos: &mut usize) -> Result<String, String> {
@@ -776,7 +810,8 @@ pub fn override_operators(
                 .map(|(name, _)| (name.clone(), value_definition_name(name))),
         )
         .collect();
-    if replaced.is_empty() {
+    if replaced.is_empty() && cfg.module_substitutions.is_empty() && cfg.module_constants.is_empty()
+    {
         return Ok(spec);
     }
     let arity = |name: &Arc<str>| match cfg_definition(&spec.definitions, &spec.theorem_names, name)
@@ -867,23 +902,19 @@ pub fn override_operators(
     if let Some(next) = constant_valued(&cfg.next) {
         return Err(format!("the next state action {next} cannot be a constant"));
     }
-    let root_name = crate::parser::module_name(source);
-    let overrides: crate::parser::OperatorOverrides = replaced
-        .into_iter()
-        .map(|(name, target)| {
-            let home = match spec_path {
-                _ if root.definitions.contains_key(&name) => root_name.clone(),
-                #[cfg(not(target_arch = "wasm32"))]
-                Some(spec_path) if valued.iter().any(|(other, _)| *other == name) => {
-                    crate::modules::visible_definition_home(&root, &name, spec_path)
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                Some(spec_path) => crate::modules::definition_home(&root, &name, spec_path),
-                _ => None,
-            };
-            (name, crate::parser::Override { target, home })
-        })
-        .collect();
+    let mut view = ModuleView::new(&root, crate::parser::module_name(source), spec_path);
+    let mut overrides = crate::parser::OperatorOverrides::new();
+    for (name, target) in replaced {
+        let visible_only = valued.iter().any(|(other, _)| *other == name);
+        let home = view.root_home(&name, visible_only);
+        let replacement = view.replacement(&name, target, home, visible_only);
+        overrides.entry(name).or_default().push(replacement);
+    }
+    let scoped_values = add_module_scoped(cfg, &spec, &assigned, &mut view, &mut overrides)?;
+    let has_scoped = overrides
+        .values()
+        .flatten()
+        .any(|replaced| !replaced.names_for_root);
     let (mut overridden, _) = crate::parser::parse_with_overrides(source, &overrides)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     overridden.operator_overrides = overrides;
@@ -906,7 +937,440 @@ pub fn override_operators(
             .definitions
             .insert(value_definition_name(&name), (params, literal));
     }
+    if has_scoped {
+        restore_named_definitions(&mut overridden, source, spec_path)?;
+    }
+    for scoped in scoped_values {
+        let literal = Arc::new(Expr::Lit(scoped.value));
+        overridden
+            .definitions
+            .insert(scoped.definition, (scoped.params, literal));
+    }
     Ok(overridden)
+}
+
+/// Gives back their own bodies to the root's definitions that only a cfg
+/// substitution scoped to a module replaces: TLC replaces the body of such a
+/// definition for its uses, so a directive naming it (`INVARIANT Op`, `INIT
+/// Op`) still means the definition as written, with the uses in it replaced.
+/// They are taken from the spec parsed again with the uses replaced and no
+/// definition.
+fn restore_named_definitions(
+    overridden: &mut Spec,
+    source: &str,
+    spec_path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let restored: Vec<Arc<str>> = overridden
+        .operator_overrides
+        .iter()
+        .filter(|(_, replacements)| !replacements.iter().any(|r| r.names_for_root))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let uses_only: crate::parser::OperatorOverrides = overridden
+        .operator_overrides
+        .iter()
+        .map(|(name, replacements)| {
+            let replacements = replacements
+                .iter()
+                .map(|replaced| crate::parser::Override {
+                    home: match replaced.names_for_root || !restored.contains(name) {
+                        true => replaced.home.clone(),
+                        false => None,
+                    },
+                    ..replaced.clone()
+                })
+                .collect();
+            (name.clone(), replacements)
+        })
+        .collect();
+    let (mut written, _) = crate::parser::parse_with_overrides(source, &uses_only)
+        .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
+    written.operator_overrides = uses_only;
+    match spec_path {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(spec_path) => crate::modules::merge_extended_declarations(&mut written, spec_path)?,
+        _ => {}
+    }
+    for name in restored {
+        if let Some(definition) = written.definitions.get(&name) {
+            overridden.definitions.insert(name, definition.clone());
+        }
+    }
+    Ok(())
+}
+
+/// A cfg value given to the definition of `name` a module sees
+/// (`name = [M] value`), held by the definition `definition`.
+struct ScopedValue {
+    definition: Arc<str>,
+    params: Vec<Arc<str>>,
+    value: Value,
+}
+
+fn scoped_value(definition: Arc<str>, arity: usize, value: Value) -> ScopedValue {
+    ScopedValue {
+        definition,
+        params: (0..arity).map(|i| Arc::from(format!("p{i}"))).collect(),
+        value,
+    }
+}
+
+/// The definition a cfg value for the definition of `name` in `home` becomes.
+fn scoped_value_definition_name(name: &str, home: Option<&Arc<str>>) -> Arc<str> {
+    match home {
+        Some(home) => Arc::from(format!("{name}${home}{VALUE_DEFINITION_SUFFIX}")),
+        None => Arc::from(format!("{name}{VALUE_DEFINITION_SUFFIX}")),
+    }
+}
+
+/// One cfg directive scoped to a module, `name <- [M] Def` (`substitution`)
+/// or `name = [M] value`, that replaces the definition of `name` in `home` by
+/// `target`, with the value `target` holds for a value; `rank` is the place of
+/// `M` in the order TLC processes the modules.
+struct ScopedDirective {
+    name: Arc<str>,
+    home: Option<Arc<str>>,
+    substitution: bool,
+    rank: usize,
+    target: Arc<str>,
+    value: Option<ScopedValue>,
+}
+
+/// Adds the cfg's substitutions scoped to a module, `name <- [M] Def` and
+/// `name = [M] value`, to `overrides`, as TLC applies them: the definition of
+/// `name` that `M` sees is replaced wherever it is used, by `Def`, a definition
+/// the root module sees, or by the value. A definition that also has a
+/// substitution without a module keeps that one for its uses, and shows the
+/// scoped one only through `I!name` of an instance (see
+/// [`crate::parser::scoped_replacement_in`]). Of the directives that
+/// replace the same definition, a `<-` wins over a `=`, then the one whose `M`
+/// TLC processes last, as TLC applies them module by module, a module after
+/// those it extends or instances, then the last in the cfg. An unknown `M`, or a `name` `M` does not define, is an error for
+/// `<-` and ignored for `=`, as in TLC.
+fn add_module_scoped(
+    cfg: &TlcConfig,
+    spec: &Spec,
+    assigned: &[(Arc<str>, Value)],
+    view: &mut ModuleView,
+    overrides: &mut crate::parser::OperatorOverrides,
+) -> Result<Vec<ScopedValue>, String> {
+    let mut directives = Vec::new();
+    for scoped in &cfg.module_substitutions {
+        let (name, module, target) = (&scoped.name, &scoped.module, &scoped.replacement);
+        let directive = format!("substitution '{name} <- [{module}] {target}'");
+        if !view.contains(module) {
+            return Err(format!(
+                "{directive}: the module name {module} is not a module in the specification"
+            ));
+        }
+        let Some((home, expected)) = view.scoped_home(module, name) else {
+            return Err(format!(
+                "In the configuration file, the identifier {name} does not appear in the specification."
+            ));
+        };
+        let substituted = cfg
+            .substitutions
+            .iter()
+            .rev()
+            .find(|(constant, _)| constant == target && spec.constants.contains(target))
+            .map(|(_, definition)| definition);
+        let constant_value = spec
+            .constants
+            .contains(target)
+            .then(|| {
+                assigned
+                    .iter()
+                    .rev()
+                    .find(|(constant, _)| constant == target)
+            })
+            .flatten();
+        let found = match (target.as_ref(), substituted) {
+            _ if constant_value.is_some() => Some(0),
+            (_, Some(definition)) => {
+                cfg_definition(&spec.definitions, &spec.theorem_names, definition)
+                    .map(|(params, _)| params.len())
+            }
+            ("Nat" | "Int" | "BOOLEAN" | "STRING", _)
+                if cfg_definition(&spec.definitions, &spec.theorem_names, target).is_none() =>
+            {
+                Some(0)
+            }
+            _ if spec.constants.contains(target) => {
+                return Err(format!(
+                    "{directive}: a constant without a value as the replacement is not supported"
+                ));
+            }
+            _ => cfg_definition(&spec.definitions, &spec.theorem_names, target)
+                .map(|(params, _)| params.len()),
+        };
+        let Some(found) = found else {
+            return Err(format!("{directive}: no definition '{target}'"));
+        };
+        if found != expected {
+            return Err(format!(
+                "{directive}: '{target}' must take as many arguments as '{name}' ({expected}), not {found}"
+            ));
+        }
+        let (target, value) = match (constant_value, substituted) {
+            (Some((_, value)), _) => {
+                let definition = scoped_value_definition_name(name, home.as_ref());
+                let value = scoped_value(definition.clone(), expected, value.clone());
+                (definition, Some(value))
+            }
+            (None, Some(definition)) => (definition.clone(), None),
+            (None, None) => (target.clone(), None),
+        };
+        directives.push(ScopedDirective {
+            name: name.clone(),
+            home,
+            substitution: true,
+            rank: view.rank(module),
+            target,
+            value,
+        });
+    }
+    for scoped in &cfg.module_constants {
+        let (name, module) = (&scoped.name, &scoped.module);
+        if !view.contains(module) {
+            continue;
+        }
+        let Some((Some(home), arity)) = view.scoped_home(module, name) else {
+            continue;
+        };
+        let home = Some(home);
+        let definition = scoped_value_definition_name(name, home.as_ref());
+        let value = scoped_value(definition.clone(), arity, scoped.replacement.clone());
+        directives.push(ScopedDirective {
+            name: name.clone(),
+            home,
+            substitution: false,
+            rank: view.rank(module),
+            target: definition,
+            value: Some(value),
+        });
+    }
+    let mut winners: Vec<ScopedDirective> = Vec::new();
+    for directive in directives {
+        match winners
+            .iter_mut()
+            .find(|winner| winner.name == directive.name && winner.home == directive.home)
+        {
+            Some(winner)
+                if (directive.substitution, directive.rank)
+                    >= (winner.substitution, winner.rank) =>
+            {
+                *winner = directive
+            }
+            Some(_) => {}
+            None => winners.push(directive),
+        }
+    }
+    let mut values = Vec::new();
+    for winner in winners {
+        values.extend(winner.value);
+        let replacement = view.scoped_replacement(&winner.name, winner.target, winner.home);
+        overrides.entry(winner.name).or_default().push(replacement);
+    }
+    Ok(values)
+}
+
+/// The root module and the modules of its spec, as far as a cfg substitution
+/// needs them: which definition of an operator each module sees.
+struct ModuleView<'a> {
+    root: &'a Spec,
+    root_name: Option<Arc<str>>,
+    spec_path: Option<&'a std::path::Path>,
+    #[cfg(not(target_arch = "wasm32"))]
+    modules: Option<crate::modules::SpecModules>,
+}
+
+impl<'a> ModuleView<'a> {
+    fn new(
+        root: &'a Spec,
+        root_name: Option<Arc<str>>,
+        spec_path: Option<&'a std::path::Path>,
+    ) -> Self {
+        Self {
+            root,
+            root_name,
+            spec_path,
+            #[cfg(not(target_arch = "wasm32"))]
+            modules: spec_path.map(|path| crate::modules::SpecModules::new(root, path)),
+        }
+    }
+
+    fn is_root(&self, module: &str) -> bool {
+        self.root_name.as_deref() == Some(module)
+    }
+
+    /// The place of `module` in the order TLC processes the modules of the
+    /// spec, the root last.
+    fn rank(&self, module: &str) -> usize {
+        if self.is_root(module) {
+            return usize::MAX;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rank) = self
+            .modules
+            .as_ref()
+            .and_then(|modules| modules.rank(module))
+        {
+            return rank;
+        }
+        0
+    }
+
+    fn contains(&self, module: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let among_modules = self
+            .modules
+            .as_ref()
+            .is_some_and(|modules| modules.contains(module));
+        #[cfg(target_arch = "wasm32")]
+        let among_modules = false;
+        self.is_root(module) || among_modules
+    }
+
+    /// The module holding the definition of `name` the root module sees.
+    fn root_home(&self, name: &str, visible_only: bool) -> Option<Arc<str>> {
+        if self.root.definitions.contains_key(name) {
+            return self.root_name.clone();
+        }
+        match (self.spec_path, visible_only) {
+            #[cfg(not(target_arch = "wasm32"))]
+            (Some(spec_path), true) => {
+                crate::modules::visible_definition_home(self.root, name, spec_path)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            (Some(spec_path), false) => crate::modules::definition_home(self.root, name, spec_path),
+            _ => None,
+        }
+    }
+
+    /// The definitions of `name` that `module` reaches, nearest first, per
+    /// [`crate::modules::SpecModules::definition_chain`].
+    fn chain(&mut self, module: &str, name: &str) -> Vec<Option<Arc<str>>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(modules) = self.modules.as_mut() {
+            return match &self.root_name {
+                Some(root_name) if root_name.as_ref() == module => {
+                    modules.root_definition_chain(self.root, root_name, name)
+                }
+                _ => modules.definition_chain(module, name),
+            };
+        }
+        let root_constant = self.root.constants.iter().any(|c| c.as_ref() == name);
+        match () {
+            _ if !self.is_root(module) || root_constant => Vec::new(),
+            _ if self.root.definitions.contains_key(name) => vec![self.root_name.clone()],
+            _ if crate::parser::builtin_arity(name).is_some() => vec![None],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The definition of `name` that `module` sees, the module holding it
+    /// (`None` for a built-in operator), and its number of parameters; `None`
+    /// when `module` sees no such definition or declares `name` a constant.
+    fn scoped_home(&mut self, module: &str, name: &str) -> Option<(Option<Arc<str>>, usize)> {
+        let chain = self.chain(module, name);
+        let home = chain.first()?.clone();
+        let written = chain.last()?.clone();
+        self.definition_arity(written, name)
+            .map(|arity| (home, arity))
+    }
+
+    fn definition_arity(&mut self, home: Option<Arc<str>>, name: &str) -> Option<usize> {
+        match &home {
+            None => crate::parser::builtin_arity(name),
+            Some(home) if self.is_root(home) => self
+                .root
+                .definitions
+                .get(name)
+                .map(|(params, _)| params.len()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(home) => self
+                .modules
+                .as_mut()
+                .and_then(|modules| modules.parameter_count(home, name)),
+            #[cfg(target_arch = "wasm32")]
+            Some(_) => None,
+        }
+    }
+
+    fn sees_from_root(&self, name: &str, home: Option<&Arc<str>>, visible_only: bool) -> bool {
+        !self.root.constants.iter().any(|c| c.as_ref() == name)
+            && self.root_home(name, visible_only).as_ref() == home
+    }
+
+    fn reaches_from_root(&mut self, name: &str, home: &Option<Arc<str>>) -> bool {
+        match self.root_name.clone() {
+            Some(root_name) => self.chain(&root_name, name).contains(home),
+            None => false,
+        }
+    }
+
+    /// The replacement of the definition of `name` in `home` by `target` that a
+    /// cfg substitution scoped to a module makes: as in TLC, it replaces the
+    /// definition's body, so it reaches every module whose definition of `name`
+    /// is that one or a copy of it.
+    fn scoped_replacement(
+        &mut self,
+        name: &Arc<str>,
+        target: Arc<str>,
+        home: Option<Arc<str>>,
+    ) -> crate::parser::Override {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut users = match self.modules.as_mut() {
+            Some(modules) => modules.reaching(name, home.as_ref()),
+            None => BTreeSet::new(),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mut users = BTreeSet::new();
+        let reaches_root = self.reaches_from_root(name, &home);
+        if let Some(root_name) = &self.root_name {
+            users.remove(root_name);
+            if reaches_root {
+                users.insert(root_name.clone());
+            }
+        }
+        crate::parser::Override {
+            target,
+            home,
+            users,
+            names_for_root: false,
+        }
+    }
+
+    /// The replacement of the definition of `name` in `home` by `target`, used
+    /// by every module that sees that definition.
+    fn replacement(
+        &mut self,
+        name: &Arc<str>,
+        target: Arc<str>,
+        home: Option<Arc<str>>,
+        visible_only: bool,
+    ) -> crate::parser::Override {
+        let seen_by_root = self.sees_from_root(name, home.as_ref(), visible_only);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut users = match self.modules.as_mut() {
+            Some(modules) => modules.users(name, home.as_ref(), visible_only),
+            None => BTreeSet::new(),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mut users = BTreeSet::new();
+        if let Some(root_name) = &self.root_name {
+            users.remove(root_name);
+            if seen_by_root {
+                users.insert(root_name.clone());
+            }
+        }
+        crate::parser::Override {
+            target,
+            home,
+            users,
+            names_for_root: seen_by_root,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1493,6 +1957,7 @@ fn cfg_definition<'a>(
 fn replacing_definition(name: &Arc<str>, overrides: &crate::parser::OperatorOverrides) -> Arc<str> {
     overrides
         .get(name)
+        .and_then(|replacements| replacements.iter().find(|replaced| replaced.names_for_root))
         .map_or_else(|| name.clone(), |replaced| replaced.target.clone())
 }
 
@@ -1728,9 +2193,40 @@ mod tests {
     }
 
     #[test]
-    fn substitution_into_another_module_is_rejected() {
-        let error = parse_cfg("CONSTANT Limit <- [Other] Def").unwrap_err();
-        assert!(error.contains("not supported"), "{error}");
+    fn parse_module_scoped_directives() {
+        let input = "CONSTANTS\n  Limit <- [Other] Def\n  Ballot <-[Voting]MCBallot\n  \
+                     NoVal = [Base]nv\n  Rec = [f |-> 1]\n  Top = [Base] 2";
+        let cfg = parse_cfg(input).unwrap();
+        let scoped = |name: &str, module: &str, target: &str| ModuleScoped {
+            name: Arc::from(name),
+            module: Arc::from(module),
+            replacement: Arc::from(target),
+        };
+        assert_eq!(
+            cfg.module_substitutions,
+            [
+                scoped("Limit", "Other", "Def"),
+                scoped("Ballot", "Voting", "MCBallot")
+            ]
+        );
+        assert!(cfg.substitutions.is_empty());
+        assert_eq!(
+            cfg.module_constants,
+            [
+                ModuleScoped {
+                    name: Arc::from("NoVal"),
+                    module: Arc::from("Base"),
+                    replacement: Value::Model(Arc::from("nv")),
+                },
+                ModuleScoped {
+                    name: Arc::from("Top"),
+                    module: Arc::from("Base"),
+                    replacement: Value::Int(2),
+                }
+            ]
+        );
+        assert_eq!(cfg.constants.len(), 1);
+        assert_eq!(cfg.constants[0].0.as_ref(), "Rec");
     }
 
     #[test]

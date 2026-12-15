@@ -82,7 +82,7 @@ Cross-checked against:
 | `\E x \in S, y \in T : P` | | Multiple independent bindings |
 | `\E <<x, y>> \in S : P` | | Tuple-binding destructuring (also `\A`, set comprehensions, `CHOOSE`, fn def) |
 | `CHOOSE x \in S : P` | | Bounded Hilbert choice |
-| `CHOOSE x : x \notin S` | | Unbounded: an error, as in TLC; replace the definition with a model value in the cfg (`CONSTANT NoVal = NoVal`) |
+| `CHOOSE x : x \notin S` | | Unbounded: an error, as in TLC; replace the definition with a model value in the cfg (`CONSTANT NoVal = NoVal`, or `NoVal = [M] NoVal` for the definition in a module `M` the spec instances) |
 | `CHOOSE x : x = e` | | Unbounded: an error, as in TLC; bound it (`CHOOSE x \in S : x = e`) |
 | `\A x, y : P`, `\E x : P` | | Unbounded: parsed, and an error when evaluated, as in TLC ("attempted to evaluate the unbounded \A x"), so a module that states one in an unused definition, a `THEOREM` or an instanced module's `ASSUME` loads; a root `ASSUME` is evaluated, as in TLC. Bound and unbounded names do not mix (`\A x \in S, y : P`), as in SANY |
 | `\AA x : F`, `\EE x : F` | | Temporal quantifiers: parsed, and an error when evaluated or checked as a property, as in TLC |
