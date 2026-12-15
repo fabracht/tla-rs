@@ -580,14 +580,6 @@
   "issue": 340
  },
  {
-  "id": "OvrEntryLet",
-  "tlc": "violation property",
-  "observed": "memory",
-  "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: the override Ok <- WeakOk reaches CC!Ok, which WeakOk calls, so the call never ends",
-  "issue": 442
- },
- {
   "id": "OvrEntryLocal",
   "tlc": "pass 6",
   "observed": "violation assumption",

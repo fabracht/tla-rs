@@ -3160,7 +3160,9 @@ fn test_should_pass_operator_substitution_fairness() {
 /// cfg substitutions scoped to a module (`Op <- [M] Def`, `Op = [M] value`)
 /// replace the definition of `Op` that `M` sees wherever it is used, `I!Op` of
 /// a copy `M` holds included, and leave a definition of the same name elsewhere
-/// alone, as TLC does (#519). A cfg directive naming the definition itself
+/// alone, as TLC does (#519). `L!Op` through a `LET L == INSTANCE` keeps the
+/// written `Op` when it takes no arguments and is not a literal, while the
+/// uses inside the module and `L!Op(args)` are replaced. A cfg directive naming the definition itself
 /// keeps its own body, and a value for a built-in operator is ignored. The
 /// state counts are TLC's.
 #[test]
@@ -3179,6 +3181,9 @@ fn test_should_pass_module_scoped_substitutions() {
         ("module_scoped_builtin_value", 1),
         ("module_scoped_standard_module", 1),
         ("module_scoped_substituted_constant", 1),
+        ("module_scoped_nested_copy", 16),
+        ("module_scoped_let_instance", 48),
+        ("module_scoped_let_instance_value", 12),
     ] {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let result = check_spec_file(Path::new(&path));

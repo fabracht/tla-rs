@@ -37,6 +37,7 @@ pub struct ModuleRegistry {
     search_paths: Vec<PathBuf>,
     loading_stack: Vec<Arc<str>>,
     overrides: parser::OperatorOverrides,
+    written: BTreeMap<Arc<str>, DefinitionMap>,
 }
 
 impl ModuleRegistry {
@@ -51,6 +52,7 @@ impl ModuleRegistry {
             search_paths: Vec::new(),
             loading_stack: Vec::new(),
             overrides,
+            written: BTreeMap::new(),
         }
     }
 
@@ -155,7 +157,90 @@ impl ModuleRegistry {
             return Ok(());
         };
         module.operator_overrides = overrides;
-        merge_module_declarations(module, base_path, &source_path)
+        merge_module_declarations(module, base_path, &source_path)?;
+        self.record_written(name, base_path, &source_path)
+    }
+
+    /// Keeps, for the loaded module `name`, the definitions a cfg substitution
+    /// replaces as they are written, with the uses inside them replaced, that a
+    /// `LET L == INSTANCE M` reaches through `L!Op`. TLC makes a `LET` instance
+    /// only when it evaluates it, after it has applied the substitutions to the
+    /// definitions of the modules, so `L!Op` keeps the written `Op` (see
+    /// [`kept_by_let_instance`]).
+    fn record_written(
+        &mut self,
+        name: &str,
+        base_path: &Path,
+        source_path: &Path,
+    ) -> Result<(), String> {
+        if self.overrides.is_empty() {
+            return Ok(());
+        }
+        let uses_only: parser::OperatorOverrides = self
+            .overrides
+            .iter()
+            .map(|(overridden, replacements)| {
+                let replacements = replacements
+                    .iter()
+                    .map(|replaced| parser::Override {
+                        home: None,
+                        ..replaced.clone()
+                    })
+                    .collect();
+                (overridden.clone(), replacements)
+            })
+            .collect();
+        let content = std::fs::read_to_string(source_path)
+            .map_err(|error| format!("{}: {error}", source_path.display()))?;
+        let (mut written, _) = parser::parse_with_overrides(&content, &uses_only)
+            .map_err(|error| format!("{}: {error}", source_path.display()))?;
+        written.operator_overrides = uses_only;
+        merge_module_declarations(&mut written, base_path, source_path)?;
+        let definitions = written
+            .definitions
+            .into_iter()
+            .filter(|(defined, (params, body))| {
+                self.overrides.get(defined).is_some_and(|replacements| {
+                    kept_by_let_instance(replacements, name, params, body)
+                })
+            })
+            .collect();
+        self.written.insert(name.into(), definitions);
+        Ok(())
+    }
+
+    /// The definitions of the loaded module `name` a cfg substitution replaces,
+    /// as written (see [`ModuleRegistry::record_written`]).
+    pub fn written(&self, name: &str) -> Option<&DefinitionMap> {
+        self.written.get(name)
+    }
+}
+
+/// Whether `L!Op` through a `LET L == INSTANCE` of the module `module` keeps the
+/// written definition of `Op` (`params`, `body`) that `replacements` replace,
+/// as in TLC: always for a substitution without a module, which replaces the
+/// definition the root sees and not the `LET` instance's own; for one scoped to
+/// a module, which TLC records on the body of the definition, only for a
+/// definition without parameters whose body is not a number or string literal
+/// (the value of such a literal is the one TLC records).
+fn kept_by_let_instance(
+    replacements: &[parser::Override],
+    module: &str,
+    params: &[Arc<str>],
+    body: &Expr,
+) -> bool {
+    let reaching = replacements.iter().find(|replaced| {
+        replaced.home.as_deref() == Some(module) || replaced.users.contains(module)
+    });
+    match reaching {
+        Some(replaced) if !replaced.names_for_root => {
+            params.is_empty()
+                && !matches!(
+                    body,
+                    Expr::Lit(crate::ast::Value::Int(_) | crate::ast::Value::Str(_))
+                )
+        }
+        _ => true,
     }
 }
 
@@ -303,18 +388,20 @@ fn merge_module_declarations(
 
 /// Points the definitions the module `spec` (read from `source_path`) holds as
 /// copies, through an `INSTANCE` with substitutions, at their cfg replacement
-/// when one replaces the copy (`Op <- [M] Def` with `M` this module): as in
-/// TLC, the copy is replaced for every use of it, `I!Op` included, while the
-/// definition it copies is not.
+/// when one replaces the copy (`Op <- [M] Def` with `M` this module, or a
+/// module whose copy this one holds in turn): as in TLC, the copy is replaced
+/// for every use of it, `I!Op` included, while the definition it copies is not.
 fn replace_held_copies(spec: &mut Spec, source_path: &Path) {
     let Some(module) = source_path.file_stem().and_then(|stem| stem.to_str()) else {
         return;
     };
     for (name, replacements) in &spec.operator_overrides {
-        let Some(replaced) = replacements
-            .iter()
-            .find(|replaced| replaced.home.as_deref() == Some(module))
-        else {
+        let Some(replaced) = replacements.iter().find(|replaced| {
+            replaced.home.as_deref() == Some(module)
+                || (replaced.home.is_some()
+                    && !replaced.names_for_root
+                    && replaced.users.contains(module))
+        }) else {
             continue;
         };
         if let Some((params, body)) = spec.definitions.get_mut(name) {
@@ -1463,8 +1550,15 @@ pub fn resolve_instance_list(
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &declared_names(module));
                 substitutions.extend(renames);
-                let scoped =
-                    scope_definitions(&alias, &module.definitions, &declared_names(module));
+                let definitions = match registry.written(&inst.module_name) {
+                    Some(written) if crate::ast::is_let_instance_alias(&alias) => {
+                        let mut definitions = module.definitions.clone();
+                        definitions.extend(written.clone());
+                        definitions
+                    }
+                    _ => module.definitions.clone(),
+                };
+                let scoped = scope_definitions(&alias, &definitions, &declared_names(module));
                 let substituted = apply_substitutions(&scoped, &substitutions);
                 resolved.insert(alias.clone(), substituted);
                 instance_vars.insert(alias, module.vars.clone());
