@@ -1266,7 +1266,18 @@ fn apply_parsed_config(
     {
         match cfg_definition(&spec.definitions, &spec.theorem_names, sym_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
-                checker_config.symmetry_definition = Some((sym_name.clone(), (**expr).clone()));
+                let written = replacing_definition(sym_name, &spec.operator_overrides);
+                if is_value_definition(&written) {
+                    return Err(format!(
+                        "SYMMETRY definition '{sym_name}' is given a value in the cfg: TLC requires it to be a definition, a set of permutations"
+                    ));
+                }
+                let arguments = match spec.operator_arities.get(&written) {
+                    Some(arguments) => *arguments,
+                    None => Some(crate::parser::sany_argument_count(expr)),
+                };
+                checker_config.symmetry_definition =
+                    Some((sym_name.clone(), (**expr).clone(), arguments));
             }
             Some(_) => {
                 return Err(format!(
@@ -1475,6 +1486,14 @@ fn cfg_definition<'a>(
     definitions
         .get(name)
         .filter(|_| !theorem_names.contains(name))
+}
+
+/// The definition that stands for `name` under the cfg's `name <- Def` or
+/// `name = value` substitution: `name` itself when none replaces it.
+fn replacing_definition(name: &Arc<str>, overrides: &crate::parser::OperatorOverrides) -> Arc<str> {
+    overrides
+        .get(name)
+        .map_or_else(|| name.clone(), |replaced| replaced.target.clone())
 }
 
 /// The body `expr` stands for when it only names another zero-parameter
@@ -2157,6 +2176,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
         spec.definitions.insert(
             Arc::from("Perms"),
@@ -2186,7 +2206,8 @@ mod tests {
             checker_config.symmetry_definition,
             Some((
                 Arc::from("Perms"),
-                Expr::Permutations(Box::new(Expr::Var(Arc::from("RM"))))
+                Expr::Permutations(Box::new(Expr::Var(Arc::from("RM")))),
+                Some(1)
             ))
         );
     }
@@ -2215,6 +2236,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let inner = Expr::Eq(
@@ -2274,6 +2296,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let p = Box::new(Expr::Eq(
@@ -2335,6 +2358,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let init_expr = Expr::Var(Arc::from("MyInit"));
@@ -2398,6 +2422,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         let init_part_1 = Expr::In(
@@ -2507,6 +2532,7 @@ mod tests {
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
+            operator_arities: Default::default(),
         };
 
         spec.definitions.insert(

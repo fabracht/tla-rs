@@ -309,6 +309,12 @@ pub fn resolved_instance_def_names(alias: &str) -> Option<Vec<Arc<str>>> {
     })
 }
 
+/// The definitions resolved for a non-parameterized `INSTANCE` alias, or `None`
+/// if the alias was not resolved.
+pub fn resolved_instance_definitions(alias: &str) -> Option<super::Definitions> {
+    RESOLVED_INSTANCES.with(|inst| inst.borrow().get(alias).cloned())
+}
+
 /// The declared variables of a non-parameterized `INSTANCE` alias's abstract
 /// module, or `None` if the alias was not resolved.
 pub fn resolved_instance_vars(alias: &str) -> Option<Vec<Arc<str>>> {

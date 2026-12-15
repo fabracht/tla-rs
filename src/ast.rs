@@ -509,6 +509,12 @@ pub struct Spec {
     /// (`a \o b == ...`), without the symbols it was parsed as inheriting: an
     /// identifier of the same name (`o == 7`) does not define the operator.
     pub defined_infix_symbols: BTreeSet<Arc<str>>,
+    /// For each zero-parameter definition, the number of arguments SANY gives the
+    /// operator applied at the top of its body as written, before the parser
+    /// inlines the definitions it uses (`Sym == Perms` applies `Perms` to none).
+    /// TLC applies no `SYMMETRY` whose count is at least its number of
+    /// permutations. `None` for a body that is a `LET`, which applies no operator.
+    pub operator_arities: BTreeMap<Arc<str>, Option<usize>>,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

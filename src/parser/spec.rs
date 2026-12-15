@@ -364,6 +364,7 @@ impl Parser {
             infix_symbols: self.user_infix_ops.clone(),
             local_infix_symbols: self.local_infix_ops.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),
+            operator_arities: self.operator_arities.clone(),
         })
     }
 
@@ -425,12 +426,114 @@ impl Parser {
             .map(Arc::from)
             .collect();
         let enclosing = std::mem::replace(&mut self.infix_params, infix_params);
+        let start = self.pos;
         let body = self.parse_definition_body(column);
         self.infix_params = enclosing;
-        Ok(Definition::Operator {
-            params,
-            body: body?,
-        })
+        let body = body?;
+        if params.is_none() {
+            let arguments = self.written_argument_count(start, self.pos, &body);
+            self.operator_arities.insert(name.clone(), arguments);
+        }
+        Ok(Definition::Operator { params, body })
+    }
+
+    /// The number of arguments SANY gives the operator applied at the top of the
+    /// definition body held by the tokens from `start` to `end`, as written: a
+    /// name is an application without arguments and a call has its own, before
+    /// the parser inlines them; other operators keep their shape in `body`.
+    /// `None` when the body is a `LET`, which is no operator application.
+    fn written_argument_count(&self, start: usize, end: usize, body: &Expr) -> Option<usize> {
+        let (start, end) = self.without_enclosing_parens(start, end);
+        let token = |index: usize| self.tokens.get(index).map(|t| &t.value);
+        let spans_to_end = |open: usize| self.closing_bracket(open) == Some(end - 1);
+        match token(start) {
+            _ if end <= start => Some(0),
+            Some(Token::Ident(_)) if end - start == 1 => Some(0),
+            Some(Token::Ident(_))
+                if token(start + 1) == Some(&Token::LParen) && spans_to_end(start + 1) =>
+            {
+                Some(self.top_level_items(start + 2, end - 1))
+            }
+            Some(Token::LBrace | Token::LAngle)
+                if spans_to_end(start) && !self.has_top_level(Token::Colon, start + 1, end - 1) =>
+            {
+                Some(self.top_level_items(start + 1, end - 1))
+            }
+            Some(Token::Let) => None,
+            _ => Some(sany_argument_count(body)),
+        }
+    }
+
+    fn without_enclosing_parens(&self, start: usize, end: usize) -> (usize, usize) {
+        let mut bounds = (start, end);
+        while bounds.1 > bounds.0 + 1
+            && self.tokens.get(bounds.0).map(|t| &t.value) == Some(&Token::LParen)
+            && self.closing_bracket(bounds.0) == Some(bounds.1 - 1)
+        {
+            bounds = (bounds.0 + 1, bounds.1 - 1);
+        }
+        bounds
+    }
+
+    /// The position of the bracket closing the one at `open`.
+    fn closing_bracket(&self, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(open) {
+            match token.value {
+                Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
+                Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn has_top_level(&self, wanted: Token, start: usize, end: usize) -> bool {
+        self.top_level_tokens(start, end)
+            .any(|token| *token == wanted)
+    }
+
+    /// The number of comma-separated items from `start` to `end`.
+    fn top_level_items(&self, start: usize, end: usize) -> usize {
+        match end > start {
+            true => {
+                1 + self
+                    .top_level_tokens(start, end)
+                    .filter(|token| **token == Token::Comma)
+                    .count()
+            }
+            false => 0,
+        }
+    }
+
+    /// The tokens from `start` to `end` outside any bracket opened there.
+    fn top_level_tokens(&self, start: usize, end: usize) -> impl Iterator<Item = &Token> {
+        self.tokens[start..end]
+            .iter()
+            .scan(0usize, |depth, token| {
+                let outside = *depth == 0;
+                match token.value {
+                    Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => *depth += 1,
+                    Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
+                        *depth = depth.saturating_sub(1)
+                    }
+                    _ => {}
+                }
+                Some((outside, &token.value))
+            })
+            .filter(|(outside, token)| {
+                *outside
+                    && !matches!(
+                        token,
+                        Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle
+                    )
+            })
+            .map(|(_, token)| token)
     }
 
     fn parse_operator_params(&mut self) -> Result<Vec<Arc<str>>> {
@@ -661,6 +764,127 @@ impl Parser {
             other => Err(ParseError::new(format!("unexpected {other}"))
                 .with_span(span)
                 .with_context("identifier or `_`", format!("{other}"))),
+        }
+    }
+}
+
+/// The number of arguments SANY gives the operator `expr` applies, for an
+/// expression written with an operator symbol or keyword: a quantifier, set
+/// constructor or `CHOOSE` takes its body as its one argument, a `CASE` one per
+/// arm, an `EXCEPT` the function and one per update. A `LET` the parser made
+/// from an inlined user-defined infix operator takes one per bound argument.
+pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
+    match expr {
+        Expr::Lit(crate::ast::Value::Set(elements)) => elements.len(),
+        Expr::Lit(_)
+        | Expr::Unparsed(_)
+        | Expr::Var(_)
+        | Expr::Prime(_)
+        | Expr::OldValue
+        | Expr::JavaTime
+        | Expr::SystemTime
+        | Expr::Any
+        | Expr::EmptyBag => 0,
+        Expr::Not(_)
+        | Expr::Neg(_)
+        | Expr::TransitiveClosure(_)
+        | Expr::ReflexiveTransitiveClosure(_)
+        | Expr::Powerset(_)
+        | Expr::Cardinality(_)
+        | Expr::IsFiniteSet(_)
+        | Expr::BigUnion(_)
+        | Expr::Domain(_)
+        | Expr::Len(_)
+        | Expr::Head(_)
+        | Expr::Tail(_)
+        | Expr::SeqSet(_)
+        | Expr::PrintT(_)
+        | Expr::Permutations(_)
+        | Expr::TLCToString(_)
+        | Expr::RandomElement(_)
+        | Expr::TLCGet(_)
+        | Expr::TLCEval(_)
+        | Expr::IsABag(_)
+        | Expr::BagToSet(_)
+        | Expr::SetToBag(_)
+        | Expr::BagUnion(_)
+        | Expr::SubBag(_)
+        | Expr::BagCardinality(_)
+        | Expr::Always(_)
+        | Expr::Eventually(_)
+        | Expr::EnabledOp(_)
+        | Expr::Unchanged(_)
+        | Expr::SetFilter(..)
+        | Expr::SetMap(..)
+        | Expr::Exists(..)
+        | Expr::Forall(..)
+        | Expr::Choose(..)
+        | Expr::ChooseUnbounded(..)
+        | Expr::FnDef(..)
+        | Expr::Lambda(..)
+        | Expr::LabeledAction(..) => 1,
+        Expr::And(..)
+        | Expr::Or(..)
+        | Expr::Implies(..)
+        | Expr::Equiv(..)
+        | Expr::Eq(..)
+        | Expr::Neq(..)
+        | Expr::In(..)
+        | Expr::NotIn(..)
+        | Expr::Add(..)
+        | Expr::Sub(..)
+        | Expr::Mul(..)
+        | Expr::Div(..)
+        | Expr::Mod(..)
+        | Expr::Exp(..)
+        | Expr::BitwiseAnd(..)
+        | Expr::ActionCompose(..)
+        | Expr::Lt(..)
+        | Expr::Le(..)
+        | Expr::Gt(..)
+        | Expr::Ge(..)
+        | Expr::SetRange(..)
+        | Expr::Union(..)
+        | Expr::Intersect(..)
+        | Expr::SetMinus(..)
+        | Expr::Subset(..)
+        | Expr::ProperSubset(..)
+        | Expr::FnApp(..)
+        | Expr::FnMerge(..)
+        | Expr::SingleFn(..)
+        | Expr::CustomOp(..)
+        | Expr::FunctionSet(..)
+        | Expr::RecordAccess(..)
+        | Expr::TupleAccess(..)
+        | Expr::Append(..)
+        | Expr::Concat(..)
+        | Expr::SelectSeq(..)
+        | Expr::Print(..)
+        | Expr::Assert(..)
+        | Expr::SortSeq(..)
+        | Expr::TLCSet(..)
+        | Expr::BagIn(..)
+        | Expr::BagAdd(..)
+        | Expr::BagSub(..)
+        | Expr::SqSubseteq(..)
+        | Expr::BagOfAll(..)
+        | Expr::CopiesIn(..)
+        | Expr::LeadsTo(..)
+        | Expr::WeakFairness(..)
+        | Expr::StrongFairness(..)
+        | Expr::BoxAction(..)
+        | Expr::DiamondAction(..) => 2,
+        Expr::SubSeq(..) | Expr::If(..) => 3,
+        Expr::SetEnum(items) | Expr::TupleLit(items) | Expr::Cartesian(items) => items.len(),
+        Expr::RecordLit(fields) | Expr::RecordSet(fields) => fields.len(),
+        Expr::Case(arms) => arms.len(),
+        Expr::FnCall(_, args) | Expr::QualifiedCall(_, _, args) => args.len(),
+        Expr::Except(_, updates) => 1 + updates.len(),
+        Expr::Let(_, _, body) => {
+            1 + match body.as_ref() {
+                Expr::Let(..) => sany_argument_count(body),
+                _ => 0,
+            }
         }
     }
 }
