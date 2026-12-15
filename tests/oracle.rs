@@ -7223,21 +7223,39 @@ fn test_should_pass_proof_shapes() {
     }
 }
 
-/// A definition right after a step label (`<1> InvStep == x = 7`) is local to the
-/// proof, so it is not checked as an invariant, while one after a step named in a
-/// `BY` (`BY <1>1` then `Flip(v) == ...`) is a module definition (#518). TLC with
-/// `TypeOK` as the invariant finds 2 distinct states.
+/// A definition that follows a step label is local to the proof, whether on the
+/// label's line (`<1> InvStep == ...`, `<1>4. InvAfterObvious == ...` after an
+/// `OBVIOUS`) or on the next one (`<1>2.` then `InvNextLine == ...`), so none is
+/// auto-detected as an invariant. A step named in a `BY` list, also on its own
+/// line (`BY <1>1,` then `<1>3`, or `BY` then `<1>1`), is not a label, so the
+/// definition after it (`Flip`, `Next`) stays a module definition (#518). The
+/// spec has no cfg, so `TypeOK` is the only invariant detected; TLC with
+/// `INVARIANT TypeOK` finds 2 distinct states.
 #[test]
 fn test_should_pass_proof_step_definition() {
     let path = Path::new("test_cases/should_pass/proofs/proof_step_definition.tla");
     let spec = parse(&fs::read_to_string(path).unwrap()).unwrap();
-    assert!(
-        !spec.definitions.contains_key("InvStep"),
-        "{:?}",
-        spec.definitions.keys().collect::<Vec<_>>()
-    );
+    let names: Vec<&str> = spec.definitions.keys().map(|name| name.as_ref()).collect();
+    for local in ["InvStep", "InvNextLine", "InvAfterObvious"] {
+        assert!(!names.contains(&local), "{local} leaked: {names:?}");
+    }
+    for module in ["Flip", "Next"] {
+        assert!(names.contains(&module), "{module} missing: {names:?}");
+    }
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("expected Ok, got: {other:?}"),
+    }
+}
+
+/// A `LET` in a theorem's assumptions (`ASSUME NEW c \in Nat, LET a == 1 IN ...
+/// PROVE TRUE`) does not end the `ASSUME ... PROVE`: its definition is local to
+/// it (#518). SANY accepts the spec and TLC finds 1 distinct state.
+#[test]
+fn test_should_pass_assume_let_definition() {
+    let path = Path::new("test_cases/should_pass/proofs/assume_let_definition.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
         other => panic!("expected Ok, got: {other:?}"),
     }
 }

@@ -274,7 +274,7 @@ impl Parser {
     /// Skips a theorem or proof up to the next unit. An `ASSUME ... PROVE` in it is
     /// part of the proof, not a module `ASSUME`, and a definition in a `LET` it
     /// opened, after a proof step's `DEFINE` or right after a step label
-    /// (`<1> P(b) == ...`) is local to it, as is a `CONSTANT` or `VARIABLE`
+    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is a `CONSTANT` or `VARIABLE`
     /// declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
     pub(super) fn skip_to_next_definition(&mut self) {
         let mut open_lets = 0usize;
@@ -283,7 +283,7 @@ impl Parser {
             let after_step = self
                 .pos
                 .checked_sub(1)
-                .is_some_and(|label| self.labels_step_on_line(label, self.pos));
+                .is_some_and(|label| self.is_step_label(label));
             let proof_local =
                 (open_lets > 0 || defining || after_step) && matches!(self.peek(), Token::Ident(_));
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
@@ -345,20 +345,38 @@ impl Parser {
             .map(|token| &token.value)
     }
 
-    /// Whether the token at `label` is a proof step label, the first token of its
-    /// line, with the token at `index` on the same line: `<1> P(b) == ...`. A
-    /// step named in a `BY` (`BY <1>3`) is not a label.
-    fn labels_step_on_line(&self, label: usize, index: usize) -> bool {
-        let (Some(step), Some(token)) = (self.tokens.get(label), self.tokens.get(index)) else {
+    /// Whether the token at `index` is the label that starts a proof step: the
+    /// first token of its line, not a step named in a `BY`, `USE` or `HIDE` list
+    /// (`BY <1>2,` then `<1>3` on the next line).
+    fn is_step_label(&self, index: usize) -> bool {
+        let Some(step) = self.tokens.get(index) else {
             return false;
         };
+        let previous = index
+            .checked_sub(1)
+            .and_then(|previous| self.tokens.get(previous));
         let line = self.line_of(step.span.start);
         step.value == Token::ProofStep
-            && self.line_of(token.span.start) == line
-            && label
+            && !self.lists_steps(index)
+            && previous.is_none_or(|previous| self.line_of(previous.span.end) != line)
+    }
+
+    /// Whether the token before `index` opens or continues a list that names
+    /// proof steps: `BY`, `USE`, `HIDE`, `ONLY`, `DEF`, `DEFS` or a comma.
+    fn lists_steps(&self, index: usize) -> bool {
+        match self.previous_token(index) {
+            Some(Token::Comma | Token::ProofDef) => true,
+            Some(Token::By) => index
                 .checked_sub(1)
                 .and_then(|previous| self.tokens.get(previous))
-                .is_none_or(|previous| self.line_of(previous.span.end) != line)
+                .is_some_and(|previous| {
+                    matches!(
+                        self.source.slice(previous.span),
+                        "BY" | "USE" | "HIDE" | "ONLY"
+                    )
+                }),
+            _ => false,
+        }
     }
 
     /// Whether the token at `index` is a `CONSTANT` or `VARIABLE` that an
@@ -376,14 +394,18 @@ impl Parser {
 
     /// Whether a `PROVE` follows the `ASSUME` at the current position before the
     /// next unit, making it an `ASSUME ... PROVE` statement of a proof. An
-    /// `ASSUME ... PROVE` nested in its assumptions is skipped over.
+    /// `ASSUME ... PROVE` nested in its assumptions, and the definitions of a
+    /// `LET` in them, are skipped over.
     fn assume_has_prove(&self) -> bool {
         let mut nested = 0usize;
+        let mut open_lets = 0usize;
         for (index, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
             match &token.value {
                 Token::Prove if nested == 0 => return true,
                 Token::Prove => nested -= 1,
                 Token::Assume => nested += 1,
+                Token::Let => open_lets += 1,
+                Token::Def => open_lets = open_lets.saturating_sub(1),
                 Token::Constants | Token::Variables if self.declared_by_assume(index) => {}
                 Token::Eof
                 | Token::Module
@@ -400,10 +422,11 @@ impl Parser {
                 | Token::Instance
                 | Token::Invariant => return false,
                 Token::Ident(_)
-                    if matches!(
-                        self.tokens.get(index + 1).map(|next| &next.value),
-                        Some(Token::EqEq)
-                    ) =>
+                    if open_lets == 0
+                        && matches!(
+                            self.tokens.get(index + 1).map(|next| &next.value),
+                            Some(Token::EqEq)
+                        ) =>
                 {
                     return false;
                 }
