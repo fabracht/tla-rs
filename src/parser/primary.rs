@@ -463,24 +463,32 @@ impl Parser {
     }
 
     /// Build a set-image comprehension `{e : x \in S, y \in T, ...}` from the
-    /// mapped expression and its bounds. A single bound is one `SetMap`; each
-    /// enclosing bound maps the accumulated set and flattens it, so
+    /// mapped expression and its bounds. A bound may name several variables,
+    /// `a, b \in S`, each ranging over `S`. A single bound variable is one
+    /// `SetMap`; each enclosing one maps the accumulated set and flattens it, so
     /// `{e : x \in S, y \in T}` is `UNION {{e : y \in T} : x \in S}`.
     fn build_set_map(&mut self, body: Expr, bounds: Vec<Expr>) -> Result<Expr> {
-        let mut iter = bounds.into_iter().rev();
-        let (var, domain) = match iter.next() {
-            Some(Expr::In(var_expr, domain)) => (var_expr, domain),
-            _ => return Err(self.set_map_error()),
-        };
-        let binder = extract_binder(&var).ok_or_else(|| self.set_map_error())?;
+        let mut binders = Vec::new();
+        let mut pending = Vec::new();
+        for bound in bounds {
+            match bound {
+                Expr::In(var_expr, domain) => {
+                    pending.push(extract_binder(&var_expr).ok_or_else(|| self.set_map_error())?);
+                    binders.extend(pending.drain(..).map(|binder| (binder, domain.clone())));
+                }
+                other => {
+                    pending.push(extract_binder(&other).ok_or_else(|| self.set_map_error())?);
+                }
+            }
+        }
+        if !pending.is_empty() {
+            return Err(self.set_map_error());
+        }
+        let mut iter = binders.into_iter().rev();
+        let (binder, domain) = iter.next().ok_or_else(|| self.set_map_error())?;
         let (var, wrapped) = wrap_binder(self, binder, body)?;
         let mut result = Expr::SetMap(var, domain, Box::new(wrapped));
-        for bound in iter {
-            let (var, domain) = match bound {
-                Expr::In(var_expr, domain) => (var_expr, domain),
-                _ => return Err(self.set_map_error()),
-            };
-            let binder = extract_binder(&var).ok_or_else(|| self.set_map_error())?;
+        for (binder, domain) in iter {
             let (var, wrapped) = wrap_binder(self, binder, result)?;
             result = Expr::BigUnion(Box::new(Expr::SetMap(var, domain, Box::new(wrapped))));
         }
@@ -1095,6 +1103,10 @@ impl Parser {
 
             if *self.peek() == Token::Def {
                 break;
+            }
+
+            if *self.peek() == Token::Recursive {
+                continue;
             }
 
             if let Token::Ident(_) = self.peek()

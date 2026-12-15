@@ -103,6 +103,37 @@ fn test_should_pass_recursive_fn_under_operator() {
 }
 
 #[test]
+fn test_should_pass_let_recursive_after_definition() {
+    let path = Path::new("test_cases/should_pass/let_recursive_after_definition.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 14),
+        other => panic!(
+            "RECURSIVE after another LET definition declares the operators defined after it (TLC: 14 states), got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_set_map_multi_name_binder() {
+    let path = Path::new("test_cases/should_pass/set_map_multi_name_binder.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 29),
+        other => panic!(
+            "each name of `a, b \\in S` in a set map ranges over S (TLC: 29 states), got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_selector() {
+    let path = Path::new("test_cases/should_pass/subexpression_selector.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 5),
+        other => panic!("`Op!:` is the body of Op (TLC: 5 states), got: {other:?}"),
+    }
+}
+
+#[test]
 fn test_should_pass_fn_constructor_let_binding() {
     let path = Path::new("test_cases/should_pass/fn_constructor_let_binding.tla");
     let result = check_spec_file_allow_deadlock(path);

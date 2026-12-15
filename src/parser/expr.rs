@@ -1516,6 +1516,10 @@ impl Parser {
 
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
         self.expect(Token::Bang)?;
+        if *self.peek() == Token::Colon {
+            self.advance();
+            return Ok(expr);
+        }
         let op_name = self.expect_ident()?;
         let mut args = Vec::new();
         if *self.peek() == Token::LParen {
