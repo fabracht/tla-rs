@@ -236,6 +236,16 @@ mod tests {
     }
 
     #[test]
+    fn primed_unchanged_operand_error_ends_at_the_operand() {
+        let source = "UNCHANGED (x' + 1) /\\ y = 1";
+        let span = parse_expr(source)
+            .err()
+            .and_then(|error| error.span)
+            .expect("a primed UNCHANGED operand is rejected with a span");
+        assert_eq!(&source[span.start as usize..span.end as usize], "(x' + 1)");
+    }
+
+    #[test]
     fn unchanged_of_a_parenthesized_operand_is_the_operand_unchanged() {
         for source in [
             "UNCHANGED (<<x, y>>)",
