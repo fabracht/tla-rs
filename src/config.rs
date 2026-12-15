@@ -1023,13 +1023,14 @@ fn scoped_value_definition_name(name: &str, home: Option<&Arc<str>>) -> Arc<str>
     }
 }
 
-/// One cfg directive scoped to a module, `name <- [M] Def` or `name = [M]
-/// value`, that replaces the definition of `name` in `home` by `target`, with
-/// the value `target` holds for `name = [M] value`; `rank` is the place of `M`
-/// in the order TLC processes the modules.
+/// One cfg directive scoped to a module, `name <- [M] Def` (`substitution`)
+/// or `name = [M] value`, that replaces the definition of `name` in `home` by
+/// `target`, with the value `target` holds for a value; `rank` is the place of
+/// `M` in the order TLC processes the modules.
 struct ScopedDirective {
     name: Arc<str>,
     home: Option<Arc<str>>,
+    substitution: bool,
     rank: usize,
     target: Arc<str>,
     value: Option<ScopedValue>,
@@ -1038,11 +1039,13 @@ struct ScopedDirective {
 /// Adds the cfg's substitutions scoped to a module, `name <- [M] Def` and
 /// `name = [M] value`, to `overrides`, as TLC applies them: the definition of
 /// `name` that `M` sees is replaced wherever it is used, by `Def`, a definition
-/// the root module sees, or by the value. A substitution for a definition that
-/// already has one without a module keeps that one. Of the directives that
-/// replace the same definition, the one whose `M` TLC processes last wins, as
-/// TLC applies them module by module, a module after those it extends or
-/// instances. An unknown `M`, or a `name` `M` does not define, is an error for
+/// the root module sees, or by the value. A definition that also has a
+/// substitution without a module keeps that one for its uses, and shows the
+/// scoped one only through `I!name` of an instance (see
+/// [`crate::parser::scoped_replacement_in`]). Of the directives that
+/// replace the same definition, a `<-` wins over a `=`, then the one whose `M`
+/// TLC processes last, as TLC applies them module by module, a module after
+/// those it extends or instances, then the last in the cfg. An unknown `M`, or a `name` `M` does not define, is an error for
 /// `<-` and ignored for `=`, as in TLC.
 fn add_module_scoped(
     cfg: &TlcConfig,
@@ -1120,6 +1123,7 @@ fn add_module_scoped(
         directives.push(ScopedDirective {
             name: name.clone(),
             home,
+            substitution: true,
             rank: view.rank(module),
             target,
             value,
@@ -1139,6 +1143,7 @@ fn add_module_scoped(
         directives.push(ScopedDirective {
             name: name.clone(),
             home,
+            substitution: false,
             rank: view.rank(module),
             target: definition,
             value: Some(value),
@@ -1146,14 +1151,16 @@ fn add_module_scoped(
     }
     let mut winners: Vec<ScopedDirective> = Vec::new();
     for directive in directives {
-        if replaces(overrides, &directive.name, directive.home.as_ref()) {
-            continue;
-        }
         match winners
             .iter_mut()
             .find(|winner| winner.name == directive.name && winner.home == directive.home)
         {
-            Some(winner) if directive.rank > winner.rank => *winner = directive,
+            Some(winner)
+                if (directive.substitution, directive.rank)
+                    >= (winner.substitution, winner.rank) =>
+            {
+                *winner = directive
+            }
             Some(_) => {}
             None => winners.push(directive),
         }
@@ -1165,17 +1172,6 @@ fn add_module_scoped(
         overrides.entry(winner.name).or_default().push(replacement);
     }
     Ok(values)
-}
-
-/// Whether `overrides` already replaces the definition of `name` in `home`.
-fn replaces(
-    overrides: &crate::parser::OperatorOverrides,
-    name: &Arc<str>,
-    home: Option<&Arc<str>>,
-) -> bool {
-    overrides
-        .get(name)
-        .is_some_and(|replacements| replacements.iter().any(|r| r.home.as_ref() == home))
 }
 
 /// The root module and the modules of its spec, as far as a cfg substitution

@@ -39,16 +39,47 @@ pub struct Override {
 /// The replacement among `replacements` that reaches the module `module`: the
 /// one of the definition `module` holds itself, when one replaces it (a copy
 /// it holds through an `INSTANCE` is replaced in place of the definition it
-/// copies), else one whose users include `module`.
+/// copies), else the nearest one whose users include `module`: the copy it
+/// reaches before the definition that copy is made of, which every module
+/// reaching the copy reaches too. Of a substitution without a module and one
+/// scoped to a module that replace the same definition, the uses see the
+/// first.
 pub fn replacement_in<'a>(replacements: &'a [Override], module: &str) -> Option<&'a Override> {
-    replacements
+    let reaches = |replaced: &Override| {
+        replaced.home.as_deref() == Some(module) || replaced.users.contains(module)
+    };
+    let nearest = replacements
         .iter()
         .find(|replaced| replaced.home.as_deref() == Some(module))
         .or_else(|| {
             replacements
                 .iter()
-                .find(|replaced| replaced.users.contains(module))
+                .filter(|replaced| replaced.users.contains(module))
+                .min_by_key(|replaced| replaced.users.len())
+        })?;
+    replacements
+        .iter()
+        .find(|replaced| {
+            replaced.names_for_root && replaced.home == nearest.home && reaches(replaced)
         })
+        .or(Some(nearest))
+}
+
+/// The replacement scoped to a module among `replacements` of the definition
+/// whose replacement reaches `module` ([`replacement_in`]): TLC records it on
+/// the definition itself, so an instance of `module` shows it through `I!Op`
+/// even where a substitution without a module replaces the uses.
+pub fn scoped_replacement_in<'a>(
+    replacements: &'a [Override],
+    module: &str,
+) -> Option<&'a Override> {
+    let found = replacement_in(replacements, module)?;
+    match found.names_for_root {
+        false => Some(found),
+        true => replacements
+            .iter()
+            .find(|replaced| !replaced.names_for_root && replaced.home == found.home),
+    }
 }
 
 /// The name in the `---- MODULE Name ----` header of `input`, which the lexer

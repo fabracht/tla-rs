@@ -37,7 +37,20 @@ pub struct ModuleRegistry {
     search_paths: Vec<PathBuf>,
     loading_stack: Vec<Arc<str>>,
     overrides: parser::OperatorOverrides,
-    written: BTreeMap<Arc<str>, DefinitionMap>,
+    written: BTreeMap<Arc<str>, WrittenDefinitions>,
+}
+
+/// The definitions of a loaded module that a cfg substitution replaces, as an
+/// instance of the module reaches them through `I!Op` (see
+/// [`ModuleRegistry::record_written`]).
+#[derive(Debug, Clone, Default)]
+pub struct WrittenDefinitions {
+    /// Through `I` of a `LET I == INSTANCE`.
+    pub let_instance: DefinitionMap,
+    /// Through `I` of any other named instance: the definitions only a
+    /// substitution without a module replaces, which TLC applies to the names
+    /// the root module looks up, not to the definitions an instance copies.
+    pub named_instance: DefinitionMap,
 }
 
 impl ModuleRegistry {
@@ -197,23 +210,32 @@ impl ModuleRegistry {
         written.operator_overrides = uses_only;
         merge_module_declarations(&mut written, base_path, source_path)?;
         let mut modules = SpecModules::unlisted(base_path);
-        let definitions = written
-            .definitions
-            .into_iter()
-            .filter_map(|(defined, (params, body))| {
-                let replacements = self.overrides.get(&defined)?;
-                let writer = modules.literal_writer(name, &defined);
-                let seen = let_instance_body(replacements, name, &params, writer, body)?;
-                Some((defined, (params, seen)))
-            })
-            .collect();
+        let mut definitions = WrittenDefinitions::default();
+        for (defined, (params, body)) in written.definitions {
+            let Some(replacements) = self.overrides.get(&defined) else {
+                continue;
+            };
+            if parser::replacement_in(replacements, name).is_some_and(|r| r.names_for_root) {
+                let seen = match parser::scoped_replacement_in(replacements, name) {
+                    Some(scoped) => Arc::new(replacement_call(&scoped.target, &params)),
+                    None => body.clone(),
+                };
+                definitions
+                    .named_instance
+                    .insert(defined.clone(), (params.clone(), seen));
+            }
+            let writer = modules.literal_writer(name, &defined);
+            if let Some(seen) = let_instance_body(replacements, name, &params, writer, body) {
+                definitions.let_instance.insert(defined, (params, seen));
+            }
+        }
         self.written.insert(name.into(), definitions);
         Ok(())
     }
 
     /// The definitions of the loaded module `name` a cfg substitution replaces,
     /// as written (see [`ModuleRegistry::record_written`]).
-    pub fn written(&self, name: &str) -> Option<&DefinitionMap> {
+    pub fn written(&self, name: &str) -> Option<&WrittenDefinitions> {
         self.written.get(name)
     }
 }
@@ -236,7 +258,7 @@ fn let_instance_body(
     literal_writer: Option<Arc<str>>,
     written: Arc<Expr>,
 ) -> Option<Arc<Expr>> {
-    if !parser::replacement_in(replacements, module).is_some_and(|r| !r.names_for_root) {
+    if parser::scoped_replacement_in(replacements, module).is_none() {
         return Some(written);
     }
     match (params.is_empty(), literal_writer) {
@@ -413,14 +435,20 @@ fn replace_held_copies(spec: &mut Spec, source_path: &Path) {
             continue;
         };
         if let Some((params, body)) = spec.definitions.get_mut(name) {
-            *body = Arc::new(match params.is_empty() {
-                true => Expr::Var(replaced.target.clone()),
-                false => Expr::FnCall(
-                    replaced.target.clone(),
-                    params.iter().cloned().map(Expr::Var).collect(),
-                ),
-            });
+            *body = Arc::new(replacement_call(&replaced.target, params));
         }
+    }
+}
+
+/// The body of a definition with `params` that a cfg replacement by `target`
+/// gives it.
+fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
+    match params.is_empty() {
+        true => Expr::Var(target.clone()),
+        false => Expr::FnCall(
+            target.clone(),
+            params.iter().cloned().map(Expr::Var).collect(),
+        ),
     }
 }
 
@@ -1629,14 +1657,20 @@ pub fn resolve_instance_list(
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &declared_names(module));
                 substitutions.extend(renames);
-                let definitions = match registry.written(&inst.module_name) {
-                    Some(written) if crate::ast::is_let_instance_alias(&alias) => {
-                        let mut definitions = module.definitions.clone();
-                        definitions.extend(written.clone());
-                        definitions
+                let written = match (registry.written(&inst.module_name), &inst.alias) {
+                    (Some(written), Some(_)) if crate::ast::is_let_instance_alias(&alias) => {
+                        Some(&written.let_instance)
                     }
-                    _ => module.definitions.clone(),
+                    (Some(written), Some(_)) => Some(&written.named_instance),
+                    _ => None,
                 };
+                let mut definitions = module.definitions.clone();
+                definitions.extend(
+                    written
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, definition)| (name.clone(), definition.clone())),
+                );
                 let scoped = scope_definitions(&alias, &definitions, &declared_names(module));
                 let substituted = apply_substitutions(&scoped, &substitutions);
                 resolved.insert(alias.clone(), substituted);

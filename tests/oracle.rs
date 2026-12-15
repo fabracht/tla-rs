@@ -3432,9 +3432,13 @@ fn test_should_pass_operator_substitution_fairness() {
 /// written `Op` when it takes no arguments and is not a literal, and a literal
 /// takes the value given to the module that writes it, while the uses inside
 /// the module and `L!Op(args)` are replaced. Of two directives replacing the
-/// same definition, the one scoped to the module TLC processes last wins. A
-/// cfg directive naming the definition itself keeps its own body, and a value
-/// for a built-in operator is ignored. The state counts are TLC's.
+/// same definition, a `<-` wins over a `=`, then the one scoped to the module
+/// TLC processes last, then the last in the cfg; a module reaching a replaced
+/// copy and the definition it copies sees the copy's. A substitution without a
+/// module replaces the uses of a definition but not `I!Op` of an instance,
+/// which shows a scoped one beside it. A cfg directive naming the definition
+/// itself keeps its own body, and a value for a built-in operator is ignored.
+/// The state counts are TLC's.
 #[test]
 fn test_should_pass_module_scoped_substitutions() {
     for (name, states) in [
@@ -3459,6 +3463,10 @@ fn test_should_pass_module_scoped_substitutions() {
         ("module_scoped_let_chain_literal", 1),
         ("module_scoped_let_extended_literal", 1),
         ("module_scoped_module_order", 1),
+        ("module_scoped_precedence", 1),
+        ("module_scoped_beside_unscoped_value", 1),
+        ("module_scoped_nearest_copy", 1),
+        ("operator_substitution_instance_access", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let result = check_spec_file(Path::new(&path));

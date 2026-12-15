@@ -596,22 +596,6 @@
   "flaky": true
  },
  {
-  "id": "OvrEntryVal",
-  "tlc": "pass 6",
-  "observed": "violation assumption",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:",
-  "issue": 442
- },
- {
-  "id": "OvrInstDirect",
-  "tlc": "violation property",
-  "observed": "pass 4",
-  "group": "miss: TLC reports a violation",
-  "reason": "miss: TLC reports a violation: ok:",
-  "issue": 442
- },
- {
   "id": "PC2",
   "tlc": "violation property",
   "observed": "timeout",
