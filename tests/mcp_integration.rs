@@ -1976,6 +1976,49 @@ fn validate_spec_warns_about_a_definition_of_an_extended_module_that_did_not_par
     );
 }
 
+fn instanced_module_warnings(spec: &str) -> Vec<String> {
+    runner::validate_spec(&ValidateSpecInput {
+        spec_path: format!("test_cases/should_error/validate_instanced_modules/{spec}"),
+        constants: Default::default(),
+        config_path: None,
+        liveness_engine: None,
+    })
+    .warnings
+    .into_iter()
+    .map(|warning| warning.message)
+    .collect()
+}
+
+#[test]
+fn validate_spec_warns_about_a_module_reached_only_through_a_named_instance() {
+    let warnings = instanced_module_warnings("Named.tla");
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|message| message.contains(
+                "`Bad` is defined, but its definition did not parse: test_cases/should_error/validate_instanced_modules/inner.tla:3:12"
+            ))
+            .count(),
+        1,
+        "got: {warnings:?}"
+    );
+}
+
+#[test]
+fn validate_spec_warns_about_an_extended_definition_the_root_redefines() {
+    let warnings = instanced_module_warnings("Redefined.tla");
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|message| message.contains(
+                "`Unused` is defined, but its definition did not parse: test_cases/should_error/validate_instanced_modules/ulib.tla:4:15"
+            ))
+            .count(),
+        1,
+        "got: {warnings:?}"
+    );
+}
+
 const CFG_ERROR_SPEC: &str = "test_cases/should_error/cfg_error_warnings/cfg_error_warnings.tla";
 
 fn names_every_unparsed_definition(warnings: &[tla_checker::mcp::schema::ParseWarning]) -> bool {
