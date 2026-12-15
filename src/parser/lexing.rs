@@ -419,8 +419,7 @@ impl Parser {
                 | Token::ProofDef
                 | Token::Recursive
                 | Token::Local
-                | Token::Instance
-                | Token::Invariant => return false,
+                | Token::Instance => return false,
                 Token::Ident(_)
                     if open_lets == 0
                         && matches!(
@@ -457,8 +456,7 @@ impl Parser {
             | Token::New
             | Token::Prove
             | Token::Qed
-            | Token::ProofDef
-            | Token::Invariant => true,
+            | Token::ProofDef => true,
             Token::Ident(_) => match self.peek_n(1) {
                 Token::EqEq => true,
                 Token::LParen => self.group_then_eqeq(self.pos + 1, &Token::LParen, &Token::RParen),

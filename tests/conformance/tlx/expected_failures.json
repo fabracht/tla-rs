@@ -360,13 +360,6 @@
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
-  "id": "LS5",
-  "tlc": "pass 30006",
-  "observed": "limit",
-  "group": "exploration limit reached",
-  "reason": "exploration limit reached: max_depth_exceeded:"
- },
- {
   "id": "LX1",
   "tlc": "violation property",
   "observed": "error",
@@ -1043,9 +1036,10 @@
  {
   "id": "TSREnabledInst",
   "tlc": "pass 2",
-  "observed": "error",
-  "group": "cfg directive not applied as TLC applies it",
-  "reason": "cfg directive not applied as TLC applies it: error applying TSREnabledInst.cfg: INVARIANT definition 'Invariant' not found in spec"
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Invariant (ENABLED inside the instance is evaluated over the root module's variables, so I!F is FALSE)",
+  "issue": 533
  },
  {
   "id": "TSREnabledInst2",

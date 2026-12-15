@@ -174,6 +174,66 @@ fn check_spec_reports_limit_reached_when_budget_exhausted() {
 }
 
 #[test]
+fn check_spec_gives_no_liveness_verdict_on_representative_states_under_symmetry() {
+    let input = CheckSpecInput {
+        spec_path: "test_cases/cli_limits/Tok.tla".to_string(),
+        max_states: 1_000_000,
+        max_depth: 100,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: Some("P".to_string()),
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: Some("test_cases/cli_limits/Tok10.cfg".to_string()),
+    };
+    match runner::check_spec(&input).outcome {
+        CheckOutcome::Error { phase, error, .. } => {
+            assert!(matches!(phase, ErrorPhase::Liveness), "{phase:?}");
+            assert!(
+                error
+                    .message
+                    .contains("PROPERTY 'Live': liveness under SYMMETRY was not checked"),
+                "{}",
+                error.message
+            );
+        }
+        other => panic!("expected a liveness error, got {:?}", other),
+    }
+}
+
+#[test]
+fn check_spec_keeps_its_depth_budget_where_the_cli_has_none() {
+    let input = CheckSpecInput {
+        spec_path: "test_cases/cli_limits/DeepCounter.tla".to_string(),
+        max_states: 1_000_000,
+        max_depth: 100,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    };
+    match runner::check_spec(&input).outcome {
+        CheckOutcome::LimitReached { limit, stats } => {
+            assert!(matches!(limit, LimitKind::MaxDepth));
+            assert_eq!(stats.states_explored, 101);
+        }
+        other => panic!("expected limit_reached, got {:?}", other),
+    }
+}
+
+#[test]
 fn check_spec_reports_missing_constant_as_structured_error() {
     let input = CheckSpecInput {
         spec_path: pass_spec("base_counter"),
