@@ -7820,3 +7820,30 @@ fn test_should_pass_unchanged_tuple_of_index_and_variable() {
         );
     }
 }
+
+/// TLC checks a new state's invariants as soon as it generates the state, before
+/// it generates the next one, so an invariant reading `TLCGet` sees the
+/// `TLCSet` of the action that produced the state and not of a later successor,
+/// with a `CONSTRAINT`, a `VIEW` and a `SYMMETRY` too, and a `TLCSet` in an invariant is seen
+/// by the successors generated after it (#287). TLC passes each with these
+/// distinct state counts.
+#[test]
+fn test_should_pass_invariants_checked_as_states_are_generated() {
+    for (name, distinct) in [
+        ("invariant_sees_tlcset_as_generated", 3),
+        ("invariant_sees_tlcset_as_generated_constraint", 3),
+        ("invariant_sees_tlcset_as_generated_view", 3),
+        ("invariant_sees_tlcset_as_generated_symmetry", 2),
+        ("invariant_tlcset_seen_by_next", 5),
+    ] {
+        for (inference, result) in
+            check_on_both_engines(&format!("test_cases/should_pass/{name}.tla"))
+        {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == distinct),
+                "{name}, inference engine: {inference}: TLC finds {distinct} distinct states, \
+                 got: {result:?}"
+            );
+        }
+    }
+}

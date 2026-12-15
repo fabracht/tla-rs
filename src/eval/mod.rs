@@ -68,14 +68,15 @@ pub use self::state::{
 
 pub(crate) use self::ast_utils::{
     calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref, defines_temporal,
-    expr_contains, expr_references, parameterized_let_op, primes_parameter, reaches_temporal,
-    references_state, refers_through_definitions, uses_run_dependent_builtin,
+    evaluation_is_observable, expr_contains, expr_references, parameterized_let_op,
+    primes_parameter, reaches_temporal, references_state, refers_through_definitions,
+    uses_run_dependent_builtin,
 };
 pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::with_state_vars;
 pub(crate) use self::helpers::eval_set;
-pub(crate) use self::state::angle_action_enabled_in;
+pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 
 /// `defs` with the definitions of the instance `alias` under their

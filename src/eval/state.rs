@@ -3,6 +3,7 @@ use super::enumerate::{Successors, extract_guards_for_action, next_states_impl};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
+use super::walk::StopAt;
 use crate::ast::{Env, Expr, State, Transition, TransitionWithGuards, Value};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
@@ -32,6 +33,21 @@ pub fn generate_next_states(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Successors> {
+    observed_next_states(next, current, vars, primed_vars, env, defs, None)
+}
+
+/// The successors of `current`, in the order they are produced, asking
+/// `observe` about each as it is produced when the walker produces them; once it
+/// answers true no further successor is produced.
+pub(crate) fn observed_next_states(
+    next: &Expr,
+    current: &State,
+    vars: &[Arc<str>],
+    primed_vars: &[Arc<str>],
+    env: &mut Env,
+    defs: &Definitions,
+    observe: Option<&StopAt<'_>>,
+) -> Result<Successors> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
 
@@ -42,7 +58,7 @@ pub fn generate_next_states(
     }
 
     let result = super::global_state::with_state_vars(vars, || {
-        next_states_impl(next, env, vars, primed_vars, defs)
+        next_states_impl(next, env, vars, primed_vars, defs, observe)
     });
 
     for var in vars {
@@ -91,7 +107,7 @@ fn next_states_with_guards_impl(
     primed_vars: &[Arc<str>],
     defs: &Definitions,
 ) -> Result<Vec<TransitionWithGuards>> {
-    let successors = next_states_impl(next, base_env, vars, primed_vars, defs)?;
+    let successors = next_states_impl(next, base_env, vars, primed_vars, defs, None)?;
 
     let mut results = Vec::new();
     for transition in successors.transitions {

@@ -195,14 +195,16 @@ struct Run<'r> {
 pub(crate) type StopAt<'a> = dyn Fn(&crate::ast::State, &[usize]) -> Result<bool> + 'a;
 
 /// Walk one action (a top-level disjunct, already labelled by the caller) and
-/// append every successor it produces.
+/// append every successor it produces, asking `stop_at` about each as it is
+/// produced. Returns whether `stop_at` ended the walk.
 pub(crate) fn walk_next(
     action_expr: &Expr,
     env: &mut Env,
     ctx: &WalkCtx<'_>,
     action: Option<Arc<str>>,
     results: &mut Vec<Transition>,
-) -> Result<()> {
+    stop_at: Option<&StopAt<'_>>,
+) -> Result<bool> {
     let mut run = Run {
         action,
         results,
@@ -211,10 +213,11 @@ pub(crate) fn walk_next(
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
         unassigned: Vec::new(),
-        stop_at: None,
+        stop_at,
         stopped: false,
     };
-    walk(action_expr, &Cont::Nil, env, ctx, &mut run)
+    walk(action_expr, &Cont::Nil, env, ctx, &mut run)?;
+    Ok(run.stopped)
 }
 
 /// Walk the Init predicate over one partial state, binding unprimed variables,
