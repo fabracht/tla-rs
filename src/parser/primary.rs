@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Value};
 use crate::lexer::Token;
-use crate::span::Spanned;
+use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
@@ -50,10 +50,7 @@ fn check_binder_unique(binder: &Binder, seen: &mut Vec<Arc<str>>) -> Result<()> 
     match binder {
         Binder::Name(name) => {
             if seen.iter().any(|n| n == name) {
-                return Err(ParseError::new(format!(
-                    "duplicate name '{}' in tuple binder",
-                    name
-                )));
+                return Err(ParseError::new(format!("multiply-defined symbol '{name}'")));
             }
             seen.push(name.clone());
             Ok(())
@@ -65,6 +62,10 @@ fn check_binder_unique(binder: &Binder, seen: &mut Vec<Arc<str>>) -> Result<()> 
             Ok(())
         }
     }
+}
+
+fn tuple_binder_not_alone() -> ParseError {
+    ParseError::new("a tuple of bound names cannot share its `\\in` with other names")
 }
 
 fn wrap_tuple_lets(
@@ -433,6 +434,7 @@ impl Parser {
             }
             Token::Colon => {
                 self.advance();
+                let after_colon_span = self.current_span();
                 let after_colon = self.parse_expr()?;
                 if let Expr::In(var_expr, domain) = &first
                     && let Some(binder) = extract_binder(var_expr)
@@ -442,10 +444,10 @@ impl Parser {
                     let (var, wrapped) = wrap_binder(self, binder, after_colon)?;
                     return Ok(Expr::SetFilter(var, Box::new(domain), Box::new(wrapped)));
                 }
-                let mut bounds = vec![after_colon];
+                let mut bounds = vec![(after_colon_span, after_colon)];
                 while *self.peek() == Token::Comma {
                     self.advance();
-                    bounds.push(self.parse_expr()?);
+                    bounds.push((self.current_span(), self.parse_expr()?));
                 }
                 self.expect(Token::RBrace)?;
                 self.build_set_map(first, bounds)
@@ -463,34 +465,21 @@ impl Parser {
     }
 
     /// Build a set-image comprehension `{e : x \in S, y \in T, ...}` from the
-    /// mapped expression and its bounds. A bound may name several variables,
-    /// `a, b \in S`, each ranging over `S`. A single bound variable is one
-    /// `SetMap`; each enclosing one maps the accumulated set and flattens it, so
+    /// mapped expression and its bounds. A single bound variable is one `SetMap`;
+    /// each enclosing one maps the accumulated set and flattens it, so
     /// `{e : x \in S, y \in T}` is `UNION {{e : y \in T} : x \in S}`.
-    fn build_set_map(&mut self, body: Expr, bounds: Vec<Expr>) -> Result<Expr> {
-        let mut binders = Vec::new();
-        let mut pending = Vec::new();
-        for bound in bounds {
-            match bound {
-                Expr::In(var_expr, domain) => {
-                    pending.push(extract_binder(&var_expr).ok_or_else(|| self.set_map_error())?);
-                    binders.extend(pending.drain(..).map(|binder| (binder, domain.clone())));
-                }
-                other => {
-                    pending.push(extract_binder(&other).ok_or_else(|| self.set_map_error())?);
-                }
-            }
-        }
-        if !pending.is_empty() {
-            return Err(self.set_map_error());
-        }
-        let mut iter = binders.into_iter().rev();
+    fn build_set_map(&mut self, body: Expr, bounds: Vec<(Span, Expr)>) -> Result<Expr> {
+        let mut iter = self.group_bounds(bounds)?.into_iter().rev();
         let (binder, domain) = iter.next().ok_or_else(|| self.set_map_error())?;
         let (var, wrapped) = wrap_binder(self, binder, body)?;
-        let mut result = Expr::SetMap(var, domain, Box::new(wrapped));
+        let mut result = Expr::SetMap(var, Box::new(domain), Box::new(wrapped));
         for (binder, domain) in iter {
             let (var, wrapped) = wrap_binder(self, binder, result)?;
-            result = Expr::BigUnion(Box::new(Expr::SetMap(var, domain, Box::new(wrapped))));
+            result = Expr::BigUnion(Box::new(Expr::SetMap(
+                var,
+                Box::new(domain),
+                Box::new(wrapped),
+            )));
         }
         Ok(result)
     }
@@ -520,31 +509,44 @@ impl Parser {
     /// definition: `x \in S`, `<<y, z>> \in T` and `u, v \in U`, separated by
     /// commas, each paired with its domain.
     pub(super) fn parse_function_binders(&mut self) -> Result<Vec<(Binder, Expr)>> {
-        let mut binders = Vec::new();
-        let mut pending = Vec::new();
+        let mut items = Vec::new();
         loop {
-            let span = self.current_span();
-            let item = self.parse_expr()?;
-            match item {
-                Expr::In(lhs, domain) => {
-                    let binder = extract_binder(&lhs).ok_or_else(|| {
-                        ParseError::new("expected a name or a tuple of names before `\\in`")
-                            .with_span(span)
-                    })?;
-                    pending.push(binder);
-                    binders.extend(pending.drain(..).map(|binder| (binder, (*domain).clone())));
-                }
-                other => {
-                    let binder = extract_binder(&other).ok_or_else(|| {
-                        ParseError::new("expected a bound variable of the function").with_span(span)
-                    })?;
-                    pending.push(binder);
-                }
-            }
+            items.push((self.current_span(), self.parse_expr()?));
             if *self.peek() != Token::Comma {
                 break;
             }
             self.advance();
+        }
+        self.group_bounds(items)
+    }
+
+    /// The bounds `x \in S`, `<<y, z>> \in T` and `u, v \in U` written as `items`,
+    /// each name or tuple paired with its domain. A tuple is the only binder of its
+    /// domain, and no name is bound twice, as SANY requires.
+    fn group_bounds(&self, items: Vec<(Span, Expr)>) -> Result<Vec<(Binder, Expr)>> {
+        let mut binders = Vec::new();
+        let mut pending = Vec::new();
+        let mut seen = Vec::new();
+        for (span, item) in items {
+            let (bound, domain) = match item {
+                Expr::In(bound, domain) => (*bound, Some(*domain)),
+                other => (other, None),
+            };
+            let binder = match extract_binder(&bound) {
+                Some(Binder::Tuple(_)) if domain.is_none() || !pending.is_empty() => {
+                    Err(tuple_binder_not_alone())
+                }
+                Some(binder) => Ok(binder),
+                None => Err(ParseError::new(
+                    "expected a bound name or a tuple of names before `\\in`",
+                )),
+            }
+            .and_then(|binder| check_binder_unique(&binder, &mut seen).map(|()| binder))
+            .map_err(|error| error.with_span(span))?;
+            pending.push(binder);
+            if let Some(domain) = domain {
+                binders.extend(pending.drain(..).map(|binder| (binder, domain.clone())));
+            }
         }
         if !pending.is_empty() {
             return Err(ParseError::new(format!(
@@ -895,16 +897,23 @@ impl Parser {
 
     pub(super) fn parse_quantifier(&mut self, exists: bool) -> Result<Expr> {
         let mut bindings: Vec<(Binder, Expr)> = vec![];
+        let mut seen = Vec::new();
 
         loop {
-            let mut binders = vec![self.parse_binder()?];
-            while *self.peek() == Token::Comma {
-                self.advance();
-                let next = self.parse_binder()?;
-                binders.push(next);
-                if *self.peek() == Token::In {
+            let mut binders = Vec::new();
+            loop {
+                let span = self.current_span();
+                let binder = self.parse_binder()?;
+                let alone = binders.is_empty() && *self.peek() == Token::In;
+                if matches!(binder, Binder::Tuple(_)) && !alone {
+                    return Err(tuple_binder_not_alone().with_span(span));
+                }
+                check_binder_unique(&binder, &mut seen).map_err(|error| error.with_span(span))?;
+                binders.push(binder);
+                if *self.peek() != Token::Comma {
                     break;
                 }
+                self.advance();
             }
             self.expect(Token::In)?;
             let domain = self.parse_bound_domain()?;
@@ -995,10 +1004,12 @@ impl Parser {
     pub(super) fn parse_let(&mut self) -> Result<Expr> {
         let scope_start = self.let_scope.len();
         let instances_start = self.let_instances.len();
+        let arities_start = self.let_arities.len();
         let infix_symbols = self.user_infix_ops.clone();
         let parsed = self.parse_let_parts();
         self.let_scope.truncate(scope_start);
         self.let_instances.truncate(instances_start);
+        self.let_arities.truncate(arities_start);
         self.user_infix_ops = infix_symbols;
         let (mut bindings, mut body) = parsed?;
 
@@ -1039,17 +1050,54 @@ impl Parser {
             .then_some(symbol)
     }
 
+    /// The definitions and body of a `LET`. As in SANY, a name is defined or
+    /// declared `RECURSIVE` once in it, and every operator declared `RECURSIVE`
+    /// is defined there with the arguments it is declared with.
     fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
         let mut bindings = Vec::new();
+        let mut defined: Vec<Arc<str>> = Vec::new();
+        let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
 
         loop {
             if *self.peek() == Token::Recursive {
                 self.advance();
-                self.parse_recursive_declaration()?;
+                for (name, arity, span) in self.parse_recursive_declaration()? {
+                    if defined.contains(&name) || declared.iter().any(|(other, ..)| *other == name)
+                    {
+                        return Err(ParseError::new(format!(
+                            "multiple declarations or definitions for symbol {name}"
+                        ))
+                        .with_span(span));
+                    }
+                    declared.push((name, arity, span));
+                }
+                if *self.peek() == Token::Def {
+                    break;
+                }
                 continue;
             }
 
+            let name_span = self.current_span();
             let var = self.expect_ident()?;
+            if let Some(arity) = self.let_definition_arity() {
+                if defined.contains(&var) {
+                    return Err(ParseError::new(format!(
+                        "operator {var} already defined or declared"
+                    ))
+                    .with_span(name_span));
+                }
+                if declared
+                    .iter()
+                    .any(|(name, declared_arity, _)| *name == var && *declared_arity != arity)
+                {
+                    return Err(ParseError::new(format!(
+                        "definition of {var} has different arity than its RECURSIVE declaration"
+                    ))
+                    .with_span(name_span));
+                }
+                defined.push(var.clone());
+                self.let_arities.push((var.clone(), arity));
+            }
 
             if let Some(symbol) = self.infix_definition_at(0) {
                 self.advance();
@@ -1121,9 +1169,30 @@ impl Parser {
             break;
         }
 
+        if let Some((name, _, span)) = declared.iter().find(|(name, ..)| !defined.contains(name)) {
+            return Err(ParseError::new(format!(
+                "symbol {name} declared in RECURSIVE statement but not defined"
+            ))
+            .with_span(*span));
+        }
+
         self.expect(Token::Def)?;
         let body = self.parse_expr()?;
         Ok((bindings, body))
+    }
+
+    /// The argument count of the `LET` definition whose name was just read: the
+    /// parameters of `Op(a, b) ==`, none for `Op ==` and `f[x \in S] ==`, and
+    /// `None` for an infix definition.
+    fn let_definition_arity(&self) -> Option<usize> {
+        match self.peek() {
+            Token::LParen => {
+                let close = self.closing_bracket(self.pos)?;
+                Some(self.top_level_items(self.pos + 1, close))
+            }
+            _ if self.infix_definition_at(0).is_some() => None,
+            _ => Some(0),
+        }
     }
 
     fn parse_let_instance(&mut self, name: Arc<str>, params: Vec<Arc<str>>) -> Result<()> {
@@ -1149,25 +1218,33 @@ impl Parser {
         Ok(())
     }
 
-    pub(super) fn parse_recursive_declaration(&mut self) -> Result<()> {
+    /// The operators a `RECURSIVE` statement declares, each with its argument
+    /// count and where it is named.
+    pub(super) fn parse_recursive_declaration(&mut self) -> Result<Vec<(Arc<str>, usize, Span)>> {
+        let mut declared = Vec::new();
         loop {
+            let span = self.current_span();
             let name = self.expect_ident()?;
-            self.recursive_names.insert(name);
-            if *self.peek() == Token::LParen {
-                self.advance();
-                while *self.peek() != Token::RParen && *self.peek() != Token::Eof {
-                    self.advance();
+            self.recursive_names.insert(name.clone());
+            let arity = match self.peek() {
+                Token::LParen => {
+                    let close = self.closing_bracket(self.pos).ok_or_else(|| {
+                        ParseError::new("unclosed `(` in RECURSIVE declaration")
+                            .with_span(self.current_span())
+                    })?;
+                    let arity = self.top_level_items(self.pos + 1, close);
+                    self.pos = close + 1;
+                    arity
                 }
-                if *self.peek() == Token::RParen {
-                    self.advance();
-                }
-            }
+                _ => 0,
+            };
+            declared.push((name, arity, span));
             if *self.peek() != Token::Comma {
                 break;
             }
             self.advance();
         }
-        Ok(())
+        Ok(declared)
     }
 
     pub(super) fn parse_instance(
