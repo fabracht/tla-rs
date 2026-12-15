@@ -775,6 +775,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Var(_)
         | Expr::Prime(_)
         | Expr::OldValue
+        | Expr::Unbounded(..)
         | Expr::JavaTime
         | Expr::SystemTime
         | Expr::Any
