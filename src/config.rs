@@ -911,6 +911,10 @@ pub fn override_operators(
         overrides.entry(name).or_default().push(replacement);
     }
     let scoped_values = add_module_scoped(cfg, &spec, &assigned, &mut view, &mut overrides)?;
+    let has_scoped = overrides
+        .values()
+        .flatten()
+        .any(|replaced| !replaced.names_for_root);
     let (mut overridden, _) = crate::parser::parse_with_overrides(source, &overrides)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     overridden.operator_overrides = overrides;
@@ -933,13 +937,11 @@ pub fn override_operators(
             .definitions
             .insert(value_definition_name(&name), (params, literal));
     }
+    if has_scoped {
+        restore_named_definitions(&mut overridden, source, spec_path)?;
+    }
     for scoped in scoped_values {
         let literal = Arc::new(Expr::Lit(scoped.value));
-        if scoped.seen_by_root
-            && let Some((_, body)) = overridden.definitions.get_mut(&scoped.name)
-        {
-            *body = literal.clone();
-        }
         overridden
             .definitions
             .insert(scoped.definition, (scoped.params, literal));
@@ -947,14 +949,70 @@ pub fn override_operators(
     Ok(overridden)
 }
 
+/// Gives back their own bodies to the root's definitions that only a cfg
+/// substitution scoped to a module replaces: TLC replaces the body of such a
+/// definition for its uses, so a directive naming it (`INVARIANT Op`, `INIT
+/// Op`) still means the definition as written, with the uses in it replaced.
+/// They are taken from the spec parsed again with the uses replaced and no
+/// definition.
+fn restore_named_definitions(
+    overridden: &mut Spec,
+    source: &str,
+    spec_path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let restored: Vec<Arc<str>> = overridden
+        .operator_overrides
+        .iter()
+        .filter(|(_, replacements)| !replacements.iter().any(|r| r.names_for_root))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let uses_only: crate::parser::OperatorOverrides = overridden
+        .operator_overrides
+        .iter()
+        .map(|(name, replacements)| {
+            let replacements = replacements
+                .iter()
+                .map(|replaced| crate::parser::Override {
+                    home: match replaced.names_for_root || !restored.contains(name) {
+                        true => replaced.home.clone(),
+                        false => None,
+                    },
+                    ..replaced.clone()
+                })
+                .collect();
+            (name.clone(), replacements)
+        })
+        .collect();
+    let (mut written, _) = crate::parser::parse_with_overrides(source, &uses_only)
+        .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
+    written.operator_overrides = uses_only;
+    match spec_path {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(spec_path) => crate::modules::merge_extended_declarations(&mut written, spec_path)?,
+        _ => {}
+    }
+    for name in restored {
+        if let Some(definition) = written.definitions.get(&name) {
+            overridden.definitions.insert(name, definition.clone());
+        }
+    }
+    Ok(())
+}
+
 /// A cfg value given to the definition of `name` a module sees
 /// (`name = [M] value`), held by the definition `definition`.
 struct ScopedValue {
-    name: Arc<str>,
     definition: Arc<str>,
     params: Vec<Arc<str>>,
     value: Value,
-    seen_by_root: bool,
+}
+
+fn scoped_value(definition: Arc<str>, arity: usize, value: Value) -> ScopedValue {
+    ScopedValue {
+        definition,
+        params: (0..arity).map(|i| Arc::from(format!("p{i}"))).collect(),
+        value,
+    }
 }
 
 /// The definition a cfg value for the definition of `name` in `home` becomes.
@@ -989,9 +1047,15 @@ fn add_module_scoped(
         }
         let Some((home, expected)) = view.scoped_home(module, name) else {
             return Err(format!(
-                "{directive}: the identifier {name} does not appear in module {module}"
+                "In the configuration file, the identifier {name} does not appear in the specification."
             ));
         };
+        let substituted = cfg
+            .substitutions
+            .iter()
+            .rev()
+            .find(|(constant, _)| constant == target && spec.constants.contains(target))
+            .map(|(_, definition)| definition);
         let constant_value = spec
             .constants
             .contains(target)
@@ -1002,9 +1066,13 @@ fn add_module_scoped(
                     .find(|(constant, _)| constant == target)
             })
             .flatten();
-        let found = match target.as_ref() {
+        let found = match (target.as_ref(), substituted) {
             _ if constant_value.is_some() => Some(0),
-            "Nat" | "Int" | "BOOLEAN" | "STRING"
+            (_, Some(definition)) => {
+                cfg_definition(&spec.definitions, &spec.theorem_names, definition)
+                    .map(|(params, _)| params.len())
+            }
+            ("Nat" | "Int" | "BOOLEAN" | "STRING", _)
                 if cfg_definition(&spec.definitions, &spec.theorem_names, target).is_none() =>
             {
                 Some(0)
@@ -1028,18 +1096,14 @@ fn add_module_scoped(
         if replaces(overrides, name, home.as_ref()) {
             continue;
         }
-        let target = match constant_value {
-            Some((_, value)) => {
+        let target = match (constant_value, substituted) {
+            (Some((_, value)), _) => {
                 let definition = scoped_value_definition_name(name, home.as_ref());
-                values.push(view.scoped_value(
-                    name,
-                    definition.clone(),
-                    (&home, expected),
-                    value.clone(),
-                ));
+                values.push(scoped_value(definition.clone(), expected, value.clone()));
                 definition
             }
-            None => target.clone(),
+            (None, Some(definition)) => definition.clone(),
+            (None, None) => target.clone(),
         };
         let replacement = view.scoped_replacement(name, target, home);
         overrides.entry(name.clone()).or_default().push(replacement);
@@ -1049,17 +1113,17 @@ fn add_module_scoped(
         if !view.contains(module) {
             continue;
         }
-        let Some((home, arity)) = view.scoped_home(module, name) else {
+        let Some((Some(home), arity)) = view.scoped_home(module, name) else {
             continue;
         };
+        let home = Some(home);
         if replaces(overrides, name, home.as_ref()) {
             continue;
         }
         let definition = scoped_value_definition_name(name, home.as_ref());
-        values.push(view.scoped_value(
-            name,
+        values.push(scoped_value(
             definition.clone(),
-            (&home, arity),
+            arity,
             scoped.replacement.clone(),
         ));
         let replacement = view.scoped_replacement(name, definition, home);
@@ -1164,15 +1228,11 @@ impl<'a> ModuleView<'a> {
         let home = chain.first()?.clone();
         let written = chain.last()?.clone();
         self.definition_arity(written, name)
-            .map(|(_, arity)| (home, arity))
+            .map(|arity| (home, arity))
     }
 
-    fn definition_arity(
-        &mut self,
-        home: Option<Arc<str>>,
-        name: &str,
-    ) -> Option<(Option<Arc<str>>, usize)> {
-        let arity = match &home {
+    fn definition_arity(&mut self, home: Option<Arc<str>>, name: &str) -> Option<usize> {
+        match &home {
             None => crate::parser::builtin_arity(name),
             Some(home) if self.is_root(home) => self
                 .root
@@ -1186,8 +1246,7 @@ impl<'a> ModuleView<'a> {
                 .and_then(|modules| modules.parameter_count(home, name)),
             #[cfg(target_arch = "wasm32")]
             Some(_) => None,
-        };
-        arity.map(|arity| (home, arity))
+        }
     }
 
     fn sees_from_root(&self, name: &str, home: Option<&Arc<str>>, visible_only: bool) -> bool {
@@ -1199,22 +1258,6 @@ impl<'a> ModuleView<'a> {
         match self.root_name.clone() {
             Some(root_name) => self.chain(&root_name, name).contains(home),
             None => false,
-        }
-    }
-
-    fn scoped_value(
-        &mut self,
-        name: &Arc<str>,
-        definition: Arc<str>,
-        (home, arity): (&Option<Arc<str>>, usize),
-        value: Value,
-    ) -> ScopedValue {
-        ScopedValue {
-            name: name.clone(),
-            definition,
-            params: (0..arity).map(|i| Arc::from(format!("p{i}"))).collect(),
-            value,
-            seen_by_root: self.reaches_from_root(name, home),
         }
     }
 
@@ -1235,10 +1278,10 @@ impl<'a> ModuleView<'a> {
         };
         #[cfg(target_arch = "wasm32")]
         let mut users = BTreeSet::new();
-        let seen_by_root = self.reaches_from_root(name, &home);
+        let reaches_root = self.reaches_from_root(name, &home);
         if let Some(root_name) = &self.root_name {
             users.remove(root_name);
-            if seen_by_root {
+            if reaches_root {
                 users.insert(root_name.clone());
             }
         }
@@ -1246,7 +1289,7 @@ impl<'a> ModuleView<'a> {
             target,
             home,
             users,
-            seen_by_root,
+            names_for_root: false,
         }
     }
 
@@ -1277,7 +1320,7 @@ impl<'a> ModuleView<'a> {
             target,
             home,
             users,
-            seen_by_root,
+            names_for_root: seen_by_root,
         }
     }
 }
@@ -1866,7 +1909,7 @@ fn cfg_definition<'a>(
 fn replacing_definition(name: &Arc<str>, overrides: &crate::parser::OperatorOverrides) -> Arc<str> {
     overrides
         .get(name)
-        .and_then(|replacements| replacements.iter().find(|replaced| replaced.seen_by_root))
+        .and_then(|replacements| replacements.iter().find(|replaced| replaced.names_for_root))
         .map_or_else(|| name.clone(), |replaced| replaced.target.clone())
 }
 

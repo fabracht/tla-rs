@@ -277,6 +277,7 @@ fn merge_module_declarations(
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
     spec.definitions = declarations.definitions;
+    replace_held_copies(spec, source_path);
     spec.operator_arities = declarations.operator_arities;
     spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
@@ -298,6 +299,34 @@ fn merge_module_declarations(
         }
     }
     Ok(())
+}
+
+/// Points the definitions the module `spec` (read from `source_path`) holds as
+/// copies, through an `INSTANCE` with substitutions, at their cfg replacement
+/// when one replaces the copy (`Op <- [M] Def` with `M` this module): as in
+/// TLC, the copy is replaced for every use of it, `I!Op` included, while the
+/// definition it copies is not.
+fn replace_held_copies(spec: &mut Spec, source_path: &Path) {
+    let Some(module) = source_path.file_stem().and_then(|stem| stem.to_str()) else {
+        return;
+    };
+    for (name, replacements) in &spec.operator_overrides {
+        let Some(replaced) = replacements
+            .iter()
+            .find(|replaced| replaced.home.as_deref() == Some(module))
+        else {
+            continue;
+        };
+        if let Some((params, body)) = spec.definitions.get_mut(name) {
+            *body = Arc::new(match params.is_empty() {
+                true => Expr::Var(replaced.target.clone()),
+                false => Expr::FnCall(
+                    replaced.target.clone(),
+                    params.iter().cloned().map(Expr::Var).collect(),
+                ),
+            });
+        }
+    }
 }
 
 /// The module whose definition of `name` the module `spec` sees through the
@@ -382,14 +411,14 @@ pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> boo
 /// The modules of the spec whose root module is `spec`: those it extends and
 /// instances, transitively, standard modules included, as TLC lists the modules a
 /// cfg directive scoped to a module (`Op <- [M] Def`) can name.
-pub struct SpecModules {
+pub(crate) struct SpecModules {
     registry: ModuleRegistry,
     spec_path: PathBuf,
     modules: Vec<Arc<str>>,
 }
 
 impl SpecModules {
-    pub fn new(spec: &Spec, spec_path: &Path) -> Self {
+    pub(crate) fn new(spec: &Spec, spec_path: &Path) -> Self {
         let mut registry = ModuleRegistry::new();
         let mut modules: Vec<Arc<str>> = Vec::new();
         let mut pending = used_modules(&spec.extends, &spec.instances);
@@ -412,7 +441,7 @@ impl SpecModules {
         }
     }
 
-    pub fn contains(&self, module: &str) -> bool {
+    pub(crate) fn contains(&self, module: &str) -> bool {
         self.modules.iter().any(|known| known.as_ref() == module)
     }
 
@@ -426,13 +455,13 @@ impl SpecModules {
     }
 
     /// Whether `module` declares `name` a `CONSTANT`.
-    pub fn declares_constant(&mut self, module: &str, name: &str) -> bool {
+    pub(crate) fn declares_constant(&mut self, module: &str, name: &str) -> bool {
         self.load(module)
             .is_some_and(|loaded| loaded.constants.iter().any(|c| c.as_ref() == name))
     }
 
     /// The parameters of the definition of `name` written in `module`.
-    pub fn parameter_count(&mut self, module: &str, name: &str) -> Option<usize> {
+    pub(crate) fn parameter_count(&mut self, module: &str, name: &str) -> Option<usize> {
         self.load(module)
             .and_then(|loaded| loaded.definitions.get(name))
             .map(|(params, _)| params.len())
@@ -441,7 +470,7 @@ impl SpecModules {
     /// The module holding the definition of `name` that `module` sees: `module`
     /// itself when it defines `name`, else the one it extends or instances without
     /// a name, as [`definition_home`] finds it for the root.
-    pub fn home_seen_by(
+    pub(crate) fn home_seen_by(
         &mut self,
         module: &str,
         name: &str,
@@ -464,7 +493,7 @@ impl SpecModules {
 
     /// The modules other than the root whose uses of `name` refer to its
     /// definition in `home` (`None`: the built-in operator).
-    pub fn users(
+    pub(crate) fn users(
         &mut self,
         name: &str,
         home: Option<&Arc<str>>,
@@ -488,7 +517,13 @@ impl SpecModules {
     /// and a replacement of what it copies changes too. The last is the module
     /// whose text defines `name`, `None` for a built-in operator. Empty when
     /// `module` reaches no definition of `name`.
-    pub fn definition_chain(&mut self, module: &str, name: &str) -> Vec<Option<Arc<str>>> {
+    pub(crate) fn definition_chain(&mut self, module: &str, name: &str) -> Vec<Option<Arc<str>>> {
+        if crate::stdlib::is_stdlib_module(module) {
+            return match crate::parser::builtin_arity(name) {
+                Some(_) => vec![None],
+                None => Vec::new(),
+            };
+        }
         let Some(loaded) = self.load(module) else {
             return Vec::new();
         };
@@ -511,7 +546,7 @@ impl SpecModules {
     }
 
     /// [`Self::definition_chain`] for the root module `root`, named `root_name`.
-    pub fn root_definition_chain(
+    pub(crate) fn root_definition_chain(
         &mut self,
         root: &Spec,
         root_name: &Arc<str>,
@@ -600,7 +635,7 @@ impl SpecModules {
     /// The modules other than the root whose uses of `name` reach its
     /// definition in `home`, the copy it holds or the definition it is written
     /// in (`None`: the built-in operator), per [`Self::definition_chain`].
-    pub fn reaching(&mut self, name: &str, home: Option<&Arc<str>>) -> BTreeSet<Arc<str>> {
+    pub(crate) fn reaching(&mut self, name: &str, home: Option<&Arc<str>>) -> BTreeSet<Arc<str>> {
         let modules = self.modules.clone();
         let home = home.cloned();
         modules

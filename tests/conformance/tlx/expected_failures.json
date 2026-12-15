@@ -92,8 +92,9 @@
   "id": "CC1",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing CC1.cfg: expected '|->' after record field, got Some(RBracket)"
+  "group": "cfg directive not applied as TLC applies it",
+  "reason": "cfg directive not applied as TLC applies it: the cfg value for the variable x (CONSTANT x = 99) leaves no initial state, where TLC ignores it",
+  "issue": 552
  },
  {
   "id": "CMP73B",

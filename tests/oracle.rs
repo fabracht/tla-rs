@@ -3158,9 +3158,11 @@ fn test_should_pass_operator_substitution_fairness() {
 }
 
 /// cfg substitutions scoped to a module (`Op <- [M] Def`, `Op = [M] value`)
-/// replace the definition of `Op` that `M` sees wherever it is used, and leave a
-/// definition of the same name elsewhere alone, as TLC does (#519). The state
-/// counts are TLC's.
+/// replace the definition of `Op` that `M` sees wherever it is used, `I!Op` of
+/// a copy `M` holds included, and leave a definition of the same name elsewhere
+/// alone, as TLC does (#519). A cfg directive naming the definition itself
+/// keeps its own body, and a value for a built-in operator is ignored. The
+/// state counts are TLC's.
 #[test]
 fn test_should_pass_module_scoped_substitutions() {
     for (name, states) in [
@@ -3171,6 +3173,12 @@ fn test_should_pass_module_scoped_substitutions() {
         ("module_scoped_value", 6),
         ("module_scoped_builtin", 1),
         ("module_scoped_beside_unscoped", 18),
+        ("module_scoped_held_copy", 24),
+        ("module_scoped_held_copy_value", 3),
+        ("module_scoped_named_directive", 4),
+        ("module_scoped_builtin_value", 1),
+        ("module_scoped_standard_module", 1),
+        ("module_scoped_substituted_constant", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let result = check_spec_file(Path::new(&path));
@@ -3192,7 +3200,7 @@ fn test_should_error_module_scoped_substitutions() {
         ),
         (
             "module_scoped_missing_name",
-            "the identifier MCBallot does not appear in module MSSBase",
+            "In the configuration file, the identifier MCBallot does not appear in the specification.",
         ),
     ] {
         let path = format!("test_cases/should_error/{name}/{name}.tla");

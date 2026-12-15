@@ -25,13 +25,15 @@ pub type OperatorOverrides = BTreeMap<Arc<str>, Vec<Override>>;
 /// (`None` for a built-in) and the modules whose uses of the operator name it,
 /// those that see no other definition of it. As in TLC, that definition is
 /// replaced wherever it is used; a module that sees another definition of the
-/// same name keeps it.
+/// same name keeps it. `names_for_root` holds when a cfg directive naming the
+/// operator in the root (`INVARIANT Op`, `SYMMETRY Op`) means the replacement:
+/// one of the definition the root sees, not scoped to a module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Override {
     pub target: Arc<str>,
     pub home: Option<Arc<str>>,
     pub users: BTreeSet<Arc<str>>,
-    pub seen_by_root: bool,
+    pub names_for_root: bool,
 }
 
 /// The name in the `---- MODULE Name ----` header of `input`, which the lexer
