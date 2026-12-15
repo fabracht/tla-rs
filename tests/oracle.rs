@@ -4051,7 +4051,7 @@ fn test_symmetry_sets_given_twice_or_overlapping() {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let config = CheckerConfig {
             symmetric_constants: constants.into_iter().map(Into::into).collect(),
-            max_states,
+            max_states: Some(max_states),
             ..Default::default()
         };
         assert!(
@@ -5829,7 +5829,7 @@ fn test_should_error_invalid_symmetry() {
 #[test]
 fn test_continue_keeps_violations_at_deadlock_and_limit() {
     let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
-    let expected_by_limit = [(false, usize::MAX, 2usize), (true, 3, 2)];
+    let expected_by_limit = [(false, None, 2usize), (true, Some(3), 2)];
     for (allow_deadlock, max_states, violations) in expected_by_limit {
         let config = CheckerConfig {
             continue_on_violation: true,
@@ -5839,7 +5839,7 @@ fn test_continue_keeps_violations_at_deadlock_and_limit() {
         };
         let stats = match check_spec_file_with_config(path, config) {
             CheckResult::Deadlock(_, _, stats) if !allow_deadlock => stats,
-            CheckResult::MaxStatesExceeded(stats) if allow_deadlock => stats,
+            CheckResult::MaxStatesExceeded { stats, .. } if allow_deadlock => stats,
             other => panic!("unexpected result: {other:?}"),
         };
         assert_eq!(stats.violation_count, violations);
@@ -5881,12 +5881,12 @@ fn test_continue_keeps_violations_in_json_at_depth_limit() {
     let path = Path::new("test_cases/should_violate/continue_deadlock/continue_deadlock.tla");
     let config = CheckerConfig {
         continue_on_violation: true,
-        max_depth: 3,
+        max_depth: Some(3),
         ..Default::default()
     };
     let result = check_spec_file_with_config(path, config);
     assert!(
-        matches!(result, CheckResult::MaxDepthExceeded(..)),
+        matches!(result, CheckResult::MaxDepthExceeded { .. }),
         "got: {result:?}"
     );
     assert!(
