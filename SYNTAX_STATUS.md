@@ -311,9 +311,10 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ## Not Implemented ✗
 
 ### Proof Constructs
-- `THEOREM`, `LEMMA`, `COROLLARY` - `THEOREM Name == e` defines `Name` for expressions (as in SANY), but a cfg directive cannot name it (as in TLC); the proof and unnamed theorems are skipped
-- `PROOF`, `BY`, `QED` - Parsed and skipped
-- Proof steps (`<1>1.`, etc.) - Parsed and skipped
+- `THEOREM`, `LEMMA`, `PROPOSITION`, `COROLLARY` - `THEOREM Name == e` defines `Name` for expressions (as in SANY), but a cfg directive cannot name it (as in TLC); the proof and unnamed theorems are skipped
+- `ASSUME ... PROVE`, also nested in the assumptions of another (`ASSUME NEW P(_), ASSUME NEW n \in Nat, P(n) PROVE P(n+1) PROVE ...`), with `NEW`, `CONSTANT`, `VARIABLE`, `STATE`, `ACTION` and `TEMPORAL` declarations and `LET` in the assumptions - Parsed and skipped
+- `PROOF`, `BY`, `OBVIOUS`, `OMITTED`, `QED`, `SUFFICES`, `HAVE`, `TAKE`, `WITNESS`, `PICK`, `CASE`, `USE`, `HIDE`, `DEF`, `DEFS`, `ONLY` - Parsed and skipped
+- Proof steps (`<1>1.`, `<1>a.`, `<+>`, `<*>`, etc.) - Parsed and skipped; a definition in a step (`<1> DEFINE f == ...`, `<1> f == ...`, or `f == ...` on the line after a lone `<1>1.`) is local to the proof
 
 ### Other Missing
 | Feature | Description |
