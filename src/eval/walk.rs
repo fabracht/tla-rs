@@ -14,6 +14,7 @@
 //! The default engine; the legacy candidate-inference engine remains available
 //! for one release as an escape hatch (`TLA_ENGINE=inference`).
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use super::Definitions;
@@ -117,7 +118,43 @@ pub(crate) struct WalkCtx<'a> {
     pub partial_successors: bool,
     /// Whether the action walked can run a side effect at all
     /// (`performs_side_effect`); without one no branch is walked for its effects.
-    pub side_effects: bool,
+    pub side_effects: SideEffects<'a>,
+}
+
+/// Whether an action can run a side effect: known, or worked out from the action
+/// the first time it is asked.
+#[derive(Clone)]
+pub(crate) struct SideEffects<'a> {
+    action: Option<(&'a Expr, &'a Definitions)>,
+    known: Cell<Option<bool>>,
+}
+
+impl<'a> SideEffects<'a> {
+    pub(crate) fn known(effects: bool) -> Self {
+        Self {
+            action: None,
+            known: Cell::new(Some(effects)),
+        }
+    }
+
+    fn of(action: &'a Expr, defs: &'a Definitions) -> Self {
+        Self {
+            action: Some((action, defs)),
+            known: Cell::new(None),
+        }
+    }
+
+    fn get(&self) -> bool {
+        match (self.known.get(), self.action) {
+            (Some(effects), _) => effects,
+            (None, Some((action, defs))) => {
+                let effects = performs_side_effect(action, defs);
+                self.known.set(Some(effects));
+                effects
+            }
+            (None, None) => false,
+        }
+    }
 }
 
 impl WalkCtx<'_> {
@@ -238,7 +275,7 @@ pub(crate) fn walk_init(
         phase: Phase::Init,
         require_total: true,
         partial_successors: false,
-        side_effects: false,
+        side_effects: SideEffects::known(false),
     };
     let mut results = Vec::new();
     {
@@ -281,7 +318,7 @@ pub(crate) fn walk_action_enabled(
         phase: Phase::Next,
         require_total: false,
         partial_successors: false,
-        side_effects: performs_side_effect(action, defs),
+        side_effects: SideEffects::of(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -317,7 +354,7 @@ pub(crate) fn walk_action_successors(
         phase: Phase::Next,
         require_total: true,
         partial_successors: true,
-        side_effects: performs_side_effect(action, defs),
+        side_effects: SideEffects::of(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -366,6 +403,7 @@ fn walk_inner(
         && !matches!(node, Expr::And(_, _))
         && !contains_prime_ref(node, ctx.defs);
     let walks_primeless = primeless
+        && ctx.side_effects.get()
         && branches_as_action(node, ctx.defs, &mut Vec::new())
         && branch_runs_side_effect(node, cont, ctx);
     if primeless
@@ -512,7 +550,7 @@ fn walk_inner(
                     phase: ctx.phase,
                     require_total: ctx.require_total,
                     partial_successors: ctx.partial_successors,
-                    side_effects: ctx.side_effects,
+                    side_effects: ctx.side_effects.clone(),
                 };
                 return walk(body, cont, env, &sub_ctx, run);
             }
@@ -614,7 +652,7 @@ fn instance_performs_side_effect(instance: &Expr) -> bool {
 /// every witness of `node`, unless `node` is a constant definition, which TLC
 /// evaluates once, before the search, and uses as a value.
 fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> bool {
-    if !ctx.side_effects || is_constant_definition(node, ctx) {
+    if !ctx.side_effects.get() || is_constant_definition(node, ctx) {
         return false;
     }
     let defs = ctx.defs;
@@ -1138,7 +1176,7 @@ fn walk_qualified_call(
         phase: ctx.phase,
         require_total: ctx.require_total,
         partial_successors: ctx.partial_successors,
-        side_effects: ctx.side_effects,
+        side_effects: ctx.side_effects.clone(),
     };
     walk(&bound_body, cont, env, &sub_ctx, run)
 }

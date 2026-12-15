@@ -219,7 +219,7 @@ fn infer_next_states(
 /// disjuncts for action attribution, then walk each one. The walker handles all
 /// nested structure (`\E`, `\/`, `\in`, IF/CASE, dependent assignments) itself.
 fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Result<Successors> {
-    use super::walk::{Phase, WalkCtx, walk_next};
+    use super::walk::{Phase, SideEffects, WalkCtx, walk_next};
     let wctx = WalkCtx {
         vars: ctx.vars,
         state_keys: ctx.primed_vars,
@@ -227,9 +227,10 @@ fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Resul
         phase: Phase::Next,
         require_total: true,
         partial_successors: false,
-        side_effects: super::global_state::action_side_effects(effective, || {
-            super::walk::performs_side_effect(effective, ctx.defs)
-        }),
+        side_effects: SideEffects::known(super::global_state::action_side_effects(
+            effective,
+            || super::walk::performs_side_effect(effective, ctx.defs),
+        )),
     };
     let mut results = Vec::new();
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {
