@@ -238,12 +238,6 @@ impl Parser {
                         }
                     }
                 }
-                Token::Invariant => {
-                    self.advance();
-                    self.expect(Token::EqEq)?;
-                    invariants.push(self.parse_expr()?);
-                    invariant_names.push(None);
-                }
                 _ => {
                     let span = self.current_span();
                     let tok = self.peek().clone();
