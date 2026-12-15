@@ -3,7 +3,7 @@ EXTENDS Naturals
 VARIABLE x
 Init == x = 0
 Next == x' = x
-THEOREM T == (Init => \EE y : y = x)
+THEOREM T == (Init => x -+-> x)
 Inv ==
   /\ \/ x = 0
      \/ x = 5

@@ -118,6 +118,7 @@ fn prime_expr(expr: &Expr) -> Expr {
         Expr::Lit(_)
         | Expr::Prime(_)
         | Expr::OldValue
+        | Expr::Unbounded(..)
         | Expr::Unparsed(_)
         | Expr::JavaTime
         | Expr::SystemTime
@@ -780,6 +781,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 
         Expr::Lit(_)
         | Expr::OldValue
+        | Expr::Unbounded(..)
         | Expr::Unparsed(_)
         | Expr::JavaTime
         | Expr::SystemTime
