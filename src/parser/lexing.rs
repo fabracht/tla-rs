@@ -217,6 +217,14 @@ impl Parser {
             .unwrap_or(Span::empty())
     }
 
+    pub(super) fn previous_span(&self) -> Span {
+        self.pos
+            .checked_sub(1)
+            .and_then(|previous| self.tokens.get(previous))
+            .map(|t| t.span)
+            .unwrap_or(Span::empty())
+    }
+
     pub(super) fn is_module_prefix(s: &str) -> bool {
         !s.is_empty() && (s.chars().all(|c| c.is_ascii_uppercase()) || s.ends_with('_'))
     }

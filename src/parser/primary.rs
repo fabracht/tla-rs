@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Value};
 use crate::lexer::Token;
-use crate::span::Spanned;
+use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
@@ -780,74 +780,107 @@ impl Parser {
     }
 
     pub(super) fn parse_unchanged(&mut self) -> Result<Expr> {
-        if *self.peek() == Token::LParen {
-            self.advance();
-            self.paren_depth += 1;
-            let operand = self.parse_unchanged();
-            self.paren_depth -= 1;
-            let operand = operand?;
-            self.expect(Token::RParen)?;
-            Ok(operand)
-        } else if *self.peek() == Token::LAngle {
-            self.advance();
-            let mut vars = Vec::new();
-            if *self.peek() != Token::RAngle {
-                vars.push(self.expect_ident()?);
-                while *self.peek() == Token::Comma {
-                    self.advance();
-                    vars.push(self.expect_ident()?);
-                }
+        if !self.unchanged_names_ahead() {
+            return self.parse_unchanged_expression();
+        }
+        match self.peek() {
+            Token::LParen => {
+                self.advance();
+                self.paren_depth += 1;
+                let operand = self.parse_unchanged();
+                self.paren_depth -= 1;
+                let operand = operand?;
+                self.expect(Token::RParen)?;
+                Ok(operand)
             }
-            self.expect(Token::RAngle)?;
-            Ok(Expr::Unchanged(vars))
-        } else {
-            let var = self.expect_ident()?;
-            let mut operand = match self.peek() {
-                Token::Bang => Expr::Var(self.let_instance_alias(&var).unwrap_or(var)),
-                Token::LBracket | Token::Dot => Expr::Var(var),
-                Token::LParen => {
-                    self.advance();
-                    let mut args = vec![self.parse_argument()?];
+            Token::LAngle => {
+                self.advance();
+                let mut vars = Vec::new();
+                if *self.peek() != Token::RAngle {
+                    vars.push(self.unchanged_name()?);
                     while *self.peek() == Token::Comma {
                         self.advance();
-                        args.push(self.parse_argument()?);
-                    }
-                    self.expect(Token::RParen)?;
-                    if self.overrides_here(&var) {
-                        Expr::FnCall(var, args)
-                    } else {
-                        self.apply_operator(var, args)?
+                        vars.push(self.unchanged_name()?);
                     }
                 }
-                _ => return Ok(Expr::Unchanged(vec![var])),
-            };
-            loop {
-                match self.peek() {
-                    Token::LBracket => {
-                        self.advance();
-                        let index = self.parse_arguments()?;
-                        self.expect(Token::RBracket)?;
-                        operand = Expr::FnApp(Box::new(operand), Box::new(index));
-                    }
-                    Token::Dot => {
-                        self.advance();
-                        let field = self.expect_ident()?;
-                        operand = Expr::RecordAccess(Box::new(operand), field);
-                    }
-                    Token::Bang => {
-                        operand = self.parse_qualified_suffix(operand)?;
-                    }
-                    _ => break,
-                }
+                self.expect(Token::RAngle)?;
+                Ok(Expr::Unchanged(vars))
             }
-            if *self.peek() == Token::Prime {
-                return Err(ParseError::new(
-                    "UNCHANGED applies to an expression of the current state; it cannot be primed",
+            _ => Ok(Expr::Unchanged(vec![self.unchanged_name()?])),
+        }
+    }
+
+    fn unchanged_name(&mut self) -> Result<Arc<str>> {
+        let span = self.current_span();
+        let name = self.expect_ident()?;
+        let primed_definition = !self.let_scope.contains(&name)
+            && !self.function_names.contains(&name)
+            && !self.overrides_here(&name)
+            && self.definitions.get(&name).is_some_and(|definition| {
+                crate::eval::contains_free_prime_ref(definition, &crate::eval::Definitions::new())
+            });
+        if primed_definition {
+            return Err(primed_unchanged_operand(span));
+        }
+        Ok(name)
+    }
+
+    fn unchanged_names_ahead(&self) -> bool {
+        let opened = (0..)
+            .take_while(|&n| *self.peek_n(n) == Token::LParen)
+            .count();
+        let names_end = match self.peek_n(opened) {
+            Token::Ident(_) => Some(opened + 1),
+            Token::LAngle => self.name_tuple_end(opened + 1),
+            _ => None,
+        };
+        names_end.is_some_and(|end| {
+            (end..end + opened).all(|n| *self.peek_n(n) == Token::RParen)
+                && !matches!(
+                    self.peek_n(end + opened),
+                    Token::LParen | Token::LBracket | Token::Dot | Token::Bang | Token::Prime
                 )
-                .with_span(self.current_span()));
+        })
+    }
+
+    fn name_tuple_end(&self, start: usize) -> Option<usize> {
+        if *self.peek_n(start) == Token::RAngle {
+            return Some(start + 1);
+        }
+        let mut next = start;
+        loop {
+            if !matches!(self.peek_n(next), Token::Ident(_)) {
+                return None;
             }
-            let primed = self.prime_distribute(&operand, &mut Vec::new());
-            Ok(Expr::Eq(Box::new(primed), Box::new(operand)))
+            match self.peek_n(next + 1) {
+                Token::Comma => next += 2,
+                Token::RAngle => return Some(next + 2),
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_unchanged_expression(&mut self) -> Result<Expr> {
+        let span = self.current_span();
+        let operand = self.parse_unary()?;
+        if crate::eval::contains_free_prime_ref(&operand, &crate::eval::Definitions::new()) {
+            return Err(primed_unchanged_operand(span.merge(self.previous_span())));
+        }
+        Ok(self.unchanged_of(operand))
+    }
+
+    fn unchanged_of(&self, operand: Expr) -> Expr {
+        match let_values_unfolded(&operand) {
+            Expr::Var(name) => Expr::Unchanged(vec![name]),
+            Expr::TupleLit(items) => items
+                .into_iter()
+                .map(|item| self.unchanged_of(item))
+                .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)))
+                .unwrap_or_else(|| Expr::Unchanged(Vec::new())),
+            _ => {
+                let primed = self.prime_distribute(&operand, &mut Vec::new());
+                Expr::Eq(Box::new(primed), Box::new(operand))
+            }
         }
     }
 
@@ -1222,5 +1255,25 @@ impl Parser {
         self.expect(Token::Eq)?;
         let val = self.parse_expr()?;
         Ok((keys, val))
+    }
+}
+
+fn primed_unchanged_operand(span: Span) -> ParseError {
+    ParseError::new("UNCHANGED applies to an expression of the current state; it cannot be primed")
+        .with_span(span)
+}
+
+fn let_values_unfolded(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Let(name, binding, body)
+            if !matches!(binding.as_ref(), Expr::FnDef(..))
+                && crate::eval::parameterized_let_op(binding).is_none() =>
+        {
+            let_values_unfolded(&crate::substitution::substitute_expr(
+                body,
+                &[(name.clone(), binding.as_ref().clone())],
+            ))
+        }
+        other => other.clone(),
     }
 }
