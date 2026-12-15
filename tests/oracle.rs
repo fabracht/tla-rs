@@ -252,6 +252,28 @@ fn test_should_violate_symbol_infix_invariant() {
 }
 
 #[test]
+fn test_should_pass_invariant_identifier() {
+    let path = Path::new("test_cases/should_pass/invariant_identifier.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("Invariant is an ordinary identifier, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_violate_invariant_identifier() {
+    let path = Path::new("test_cases/should_violate/invariant_identifier.tla");
+    match check_spec_file(path) {
+        CheckResult::InvariantViolation(cex, _) => {
+            assert_eq!(cex.trace.len(), 3);
+            let x = cex.trace.last().and_then(|s| s.values.first());
+            assert_eq!(x, Some(&Value::Int(2)));
+        }
+        other => panic!("Inv2 through Invariant should fail at x = 2, got: {other:?}"),
+    }
+}
+
+#[test]
 fn test_should_error_symbol_infix_undefined() {
     let path = Path::new("test_cases/should_error/symbol_infix_undefined.tla");
     match check_spec_file(path) {

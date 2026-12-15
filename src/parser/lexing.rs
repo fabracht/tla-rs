@@ -346,8 +346,7 @@ impl Parser {
                 | Token::ProofDef
                 | Token::Recursive
                 | Token::Local
-                | Token::Instance
-                | Token::Invariant => return false,
+                | Token::Instance => return false,
                 Token::Ident(_)
                     if matches!(
                         self.tokens.get(index + 1).map(|next| &next.value),
@@ -382,8 +381,7 @@ impl Parser {
             | Token::By
             | Token::Prove
             | Token::Qed
-            | Token::ProofDef
-            | Token::Invariant => true,
+            | Token::ProofDef => true,
             Token::Ident(_) => match self.peek_n(1) {
                 Token::EqEq => true,
                 Token::LParen => self.group_then_eqeq(self.pos + 1, &Token::LParen, &Token::RParen),
