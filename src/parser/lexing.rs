@@ -39,6 +39,7 @@ pub struct Parser {
     pub(super) let_scope: Vec<Arc<str>>,
     pub(super) let_instances: Vec<(Arc<str>, Arc<str>)>,
     pub(super) let_arities: Vec<(Arc<str>, usize)>,
+    pub(super) call_arguments: Option<(usize, usize)>,
     /// Bullet columns of the junction lists whose items are currently being
     /// parsed, innermost last. A token at or left of the innermost column ends the
     /// current item, so a nested expression — a `LET` body, an `IF` branch, an
@@ -135,6 +136,7 @@ impl Parser {
             let_scope: Vec::new(),
             let_instances: Vec::new(),
             let_arities: Vec::new(),
+            call_arguments: None,
             list_col_stack: Vec::new(),
             warned_slash: false,
             user_infix_ops: BTreeSet::new(),

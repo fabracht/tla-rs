@@ -176,6 +176,7 @@ impl Parser {
                         }
                     }
                     self.expect(Token::RParen)?;
+                    self.call_arguments = Some((self.pos, args.len()));
                     match self.let_instance_alias(&name) {
                         Some(alias) if *self.peek() == Token::Bang => Ok(Expr::FnCall(alias, args)),
                         _ if overridden => Ok(Expr::FnCall(name, args)),
@@ -823,6 +824,7 @@ impl Parser {
                         args.push(self.parse_argument()?);
                     }
                     self.expect(Token::RParen)?;
+                    self.call_arguments = Some((self.pos, args.len()));
                     if self.overrides_here(&var) {
                         Expr::FnCall(var, args)
                     } else {

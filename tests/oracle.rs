@@ -133,6 +133,17 @@ fn test_should_pass_subexpression_selector() {
     }
 }
 
+#[test]
+fn test_should_pass_subexpression_selector_binder_arguments() {
+    let path = Path::new("test_cases/should_pass/subexpression_selector_binder_arguments.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!(
+            "`Op(\\E a \\in S, b \\in T : P)!:` and `Ap(LAMBDA a, b : e, x)!:` give Op one argument (TLC: 2 states), got: {other:?}"
+        ),
+    }
+}
+
 /// The definitions of a `test_cases/should_error` fixture that SANY rejects, each
 /// with the message and the line and column tla-rs reports it at, are recorded as
 /// unparsed, and the fixture's cfg invariant, which uses only the definitions
@@ -249,7 +260,7 @@ fn test_should_error_subexpression_selector_misuse() {
                 "ArgumentsOfConstantOperator",
                 "the operator Y requires 0 arguments",
                 16,
-                32,
+                33,
             ),
             (
                 "LetNoArguments",
@@ -261,13 +272,13 @@ fn test_should_error_subexpression_selector_misuse() {
                 "LetTooManyArguments",
                 "the operator L requires 1 arguments",
                 18,
-                41,
+                42,
             ),
             (
                 "Twice",
                 "`!:` can be used only after the name of an operator",
                 19,
-                13,
+                12,
             ),
         ],
     );

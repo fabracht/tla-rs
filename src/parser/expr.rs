@@ -1560,22 +1560,37 @@ impl Parser {
                 .with_span(self.current_span())
         };
         let before = bang.checked_sub(1).ok_or_else(not_a_name)?;
-        let (name_at, arguments) = match token(before) {
+        let (name_at, arguments, span) = match token(before) {
             Some(Token::RParen) => {
                 let open = self.opening_bracket(before).ok_or_else(not_a_name)?;
                 let name_at = open.checked_sub(1).ok_or_else(not_a_name)?;
-                (name_at, self.top_level_items(open + 1, before))
+                let arguments = self
+                    .call_arguments
+                    .filter(|(end, _)| *end == bang)
+                    .map(|(_, arguments)| arguments);
+                let span = self.tokens.get(open).ok_or_else(not_a_name)?.span;
+                (name_at, arguments, span)
             }
-            _ => (before, 0),
+            Some(Token::Colon) => {
+                let span = self.tokens.get(before).ok_or_else(not_a_name)?.span;
+                return Err(
+                    ParseError::new("`!:` can be used only after the name of an operator")
+                        .with_span(span),
+                );
+            }
+            _ => {
+                let span = self.tokens.get(before).ok_or_else(not_a_name)?.span;
+                (before, Some(0), span)
+            }
         };
-        let span = self.tokens.get(name_at).ok_or_else(not_a_name)?.span;
         let qualified = name_at.checked_sub(1).and_then(token) == Some(&Token::Bang);
         let (name, arity) = match token(name_at) {
             Some(Token::Ident(_)) if qualified => return Ok(()),
             Some(Token::Ident(name)) => (
                 name.clone(),
-                self.selected_operator_arity(name)
-                    .map_err(|error| error.with_span(span))?,
+                self.selected_operator_arity(name).map_err(|error| {
+                    error.with_span(self.tokens.get(name_at).map_or(span, |token| token.span))
+                })?,
             ),
             Some(other) => match crate::lexer::builtin_operator(other) {
                 Some((name, arity)) => (Arc::from(name), Some(arity)),
@@ -1583,8 +1598,8 @@ impl Parser {
             },
             None => return Err(not_a_name()),
         };
-        match arity {
-            Some(arity) if arity != arguments => Err(ParseError::new(format!(
+        match (arity, arguments) {
+            (Some(arity), Some(arguments)) if arity != arguments => Err(ParseError::new(format!(
                 "the operator {name} requires {arity} arguments"
             ))
             .with_span(span)),
