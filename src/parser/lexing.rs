@@ -82,9 +82,8 @@ impl Parser {
         {
             return None;
         }
-        replacements
-            .iter()
-            .find(|replaced| replaced.users.contains(module))
+        super::replacement_in(replacements, module)
+            .filter(|replaced| replaced.users.contains(module))
     }
 
     /// Whether the cfg replaces the operator `name` refers to in this module.

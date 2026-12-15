@@ -166,7 +166,7 @@ impl ModuleRegistry {
     /// `LET L == INSTANCE M` reaches through `L!Op`. TLC makes a `LET` instance
     /// only when it evaluates it, after it has applied the substitutions to the
     /// definitions of the modules, so `L!Op` keeps the written `Op` (see
-    /// [`kept_by_let_instance`]).
+    /// [`let_instance_body`]).
     fn record_written(
         &mut self,
         name: &str,
@@ -195,18 +195,48 @@ impl ModuleRegistry {
         let (mut written, _) = parser::parse_with_overrides(&content, &uses_only)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         written.operator_overrides = uses_only;
+        let shared = self.shared_definitions(&written);
         merge_module_declarations(&mut written, base_path, source_path)?;
         let definitions = written
             .definitions
             .into_iter()
-            .filter(|(defined, (params, body))| {
-                self.overrides.get(defined).is_some_and(|replacements| {
-                    kept_by_let_instance(replacements, name, params, body)
-                })
+            .filter_map(|(defined, (params, body))| {
+                let replacements = self.overrides.get(&defined)?;
+                let literal = matches!(
+                    body.as_ref(),
+                    Expr::Lit(crate::ast::Value::Int(_) | crate::ast::Value::Str(_))
+                );
+                let seen = let_instance_body(
+                    replacements,
+                    name,
+                    &params,
+                    literal.then_some(shared.contains(&defined)),
+                    body,
+                )?;
+                Some((defined, (params, seen)))
             })
             .collect();
         self.written.insert(name.into(), definitions);
         Ok(())
+    }
+
+    /// The names of the definitions the module `spec` writes or brings in
+    /// through `EXTENDS` of the loaded modules, transitively, which it shares
+    /// with them rather than holding a copy made by an `INSTANCE`.
+    fn shared_definitions(&self, spec: &Spec) -> BTreeSet<Arc<str>> {
+        let mut names: BTreeSet<Arc<str>> = spec.definitions.keys().cloned().collect();
+        let mut pending = spec.extends.clone();
+        let mut seen = BTreeSet::new();
+        while let Some(module) = pending.pop() {
+            if !seen.insert(module.clone()) {
+                continue;
+            }
+            if let Some(loaded) = self.modules.get(&module) {
+                names.extend(loaded.definitions.keys().cloned());
+                pending.extend(loaded.extends.iter().cloned());
+            }
+        }
+        names
     }
 
     /// The definitions of the loaded module `name` a cfg substitution replaces,
@@ -216,31 +246,41 @@ impl ModuleRegistry {
     }
 }
 
-/// Whether `L!Op` through a `LET L == INSTANCE` of the module `module` keeps the
-/// written definition of `Op` (`params`, `body`) that `replacements` replace,
-/// as in TLC: always for a substitution without a module, which replaces the
-/// definition the root sees and not the `LET` instance's own; for one scoped to
-/// a module, which TLC records on the body of the definition, only for a
-/// definition without parameters whose body is not a number or string literal
-/// (the value of such a literal is the one TLC records).
-fn kept_by_let_instance(
+/// The body `L!Op` has through a `LET L == INSTANCE` of the module `module`,
+/// whose definition of `Op` (with `params`) is `written` and that
+/// `replacements` replace; `None` when it is the replacement the module's uses
+/// see. TLC makes a `LET` instance only when it evaluates it: a substitution
+/// without a module, which replaces the definition the root sees, never
+/// reaches it, and one scoped to a module, which TLC records on the body of
+/// the definition, reaches it for a definition with parameters, and for a
+/// number or string literal (`literal` holds whether the module shares it
+/// with the module writing it) only through the value TLC records on that
+/// literal: the module's own when it shares the literal, else the one given
+/// to the module that writes it, as a copy an `INSTANCE` makes has a body of
+/// its own around the same literal.
+fn let_instance_body(
     replacements: &[parser::Override],
     module: &str,
     params: &[Arc<str>],
-    body: &Expr,
-) -> bool {
-    let reaching = replacements.iter().find(|replaced| {
-        replaced.home.as_deref() == Some(module) || replaced.users.contains(module)
-    });
-    match reaching {
-        Some(replaced) if !replaced.names_for_root => {
-            params.is_empty()
-                && !matches!(
-                    body,
-                    Expr::Lit(crate::ast::Value::Int(_) | crate::ast::Value::Str(_))
-                )
-        }
-        _ => true,
+    literal: Option<bool>,
+    written: Arc<Expr>,
+) -> Option<Arc<Expr>> {
+    let replaced = match parser::replacement_in(replacements, module) {
+        Some(replaced) if !replaced.names_for_root => replaced,
+        _ => return Some(written),
+    };
+    match (params.is_empty(), literal) {
+        (false, _) | (true, Some(true)) => None,
+        (true, None) => Some(written),
+        (true, Some(false)) => match replacements.iter().find(|origin| {
+            origin.home.is_some()
+                && origin.home != replaced.home
+                && !origin.names_for_root
+                && origin.users.contains(module)
+        }) {
+            Some(origin) => Some(Arc::new(Expr::Var(origin.target.clone()))),
+            None => Some(written),
+        },
     }
 }
 
@@ -396,11 +436,9 @@ fn replace_held_copies(spec: &mut Spec, source_path: &Path) {
         return;
     };
     for (name, replacements) in &spec.operator_overrides {
-        let Some(replaced) = replacements.iter().find(|replaced| {
+        let Some(replaced) = parser::replacement_in(replacements, module).filter(|replaced| {
             replaced.home.as_deref() == Some(module)
-                || (replaced.home.is_some()
-                    && !replaced.names_for_root
-                    && replaced.users.contains(module))
+                || (replaced.home.is_some() && !replaced.names_for_root)
         }) else {
             continue;
         };

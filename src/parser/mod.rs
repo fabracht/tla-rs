@@ -36,6 +36,21 @@ pub struct Override {
     pub names_for_root: bool,
 }
 
+/// The replacement among `replacements` that reaches the module `module`: the
+/// one of the definition `module` holds itself, when one replaces it (a copy
+/// it holds through an `INSTANCE` is replaced in place of the definition it
+/// copies), else one whose users include `module`.
+pub fn replacement_in<'a>(replacements: &'a [Override], module: &str) -> Option<&'a Override> {
+    replacements
+        .iter()
+        .find(|replaced| replaced.home.as_deref() == Some(module))
+        .or_else(|| {
+            replacements
+                .iter()
+                .find(|replaced| replaced.users.contains(module))
+        })
+}
+
 /// The name in the `---- MODULE Name ----` header of `input`, which the lexer
 /// skips as layout.
 pub fn module_name(input: &str) -> Option<Arc<str>> {

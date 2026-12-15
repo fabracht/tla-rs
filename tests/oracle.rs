@@ -3452,6 +3452,8 @@ fn test_should_pass_module_scoped_substitutions() {
         ("module_scoped_nested_copy", 16),
         ("module_scoped_let_instance", 48),
         ("module_scoped_let_instance_value", 12),
+        ("module_scoped_own_copy", 1),
+        ("module_scoped_let_held_literal", 1),
     ] {
         let path = format!("test_cases/should_pass/{name}/{name}.tla");
         let result = check_spec_file(Path::new(&path));
