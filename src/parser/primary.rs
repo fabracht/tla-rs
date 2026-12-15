@@ -780,6 +780,9 @@ impl Parser {
     }
 
     pub(super) fn parse_unchanged(&mut self) -> Result<Expr> {
+        if !self.unchanged_names_ahead() {
+            return self.parse_unchanged_expression();
+        }
         if *self.peek() == Token::LParen {
             self.advance();
             self.paren_depth += 1;
@@ -848,6 +851,63 @@ impl Parser {
             }
             let primed = self.prime_distribute(&operand, &mut Vec::new());
             Ok(Expr::Eq(Box::new(primed), Box::new(operand)))
+        }
+    }
+
+    fn unchanged_names_ahead(&self) -> bool {
+        let opened = (0..)
+            .take_while(|&n| *self.peek_n(n) == Token::LParen)
+            .count();
+        let names_end = match self.peek_n(opened) {
+            Token::Ident(_) if opened == 0 => return true,
+            Token::Ident(_) => Some(opened + 1),
+            Token::LAngle => self.name_tuple_end(opened + 1),
+            _ => None,
+        };
+        names_end.is_some_and(|end| (end..end + opened).all(|n| *self.peek_n(n) == Token::RParen))
+    }
+
+    fn name_tuple_end(&self, start: usize) -> Option<usize> {
+        if *self.peek_n(start) == Token::RAngle {
+            return Some(start + 1);
+        }
+        let mut next = start;
+        loop {
+            if !matches!(self.peek_n(next), Token::Ident(_)) {
+                return None;
+            }
+            match self.peek_n(next + 1) {
+                Token::Comma => next += 2,
+                Token::RAngle => return Some(next + 2),
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_unchanged_expression(&mut self) -> Result<Expr> {
+        let span = self.current_span();
+        let operand = self.parse_unary()?;
+        if crate::eval::contains_free_prime_ref(&operand, &crate::eval::Definitions::new()) {
+            return Err(ParseError::new(
+                "UNCHANGED applies to an expression of the current state; it cannot be primed",
+            )
+            .with_span(span.merge(self.current_span())));
+        }
+        Ok(self.unchanged_of(operand))
+    }
+
+    fn unchanged_of(&self, operand: Expr) -> Expr {
+        match operand {
+            Expr::Var(name) => Expr::Unchanged(vec![name]),
+            Expr::TupleLit(items) => items
+                .into_iter()
+                .map(|item| self.unchanged_of(item))
+                .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)))
+                .unwrap_or_else(|| Expr::Unchanged(Vec::new())),
+            other => {
+                let primed = self.prime_distribute(&other, &mut Vec::new());
+                Expr::Eq(Box::new(primed), Box::new(other))
+            }
         }
     }
 

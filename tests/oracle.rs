@@ -7296,3 +7296,117 @@ fn test_should_violate_nested_assume_then_assume() {
         "got: {result:?}"
     );
 }
+
+fn check_on_both_engines(path: &str) -> [(bool, CheckResult); 2] {
+    [false, true].map(|use_inference_engine| {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        (use_inference_engine, check_loaded(Path::new(path), config))
+    })
+}
+
+#[test]
+fn test_should_pass_unchanged_builtin_call() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_builtin_call.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 4),
+            "inference engine: {inference}: TLC finds 4 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_cardinality() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_cardinality.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_sum_action_property() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_sum_property.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_violate_unchanged_sum_action_property() {
+    use tla_checker::checker::PropertyViolationKind;
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/unchanged_sum_property_violated.tla")
+    {
+        match result {
+            CheckResult::PropertyViolation(violation, _) => {
+                assert_eq!(
+                    violation.property.as_ref(),
+                    "Preserved",
+                    "inference: {inference}"
+                );
+                assert_eq!(
+                    violation.kind,
+                    PropertyViolationKind::Action,
+                    "inference: {inference}"
+                );
+                assert_eq!(violation.trace.len(), 2, "inference: {inference}");
+            }
+            other => panic!(
+                "inference engine: {inference}: TLC reports Preserved violated, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_violate_unchanged_tuple_of_application() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/unchanged_tuple_application.tla")
+    {
+        match result {
+            CheckResult::InvariantViolation(cex, _) => {
+                assert_eq!(cex.trace.len(), 3, "inference: {inference}")
+            }
+            other => {
+                panic!("inference engine: {inference}: TLC reports Inv violated, got: {other:?}")
+            }
+        }
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_expression_leaves_variables_unassigned() {
+    let path = Path::new("test_cases/should_error/unchanged_expression_unassigned.tla");
+    let result = check_loaded(path, CheckerConfig::default());
+    match result {
+        CheckResult::NextError(error, ..) => {
+            assert!(error.to_string().contains("x'"), "{error}")
+        }
+        other => panic!("TLC reports x' undefined, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_expression_with_prime() {
+    let input = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x /\\ UNCHANGED (x' + 1)\n====\n";
+    let error = match parse(input) {
+        Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
+            Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
+            other => panic!("Next must not parse, got: {other:?}"),
+        },
+        Err(error) => error.message,
+    };
+    assert!(error.contains("cannot be primed"), "{error}");
+}

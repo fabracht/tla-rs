@@ -849,7 +849,7 @@ impl Parser {
         }
     }
 
-    fn parse_unary(&mut self) -> Result<Expr> {
+    pub(super) fn parse_unary(&mut self) -> Result<Expr> {
         if let Some((name, arity)) = crate::lexer::builtin_operator(self.peek())
             && self.overrides_here(name)
         {
