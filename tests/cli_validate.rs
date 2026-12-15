@@ -187,3 +187,21 @@ fn validate_reports_an_instanced_module_that_does_not_parse() {
         "Parse error: parse error in module broken: broken.tla:4:1",
     );
 }
+
+#[test]
+fn validate_reports_unparsed_definitions_in_definition_order() {
+    let output = validate("test_cases/should_error", "let_recursive_redeclared.tla");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let position = |name: &str| {
+        stderr
+            .find(&format!(
+                "`{name}` is defined, but its definition did not parse"
+            ))
+            .unwrap_or(usize::MAX)
+    };
+    assert!(
+        position("DeclaredTwice") < position("DeclaredTwiceInOne"),
+        "{stderr}"
+    );
+    assert!(position("DeclaredTwiceInOne") < usize::MAX, "{stderr}");
+}
