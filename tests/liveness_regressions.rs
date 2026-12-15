@@ -421,7 +421,7 @@ fn liveness_on_a_long_chain_does_not_overflow_the_stack() {
     .unwrap();
     let prepared = prepare_from_path(&spec_path, None, &[]).expect("spec prepares");
     let mut cc = prepared.checker_config;
-    cc.max_depth = 100_000;
+    cc.max_depth = Some(100_000);
     let result = check(&prepared.spec, &prepared.domains, &cc);
     let _ = std::fs::remove_dir_all(&dir);
     match result {

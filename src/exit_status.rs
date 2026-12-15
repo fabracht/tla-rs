@@ -94,8 +94,8 @@ impl CheckResult {
                 ExitStatus::of_eval_error(&error.error, ExitStatus::Error)
             }
             CheckResult::NoInitialStates => ExitStatus::Error,
-            CheckResult::MaxStatesExceeded(stats) => ExitStatus::of_limit(stats, quick_mode),
-            CheckResult::MaxDepthExceeded(stats) | CheckResult::MaxTimeExceeded(stats) => {
+            CheckResult::MaxStatesExceeded { stats, .. } => ExitStatus::of_limit(stats, quick_mode),
+            CheckResult::MaxDepthExceeded { stats, .. } | CheckResult::MaxTimeExceeded(stats) => {
                 ExitStatus::of_limit(stats, false)
             }
             CheckResult::PrepareError(error) => error.exit_status(),

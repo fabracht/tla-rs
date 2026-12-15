@@ -17,8 +17,8 @@ This is the full list printed by `tla --help`.
 | `--constant`, `-c NAME=VALUE` | Set a constant value (formats under [Configuration Files](#configuration-files)) |
 | `--symmetry`, `-s NAME` | Enable symmetry reduction for a set constant of model values |
 | `--config PATH` | Load a TLC-style cfg file (default: `Spec.cfg` next to `Spec.tla`, if present) |
-| `--max-states N` | Maximum states to explore (default: 1000000) |
-| `--max-depth N` | Maximum trace depth (default: 100) |
+| `--max-states N` | Maximum states to explore (default: no limit) |
+| `--max-depth N` | Maximum trace depth (default: no limit) |
 | `--max-powerset N` | Max set size for `SUBSET` enumeration (default: 20) |
 | `--max-permutations N` | Max set size for `Permutations` (default: 10) |
 | `--max-subbag N` | Max total copies for `SubBag` enumeration (default: 20) |
