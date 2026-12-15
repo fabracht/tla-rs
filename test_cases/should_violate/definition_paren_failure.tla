@@ -3,7 +3,7 @@ EXTENDS Naturals
 VARIABLE x
 Init == x = 0
 Next == x' = x
-Foo == (Init => \EE y : y = x)
+Foo == (Init => x -+-> x)
 Inv ==
   /\ \/ x = 0
      \/ x = 5

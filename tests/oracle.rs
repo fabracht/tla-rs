@@ -2005,9 +2005,9 @@ fn test_should_pass_unbounded_choose_override() {
     }
 }
 
-/// Unbounded `\\A`, `\\E`, `\\AA` and `\\EE` parse (#216): in definitions that are
+/// Unbounded `\A`, `\E`, `\AA` and `\EE` parse (#216): in definitions that are
 /// never used, a `THEOREM` and an instanced module's `ASSUME` (Nano's
-/// `\\A data, oldHash, newHash : ...`) they are not evaluated, as in TLC (3
+/// `\A data, oldHash, newHash : ...`) they are not evaluated, as in TLC (3
 /// states).
 #[test]
 fn test_should_pass_unbounded_quantifiers() {
@@ -2018,8 +2018,8 @@ fn test_should_pass_unbounded_quantifiers() {
     }
 }
 
-/// A root `ASSUME` with an unbounded `\\A` is evaluated and fails (#216), as TLC's
-/// "attempted to evaluate an unbounded \\A" with exit code 10.
+/// A root `ASSUME` with an unbounded `\A` is evaluated and fails (#216), as TLC's
+/// "attempted to evaluate an unbounded \A" with exit code 10.
 #[test]
 fn test_should_error_unbounded_quantifier_assume() {
     let path = Path::new("test_cases/should_error/unbounded_quantifier_assume.tla");
@@ -2033,7 +2033,7 @@ fn test_should_error_unbounded_quantifier_assume() {
     assert_eq!(result.exit_status(false).code(), 10);
 }
 
-/// An unbounded `\\E` in an invariant and an unbounded `\\A` in `Init` fail when
+/// An unbounded `\E` in an invariant and an unbounded `\A` in `Init` fail when
 /// evaluated (#216), as in TLC (exit code 75).
 #[test]
 fn test_should_error_unbounded_quantifier_evaluated() {
@@ -3780,6 +3780,11 @@ fn test_should_error_extends_definition_parse_error_named_by_cfg() {
 #[test]
 fn test_should_pass_unused_unsupported_definitions() {
     let path = Path::new("test_cases/should_pass/unused_unsupported_definitions.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(
+        spec.unparsed_definition("Hidden").is_some(),
+        "Hidden must not parse"
+    );
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
         other => {
@@ -5405,6 +5410,8 @@ fn test_should_pass_named_assume_theorem() {
 #[test]
 fn test_should_violate_theorem_paren_failure() {
     let path = Path::new("test_cases/should_violate/theorem_paren_failure.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(!spec.definitions.contains_key("T"), "T must not parse");
     let result = check_spec_file(path);
     assert!(
         matches!(result, CheckResult::InvariantViolation(..)),
@@ -5416,6 +5423,11 @@ fn test_should_violate_theorem_paren_failure() {
 #[test]
 fn test_should_violate_definition_paren_failure() {
     let path = Path::new("test_cases/should_violate/definition_paren_failure.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(
+        spec.unparsed_definition("Foo").is_some(),
+        "Foo must not parse"
+    );
     let result = check_spec_file(path);
     assert!(
         matches!(result, CheckResult::InvariantViolation(..)),
