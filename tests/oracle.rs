@@ -5170,14 +5170,19 @@ fn test_should_pass_untaken_disjunct_side_effect() {
 
 /// In `Next`, TLC takes both sides of a `\/` and every witness of an `\E` even
 /// once every variable is assigned, so `TLCSet(1, 5)` in `x' > 0 \/ TLCSet(1, 5)`
-/// and under `\E i \in {1, 2}` runs and `TLCGet(1) = 0` is violated, as in TLC
+/// and under `\E i \in {1, 2}` runs and `TLCGet(1) = 0` is violated, and the
+/// `TLCSet` after `x > -1 \/ x > -2` runs once for each disjunct, as in TLC
 /// (#345). Asserted under the walker engine.
 #[test]
 fn test_should_violate_next_disjunct_side_effect() {
     if inference_engine_selected() {
         return;
     }
-    for name in ["next_disjunct_side_effect", "next_exists_side_effect"] {
+    for name in [
+        "next_disjunct_side_effect",
+        "next_exists_side_effect",
+        "next_continuation_side_effect",
+    ] {
         let path = format!("test_cases/should_violate/{name}.tla");
         let result = check_spec_file(Path::new(&path));
         assert!(

@@ -359,8 +359,8 @@ fn walk_inner(
         && !matches!(node, Expr::And(_, _))
         && !contains_prime_ref(node, ctx.defs);
     let walks_primeless = primeless
-        && performs_side_effect(node, ctx.defs)
-        && branches_as_action(node, ctx.defs, &mut Vec::new());
+        && branches_as_action(node, ctx.defs, &mut Vec::new())
+        && branch_runs_side_effect(node, cont, ctx.defs);
     if primeless
         && !walks_primeless
         && let Ok(b) = eval_bool(node, env, ctx.defs)
@@ -374,8 +374,8 @@ fn walk_inner(
     if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
         && every_variable_assigned(env, ctx, run)
         && (ctx.phase == Phase::Init
-            || (!performs_side_effect(node, ctx.defs)
-                && (run.action.is_some() || !may_label(node, ctx.defs))))
+            || ((run.action.is_some() || !may_label(node, ctx.defs))
+                && !branch_runs_side_effect(node, cont, ctx.defs)))
     {
         return if eval_bool(node, env, ctx.defs)? {
             advance(cont, env, ctx, run)
@@ -559,9 +559,10 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 /// Whether evaluating `node` can run a side effect TLC makes observable
 /// (`TLCSet`, `Print`, `PrintT`, `Assert`), directly or through the definitions
 /// and instance operators it calls. TLC's `getNextStates` takes every disjunct
-/// and every witness of an action, even once every variable is assigned, so such
-/// an action is walked branch by branch; any other is evaluated as one boolean,
-/// which yields the same successors without the exponential walk.
+/// and every witness of an action, even once every variable is assigned, so an
+/// action whose branches run such a side effect is walked branch by branch; any
+/// other is evaluated as one boolean, which yields the same successors without the
+/// exponential walk.
 fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
     refers_through_definitions(node, defs, &|expr| {
         matches!(
@@ -573,6 +574,28 @@ fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
                 | Expr::QualifiedCall(..)
         )
     })
+}
+
+/// Whether `node` or the rest of the action after it, `cont`, can run a side
+/// effect (`performs_side_effect`): TLC runs that rest once for every disjunct and
+/// every witness of `node`.
+fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, defs: &Definitions) -> bool {
+    let mut current = cont;
+    let mut runs = performs_side_effect(node, defs);
+    while !runs {
+        match current {
+            Cont::Nil => break,
+            Cont::Cons(head, _, tail) => {
+                runs = performs_side_effect(head, defs);
+                current = tail;
+            }
+            Cont::Slice(items, _, tail) => {
+                runs = items.iter().any(|item| performs_side_effect(item, defs));
+                current = tail;
+            }
+        }
+    }
+    runs
 }
 
 /// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position:
