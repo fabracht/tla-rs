@@ -355,9 +355,14 @@ fn walk_inner(
     if ctx.satisfied(run) {
         return Ok(());
     }
-    if ctx.phase == Phase::Next
+    let primeless = ctx.phase == Phase::Next
         && !matches!(node, Expr::And(_, _))
-        && !contains_prime_ref(node, ctx.defs)
+        && !contains_prime_ref(node, ctx.defs);
+    let walks_primeless = primeless
+        && performs_side_effect(node, ctx.defs)
+        && branches_as_action(node, ctx.defs, &mut Vec::new());
+    if primeless
+        && !walks_primeless
         && let Ok(b) = eval_bool(node, env, ctx.defs)
     {
         return if b {
@@ -368,7 +373,9 @@ fn walk_inner(
     }
     if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
         && every_variable_assigned(env, ctx, run)
-        && (ctx.phase == Phase::Init || run.action.is_some() || !may_label(node, ctx.defs))
+        && (ctx.phase == Phase::Init
+            || (!performs_side_effect(node, ctx.defs)
+                && (run.action.is_some() || !may_label(node, ctx.defs))))
     {
         return if eval_bool(node, env, ctx.defs)? {
             advance(cont, env, ctx, run)
@@ -382,7 +389,7 @@ fn walk_inner(
             walk(l, &Cont::Cons(r, mark, cont), env, ctx, run)
         }
 
-        Expr::Or(_, _) if run.action.is_none() => {
+        Expr::Or(_, _) if run.action.is_none() && !walks_primeless => {
             for (disjunct, label) in collect_disjuncts_with_labels(node, ctx.defs) {
                 match label {
                     Some(name) => walk_named(name, disjunct.as_ref(), cont, env, ctx, run)?,
@@ -397,6 +404,9 @@ fn walk_inner(
         }
 
         Expr::Var(name) => match ctx.defs.get(name) {
+            Some((params, body)) if params.is_empty() && walks_primeless => {
+                walk(&body.clone(), cont, env, ctx, run)
+            }
             Some((params, body)) if params.is_empty() => {
                 walk_named(name.clone(), &body.clone(), cont, env, ctx, run)
             }
@@ -406,17 +416,15 @@ fn walk_inner(
             Some((params, body)) if params.len() == args.len() => {
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
-                walk_named(
-                    name.clone(),
-                    &substitute_expr(body, &subs),
-                    cont,
-                    env,
-                    ctx,
-                    run,
-                )
+                let bound = substitute_expr(body, &subs);
+                match walks_primeless {
+                    true => walk(&bound, cont, env, ctx, run),
+                    false => walk_named(name.clone(), &bound, cont, env, ctx, run),
+                }
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
+        Expr::LabeledAction(_, inner) if walks_primeless => walk(inner, cont, env, ctx, run),
         Expr::LabeledAction(label, inner) => walk_named(label.clone(), inner, cont, env, ctx, run),
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
@@ -546,6 +554,64 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
             Expr::Or(_, _) => names_a_disjunct(expr),
             _ => false,
         })
+}
+
+/// Whether evaluating `node` can run a side effect TLC makes observable
+/// (`TLCSet`, `Print`, `PrintT`, `Assert`), directly or through the definitions
+/// and instance operators it calls. TLC's `getNextStates` takes every disjunct
+/// and every witness of an action, even once every variable is assigned, so such
+/// an action is walked branch by branch; any other is evaluated as one boolean,
+/// which yields the same successors without the exponential walk.
+fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(node, defs, &|expr| {
+        matches!(
+            expr,
+            Expr::TLCSet(_, _)
+                | Expr::Print(_, _)
+                | Expr::PrintT(_)
+                | Expr::Assert(_, _)
+                | Expr::QualifiedCall(..)
+        )
+    })
+}
+
+/// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position:
+/// through conjunctions, `\A`, the branches of `IF`/`CASE`, the conclusion of
+/// `=>`, `LET`, labels, operator calls and instance operators (assumed to).
+fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+    match node {
+        Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..) => true,
+        Expr::And(l, r) | Expr::Let(_, l, r) => {
+            branches_as_action(l, defs, seen) || branches_as_action(r, defs, seen)
+        }
+        Expr::If(_, then_branch, else_branch) => {
+            branches_as_action(then_branch, defs, seen)
+                || branches_as_action(else_branch, defs, seen)
+        }
+        Expr::Case(branches) => branches
+            .iter()
+            .any(|(_, body)| branches_as_action(body, defs, seen)),
+        Expr::Forall(_, _, body)
+        | Expr::Implies(_, body)
+        | Expr::LabeledAction(_, body)
+        | Expr::DiamondAction(body, _) => branches_as_action(body, defs, seen),
+        Expr::Var(name) => definition_branches(name, defs, seen),
+        Expr::FnCall(name, args) => {
+            args.iter().any(|arg| branches_as_action(arg, defs, seen))
+                || definition_branches(name, defs, seen)
+        }
+        _ => false,
+    }
+}
+
+fn definition_branches(name: &Arc<str>, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+    match defs.get(name) {
+        Some((_, body)) if !seen.contains(name) => {
+            seen.push(name.clone());
+            branches_as_action(body, defs, seen)
+        }
+        _ => false,
+    }
 }
 
 /// Walk a named action's body, attributing the successors it emits to `label`
