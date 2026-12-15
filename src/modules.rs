@@ -195,48 +195,20 @@ impl ModuleRegistry {
         let (mut written, _) = parser::parse_with_overrides(&content, &uses_only)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         written.operator_overrides = uses_only;
-        let shared = self.shared_definitions(&written);
         merge_module_declarations(&mut written, base_path, source_path)?;
+        let mut modules = SpecModules::unlisted(base_path);
         let definitions = written
             .definitions
             .into_iter()
             .filter_map(|(defined, (params, body))| {
                 let replacements = self.overrides.get(&defined)?;
-                let literal = matches!(
-                    body.as_ref(),
-                    Expr::Lit(crate::ast::Value::Int(_) | crate::ast::Value::Str(_))
-                );
-                let seen = let_instance_body(
-                    replacements,
-                    name,
-                    &params,
-                    literal.then_some(shared.contains(&defined)),
-                    body,
-                )?;
+                let writer = modules.literal_writer(name, &defined);
+                let seen = let_instance_body(replacements, name, &params, writer, body)?;
                 Some((defined, (params, seen)))
             })
             .collect();
         self.written.insert(name.into(), definitions);
         Ok(())
-    }
-
-    /// The names of the definitions the module `spec` writes or brings in
-    /// through `EXTENDS` of the loaded modules, transitively, which it shares
-    /// with them rather than holding a copy made by an `INSTANCE`.
-    fn shared_definitions(&self, spec: &Spec) -> BTreeSet<Arc<str>> {
-        let mut names: BTreeSet<Arc<str>> = spec.definitions.keys().cloned().collect();
-        let mut pending = spec.extends.clone();
-        let mut seen = BTreeSet::new();
-        while let Some(module) = pending.pop() {
-            if !seen.insert(module.clone()) {
-                continue;
-            }
-            if let Some(loaded) = self.modules.get(&module) {
-                names.extend(loaded.definitions.keys().cloned());
-                pending.extend(loaded.extends.iter().cloned());
-            }
-        }
-        names
     }
 
     /// The definitions of the loaded module `name` a cfg substitution replaces,
@@ -249,38 +221,36 @@ impl ModuleRegistry {
 /// The body `L!Op` has through a `LET L == INSTANCE` of the module `module`,
 /// whose definition of `Op` (with `params`) is `written` and that
 /// `replacements` replace; `None` when it is the replacement the module's uses
-/// see. TLC makes a `LET` instance only when it evaluates it: a substitution
-/// without a module, which replaces the definition the root sees, never
-/// reaches it, and one scoped to a module, which TLC records on the body of
-/// the definition, reaches it for a definition with parameters, and for a
-/// number or string literal (`literal` holds whether the module shares it
-/// with the module writing it) only through the value TLC records on that
-/// literal: the module's own when it shares the literal, else the one given
-/// to the module that writes it, as a copy an `INSTANCE` makes has a body of
-/// its own around the same literal.
+/// see. TLC makes a `LET` instance only when it evaluates it, from the
+/// definitions as their modules write them: a substitution without a module,
+/// which replaces the definition the root sees, never reaches it, and one
+/// scoped to a module, which TLC records on the body of the definition,
+/// reaches it for a definition with parameters, and for a number or string
+/// literal (`literal_writer` is the module that writes it) only through the
+/// value given to the definition of that module, which TLC records on the
+/// literal itself.
 fn let_instance_body(
     replacements: &[parser::Override],
     module: &str,
     params: &[Arc<str>],
-    literal: Option<bool>,
+    literal_writer: Option<Arc<str>>,
     written: Arc<Expr>,
 ) -> Option<Arc<Expr>> {
-    let replaced = match parser::replacement_in(replacements, module) {
-        Some(replaced) if !replaced.names_for_root => replaced,
-        _ => return Some(written),
-    };
-    match (params.is_empty(), literal) {
-        (false, _) | (true, Some(true)) => None,
+    if !parser::replacement_in(replacements, module).is_some_and(|r| !r.names_for_root) {
+        return Some(written);
+    }
+    match (params.is_empty(), literal_writer) {
+        (false, _) => None,
         (true, None) => Some(written),
-        (true, Some(false)) => match replacements.iter().find(|origin| {
-            origin.home.is_some()
-                && origin.home != replaced.home
-                && !origin.names_for_root
-                && origin.users.contains(module)
-        }) {
-            Some(origin) => Some(Arc::new(Expr::Var(origin.target.clone()))),
-            None => Some(written),
-        },
+        (true, Some(writer)) => Some(
+            match replacements
+                .iter()
+                .find(|origin| !origin.names_for_root && origin.home.as_ref() == Some(&writer))
+            {
+                Some(origin) => Arc::new(Expr::Var(origin.target.clone())),
+                None => written,
+            },
+        ),
     }
 }
 
@@ -543,31 +513,68 @@ pub(crate) struct SpecModules {
 }
 
 impl SpecModules {
+    /// The modules of the spec, in the order SANY processes them: a module
+    /// after the modules it extends, then those it instances, in the order it
+    /// names them.
     pub(crate) fn new(spec: &Spec, spec_path: &Path) -> Self {
-        let mut registry = ModuleRegistry::new();
-        let mut modules: Vec<Arc<str>> = Vec::new();
-        let mut pending = used_modules(&spec.extends, &spec.instances);
-        while let Some(module) = pending.pop() {
-            if modules.contains(&module) {
-                continue;
-            }
-            modules.push(module.clone());
-            if crate::stdlib::is_stdlib_module(&module) {
-                continue;
-            }
-            if let Ok(loaded) = registry.load(&module, spec_path) {
-                pending.extend(used_modules(&loaded.extends, &loaded.instances));
-            }
+        let mut found = Self::unlisted(spec_path);
+        for module in used_modules(&spec.extends, &spec.instances) {
+            found.visit(module, &mut Vec::new());
         }
+        found
+    }
+
+    /// The modules found next to `spec_path`, none of them listed yet.
+    fn unlisted(spec_path: &Path) -> Self {
         Self {
-            registry,
+            registry: ModuleRegistry::new(),
             spec_path: spec_path.to_path_buf(),
-            modules,
+            modules: Vec::new(),
         }
+    }
+
+    fn visit(&mut self, module: Arc<str>, visiting: &mut Vec<Arc<str>>) {
+        if self.modules.contains(&module) || visiting.contains(&module) {
+            return;
+        }
+        let used = match crate::stdlib::is_stdlib_module(&module) {
+            true => Vec::new(),
+            false => self
+                .registry
+                .load(&module, &self.spec_path)
+                .map(|loaded| used_modules(&loaded.extends, &loaded.instances))
+                .unwrap_or_default(),
+        };
+        visiting.push(module.clone());
+        for used in used {
+            self.visit(used, visiting);
+        }
+        visiting.pop();
+        self.modules.push(module);
     }
 
     pub(crate) fn contains(&self, module: &str) -> bool {
         self.modules.iter().any(|known| known.as_ref() == module)
+    }
+
+    /// The place of `module` in the order SANY processes the modules.
+    pub(crate) fn rank(&self, module: &str) -> Option<usize> {
+        self.modules
+            .iter()
+            .position(|known| known.as_ref() == module)
+    }
+
+    /// The module whose text writes the definition of `name` that `module`
+    /// reaches, when that definition takes no parameters and is a number or
+    /// string literal.
+    fn literal_writer(&mut self, module: &str, name: &str) -> Option<Arc<str>> {
+        let writer = self.definition_chain(module, name).pop()??;
+        let (params, body) = self.load(&writer)?.definitions.get(name)?;
+        let literal = matches!(
+            body.as_ref(),
+            Expr::Lit(crate::ast::Value::Int(_) | crate::ast::Value::Str(_))
+        );
+        (params.is_empty() && literal).then_some(writer)
     }
 
     /// The module `module` loaded, `None` for a standard module or one that does

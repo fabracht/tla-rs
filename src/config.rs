@@ -1023,12 +1023,27 @@ fn scoped_value_definition_name(name: &str, home: Option<&Arc<str>>) -> Arc<str>
     }
 }
 
+/// One cfg directive scoped to a module, `name <- [M] Def` or `name = [M]
+/// value`, that replaces the definition of `name` in `home` by `target`, with
+/// the value `target` holds for `name = [M] value`; `rank` is the place of `M`
+/// in the order TLC processes the modules.
+struct ScopedDirective {
+    name: Arc<str>,
+    home: Option<Arc<str>>,
+    rank: usize,
+    target: Arc<str>,
+    value: Option<ScopedValue>,
+}
+
 /// Adds the cfg's substitutions scoped to a module, `name <- [M] Def` and
 /// `name = [M] value`, to `overrides`, as TLC applies them: the definition of
 /// `name` that `M` sees is replaced wherever it is used, by `Def`, a definition
 /// the root module sees, or by the value. A substitution for a definition that
-/// already has one without a module keeps that one. An unknown `M`, or a `name`
-/// `M` does not define, is an error for `<-` and ignored for `=`, as in TLC.
+/// already has one without a module keeps that one. Of the directives that
+/// replace the same definition, the one whose `M` TLC processes last wins, as
+/// TLC applies them module by module, a module after those it extends or
+/// instances. An unknown `M`, or a `name` `M` does not define, is an error for
+/// `<-` and ignored for `=`, as in TLC.
 fn add_module_scoped(
     cfg: &TlcConfig,
     spec: &Spec,
@@ -1036,7 +1051,7 @@ fn add_module_scoped(
     view: &mut ModuleView,
     overrides: &mut crate::parser::OperatorOverrides,
 ) -> Result<Vec<ScopedValue>, String> {
-    let mut values = Vec::new();
+    let mut directives = Vec::new();
     for scoped in &cfg.module_substitutions {
         let (name, module, target) = (&scoped.name, &scoped.module, &scoped.replacement);
         let directive = format!("substitution '{name} <- [{module}] {target}'");
@@ -1093,20 +1108,22 @@ fn add_module_scoped(
                 "{directive}: '{target}' must take as many arguments as '{name}' ({expected}), not {found}"
             ));
         }
-        if replaces(overrides, name, home.as_ref()) {
-            continue;
-        }
-        let target = match (constant_value, substituted) {
+        let (target, value) = match (constant_value, substituted) {
             (Some((_, value)), _) => {
                 let definition = scoped_value_definition_name(name, home.as_ref());
-                values.push(scoped_value(definition.clone(), expected, value.clone()));
-                definition
+                let value = scoped_value(definition.clone(), expected, value.clone());
+                (definition, Some(value))
             }
-            (None, Some(definition)) => definition.clone(),
-            (None, None) => target.clone(),
+            (None, Some(definition)) => (definition.clone(), None),
+            (None, None) => (target.clone(), None),
         };
-        let replacement = view.scoped_replacement(name, target, home);
-        overrides.entry(name.clone()).or_default().push(replacement);
+        directives.push(ScopedDirective {
+            name: name.clone(),
+            home,
+            rank: view.rank(module),
+            target,
+            value,
+        });
     }
     for scoped in &cfg.module_constants {
         let (name, module) = (&scoped.name, &scoped.module);
@@ -1117,17 +1134,35 @@ fn add_module_scoped(
             continue;
         };
         let home = Some(home);
-        if replaces(overrides, name, home.as_ref()) {
+        let definition = scoped_value_definition_name(name, home.as_ref());
+        let value = scoped_value(definition.clone(), arity, scoped.replacement.clone());
+        directives.push(ScopedDirective {
+            name: name.clone(),
+            home,
+            rank: view.rank(module),
+            target: definition,
+            value: Some(value),
+        });
+    }
+    let mut winners: Vec<ScopedDirective> = Vec::new();
+    for directive in directives {
+        if replaces(overrides, &directive.name, directive.home.as_ref()) {
             continue;
         }
-        let definition = scoped_value_definition_name(name, home.as_ref());
-        values.push(scoped_value(
-            definition.clone(),
-            arity,
-            scoped.replacement.clone(),
-        ));
-        let replacement = view.scoped_replacement(name, definition, home);
-        overrides.entry(name.clone()).or_default().push(replacement);
+        match winners
+            .iter_mut()
+            .find(|winner| winner.name == directive.name && winner.home == directive.home)
+        {
+            Some(winner) if directive.rank > winner.rank => *winner = directive,
+            Some(_) => {}
+            None => winners.push(directive),
+        }
+    }
+    let mut values = Vec::new();
+    for winner in winners {
+        values.extend(winner.value);
+        let replacement = view.scoped_replacement(&winner.name, winner.target, winner.home);
+        overrides.entry(winner.name).or_default().push(replacement);
     }
     Ok(values)
 }
@@ -1170,6 +1205,23 @@ impl<'a> ModuleView<'a> {
 
     fn is_root(&self, module: &str) -> bool {
         self.root_name.as_deref() == Some(module)
+    }
+
+    /// The place of `module` in the order TLC processes the modules of the
+    /// spec, the root last.
+    fn rank(&self, module: &str) -> usize {
+        if self.is_root(module) {
+            return usize::MAX;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rank) = self
+            .modules
+            .as_ref()
+            .and_then(|modules| modules.rank(module))
+        {
+            return rank;
+        }
+        0
     }
 
     fn contains(&self, module: &str) -> bool {
