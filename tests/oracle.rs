@@ -103,6 +103,200 @@ fn test_should_pass_recursive_fn_under_operator() {
 }
 
 #[test]
+fn test_should_pass_let_recursive_after_definition() {
+    let path = Path::new("test_cases/should_pass/let_recursive_after_definition.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 14),
+        other => panic!(
+            "RECURSIVE after another LET definition declares the operators defined after it (TLC: 14 states), got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_set_map_multi_name_binder() {
+    let path = Path::new("test_cases/should_pass/set_map_multi_name_binder.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 29),
+        other => panic!(
+            "each name of `a, b \\in S` in a set map ranges over S (TLC: 29 states), got: {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_selector() {
+    let path = Path::new("test_cases/should_pass/subexpression_selector.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 5),
+        other => panic!("`Op!:` is the body of Op (TLC: 5 states), got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_selector_binder_arguments() {
+    let path = Path::new("test_cases/should_pass/subexpression_selector_binder_arguments.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!(
+            "`Op(\\E a \\in S, b \\in T : P)!:` and `Ap(LAMBDA a, b : e, x)!:` give Op one argument (TLC: 2 states), got: {other:?}"
+        ),
+    }
+}
+
+/// The definitions of a `test_cases/should_error` fixture that SANY rejects, each
+/// with the message and the line and column tla-rs reports it at, are recorded as
+/// unparsed, and the fixture's cfg invariant, which uses only the definitions
+/// that parse, holds in its one state.
+fn assert_rejected_definitions(fixture: &str, rejected: &[(&str, &str, usize, usize)]) {
+    let path = format!("test_cases/should_error/{fixture}.tla");
+    let input = fs::read_to_string(&path).expect("fixture read");
+    let spec = parse(&input).expect("a definition that fails to parse does not fail the module");
+    for (name, message, line, column) in rejected {
+        let unparsed = spec
+            .unparsed_definition(name)
+            .unwrap_or_else(|| panic!("{name} must not parse, as in SANY"));
+        assert!(unparsed.message.contains(message), "{name}: {unparsed:?}");
+        assert_eq!((unparsed.line, unparsed.column), (*line, *column), "{name}");
+    }
+    match check_spec_file(Path::new(&path)) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 1),
+        other => panic!("the definitions that parse must hold, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_should_error_bound_name_defined_twice() {
+    let twice = "multiply-defined symbol 'a'";
+    assert_rejected_definitions(
+        "bound_name_defined_twice",
+        &[
+            ("MapNames", twice, 4, 21),
+            ("MapBounds", twice, 5, 31),
+            ("MapTuple", twice, 6, 43),
+            ("ForallNames", twice, 7, 22),
+            ("ForallBounds", twice, 8, 32),
+            ("ExistsTuple", twice, 9, 44),
+            ("FnNames", twice, 10, 16),
+            ("FnBounds", twice, 11, 26),
+            ("fn", twice, 12, 16),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_tuple_binder_with_names() {
+    let shared = "a tuple of bound names cannot share its `\\in` with other names";
+    assert_rejected_definitions(
+        "tuple_binder_with_names",
+        &[
+            ("MapTupleFirst", shared, 4, 31),
+            ("MapTupleLast", shared, 5, 33),
+            ("FnTupleFirst", shared, 6, 18),
+            ("ForallTupleFirst", shared, 7, 24),
+            ("ExistsTupleLast", shared, 8, 26),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_let_recursive_redeclared() {
+    let multiple = "multiple declarations or definitions for symbol G";
+    let defined = "operator G already defined or declared";
+    assert_rejected_definitions(
+        "let_recursive_redeclared",
+        &[
+            ("DefinedThenDeclared", multiple, 4, 49),
+            ("DefinedTwice", defined, 5, 29),
+            ("RecursiveDefinedTwice", defined, 6, 57),
+            ("DeclaredTwice", multiple, 7, 48),
+            ("DeclaredTwiceInOne", multiple, 8, 43),
+            (
+                "OtherArity",
+                "definition of G has different arity than its RECURSIVE declaration",
+                9,
+                35,
+            ),
+            (
+                "DeclaredNotDefined",
+                "symbol G declared in RECURSIVE statement but not defined",
+                10,
+                45,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_subexpression_selector_misuse() {
+    assert_rejected_definitions(
+        "subexpression_selector_misuse",
+        &[
+            ("OfVariable", "cannot take subexpression of `x`", 7, 15),
+            ("OfConstant", "cannot take subexpression of `C`", 8, 15),
+            ("OfQuantified", "cannot take subexpression of `b`", 9, 33),
+            ("OfFiltered", "cannot take subexpression of `b`", 10, 29),
+            ("OfMapped", "cannot take subexpression of `b`", 11, 14),
+            (
+                "OfFunctionBound",
+                "cannot take subexpression of `b`",
+                12,
+                36,
+            ),
+            ("OfParameter", "cannot take subexpression of `p`", 13, 19),
+            (
+                "NoArguments",
+                "the operator Op requires 1 arguments",
+                14,
+                16,
+            ),
+            (
+                "TooManyArguments",
+                "function Op expects 1 args, got 2",
+                15,
+                1,
+            ),
+            (
+                "ArgumentsOfConstantOperator",
+                "the operator Y requires 0 arguments",
+                16,
+                33,
+            ),
+            (
+                "LetNoArguments",
+                "the operator L requires 1 arguments",
+                17,
+                36,
+            ),
+            (
+                "LetTooManyArguments",
+                "the operator L requires 1 arguments",
+                18,
+                42,
+            ),
+            (
+                "Twice",
+                "`!:` can be used only after the name of an operator",
+                19,
+                12,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_subexpression_selector_not_a_name() {
+    let not_a_name = "`!:` can be used only after the name of an operator";
+    assert_rejected_definitions(
+        "subexpression_selector_not_a_name",
+        &[
+            ("Parenthesized", not_a_name, 5, 21),
+            ("Primed", not_a_name, 6, 13),
+        ],
+    );
+}
+
+#[test]
 fn test_should_pass_fn_constructor_let_binding() {
     let path = Path::new("test_cases/should_pass/fn_constructor_let_binding.tla");
     let result = check_spec_file_allow_deadlock(path);
@@ -1776,7 +1970,10 @@ Next == \E <<a, a>> \in Pairs : x' = a
     let next = spec
         .unparsed_definition("Next")
         .expect("Next is recorded as unparsed");
-    assert!(next.message.contains("duplicate name 'a'"), "{next:?}");
+    assert!(
+        next.message.contains("multiply-defined symbol 'a'"),
+        "{next:?}"
+    );
     assert_eq!((next.line, next.column), (5, 12), "points at the binder");
 }
 
@@ -1806,6 +2003,77 @@ fn test_should_pass_unbounded_choose_override() {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
         other => panic!("NoValue is the model value NoValue, got: {other:?}"),
     }
+}
+
+/// Unbounded `\A`, `\E`, `\AA` and `\EE` parse (#216): in definitions that are
+/// never used, a `THEOREM` and an instanced module's `ASSUME` (Nano's
+/// `\A data, oldHash, newHash : ...`) they are not evaluated, as in TLC (3
+/// states).
+#[test]
+fn test_should_pass_unbounded_quantifiers() {
+    let path = Path::new("test_cases/should_pass/unbounded_quantifiers/unbounded_quantifiers.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("unbounded_quantifiers.tla should pass, got: {other:?}"),
+    }
+}
+
+/// A root `ASSUME` with an unbounded `\A` is evaluated and fails (#216), as TLC's
+/// "attempted to evaluate an unbounded \A" with exit code 10.
+#[test]
+fn test_should_error_unbounded_quantifier_assume() {
+    let path = Path::new("test_cases/should_error/unbounded_quantifier_assume.tla");
+    let result = check_spec_file(path);
+    match &result {
+        CheckResult::PrepareError(PrepareSpecError::AssumeError(_, e)) => {
+            assert!(e.to_string().contains("unbounded \\A a"), "got: {e}")
+        }
+        other => panic!("the ASSUME must fail to evaluate, got: {other:?}"),
+    }
+    assert_eq!(result.exit_status(false).code(), 10);
+}
+
+/// An unbounded `\E` in an invariant and an unbounded `\A` in `Init` fail when
+/// evaluated (#216), as in TLC (exit code 75).
+#[test]
+fn test_should_error_unbounded_quantifier_evaluated() {
+    let invariant = check_spec_file(Path::new(
+        "test_cases/should_error/unbounded_quantifier_invariant.tla",
+    ));
+    match &invariant {
+        CheckResult::InvariantError(e, ..) => {
+            assert!(e.to_string().contains("unbounded \\E y"), "got: {e}")
+        }
+        other => panic!("the invariant must fail to evaluate, got: {other:?}"),
+    }
+    assert_eq!(invariant.exit_status(false).code(), 75);
+    let init = check_spec_file(Path::new(
+        "test_cases/should_error/unbounded_quantifier_init.tla",
+    ));
+    match &init {
+        CheckResult::InitError(e) => {
+            assert!(e.to_string().contains("unbounded \\A a"), "got: {e}")
+        }
+        other => panic!("Init must fail to evaluate, got: {other:?}"),
+    }
+    assert_eq!(init.exit_status(false).code(), 75);
+}
+
+/// SANY rejects an unbounded quantifier that binds a name twice or mixes bound and
+/// unbounded names (#216).
+#[test]
+fn test_unbounded_quantifier_parse_errors() {
+    let input =
+        "---- MODULE M ----\nTwice == \\A a, a : a = a\nMixed == \\A a \\in {1}, b : a = b\n====\n";
+    let spec = parse(input).expect("a definition that fails to parse does not fail the module");
+    let twice = spec
+        .unparsed_definition("Twice")
+        .expect("Twice is recorded as unparsed");
+    assert!(
+        twice.message.contains("multiply-defined symbol 'a'"),
+        "{twice:?}"
+    );
+    assert!(spec.unparsed_definition("Mixed").is_some());
 }
 
 #[test]
@@ -3480,10 +3748,9 @@ fn test_should_pass_proofs_with_assume_prove() {
 
 #[test]
 fn test_should_error_invariant_that_did_not_parse() {
-    let spec = parse(
-        "VARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInvBounded == x < 3 /\\ \\EE y : y = 1",
-    )
-    .expect("spec parses");
+    let spec =
+        parse("VARIABLE x\nInit == x = 0\nNext == x' = 1 - x\nInvBounded == x < 3 /\\ (x -+-> x)")
+            .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
         CheckResult::InvariantError(e, ..) => {
             let msg = e.to_string();
@@ -3574,6 +3841,11 @@ fn test_should_error_extends_definition_parse_error_named_by_cfg() {
 #[test]
 fn test_should_pass_unused_unsupported_definitions() {
     let path = Path::new("test_cases/should_pass/unused_unsupported_definitions.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(
+        spec.unparsed_definition("Hidden").is_some(),
+        "Hidden must not parse"
+    );
     match check_spec_file(path) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
         other => {
@@ -5199,6 +5471,8 @@ fn test_should_pass_named_assume_theorem() {
 #[test]
 fn test_should_violate_theorem_paren_failure() {
     let path = Path::new("test_cases/should_violate/theorem_paren_failure.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(!spec.definitions.contains_key("T"), "T must not parse");
     let result = check_spec_file(path);
     assert!(
         matches!(result, CheckResult::InvariantViolation(..)),
@@ -5210,6 +5484,11 @@ fn test_should_violate_theorem_paren_failure() {
 #[test]
 fn test_should_violate_definition_paren_failure() {
     let path = Path::new("test_cases/should_violate/definition_paren_failure.tla");
+    let spec = parse(&fs::read_to_string(path).expect("fixture exists")).expect("spec parses");
+    assert!(
+        spec.unparsed_definition("Foo").is_some(),
+        "Foo must not parse"
+    );
     let result = check_spec_file(path);
     assert!(
         matches!(result, CheckResult::InvariantViolation(..)),

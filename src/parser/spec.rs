@@ -37,7 +37,6 @@ impl Parser {
     }
 
     pub fn parse_spec(&mut self) -> Result<Spec> {
-        let mut vars = Vec::new();
         let mut init = None;
         let mut next = None;
         let mut invariants = Vec::new();
@@ -48,6 +47,7 @@ impl Parser {
             self.list_col_stack.clear();
             self.let_scope.clear();
             self.let_instances.clear();
+            self.let_arities.clear();
             match self.peek() {
                 Token::Module => {
                     self.advance();
@@ -61,13 +61,13 @@ impl Parser {
                 }
                 Token::Variables => {
                     self.advance();
-                    let declared = self.parse_declared_names(&vars, true)?;
+                    let declared = self.parse_declared_names(true)?;
                     self.forget_theorems(&declared);
-                    vars.extend(declared);
+                    self.variables.extend(declared);
                 }
                 Token::Constants => {
                     self.advance();
-                    let declared = self.parse_declared_names(&vars, false)?;
+                    let declared = self.parse_declared_names(false)?;
                     self.forget_theorems(&declared);
                     self.constants.extend(declared);
                 }
@@ -79,7 +79,7 @@ impl Parser {
                         self.advance();
                         self.advance();
                         let expr = self.parse_expr()?;
-                        if self.constants.contains(&name) || vars.contains(&name) {
+                        if self.constants.contains(&name) || self.variables.contains(&name) {
                             self.assumes.push(expr);
                             continue;
                         }
@@ -96,7 +96,7 @@ impl Parser {
                     if let Token::Ident(name) = self.peek().clone()
                         && *self.peek_n(1) == Token::EqEq
                         && !self.constants.contains(&name)
-                        && !vars.contains(&name)
+                        && !self.variables.contains(&name)
                     {
                         self.advance();
                         self.advance();
@@ -337,7 +337,7 @@ impl Parser {
         }
 
         Ok(Spec {
-            vars,
+            vars: self.variables.clone(),
             constants: self.constants.clone(),
             extends: self.extends.clone(),
             definitions: all_defs,
@@ -469,7 +469,7 @@ impl Parser {
     }
 
     /// The position of the bracket closing the one at `open`.
-    fn closing_bracket(&self, open: usize) -> Option<usize> {
+    pub(super) fn closing_bracket(&self, open: usize) -> Option<usize> {
         let mut depth = 0usize;
         for (index, token) in self.tokens.iter().enumerate().skip(open) {
             match token.value {
@@ -492,7 +492,7 @@ impl Parser {
     }
 
     /// The number of comma-separated items from `start` to `end`.
-    fn top_level_items(&self, start: usize, end: usize) -> usize {
+    pub(super) fn top_level_items(&self, start: usize, end: usize) -> usize {
         match end > start {
             true => {
                 1 + self
@@ -688,19 +688,21 @@ impl Parser {
     /// A module may declare its variables and constants over several statements. As
     /// in SANY, declaring a name again with the same kind is a warning and the name is
     /// declared once, while a name that is both a variable and a constant is an error.
-    fn parse_declared_names(
-        &mut self,
-        vars: &[Arc<str>],
-        variables: bool,
-    ) -> Result<Vec<Arc<str>>> {
+    fn parse_declared_names(&mut self, variables: bool) -> Result<Vec<Arc<str>>> {
         let mut names: Vec<Arc<str>> = Vec::new();
         loop {
             let span = self.current_span();
             let name = self.parse_param()?;
             let (same_kind, other_kind) = if variables {
-                (vars.contains(&name), self.constants.contains(&name))
+                (
+                    self.variables.contains(&name),
+                    self.constants.contains(&name),
+                )
             } else {
-                (self.constants.contains(&name), vars.contains(&name))
+                (
+                    self.constants.contains(&name),
+                    self.variables.contains(&name),
+                )
             };
             if other_kind {
                 return Err(ParseError::new(format!(
@@ -774,6 +776,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Var(_)
         | Expr::Prime(_)
         | Expr::OldValue
+        | Expr::Unbounded(..)
         | Expr::JavaTime
         | Expr::SystemTime
         | Expr::Any

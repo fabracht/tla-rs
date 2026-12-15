@@ -66,6 +66,7 @@ Cross-checked against:
 | `{e : x \in S}` | | Set map |
 | `{<<x, y>> \in S : P}` | | Set filter with tuple binder |
 | `{e : <<x, y>> \in S}` | | Set map with tuple binder |
+| `{e : x, y \in S, z \in T}` | | Set map with several names per bound, each ranging over its set; a name bound twice, or a tuple binder sharing its `\in` with other names, is an error, as in SANY |
 | `Cardinality(S)` | | Set cardinality (FiniteSets) |
 | `IsFiniteSet(S)` | | Finiteness test (FiniteSets): TRUE for every set tla-rs can enumerate, including the default bounded `Nat` and `Int`; FALSE for `STRING`, and for `Nat`/`Int` under `--symbolic-integers`; an error for `Seq(S)` |
 | `BOOLEAN` | | The set `{FALSE, TRUE}` |
@@ -83,6 +84,8 @@ Cross-checked against:
 | `CHOOSE x \in S : P` | | Bounded Hilbert choice |
 | `CHOOSE x : x \notin S` | | Unbounded: an error, as in TLC; replace the definition with a model value in the cfg (`CONSTANT NoVal = NoVal`, or `NoVal = [M] NoVal` for the definition in a module `M` the spec instances) |
 | `CHOOSE x : x = e` | | Unbounded: an error, as in TLC; bound it (`CHOOSE x \in S : x = e`) |
+| `\A x, y : P`, `\E x : P` | | Unbounded: parsed, and an error when evaluated, as in TLC ("attempted to evaluate the unbounded \A x"), so a module that states one in an unused definition, a `THEOREM` or an instanced module's `ASSUME` loads; a root `ASSUME` is evaluated, as in TLC. Bound and unbounded names do not mix (`\A x \in S, y : P`), as in SANY |
+| `\AA x : F`, `\EE x : F` | | Temporal quantifiers: parsed, and an error when evaluated or checked as a property, as in TLC |
 
 ### Function Operators
 | ASCII | Unicode | Description |
@@ -199,13 +202,14 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
 | `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
-| `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`) |
+| `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`), at the top level or anywhere in a `LET`; in a `LET`, a name defined or declared twice, or declared and not defined with the declared arguments, is an error, as in SANY |
 | `Op(F(_, _), _ \oplus _, x) == e` | Operator parameters, also infix ones named by a symbol a module may define (`_ \oplus _`, `_ \prec _`, `_ ** _`); the argument for one is an operator name, a `LAMBDA`, or an infix operator written alone (`Op(\cup, +, 1)`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
 | `I == INSTANCE M WITH p <- e` | Named instantiation, in the root, in a module it extends, or in an instanced module (one per instance of that module, with its `WITH` applied); `I!Op` reaches every definition of M, those M gets through `EXTENDS` and unnamed `INSTANCE` included |
 | `A(x) == INSTANCE M WITH p <- e` | Parameterized module instantiation |
 | `A!Op(args)` | Qualified call to instance operator |
 | `A(x)!Op(args)` | Qualified call to parameterized instance operator |
+| `Op!:` | The body of `Op` (a definition, theorem or named assumption), applied to as many arguments as `Op` takes; after a variable, constant, bound name or parameter it is an error, as in SANY. `I!Op!:` has the arity of `I!Op` checked when evaluated. The other subexpression selectors (`Op!1`, `Op!<<`, labels) do not parse |
 | `LET I == INSTANCE M WITH p <- e IN body`, `LET I(x) == INSTANCE M ... IN body` | Instantiation in a `LET`, in the root or any module; the `WITH` expressions may use operator parameters, bound variables and earlier `LET` definitions, and a `LET` definition named like a constant or variable of M is substituted for it. Where an instance of the same name is already in scope, that one applies, as in TLC, with a warning. A `WITH` expression cannot use a `LAMBDA` parameter ("undefined variable"), and a `LET` instance in the module of a parameterized instance is not found, as for any named instance there ([#254](https://github.com/fabracht/tla-rs/issues/254)) |
 | `LOCAL` | Local definitions and instances (not exported) |
 | `Label::` | Action labels (consumed by parser, used for action naming) |
@@ -319,9 +323,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ### Other Missing
 | Feature | Description |
 |---------|-------------|
-| Unbounded `\E` / `\A` | `\E x : P` / `\A x : P` without domain (the universe cannot be enumerated). Unbounded `CHOOSE` is supported for the `x \notin S` and `x = e` patterns. |
 | User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Symbol operators have SANY's precedence; backslash names that tla-rs does not build in, such as `\prec` and `\star`, parse at the additive level ([#468](https://github.com/fabracht/tla-rs/issues/468)). Infix definitions work in a `LET` too (`LET a \succ b == a > b IN 2 \succ 1`). |
-| Temporal quantifiers | `\EE x : F` and `\AA x : F` do not parse. |
 | `-+->` | The "while-plus" operator does not parse. |
 
 ---

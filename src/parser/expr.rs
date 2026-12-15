@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ast::{Expr, Value};
+use crate::ast::{Expr, Quantifier, Value};
 use crate::lexer::Token;
 
 use super::error::{ParseError, Result};
@@ -478,6 +478,46 @@ impl Parser {
 
     pub(super) fn parse_quantifier_body(&mut self) -> Result<Expr> {
         self.in_own_segment(|parser| parser.parse_implication(Self::parse_quantifier_or))
+    }
+
+    fn unbounded_binders_at(&self, offset: usize) -> bool {
+        let mut at = offset;
+        while matches!(self.peek_n(at), Token::Ident(_)) {
+            match self.peek_n(at + 1) {
+                Token::Colon => return true,
+                Token::Comma => at += 2,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn parse_unbounded_quantifier(&mut self, quantifier: Quantifier) -> Result<Expr> {
+        let mut names = vec![self.expect_ident()?];
+        while *self.peek() == Token::Comma {
+            self.advance();
+            let span = self.current_span();
+            let name = self.expect_ident()?;
+            if names.contains(&name) {
+                return Err(
+                    ParseError::new(format!("multiply-defined symbol '{name}'")).with_span(span)
+                );
+            }
+            names.push(name);
+        }
+        self.expect(Token::Colon)?;
+        let body = self.parse_quantifier_body()?;
+        Ok(names.into_iter().rev().fold(body, |body, name| {
+            let domain = Box::new(Expr::Unbounded(quantifier, name.clone()));
+            match quantifier {
+                Quantifier::Forall | Quantifier::TemporalForall => {
+                    Expr::Forall(name, domain, Box::new(body))
+                }
+                Quantifier::Exists | Quantifier::TemporalExists => {
+                    Expr::Exists(name, domain, Box::new(body))
+                }
+            }
+        }))
     }
 
     fn parse_quantifier_or(&mut self) -> Result<Expr> {
@@ -1143,6 +1183,25 @@ impl Parser {
                 self.advance();
                 self.parse_lambda()
             }
+            Token::Exists if self.unbounded_binders_at(1) => {
+                self.advance();
+                self.parse_unbounded_quantifier(Quantifier::Exists)
+            }
+            Token::Forall if self.unbounded_binders_at(1) => {
+                self.advance();
+                self.parse_unbounded_quantifier(Quantifier::Forall)
+            }
+            Token::CustomOp(name)
+                if matches!(&**name, "AA" | "EE") && self.unbounded_binders_at(1) =>
+            {
+                let quantifier = if &**name == "AA" {
+                    Quantifier::TemporalForall
+                } else {
+                    Quantifier::TemporalExists
+                };
+                self.advance();
+                self.parse_unbounded_quantifier(quantifier)
+            }
             Token::Exists => {
                 self.advance();
                 self.parse_quantifier(true)
@@ -1252,6 +1311,7 @@ impl Parser {
             Prime(v) => Prime(v.clone()),
             Lit(x) => Lit(x.clone()),
             OldValue => OldValue,
+            Unbounded(quantifier, name) => Unbounded(*quantifier, name.clone()),
             Unparsed(unparsed) => Unparsed(unparsed.clone()),
             JavaTime => JavaTime,
             SystemTime => SystemTime,
@@ -1515,6 +1575,12 @@ impl Parser {
     }
 
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
+        if *self.peek_n(1) == Token::Colon {
+            self.check_selected_operator(self.pos)?;
+            self.advance();
+            self.advance();
+            return Ok(expr);
+        }
         self.expect(Token::Bang)?;
         let op_name = self.expect_ident()?;
         let mut args = Vec::new();
@@ -1539,6 +1605,122 @@ impl Parser {
             other => other,
         };
         Ok(Expr::QualifiedCall(Box::new(instance), op_name, args))
+    }
+}
+
+impl Parser {
+    /// SANY's checks of the selector `Op!:` whose `!` is the token at `bang`: it
+    /// follows a name, applied to as many arguments as that operator takes, and
+    /// the name is a definition, not a variable, a constant or a bound name.
+    /// An operator of an instance, `I!Op!:`, is checked where it is evaluated.
+    fn check_selected_operator(&self, bang: usize) -> Result<()> {
+        let token = |index: usize| self.tokens.get(index).map(|token| &token.value);
+        let not_a_name = || {
+            ParseError::new("`!:` can be used only after the name of an operator")
+                .with_span(self.current_span())
+        };
+        let before = bang.checked_sub(1).ok_or_else(not_a_name)?;
+        let (name_at, arguments, span) = match token(before) {
+            Some(Token::RParen) => {
+                let open = self.opening_bracket(before).ok_or_else(not_a_name)?;
+                let name_at = open.checked_sub(1).ok_or_else(not_a_name)?;
+                let arguments = self
+                    .call_arguments
+                    .filter(|(end, _)| *end == bang)
+                    .map(|(_, arguments)| arguments);
+                let span = self.tokens.get(open).ok_or_else(not_a_name)?.span;
+                (name_at, arguments, span)
+            }
+            Some(Token::Colon) => {
+                let span = self.tokens.get(before).ok_or_else(not_a_name)?.span;
+                return Err(
+                    ParseError::new("`!:` can be used only after the name of an operator")
+                        .with_span(span),
+                );
+            }
+            _ => {
+                let span = self.tokens.get(before).ok_or_else(not_a_name)?.span;
+                (before, Some(0), span)
+            }
+        };
+        let qualified = name_at.checked_sub(1).and_then(token) == Some(&Token::Bang);
+        let (name, arity) = match token(name_at) {
+            Some(Token::Ident(_)) if qualified => return Ok(()),
+            Some(Token::Ident(name)) => (
+                name.clone(),
+                self.selected_operator_arity(name).map_err(|error| {
+                    error.with_span(self.tokens.get(name_at).map_or(span, |token| token.span))
+                })?,
+            ),
+            Some(other) => match crate::lexer::builtin_operator(other) {
+                Some((name, arity)) => (Arc::from(name), Some(arity)),
+                None => return Err(not_a_name()),
+            },
+            None => return Err(not_a_name()),
+        };
+        match (arity, arguments) {
+            (Some(arity), Some(arguments)) if arity != arguments => Err(ParseError::new(format!(
+                "the operator {name} requires {arity} arguments"
+            ))
+            .with_span(span)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The argument count of the operator `name` a selector names, `None` when it
+    /// is not known here: a `RECURSIVE` operator not defined yet, or a name the
+    /// module may take from a module it extends or instantiates without a name.
+    fn selected_operator_arity(&self, name: &Arc<str>) -> Result<Option<usize>> {
+        if let Some((_, arity)) = self
+            .let_arities
+            .iter()
+            .rev()
+            .find(|(let_name, _)| let_name == name)
+        {
+            return Ok(Some(*arity));
+        }
+        if let Some((params, _)) = self.fn_definitions.get(name) {
+            return Ok(Some(params.len()));
+        }
+        if self.definitions.contains_key(name) {
+            return Ok(Some(0));
+        }
+        if let Some(arity) = super::builtin_arity(name) {
+            return Ok(Some(arity));
+        }
+        let declared = self.variables.contains(name) || self.constants.contains(name);
+        let imported = self
+            .extends
+            .iter()
+            .any(|module| !crate::stdlib::is_stdlib_module(module))
+            || self
+                .instances
+                .iter()
+                .any(|instance| instance.alias.is_none());
+        if self.recursive_names.contains(name) || (!declared && imported) {
+            return Ok(None);
+        }
+        Err(ParseError::new(format!(
+            "cannot take subexpression of `{name}`"
+        )))
+    }
+
+    /// The bracket that the closing bracket at `close` closes.
+    fn opening_bracket(&self, close: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for index in (0..=close).rev() {
+            match self.tokens.get(index)?.value {
+                Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => depth += 1,
+                Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }
 
