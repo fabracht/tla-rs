@@ -4979,14 +4979,11 @@ fn test_should_violate_unchanged_function_application() {
 #[test]
 fn test_should_error_unchanged_primed_application() {
     let input = "---- MODULE M ----\nVARIABLE f\nInit == f = <<0, 0>>\nNext == f' = f /\\ UNCHANGED f[1]'\n====\n";
-    let error = match parse(input) {
-        Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
-            Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
-            other => panic!("Next must not parse, got: {other:?}"),
-        },
-        Err(error) => error.message,
-    };
-    assert!(error.contains("cannot be primed"), "{error}");
+    let error = next_parse_error(input);
+    assert!(
+        error.contains("precedence conflict between `UNCHANGED` and `'`"),
+        "SANY reports a precedence conflict between UNCHANGED and ', got: {error}"
+    );
 }
 
 /// Text after a `----` separator on its line is module text, as in SANY
@@ -7398,15 +7395,72 @@ fn test_should_error_unchanged_expression_leaves_variables_unassigned() {
     }
 }
 
-#[test]
-fn test_should_error_unchanged_expression_with_prime() {
-    let input = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x /\\ UNCHANGED (x' + 1)\n====\n";
-    let error = match parse(input) {
+fn next_parse_error(input: &str) -> String {
+    match parse(input) {
         Ok(spec) => match spec.definitions.get("Next").map(|(_, body)| body.as_ref()) {
             Some(tla_checker::ast::Expr::Unparsed(unparsed)) => unparsed.message.clone(),
             other => panic!("Next must not parse, got: {other:?}"),
         },
         Err(error) => error.message,
-    };
+    }
+}
+
+#[test]
+fn test_should_error_unchanged_expression_with_prime() {
+    let input = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x' = x /\\ UNCHANGED (x' + 1)\n====\n";
+    let error = next_parse_error(input);
     assert!(error.contains("cannot be primed"), "{error}");
+}
+
+#[test]
+fn test_should_error_unchanged_of_primed_operand_in_any_form() {
+    for name in [
+        "unchanged_primed_operator_argument",
+        "unchanged_primed_index",
+        "unchanged_primed_definition_in_tuple",
+    ] {
+        let path = format!("test_cases/should_error/{name}.tla");
+        let input = fs::read_to_string(&path).expect("failed to read spec file");
+        let error = next_parse_error(&input);
+        assert!(
+            error.contains("cannot be primed"),
+            "{name}: SANY reports a level error in applying UNCHANGED, got: {error}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_of_suffixed_parentheses_and_tuple() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_suffix_after_parentheses.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_of_let_reducing_to_variable() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_let_of_variable.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_unchanged_tuple_of_index_and_variable() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/unchanged_tuple_of_index.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {inference}: TLC finds 2 distinct states, got: {result:?}"
+        );
+    }
 }
