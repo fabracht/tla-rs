@@ -14,11 +14,14 @@
 //! The default engine; the legacy candidate-inference engine remains available
 //! for one release as an escape hatch (`TLA_ENGINE=inference`).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{
-    collect_disjuncts_with_labels, contains_prime_ref, let_definition, refers_through_definitions,
+    collect_disjuncts_with_labels, contains_prime_ref, let_definition, references_state,
+    refers_through_definitions,
 };
 use super::compare::values_equal;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, expand_unchanged_vars};
@@ -114,6 +117,45 @@ pub(crate) struct WalkCtx<'a> {
     /// needs it: TLC evaluates `v` on the partial successor, so `A` may leave the
     /// variables outside `v` unassigned, and only those.
     pub partial_successors: bool,
+    /// Whether the action walked can run a side effect at all
+    /// (`performs_side_effect`); without one no branch is walked for its effects.
+    pub side_effects: SideEffects<'a>,
+}
+
+/// Whether an action can run a side effect: known, or worked out from the action
+/// the first time it is asked, once for every walk context cloned from it.
+#[derive(Clone)]
+pub(crate) struct SideEffects<'a> {
+    action: Option<(&'a Expr, &'a Definitions)>,
+    known: Rc<Cell<Option<bool>>>,
+}
+
+impl<'a> SideEffects<'a> {
+    pub(crate) fn known(effects: bool) -> Self {
+        Self {
+            action: None,
+            known: Rc::new(Cell::new(Some(effects))),
+        }
+    }
+
+    fn of(action: &'a Expr, defs: &'a Definitions) -> Self {
+        Self {
+            action: Some((action, defs)),
+            known: Rc::new(Cell::new(None)),
+        }
+    }
+
+    fn get(&self) -> bool {
+        match (self.known.get(), self.action) {
+            (Some(effects), _) => effects,
+            (None, Some((action, defs))) => {
+                let effects = performs_side_effect(action, defs);
+                self.known.set(Some(effects));
+                effects
+            }
+            (None, None) => false,
+        }
+    }
 }
 
 impl WalkCtx<'_> {
@@ -234,6 +276,7 @@ pub(crate) fn walk_init(
         phase: Phase::Init,
         require_total: true,
         partial_successors: false,
+        side_effects: SideEffects::known(false),
     };
     let mut results = Vec::new();
     {
@@ -276,6 +319,7 @@ pub(crate) fn walk_action_enabled(
         phase: Phase::Next,
         require_total: false,
         partial_successors: false,
+        side_effects: SideEffects::of(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -311,6 +355,7 @@ pub(crate) fn walk_action_successors(
         phase: Phase::Next,
         require_total: true,
         partial_successors: true,
+        side_effects: SideEffects::of(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -355,9 +400,15 @@ fn walk_inner(
     if ctx.satisfied(run) {
         return Ok(());
     }
-    if ctx.phase == Phase::Next
+    let primeless = ctx.phase == Phase::Next
         && !matches!(node, Expr::And(_, _))
-        && !contains_prime_ref(node, ctx.defs)
+        && !contains_prime_ref(node, ctx.defs);
+    let walks_primeless = primeless
+        && ctx.side_effects.get()
+        && branches_as_action(node, ctx.defs, &mut Vec::new())
+        && branch_runs_side_effect(node, cont, ctx);
+    if primeless
+        && !walks_primeless
         && let Ok(b) = eval_bool(node, env, ctx.defs)
     {
         return if b {
@@ -368,7 +419,9 @@ fn walk_inner(
     }
     if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
         && every_variable_assigned(env, ctx, run)
-        && (ctx.phase == Phase::Init || run.action.is_some() || !may_label(node, ctx.defs))
+        && (ctx.phase == Phase::Init
+            || ((run.action.is_some() || !may_label(node, ctx.defs))
+                && !branch_runs_side_effect(node, cont, ctx)))
     {
         return if eval_bool(node, env, ctx.defs)? {
             advance(cont, env, ctx, run)
@@ -382,7 +435,7 @@ fn walk_inner(
             walk(l, &Cont::Cons(r, mark, cont), env, ctx, run)
         }
 
-        Expr::Or(_, _) if run.action.is_none() => {
+        Expr::Or(_, _) if run.action.is_none() && !walks_primeless => {
             for (disjunct, label) in collect_disjuncts_with_labels(node, ctx.defs) {
                 match label {
                     Some(name) => walk_named(name, disjunct.as_ref(), cont, env, ctx, run)?,
@@ -397,6 +450,9 @@ fn walk_inner(
         }
 
         Expr::Var(name) => match ctx.defs.get(name) {
+            Some((params, body)) if params.is_empty() && walks_primeless => {
+                walk(&body.clone(), cont, env, ctx, run)
+            }
             Some((params, body)) if params.is_empty() => {
                 walk_named(name.clone(), &body.clone(), cont, env, ctx, run)
             }
@@ -406,17 +462,15 @@ fn walk_inner(
             Some((params, body)) if params.len() == args.len() => {
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
-                walk_named(
-                    name.clone(),
-                    &substitute_expr(body, &subs),
-                    cont,
-                    env,
-                    ctx,
-                    run,
-                )
+                let bound = substitute_expr(body, &subs);
+                match walks_primeless {
+                    true => walk(&bound, cont, env, ctx, run),
+                    false => walk_named(name.clone(), &bound, cont, env, ctx, run),
+                }
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
+        Expr::LabeledAction(_, inner) if walks_primeless => walk(inner, cont, env, ctx, run),
         Expr::LabeledAction(label, inner) => walk_named(label.clone(), inner, cont, env, ctx, run),
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
@@ -497,6 +551,7 @@ fn walk_inner(
                     phase: ctx.phase,
                     require_total: ctx.require_total,
                     partial_successors: ctx.partial_successors,
+                    side_effects: ctx.side_effects.clone(),
                 };
                 return walk(body, cont, env, &sub_ctx, run);
             }
@@ -546,6 +601,117 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
             Expr::Or(_, _) => names_a_disjunct(expr),
             _ => false,
         })
+}
+
+/// Whether `node` is the body of a definition without arguments that reads no
+/// state, as the parser inlines it.
+fn is_constant_definition(node: &Expr, ctx: &WalkCtx<'_>) -> bool {
+    ctx.defs.values().any(|(params, body)| {
+        params.is_empty() && body.as_ref() == node && !references_state(body, ctx.vars, ctx.defs)
+    })
+}
+
+/// Whether evaluating `node` can run a side effect TLC makes observable
+/// (`TLCSet`, `Print`, `PrintT`, `Assert`), directly or through the definitions
+/// and instance operators it calls. TLC's `getNextStates` takes every disjunct
+/// and every witness of an action, even once every variable is assigned, so an
+/// action whose branches run such a side effect is walked branch by branch; any
+/// other is evaluated as one boolean, which yields the same successors without the
+/// exponential walk.
+pub(crate) fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(node, defs, &|expr| match expr {
+        Expr::TLCSet(_, _) | Expr::Print(_, _) | Expr::PrintT(_) | Expr::Assert(_, _) => true,
+        Expr::QualifiedCall(instance, _, _) => instance_performs_side_effect(instance),
+        _ => false,
+    })
+}
+
+/// Whether a definition of the instance `instance` can run a side effect; an
+/// instance that is not resolved statically (a parameterized one) is assumed to.
+fn instance_performs_side_effect(instance: &Expr) -> bool {
+    let Expr::Var(alias) = instance else {
+        return true;
+    };
+    super::global_state::resolved_instance_definitions(alias).is_none_or(|instance_defs| {
+        instance_defs.values().any(|(_, body)| {
+            refers_through_definitions(body, &instance_defs, &|expr| {
+                matches!(
+                    expr,
+                    Expr::TLCSet(_, _)
+                        | Expr::Print(_, _)
+                        | Expr::PrintT(_)
+                        | Expr::Assert(_, _)
+                        | Expr::QualifiedCall(..)
+                )
+            })
+        })
+    })
+}
+
+/// Whether `node` or the rest of the action after it, `cont`, can run a side
+/// effect (`performs_side_effect`): TLC runs that rest once for every disjunct and
+/// every witness of `node`, unless `node` is a constant definition, which TLC
+/// evaluates once, before the search, and uses as a value.
+fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> bool {
+    if !ctx.side_effects.get() || is_constant_definition(node, ctx) {
+        return false;
+    }
+    let defs = ctx.defs;
+    let mut current = cont;
+    let mut runs = performs_side_effect(node, defs);
+    while !runs {
+        match current {
+            Cont::Nil => break,
+            Cont::Cons(head, _, tail) => {
+                runs = performs_side_effect(head, defs);
+                current = tail;
+            }
+            Cont::Slice(items, _, tail) => {
+                runs = items.iter().any(|item| performs_side_effect(item, defs));
+                current = tail;
+            }
+        }
+    }
+    runs
+}
+
+/// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position:
+/// through conjunctions, `\A`, the branches of `IF`/`CASE`, the conclusion of
+/// `=>`, `LET`, labels, operator calls and instance operators (assumed to).
+fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+    match node {
+        Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..) => true,
+        Expr::And(l, r) | Expr::Let(_, l, r) => {
+            branches_as_action(l, defs, seen) || branches_as_action(r, defs, seen)
+        }
+        Expr::If(_, then_branch, else_branch) => {
+            branches_as_action(then_branch, defs, seen)
+                || branches_as_action(else_branch, defs, seen)
+        }
+        Expr::Case(branches) => branches
+            .iter()
+            .any(|(_, body)| branches_as_action(body, defs, seen)),
+        Expr::Forall(_, _, body)
+        | Expr::Implies(_, body)
+        | Expr::LabeledAction(_, body)
+        | Expr::DiamondAction(body, _) => branches_as_action(body, defs, seen),
+        Expr::Var(name) => definition_branches(name, defs, seen),
+        Expr::FnCall(name, args) => {
+            args.iter().any(|arg| branches_as_action(arg, defs, seen))
+                || definition_branches(name, defs, seen)
+        }
+        _ => false,
+    }
+}
+
+fn definition_branches(name: &Arc<str>, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+    match defs.get(name) {
+        Some((_, body)) if !seen.contains(name) => {
+            seen.push(name.clone());
+            branches_as_action(body, defs, seen)
+        }
+        _ => false,
+    }
 }
 
 /// Walk a named action's body, attributing the successors it emits to `label`
@@ -1011,6 +1177,7 @@ fn walk_qualified_call(
         phase: ctx.phase,
         require_total: ctx.require_total,
         partial_successors: ctx.partial_successors,
+        side_effects: ctx.side_effects.clone(),
     };
     walk(&bound_body, cont, env, &sub_ctx, run)
 }
