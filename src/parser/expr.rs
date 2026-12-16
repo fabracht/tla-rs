@@ -1453,6 +1453,7 @@ impl Parser {
                         bound.extend(following_let_operators(body).into_iter().filter(|name| {
                             !self.definitions.contains_key(name)
                                 && !self.fn_definitions.contains_key(name)
+                                && !self.module_recursive_names.contains(name)
                         }));
                         bound.extend(params.iter().cloned());
                         let op_body = self.prime_distribute(op_body, bound);
@@ -1763,8 +1764,8 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
 
 /// The operators with parameters that the `LET`s around `body` define next: a
 /// `RECURSIVE` operator may call any of them. The chain also holds the `LET`s of
-/// calls inlined in `body`, so a name already defined in the module is not one
-/// of them: a `LET` may not redefine it.
+/// calls inlined in `body`, so a name the module already defines or declares
+/// `RECURSIVE` is not one of them: a `LET` may not redefine it.
 fn following_let_operators(body: &Expr) -> Vec<Arc<str>> {
     let mut names = Vec::new();
     let mut current = body;

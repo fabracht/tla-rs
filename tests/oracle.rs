@@ -8015,8 +8015,9 @@ fn test_should_pass_next_reads_queue_after_checked_state() {
 /// recursive function defined in the `LET` reads itself unprimed, and so do
 /// mutually recursive operators, also with a definition between them, and a
 /// `RECURSIVE` module operator the `LET` operator calls next to an inlined call
-/// whose own `LET` has its name (#274). TLC: no error, with 2, 3, 4, 4, 4, 4, 4
-/// and 4 distinct states.
+/// whose own `LET` has its name, also when the module operator is defined after
+/// the call (#274). TLC: no error, with 2, 3, 4, 4, 4, 4, 4, 4 and 4 distinct
+/// states.
 #[test]
 fn test_should_pass_primed_let_operator() {
     let cases = [
@@ -8028,6 +8029,7 @@ fn test_should_pass_primed_let_operator() {
         ("primed_let_mutual_recursion", 4),
         ("primed_let_mutual_recursion_apart", 4),
         ("primed_let_operator_calls_module_operator", 4),
+        ("primed_let_operator_calls_later_module_operator", 4),
     ];
     for (name, distinct) in cases {
         let path = format!("test_cases/should_pass/primed_let_operator/{name}.tla");
