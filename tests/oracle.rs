@@ -8038,6 +8038,31 @@ fn test_should_pass_primed_let_operator() {
     }
 }
 
+/// An `INSTANCE ... WITH` substitution for an infix constant, `CONSTANT _\preceq_`,
+/// takes the infix symbol on the left of `<-` and on the right an operator symbol
+/// alone (`\leq`, `<`, a user infix operator), an operator name or a `LAMBDA`,
+/// also as the last substitution, before `IN` in a `LET` instance (#262). TLC: no error, 1 distinct state each.
+#[test]
+fn test_should_pass_instance_infix_substitution() {
+    let cases = [
+        "instance_infix_builtin",
+        "instance_infix_lambda",
+        "instance_infix_named_operator",
+        "instance_infix_last_substitution",
+        "instance_infix_user_operator",
+        "instance_infix_let",
+    ];
+    for name in cases {
+        let path = format!("test_cases/should_pass/instance_infix_substitution/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 1),
+                "{name}, inference engine: {inference}: TLC finds 1 state, got: {result:?}"
+            );
+        }
+    }
+}
+
 /// `(LET f(a) == a + x IN f(y))' = 2 * x + 1` holds only when `y' = x`, so `Inv`
 /// fails on the second step, as in TLC (3-state trace) (#274).
 #[test]
@@ -8061,6 +8086,19 @@ fn test_should_violate_primed_call_argument_named_like_parameter() {
         assert!(
             matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 3),
             "inference engine: {inference}: TLC reports a 3-state trace, got: {result:?}"
+        );
+    }
+}
+
+/// `\preceq <- \geq` makes `1 \preceq 2` false, so `Inv == I!Ok` is violated, as
+/// in TLC (#262).
+#[test]
+fn test_should_violate_instance_infix_substitution_value() {
+    let path = "test_cases/should_violate/instance_infix_substitution/instance_infix_substitution_value.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(..)),
+            "inference engine: {inference}: TLC reports Inv violated, got: {result:?}"
         );
     }
 }

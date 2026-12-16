@@ -648,17 +648,21 @@ impl Parser {
         let name = match self.peek() {
             Token::CustomOp(name) => name.clone(),
             token => Self::infix_op_name(token).filter(|name| {
-                self.user_infix_ops.contains(name) || self.infix_params.contains(name)
+                self.user_infix_ops.contains(name)
+                    || self.infix_params.contains(name)
+                    || self.infix_constants.contains(name)
             })?,
         };
         if InfixLevel::of(&name) != level {
             return None;
         }
-        Some(if self.infix_params.contains(&name) {
-            crate::ast::infix_key(&name)
-        } else {
-            name
-        })
+        Some(
+            if self.infix_params.contains(&name) || self.infix_constants.contains(&name) {
+                crate::ast::infix_key(&name)
+            } else {
+                name
+            },
+        )
     }
 
     pub(super) fn parse_fn_merge(&mut self) -> Result<Expr> {
