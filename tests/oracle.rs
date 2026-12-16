@@ -7882,3 +7882,39 @@ fn test_should_pass_unchanged_tuple_of_index_and_variable() {
         );
     }
 }
+
+/// Priming a `LET` that defines an operator with parameters primes the operator's
+/// body, not its parameters, and a call of it primes only its arguments, also when
+/// the body reads an outer `LET` name or calls itself (`RECURSIVE`) (#274). TLC:
+/// no error, with 2, 3, 4 and 4 distinct states.
+#[test]
+fn test_should_pass_primed_let_operator() {
+    let cases = [
+        ("primed_let_operator", 2),
+        ("primed_let_operator_reads_let_name", 3),
+        ("primed_let_operator_two_parameters", 4),
+        ("primed_let_recursive_operator", 4),
+    ];
+    for (name, distinct) in cases {
+        let path = format!("test_cases/should_pass/primed_let_operator/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == distinct),
+                "{name}, inference engine: {inference}: TLC finds {distinct} states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `(LET f(a) == a + x IN f(y))' = 2 * x + 1` holds only when `y' = x`, so `Inv`
+/// fails on the second step, as in TLC (3-state trace) (#274).
+#[test]
+fn test_should_violate_primed_let_operator_value() {
+    let path = "test_cases/should_violate/primed_let_operator/primed_let_operator_value.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 3),
+            "inference engine: {inference}: TLC reports a 3-state trace, got: {result:?}"
+        );
+    }
+}

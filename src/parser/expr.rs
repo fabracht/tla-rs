@@ -1289,7 +1289,9 @@ impl Parser {
     /// sites, so `NonNegative'` reaches here as its body and primes correctly. A
     /// call left uninlined (to a `RECURSIVE` operator or an `INSTANCE`'s operator,
     /// say) is evaluated whole in the next state: priming its arguments alone would
-    /// leave its body reading the current one.
+    /// leave its body reading the current one. An operator defined by a `LET` inside
+    /// the primed expression has its body primed here, so a call of it primes only
+    /// its arguments.
     pub(super) fn prime_distribute(&self, expr: &Expr, bound: &mut Vec<Arc<str>>) -> Expr {
         use Expr::*;
         let un = |e: &Expr, b: &mut Vec<Arc<str>>| Box::new(self.prime_distribute(e, b));
@@ -1444,7 +1446,21 @@ impl Parser {
                 crate::substitution::primed_application(expr)
             }
             Let(n, binding, body) => {
-                let binding = un(binding, bound);
+                let binding = match crate::eval::parameterized_let_op(binding) {
+                    Some((params, op_body)) => {
+                        let outer = bound.len();
+                        bound.push(n.clone());
+                        bound.extend(params.iter().cloned());
+                        let op_body = self.prime_distribute(op_body, bound);
+                        bound.truncate(outer);
+                        Box::new(Let(
+                            Arc::from("_params"),
+                            Box::new(TupleLit(params.into_iter().map(Var).collect())),
+                            Box::new(op_body),
+                        ))
+                    }
+                    None => un(binding, bound),
+                };
                 bound.push(n.clone());
                 let body = Box::new(self.prime_distribute(body, bound));
                 bound.pop();
@@ -1494,6 +1510,12 @@ impl Parser {
                             self.prime_distribute(val, bound),
                         )
                     })
+                    .collect(),
+            ),
+            FnCall(name, args) if bound.contains(name) => FnCall(
+                name.clone(),
+                args.iter()
+                    .map(|arg| self.prime_distribute(arg, bound))
                     .collect(),
             ),
             FnCall(_, _) => crate::substitution::primed_application(expr),
