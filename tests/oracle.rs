@@ -8011,8 +8011,9 @@ fn test_should_pass_next_reads_queue_after_checked_state() {
 
 /// Priming a `LET` that defines an operator with parameters primes the operator's
 /// body, not its parameters, and a call of it primes only its arguments, also when
-/// the body reads an outer `LET` name or calls itself (`RECURSIVE`) (#274). TLC:
-/// no error, with 2, 3, 4 and 4 distinct states.
+/// the body reads an outer `LET` name or calls itself (`RECURSIVE`), and a
+/// recursive function defined in the `LET` reads itself unprimed (#274). TLC: no
+/// error, with 2, 3, 4, 4 and 4 distinct states.
 #[test]
 fn test_should_pass_primed_let_operator() {
     let cases = [
@@ -8020,6 +8021,7 @@ fn test_should_pass_primed_let_operator() {
         ("primed_let_operator_reads_let_name", 3),
         ("primed_let_operator_two_parameters", 4),
         ("primed_let_recursive_operator", 4),
+        ("primed_let_recursive_function", 4),
     ];
     for (name, distinct) in cases {
         let path = format!("test_cases/should_pass/primed_let_operator/{name}.tla");

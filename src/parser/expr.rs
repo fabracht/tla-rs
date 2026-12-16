@@ -1446,10 +1446,10 @@ impl Parser {
                 crate::substitution::primed_application(expr)
             }
             Let(n, binding, body) => {
+                bound.push(n.clone());
                 let binding = match crate::eval::parameterized_let_op(binding) {
                     Some((params, op_body)) => {
                         let outer = bound.len();
-                        bound.push(n.clone());
                         bound.extend(params.iter().cloned());
                         let op_body = self.prime_distribute(op_body, bound);
                         bound.truncate(outer);
@@ -1461,7 +1461,6 @@ impl Parser {
                     }
                     None => un(binding, bound),
                 };
-                bound.push(n.clone());
                 let body = Box::new(self.prime_distribute(body, bound));
                 bound.pop();
                 Let(n.clone(), binding, body)
