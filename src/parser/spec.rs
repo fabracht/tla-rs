@@ -126,9 +126,7 @@ impl Parser {
                 }
                 Token::Recursive => {
                     self.advance();
-                    let declared = self.parse_recursive_declaration()?;
-                    self.module_recursive_names
-                        .extend(declared.into_iter().map(|(name, ..)| name));
+                    self.parse_recursive_declaration()?;
                 }
                 Token::Local => {
                     self.advance();
