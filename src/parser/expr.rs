@@ -1446,21 +1446,27 @@ impl Parser {
                 crate::substitution::primed_application(expr)
             }
             Let(n, binding, body) => {
-                bound.push(n.clone());
-                let binding = match crate::eval::parameterized_let_op(binding) {
-                    Some((params, op_body)) => {
-                        let outer = bound.len();
+                let outer = bound.len();
+                let binding = match (crate::eval::parameterized_let_op(binding), binding.as_ref()) {
+                    (Some((params, op_body)), _) => {
+                        bound.push(n.clone());
+                        bound.extend(following_let_operators(body));
                         bound.extend(params.iter().cloned());
                         let op_body = self.prime_distribute(op_body, bound);
-                        bound.truncate(outer);
                         Box::new(Let(
                             Arc::from("_params"),
                             Box::new(TupleLit(params.into_iter().map(Var).collect())),
                             Box::new(op_body),
                         ))
                     }
-                    None => un(binding, bound),
+                    (None, FnDef(..)) => {
+                        bound.push(n.clone());
+                        un(binding, bound)
+                    }
+                    (None, _) => un(binding, bound),
                 };
+                bound.truncate(outer);
+                bound.push(n.clone());
                 let body = Box::new(self.prime_distribute(body, bound));
                 bound.pop();
                 Let(n.clone(), binding, body)
@@ -1750,4 +1756,18 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
         Some(name) => Expr::LabeledAction(name, Box::new(expr)),
         None => expr,
     }
+}
+
+/// The operators with parameters that the `LET`s directly around `body` define
+/// next: a `RECURSIVE` operator may call any of them.
+fn following_let_operators(body: &Expr) -> Vec<Arc<str>> {
+    let mut names = Vec::new();
+    let mut current = body;
+    while let Expr::Let(name, binding, rest) = current
+        && crate::eval::parameterized_let_op(binding).is_some()
+    {
+        names.push(name.clone());
+        current = rest;
+    }
+    names
 }

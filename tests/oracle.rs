@@ -8012,8 +8012,9 @@ fn test_should_pass_next_reads_queue_after_checked_state() {
 /// Priming a `LET` that defines an operator with parameters primes the operator's
 /// body, not its parameters, and a call of it primes only its arguments, also when
 /// the body reads an outer `LET` name or calls itself (`RECURSIVE`), and a
-/// recursive function defined in the `LET` reads itself unprimed (#274). TLC: no
-/// error, with 2, 3, 4, 4 and 4 distinct states.
+/// recursive function defined in the `LET` reads itself unprimed, and so do
+/// mutually recursive operators (#274). TLC: no error, with 2, 3, 4, 4, 4 and 4
+/// distinct states.
 #[test]
 fn test_should_pass_primed_let_operator() {
     let cases = [
@@ -8022,6 +8023,7 @@ fn test_should_pass_primed_let_operator() {
         ("primed_let_operator_two_parameters", 4),
         ("primed_let_recursive_operator", 4),
         ("primed_let_recursive_function", 4),
+        ("primed_let_mutual_recursion", 4),
     ];
     for (name, distinct) in cases {
         let path = format!("test_cases/should_pass/primed_let_operator/{name}.tla");
@@ -8039,6 +8041,20 @@ fn test_should_pass_primed_let_operator() {
 #[test]
 fn test_should_violate_primed_let_operator_value() {
     let path = "test_cases/should_violate/primed_let_operator/primed_let_operator_value.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 3),
+            "inference engine: {inference}: TLC reports a 3-state trace, got: {result:?}"
+        );
+    }
+}
+
+/// `Check(v) == Big(v)'` called as `Check(x)` primes `x` inside the inlined
+/// `Big(v)`, whose argument has the name of its parameter: `done' = (x' >= 2)`
+/// makes `Inv == ~done` fail at `x = 2`, as in TLC (#274).
+#[test]
+fn test_should_violate_primed_call_argument_named_like_parameter() {
+    let path = "test_cases/should_violate/primed_let_operator/primed_call_argument_named_like_parameter.tla";
     for (inference, result) in check_on_both_engines(path) {
         assert!(
             matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 3),
