@@ -266,8 +266,35 @@ impl Parser {
     }
 
     fn infix_operator_argument(&mut self) -> Option<Expr> {
+        match self.peek_n(1) {
+            Token::Comma | Token::RParen => self.operator_as_lambda(),
+            _ => None,
+        }
+    }
+
+    /// The substitution for an `INSTANCE ... WITH` parameter: an operator symbol
+    /// alone, `\leq`, as the operator it names, ending at `,`, at `IN` or at the next unit,
+    /// or else an expression.
+    fn parse_substitution(&mut self) -> Result<Expr> {
+        let ends = match self.peek_n(1) {
+            Token::Comma | Token::Def => true,
+            _ => {
+                self.pos += 1;
+                let at_unit = self.at_unit_start();
+                self.pos -= 1;
+                at_unit
+            }
+        };
+        match ends.then(|| self.operator_as_lambda()).flatten() {
+            Some(operator) => Ok(operator),
+            None => self.parse_expr(),
+        }
+    }
+
+    /// The operator symbol at the current token as `LAMBDA lhs$, rhs$ : lhs$ op rhs$`,
+    /// or `None` when the token is an operand rather than an operator.
+    fn operator_as_lambda(&mut self) -> Option<Expr> {
         let operator = self.tokens.get(self.pos)?.clone();
-        let single = matches!(self.peek_n(1), Token::Comma | Token::RParen);
         let operand = matches!(
             operator.value,
             Token::Ident(_)
@@ -277,7 +304,7 @@ impl Parser {
                 | Token::False
                 | Token::At
         );
-        if !single || operand {
+        if operand {
             return None;
         }
         let params: [Arc<str>; 2] = ["lhs$".into(), "rhs$".into()];
@@ -1291,9 +1318,15 @@ impl Parser {
         if *self.peek() == Token::With {
             self.advance();
             loop {
-                let param = self.expect_ident()?;
+                let param = match Self::infix_op_name(self.peek()) {
+                    Some(symbol) => {
+                        self.advance();
+                        crate::ast::infix_key(&symbol)
+                    }
+                    None => self.expect_ident()?,
+                };
                 self.expect(Token::LeftArrow)?;
-                let expr = self.parse_expr()?;
+                let expr = self.parse_substitution()?;
                 substitutions.push((param, expr));
                 if *self.peek() != Token::Comma {
                     break;
