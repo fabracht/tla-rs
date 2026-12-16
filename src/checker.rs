@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,11 +13,12 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Value};
+use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
-    eval, eval_with_context, expr_contains, expr_references, generate_initial_states,
-    generate_next_states, make_primed_names, set_checker_level, update_checker_stats,
+    eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
+    generate_initial_states, generate_next_states, make_primed_names, observed_next_states,
+    set_checker_level, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -1179,6 +1181,17 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         actions.reverse();
         (trace, actions)
     };
+    let leftover_trace = |state_idx: usize,
+                          states: &IndexSet<State>,
+                          parent: &[Option<usize>],
+                          parent_action: &[Option<Arc<str>>],
+                          reached: Transition|
+     -> Steps {
+        let (mut trace, mut actions) = reconstruct_trace(state_idx, states, parent, parent_action);
+        trace.push(reached.state);
+        actions.push(reached.action);
+        (trace, actions)
+    };
 
     let do_export = |states: &IndexSet<State>,
                      parent: &[Option<usize>],
@@ -1247,11 +1260,17 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         };
         let (stored_idx, is_new) = if within_constraints {
             let canonical = symmetry.canonicalize(&state).into_owned();
-            let (idx, is_new) =
-                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
-                    Ok(inserted) => inserted,
-                    Err(e) => return CheckResult::InitError(e),
-                };
+            let (idx, is_new) = match insert_state(
+                &mut states,
+                view.as_mut(),
+                canonical,
+                None,
+                &spec.vars,
+                &defs,
+            ) {
+                Ok(inserted) => inserted,
+                Err(e) => return CheckResult::InitError(e),
+            };
             if is_new {
                 parent.push(None);
                 parent_action.push(None);
@@ -1376,6 +1395,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     }
 
+    let checks_invariants_as_generated = config.action_constraints.is_empty()
+        && (evaluation_is_observable(next_expr, &defs)
+            || spec
+                .invariants
+                .iter()
+                .any(|invariant| evaluation_is_observable(invariant, &defs)));
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.states_left_on_queue = queue.len();
@@ -1499,14 +1524,133 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         let Some(current) = states.get_index(current_idx) else {
             continue;
         };
-        let successors = match generate_next_states(
-            next_expr,
-            current,
-            &spec.vars,
-            &primed_vars,
-            &mut reusable_env,
-            &defs,
-        ) {
+        let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
+        let generated = match checks_invariants_as_generated {
+            false => generate_next_states(
+                next_expr,
+                current,
+                &spec.vars,
+                &primed_vars,
+                &mut reusable_env,
+                &defs,
+            ),
+            true => {
+                let emitted = Cell::new(0usize);
+                let fresh_states = RefCell::new(HashSet::new());
+                let fresh_views = RefCell::new(HashSet::new());
+                let recorded = RefCell::new(BTreeMap::new());
+                let constraint_env = RefCell::new(&mut constraint_env);
+                let view = RefCell::new(view.as_mut());
+                let observe = |transition: &Transition, _: &[usize]| -> Result<bool, EvalError> {
+                    let state = &transition.state;
+                    let position = emitted.replace(emitted.get() + 1);
+                    let kept_before = fresh_states.borrow().len() + fresh_views.borrow().len();
+                    update_checker_stats(EvalCheckerStats {
+                        distinct: (states.len() + kept_before) as i64,
+                        level: depth as i64 + 1,
+                        diameter: match kept_before {
+                            0 => kept_diameter,
+                            _ => kept_diameter.max(depth + 1),
+                        } as i64,
+                        queue: (queue.len() + kept_before) as i64,
+                        duration: elapsed_secs_i64(),
+                        generated: (stats.states_generated + position + 1) as i64,
+                    });
+                    let within = state_passes_constraints(state, &mut constraint_env.borrow_mut());
+                    set_checker_level(depth as i64);
+                    let record =
+                        |within: bool, view_key: Option<Value>, outcome: Option<Checked>| {
+                            recorded.borrow_mut().insert(
+                                position,
+                                Emission {
+                                    transition: transition.clone(),
+                                    within,
+                                    view_key,
+                                    outcome,
+                                },
+                            );
+                        };
+                    let within = match within {
+                        Ok(within) => within,
+                        Err(e) => {
+                            record(
+                                false,
+                                None,
+                                Some(Checked::Failed(SuccessorCheck::Constraint, e)),
+                            );
+                            return Ok(true);
+                        }
+                    };
+                    let mut view_key = None;
+                    if within {
+                        let canonical = symmetry.canonicalize(state).into_owned();
+                        let fresh = match view.borrow_mut().as_mut() {
+                            Some(view) => match view.key(&canonical, &spec.vars, &defs) {
+                                Ok(key) => {
+                                    view_key = Some(key.clone());
+                                    !view.seen.contains_key(&key)
+                                        && fresh_views.borrow_mut().insert(key)
+                                }
+                                Err(e) => {
+                                    record(
+                                        within,
+                                        None,
+                                        Some(Checked::Failed(SuccessorCheck::View, e)),
+                                    );
+                                    return Ok(true);
+                                }
+                            },
+                            None => {
+                                !states.contains(&canonical)
+                                    && fresh_states.borrow_mut().insert(canonical)
+                            }
+                        };
+                        if !fresh {
+                            record(within, view_key, None);
+                            return Ok(false);
+                        }
+                    }
+                    let kept_so_far = fresh_states.borrow().len() + fresh_views.borrow().len();
+                    let checking = EvalCheckerStats {
+                        distinct: (states.len() + kept_so_far) as i64,
+                        level: depth as i64 + 1,
+                        diameter: match kept_so_far {
+                            0 => kept_diameter,
+                            _ => kept_diameter.max(depth + 1),
+                        } as i64,
+                        queue: (queue.len() + kept_so_far - usize::from(within)) as i64,
+                        duration: elapsed_secs_i64(),
+                        generated: (stats.states_generated + position + 1) as i64,
+                    };
+                    update_checker_stats(checking.clone());
+                    let verdict = first_violated_invariant(spec, state, &base_env, &defs);
+                    update_checker_stats(EvalCheckerStats {
+                        queue: (queue.len() + kept_so_far) as i64,
+                        ..checking
+                    });
+                    set_checker_level(depth as i64);
+                    let stops = match &verdict {
+                        Ok(None) => false,
+                        Ok(Some(_)) => !config.continue_on_violation,
+                        Err(_) => true,
+                    };
+                    record(within, view_key, Some(Checked::Invariants(verdict)));
+                    Ok(stops)
+                };
+                let generated = observed_next_states(
+                    next_expr,
+                    current,
+                    &spec.vars,
+                    &primed_vars,
+                    &mut reusable_env,
+                    &defs,
+                    Some(&observe),
+                );
+                emissions = recorded.into_inner();
+                generated
+            }
+        };
+        let successors = match generated {
             Ok(s) => s,
             Err(e) => {
                 let (trace, actions) =
@@ -1559,8 +1703,45 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 duration: elapsed_secs_i64(),
                 generated: stats.states_generated as i64,
             });
-            let within_constraints =
-                state_passes_constraints(&transition.state, &mut constraint_env)
+            if config.continue_on_violation {
+                let later = emissions.split_off(&first_generated_at);
+                for (_, earlier) in std::mem::replace(&mut emissions, later) {
+                    match settle_leftover(
+                        earlier,
+                        |reached| {
+                            leftover_trace(current_idx, &states, &parent, &parent_action, reached)
+                        },
+                        || do_export(&states, &parent, Some(current_idx), &all_edges),
+                    ) {
+                        Leftover::Ends(result) => return *result,
+                        Leftover::Passes => {}
+                        Leftover::Violates(violated, (trace, actions)) => {
+                            record_invariant_violation(
+                                &mut stats,
+                                &mut violation_counts_by_inv,
+                                violated,
+                                &trace,
+                                &actions,
+                                max_violation_traces,
+                            )
+                        }
+                    }
+                }
+            }
+            let emission = match emissions.remove(&first_generated_at) {
+                Some(Emission {
+                    outcome: Some(Checked::Failed(check, e)),
+                    ..
+                }) => {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                    return CheckResult::SuccessorError(check, e, trace, actions, dot);
+                }
+                other => other,
+            };
+            let within_constraints = match &emission {
+                Some(emission) => Ok(emission.within),
+                None => state_passes_constraints(&transition.state, &mut constraint_env)
                     .map_err(|e| (SuccessorCheck::Constraint, e))
                     .and_then(|passes| match passes {
                         true => passes_action_constraints(
@@ -1573,7 +1754,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         )
                         .map_err(|e| (SuccessorCheck::ActionConstraint, e)),
                         false => Ok(false),
-                    });
+                    }),
+            };
             set_checker_level(depth as i64);
             let within_constraints = match within_constraints {
                 Ok(passes) => passes,
@@ -1585,7 +1767,15 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             };
             let inserted = if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
-                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
+                let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
+                match insert_state(
+                    &mut states,
+                    view.as_mut(),
+                    canonical,
+                    known_key,
+                    &spec.vars,
+                    &defs,
+                ) {
                     Ok(inserted) => Some(inserted),
                     Err(e) => {
                         let (trace, actions) = successor_trace(&states, &parent, &parent_action);
@@ -1642,7 +1832,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     duration: elapsed_secs_i64(),
                     generated: stats.states_generated as i64,
                 });
-                let violated = first_violated_invariant(spec, &transition.state, &base_env, &defs);
+                let violated = emission
+                    .and_then(|emission| match emission.outcome {
+                        Some(Checked::Invariants(verdict)) => Some(verdict),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        first_violated_invariant(spec, &transition.state, &base_env, &defs)
+                    });
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
                 let violated = match violated {
@@ -1779,6 +1976,39 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 queue.push_back((succ_idx, depth + 1));
                 stats.states_left_on_queue = queue.len();
             }
+        }
+        for (position, emission) in emissions {
+            let (violated, trace, actions) = match settle_leftover(
+                emission,
+                |reached| leftover_trace(current_idx, &states, &parent, &parent_action, reached),
+                || do_export(&states, &parent, Some(current_idx), &all_edges),
+            ) {
+                Leftover::Ends(result) => return *result,
+                Leftover::Passes => continue,
+                Leftover::Violates(violated, (trace, actions)) => (violated, trace, actions),
+            };
+            if !config.continue_on_violation {
+                stats.states_generated = generated_before + position + 1;
+                stats.elapsed_secs = elapsed_secs();
+                stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
+                stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
+                return CheckResult::InvariantViolation(
+                    Counterexample {
+                        trace,
+                        actions,
+                        violated_invariant: violated,
+                    },
+                    stats,
+                );
+            }
+            record_invariant_violation(
+                &mut stats,
+                &mut violation_counts_by_inv,
+                violated,
+                &trace,
+                &actions,
+                max_violation_traces,
+            );
         }
         stats.states_generated = generated_before + successors.generated;
     }
@@ -1980,6 +2210,71 @@ impl<'a> StateView<'a> {
     }
 }
 
+/// What checking one successor as it was generated found: whether it is within
+/// the `CONSTRAINT`, its `VIEW` value, and either its invariants' verdict, when it
+/// was checked (a new state, or one outside the `CONSTRAINT`), or the error of the
+/// `CONSTRAINT` or `VIEW` that ended generation.
+struct Emission {
+    transition: Transition,
+    within: bool,
+    view_key: Option<Value>,
+    outcome: Option<Checked>,
+}
+
+/// A trace: its states and the action of each step.
+type Steps = (Vec<State>, Vec<Option<Arc<str>>>);
+
+enum Checked {
+    Invariants(Result<Option<usize>, EvalError>),
+    Failed(SuccessorCheck, EvalError),
+}
+
+enum Leftover {
+    Passes,
+    Violates(usize, Steps),
+    Ends(Box<CheckResult>),
+}
+
+/// What a successor the BFS loop dropped as a repeat still reports: the error of
+/// its `CONSTRAINT`, `VIEW` or invariants as the run's result, or the invariant it
+/// violates with its trace.
+fn settle_leftover(
+    emission: Emission,
+    trace: impl FnOnce(Transition) -> Steps,
+    dot: impl FnOnce() -> Option<String>,
+) -> Leftover {
+    match emission.outcome {
+        Some(Checked::Invariants(Ok(Some(violated)))) => {
+            Leftover::Violates(violated, trace(emission.transition))
+        }
+        Some(Checked::Invariants(Err(e))) => {
+            let (trace, actions) = trace(emission.transition);
+            let checked = match emission.within {
+                true => InvariantState::Explored,
+                false => InvariantState::Excluded,
+            };
+            Leftover::Ends(Box::new(CheckResult::InvariantError(
+                e,
+                trace,
+                actions,
+                dot(),
+                checked,
+            )))
+        }
+        Some(Checked::Failed(check, e)) => {
+            let (trace, actions) = trace(emission.transition);
+            Leftover::Ends(Box::new(CheckResult::SuccessorError(
+                check,
+                e,
+                trace,
+                actions,
+                dot(),
+            )))
+        }
+        Some(Checked::Invariants(Ok(None))) | None => Leftover::Passes,
+    }
+}
+
 /// Adds `state` to the search: its index and whether it is new. The index is that
 /// of an equal state already found or, under a `VIEW`, of the first state found
 /// with the same view.
@@ -1987,13 +2282,17 @@ fn insert_state(
     states: &mut IndexSet<State>,
     view: Option<&mut StateView<'_>>,
     state: State,
+    known_key: Option<Value>,
     vars: &[Arc<str>],
     defs: &Definitions,
 ) -> Result<(usize, bool), EvalError> {
     let Some(view) = view else {
         return Ok(states.insert_full(state));
     };
-    let key = view.key(&state, vars, defs)?;
+    let key = match known_key {
+        Some(key) => key,
+        None => view.key(&state, vars, defs)?,
+    };
     if let Some(&index) = view.seen.get(&key) {
         return Ok((index, false));
     }

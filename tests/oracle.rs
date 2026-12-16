@@ -7882,3 +7882,129 @@ fn test_should_pass_unchanged_tuple_of_index_and_variable() {
         );
     }
 }
+
+/// TLC checks a new state's invariants as soon as it generates the state, before
+/// it generates the next one, so an invariant reading `TLCGet` sees the
+/// `TLCSet` of the action that produced the state and not of a later successor,
+/// with a `CONSTRAINT`, a `VIEW` and a `SYMMETRY` too, and a `TLCSet` in an invariant is seen
+/// by the successors generated after it (#287). TLC passes each with these
+/// distinct state counts.
+#[test]
+fn test_should_pass_invariants_checked_as_states_are_generated() {
+    for (name, distinct) in [
+        ("invariant_sees_tlcset_as_generated", 3),
+        ("invariant_sees_tlcset_as_generated_constraint", 3),
+        ("invariant_sees_tlcset_as_generated_view", 3),
+        ("invariant_sees_tlcset_as_generated_symmetry", 2),
+        ("invariant_tlcset_seen_by_next", 5),
+    ] {
+        for (inference, result) in
+            check_on_both_engines(&format!("test_cases/should_pass/{name}.tla"))
+        {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == distinct),
+                "{name}, inference engine: {inference}: TLC finds {distinct} distinct states, \
+                 got: {result:?}"
+            );
+        }
+    }
+}
+
+/// TLC checks a successor outside the `CONSTRAINT` every time it is generated:
+/// the second, duplicate `x = 1` is generated third, so `TLCGet("generated") < 3`
+/// is violated there and generation stops, with 3 states generated and the last
+/// step taken by `Up` (#287). Asserted under the walker engine.
+#[test]
+fn test_should_violate_excluded_duplicate_checked_each_time() {
+    if inference_engine_selected() {
+        return;
+    }
+    let result = check_spec_file(Path::new(
+        "test_cases/should_violate/excluded_duplicate_checked_each_time.tla",
+    ));
+    assert!(
+        matches!(&result, CheckResult::InvariantViolation(cex, stats)
+            if stats.states_generated == 3 && cex.actions.last() == Some(&Some(Arc::from("Up")))),
+        "TLC reports the violation after 3 generated states, got: {result:?}"
+    );
+}
+
+/// A `CONSTRAINT` is evaluated once for each successor even when invariants are
+/// checked as successors are generated: its `TLCSet` counts 1, 2, 3, so
+/// `TLCGet(1) <= 3` first fails on `x = 3`, with a 4-state trace as in TLC (#287).
+#[test]
+fn test_should_violate_constraint_evaluated_once() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/constraint_evaluated_once.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 4),
+            "inference engine: {inference}: TLC reports a 4-state trace, got: {result:?}"
+        );
+    }
+}
+
+/// A `CONSTRAINT` or `VIEW` error raised while successors are generated and
+/// checked ends the run with that error, as in TLC, even when evaluating it again
+/// would succeed (its `TLCSet` counter has moved on) (#287).
+#[test]
+fn test_should_error_constraint_or_view_error_while_generating() {
+    let cases = [
+        (
+            "constraint_error_ends_generation",
+            tla_checker::checker::SuccessorCheck::Constraint,
+        ),
+        (
+            "view_error_ends_generation",
+            tla_checker::checker::SuccessorCheck::View,
+        ),
+    ];
+    for (name, expected) in cases {
+        let path = format!("test_cases/should_error/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::SuccessorError(check, _, _, _, _) => assert_eq!(check, expected, "{name}"),
+            other => panic!("{name}: TLC reports the division by zero, got: {other:?}"),
+        }
+    }
+}
+
+/// Under `--continue`, violations are recorded in the order their states are
+/// generated: `InvA` on the repeated `x = 1` outside the `CONSTRAINT`, generated
+/// third, before `InvB` on `x = -1`, generated fourth, as TLC `-continue` reports
+/// them (#287). Asserted under the walker engine.
+#[test]
+fn test_continue_reports_violations_in_generation_order() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new("test_cases/should_violate/continue_reports_in_generation_order.tla");
+    let config = CheckerConfig {
+        continue_on_violation: true,
+        ..Default::default()
+    };
+    let stats = match check_spec_file_with_config(path, config) {
+        CheckResult::Ok(stats) => stats,
+        other => panic!("unexpected result: {other:?}"),
+    };
+    let order: Vec<usize> = stats
+        .violation_traces
+        .iter()
+        .map(|cex| cex.violated_invariant)
+        .collect();
+    assert_eq!(order, vec![0, 1], "InvA then InvB, as in TLC");
+}
+
+/// `TLCGet("queue")` read in `Next` counts the successors already checked and
+/// kept, as TLC enqueues each before generating the next: 0, 1 and 2 for the
+/// successors of `x = 0` (TLC: no error, 7 states generated) (#287).
+#[test]
+fn test_should_pass_next_reads_queue_after_checked_state() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/next_reads_queue_after_checked_state.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_generated == 7),
+            "inference engine: {inference}: TLC passes with 7 generated, got: {result:?}"
+        );
+    }
+}

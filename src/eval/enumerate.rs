@@ -12,6 +12,7 @@ use super::global_state::PROFILING_STATS;
 use super::global_state::{remember_walked_for_effects, walked_for_effects, without_effects};
 use super::helpers::{eval_bool, eval_set};
 use super::state::env_to_next_state;
+use super::walk::StopAt;
 use crate::ast::{Env, Expr, GuardEval, Transition, Value};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
@@ -102,8 +103,9 @@ pub(crate) fn next_states_impl(
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
+    observe: Option<&StopAt<'_>>,
 ) -> Result<Successors> {
-    let successors = next_states_dispatch(next, base_env, vars, primed_vars, defs)?;
+    let successors = next_states_dispatch(next, base_env, vars, primed_vars, defs, observe)?;
     #[cfg(debug_assertions)]
     debug_assert_successors_satisfy_next(
         next,
@@ -157,6 +159,7 @@ fn next_states_dispatch(
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
+    observe: Option<&StopAt<'_>>,
 ) -> Result<Successors> {
     let ctx = EnumCtx {
         vars,
@@ -166,19 +169,21 @@ fn next_states_dispatch(
     let effective = resolve_next(next, defs);
 
     if super::walk::walk_enabled() {
-        return walk_next_states(effective, base_env, &ctx);
+        return walk_next_states(effective, base_env, &ctx, observe);
     }
 
     if walked_for_effects(effective) {
-        return walk_next_states(effective, base_env, &ctx);
+        return walk_next_states(effective, base_env, &ctx, observe);
     }
     let (inferred, seen) = without_effects(|| infer_next_states(effective, base_env, &ctx));
-    if super::ast_utils::needs_effects_in_order(effective, defs, seen) {
+    if super::ast_utils::needs_effects_in_order(effective, defs, seen)
+        || (observe.is_some() && (seen.register_read || seen.stats_read))
+    {
         for primed in primed_vars {
             base_env.remove(primed);
         }
         remember_walked_for_effects(effective);
-        return walk_next_states(effective, base_env, &ctx);
+        return walk_next_states(effective, base_env, &ctx, observe);
     }
     inferred
 }
@@ -218,7 +223,12 @@ fn infer_next_states(
 /// Walker engine: split the relation into labelled top-level
 /// disjuncts for action attribution, then walk each one. The walker handles all
 /// nested structure (`\E`, `\/`, `\in`, IF/CASE, dependent assignments) itself.
-fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Result<Successors> {
+fn walk_next_states(
+    effective: &Expr,
+    env: &mut Env,
+    ctx: &EnumCtx<'_>,
+    observe: Option<&StopAt<'_>>,
+) -> Result<Successors> {
     use super::walk::{Phase, SideEffects, WalkCtx, walk_next};
     let wctx = WalkCtx {
         vars: ctx.vars,
@@ -234,7 +244,9 @@ fn walk_next_states(effective: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Resul
     };
     let mut results = Vec::new();
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {
-        walk_next(disjunct.as_ref(), env, &wctx, action, &mut results)?;
+        if walk_next(disjunct.as_ref(), env, &wctx, action, &mut results, observe)? {
+            break;
+        }
     }
     Ok(Successors::distinct(results))
 }
