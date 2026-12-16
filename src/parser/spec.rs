@@ -692,7 +692,14 @@ impl Parser {
         let mut names: Vec<Arc<str>> = Vec::new();
         loop {
             let span = self.current_span();
-            let name = self.parse_param()?;
+            let name = match self.infix_param().filter(|_| !variables) {
+                Some(symbol) => {
+                    self.pos += 3;
+                    self.infix_constants.insert(symbol.clone());
+                    crate::ast::infix_key(&symbol)
+                }
+                None => self.parse_param()?,
+            };
             let (same_kind, other_kind) = if variables {
                 (
                     self.variables.contains(&name),
