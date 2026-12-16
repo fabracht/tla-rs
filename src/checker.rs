@@ -1249,11 +1249,17 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         };
         let (stored_idx, is_new) = if within_constraints {
             let canonical = symmetry.canonicalize(&state).into_owned();
-            let (idx, is_new) =
-                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
-                    Ok(inserted) => inserted,
-                    Err(e) => return CheckResult::InitError(e),
-                };
+            let (idx, is_new) = match insert_state(
+                &mut states,
+                view.as_mut(),
+                canonical,
+                None,
+                &spec.vars,
+                &defs,
+            ) {
+                Ok(inserted) => inserted,
+                Err(e) => return CheckResult::InitError(e),
+            };
             if is_new {
                 parent.push(None);
                 parent_action.push(None);
@@ -1507,7 +1513,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         let Some(current) = states.get_index(current_idx) else {
             continue;
         };
-        let mut invariant_verdicts = HashMap::new();
+        let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
         let generated = match checks_invariants_as_generated {
             false => generate_next_states(
                 next_expr,
@@ -1521,36 +1527,58 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 let emitted = Cell::new(0usize);
                 let fresh_states = RefCell::new(HashSet::new());
                 let fresh_views = RefCell::new(HashSet::new());
-                let verdicts = RefCell::new(HashMap::new());
+                let recorded = RefCell::new(BTreeMap::new());
                 let constraint_env = RefCell::new(&mut constraint_env);
                 let view = RefCell::new(view.as_mut());
                 let observe = |state: &State, _: &[usize]| -> Result<bool, EvalError> {
                     let position = emitted.replace(emitted.get() + 1);
-                    let kept =
-                        match state_passes_constraints(state, &mut constraint_env.borrow_mut()) {
-                            Ok(false) => false,
-                            Ok(true) => {
-                                let canonical = symmetry.canonicalize(state).into_owned();
-                                let fresh = match view.borrow_mut().as_mut() {
-                                    Some(view) => match view.key(&canonical, &spec.vars, &defs) {
-                                        Ok(key) => {
-                                            !view.seen.contains_key(&key)
-                                                && fresh_views.borrow_mut().insert(key)
-                                        }
-                                        Err(_) => return Ok(true),
-                                    },
-                                    None => {
-                                        !states.contains(&canonical)
-                                            && fresh_states.borrow_mut().insert(canonical)
-                                    }
-                                };
-                                if !fresh {
-                                    return Ok(false);
+                    let kept_before = fresh_states.borrow().len() + fresh_views.borrow().len();
+                    update_checker_stats(EvalCheckerStats {
+                        distinct: (states.len() + kept_before) as i64,
+                        level: depth as i64 + 1,
+                        diameter: match kept_before {
+                            0 => kept_diameter,
+                            _ => kept_diameter.max(depth + 1),
+                        } as i64,
+                        queue: (queue.len() + kept_before) as i64,
+                        duration: elapsed_secs_i64(),
+                        generated: (stats.states_generated + position + 1) as i64,
+                    });
+                    let within = state_passes_constraints(state, &mut constraint_env.borrow_mut());
+                    set_checker_level(depth as i64);
+                    let Ok(within) = within else {
+                        return Ok(true);
+                    };
+                    let mut view_key = None;
+                    if within {
+                        let canonical = symmetry.canonicalize(state).into_owned();
+                        let fresh = match view.borrow_mut().as_mut() {
+                            Some(view) => match view.key(&canonical, &spec.vars, &defs) {
+                                Ok(key) => {
+                                    view_key = Some(key.clone());
+                                    !view.seen.contains_key(&key)
+                                        && fresh_views.borrow_mut().insert(key)
                                 }
-                                true
+                                Err(_) => return Ok(true),
+                            },
+                            None => {
+                                !states.contains(&canonical)
+                                    && fresh_states.borrow_mut().insert(canonical)
                             }
-                            Err(_) => return Ok(true),
                         };
+                        if !fresh {
+                            recorded.borrow_mut().insert(
+                                position,
+                                Emission {
+                                    state: state.clone(),
+                                    within,
+                                    view_key,
+                                    verdict: None,
+                                },
+                            );
+                            return Ok(false);
+                        }
+                    }
                     let kept_so_far = fresh_states.borrow().len() + fresh_views.borrow().len();
                     update_checker_stats(EvalCheckerStats {
                         distinct: (states.len() + kept_so_far) as i64,
@@ -1559,7 +1587,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             0 => kept_diameter,
                             _ => kept_diameter.max(depth + 1),
                         } as i64,
-                        queue: (queue.len() + kept_so_far - usize::from(kept)) as i64,
+                        queue: (queue.len() + kept_so_far - usize::from(within)) as i64,
                         duration: elapsed_secs_i64(),
                         generated: (stats.states_generated + position + 1) as i64,
                     });
@@ -1570,7 +1598,15 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         Ok(Some(_)) => !config.continue_on_violation,
                         Err(_) => true,
                     };
-                    verdicts.borrow_mut().insert(position, verdict);
+                    recorded.borrow_mut().insert(
+                        position,
+                        Emission {
+                            state: state.clone(),
+                            within,
+                            view_key,
+                            verdict: Some(verdict),
+                        },
+                    );
                     Ok(stops)
                 };
                 let generated = observed_next_states(
@@ -1582,7 +1618,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     &defs,
                     Some(&observe),
                 );
-                invariant_verdicts = verdicts.into_inner();
+                emissions = recorded.into_inner();
                 generated
             }
         };
@@ -1639,8 +1675,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 duration: elapsed_secs_i64(),
                 generated: stats.states_generated as i64,
             });
-            let within_constraints =
-                state_passes_constraints(&transition.state, &mut constraint_env)
+            let emission = emissions.remove(&first_generated_at);
+            let within_constraints = match &emission {
+                Some(emission) => Ok(emission.within),
+                None => state_passes_constraints(&transition.state, &mut constraint_env)
                     .map_err(|e| (SuccessorCheck::Constraint, e))
                     .and_then(|passes| match passes {
                         true => passes_action_constraints(
@@ -1653,7 +1691,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         )
                         .map_err(|e| (SuccessorCheck::ActionConstraint, e)),
                         false => Ok(false),
-                    });
+                    }),
+            };
             set_checker_level(depth as i64);
             let within_constraints = match within_constraints {
                 Ok(passes) => passes,
@@ -1665,7 +1704,15 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             };
             let inserted = if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
-                match insert_state(&mut states, view.as_mut(), canonical, &spec.vars, &defs) {
+                let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
+                match insert_state(
+                    &mut states,
+                    view.as_mut(),
+                    canonical,
+                    known_key,
+                    &spec.vars,
+                    &defs,
+                ) {
                     Ok(inserted) => Some(inserted),
                     Err(e) => {
                         let (trace, actions) = successor_trace(&states, &parent, &parent_action);
@@ -1722,8 +1769,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     duration: elapsed_secs_i64(),
                     generated: stats.states_generated as i64,
                 });
-                let violated = invariant_verdicts
-                    .remove(&first_generated_at)
+                let violated = emission
+                    .and_then(|emission| emission.verdict)
                     .unwrap_or_else(|| {
                         first_violated_invariant(spec, &transition.state, &base_env, &defs)
                     });
@@ -1863,6 +1910,50 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 queue.push_back((succ_idx, depth + 1));
                 stats.states_left_on_queue = queue.len();
             }
+        }
+        for (position, emission) in emissions {
+            let violated = match emission.verdict {
+                Some(Ok(Some(first))) => first,
+                Some(Err(e)) => {
+                    let (mut trace, mut actions) =
+                        reconstruct_trace(current_idx, &states, &parent, &parent_action);
+                    trace.push(emission.state);
+                    actions.push(None);
+                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                    let checked = match emission.within {
+                        true => InvariantState::Explored,
+                        false => InvariantState::Excluded,
+                    };
+                    return CheckResult::InvariantError(e, trace, actions, dot, checked);
+                }
+                _ => continue,
+            };
+            let (mut trace, mut actions) =
+                reconstruct_trace(current_idx, &states, &parent, &parent_action);
+            trace.push(emission.state);
+            actions.push(None);
+            if !config.continue_on_violation {
+                stats.states_generated = generated_before + position + 1;
+                stats.elapsed_secs = elapsed_secs();
+                stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
+                stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
+                return CheckResult::InvariantViolation(
+                    Counterexample {
+                        trace,
+                        actions,
+                        violated_invariant: violated,
+                    },
+                    stats,
+                );
+            }
+            record_invariant_violation(
+                &mut stats,
+                &mut violation_counts_by_inv,
+                violated,
+                &trace,
+                &actions,
+                max_violation_traces,
+            );
         }
         stats.states_generated = generated_before + successors.generated;
     }
@@ -2067,17 +2158,31 @@ impl<'a> StateView<'a> {
 /// Adds `state` to the search: its index and whether it is new. The index is that
 /// of an equal state already found or, under a `VIEW`, of the first state found
 /// with the same view.
+/// What checking one successor as it was generated found: whether it is within
+/// the `CONSTRAINT`, its `VIEW` value, and its invariants' verdict when it was
+/// checked (a new state, or one outside the `CONSTRAINT`).
+struct Emission {
+    state: State,
+    within: bool,
+    view_key: Option<Value>,
+    verdict: Option<Result<Option<usize>, EvalError>>,
+}
+
 fn insert_state(
     states: &mut IndexSet<State>,
     view: Option<&mut StateView<'_>>,
     state: State,
+    known_key: Option<Value>,
     vars: &[Arc<str>],
     defs: &Definitions,
 ) -> Result<(usize, bool), EvalError> {
     let Some(view) = view else {
         return Ok(states.insert_full(state));
     };
-    let key = view.key(&state, vars, defs)?;
+    let key = match known_key {
+        Some(key) => key,
+        None => view.key(&state, vars, defs)?,
+    };
     if let Some(&index) = view.seen.get(&key) {
         return Ok((index, false));
     }

@@ -7847,3 +7847,36 @@ fn test_should_pass_invariants_checked_as_states_are_generated() {
         }
     }
 }
+
+/// TLC checks a successor outside the `CONSTRAINT` every time it is generated:
+/// the second, duplicate `x = 1` is generated third, so `TLCGet("generated") < 3`
+/// is violated there and generation stops, with 3 states generated (#287).
+/// Asserted under the walker engine.
+#[test]
+fn test_should_violate_excluded_duplicate_checked_each_time() {
+    if inference_engine_selected() {
+        return;
+    }
+    let result = check_spec_file(Path::new(
+        "test_cases/should_violate/excluded_duplicate_checked_each_time.tla",
+    ));
+    assert!(
+        matches!(&result, CheckResult::InvariantViolation(_, stats) if stats.states_generated == 3),
+        "TLC reports the violation after 3 generated states, got: {result:?}"
+    );
+}
+
+/// A `CONSTRAINT` is evaluated once for each successor even when invariants are
+/// checked as successors are generated: its `TLCSet` counts 1, 2, 3, so
+/// `TLCGet(1) <= 3` first fails on `x = 3`, with a 4-state trace as in TLC (#287).
+#[test]
+fn test_should_violate_constraint_evaluated_once() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/constraint_evaluated_once.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 4),
+            "inference engine: {inference}: TLC reports a 4-state trace, got: {result:?}"
+        );
+    }
+}
