@@ -926,6 +926,28 @@ fn test_walker_hoists_guard_with_recursive_operator() {
     );
 }
 
+/// A cliff guard followed by a side effect: TLC evaluates the constant `Guard`
+/// once before the search and uses its value, so its `\/` under the wide `\A`
+/// is not walked even though `TLCSet` follows it (#345). Walker only.
+#[test]
+fn test_walker_constant_guard_before_side_effect_is_not_walked() {
+    if inference_engine_selected() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let result =
+        check_spec_file_allow_deadlock(Path::new("test_cases/walker/cliff_guard_side_effect.tla"));
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_generated == 3),
+        "TLC generates 3 states, got: {result:?}"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "the constant guard must be evaluated as a value; took {elapsed:?}"
+    );
+}
+
 /// A variable an action leaves unassigned is a malformed action: TLC raises a
 /// hard error, and the inference engine silently drops the successor (a false
 /// pass). The walker must fail loudly by default, and `--allow-unassigned-stutter`
@@ -5168,13 +5190,62 @@ fn test_should_pass_untaken_disjunct_side_effect() {
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
 
-/// An untaken disjunct's side effect in an unnamed action does not happen: no
-/// false violation of `TLCGet(1) = 0` (#286).
+/// In `Next`, TLC takes both sides of a `\/` and every witness of an `\E` even
+/// once every variable is assigned, so `TLCSet(1, 5)` in `x' > 0 \/ TLCSet(1, 5)`
+/// and under `\E i \in {1, 2}` runs and `TLCGet(1) = 0` is violated, and the
+/// `TLCSet` after `x > -1 \/ x > -2` runs once for each disjunct, as in TLC
+/// (#345). Asserted under the walker engine.
 #[test]
-fn test_should_pass_untaken_disjunct_side_effect_unnamed() {
-    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_unnamed.tla");
+fn test_should_violate_next_disjunct_side_effect() {
+    if inference_engine_selected() {
+        return;
+    }
+    for name in [
+        "next_disjunct_side_effect",
+        "next_exists_side_effect",
+        "next_continuation_side_effect",
+    ] {
+        let path = format!("test_cases/should_violate/{name}.tla");
+        let result = check_spec_file(Path::new(&path));
+        assert!(
+            matches!(result, CheckResult::InvariantViolation(..)),
+            "{name}: got {result:?}"
+        );
+    }
+}
+
+/// A definition without arguments that reads no state is a value TLC computes
+/// once before the search, so `TLCSet(1, 5)` in `G == TRUE \/ TLCSet(1, 5)` never
+/// runs and `TLCGet(1) = 0` holds, as in TLC (#345). Walker only.
+#[test]
+fn test_should_pass_next_constant_definition_is_a_value() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new("test_cases/should_pass/next_constant_definition_is_a_value.tla");
     let result = check_spec_file(path);
     assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
+}
+
+/// In `Next`, a `\/` or `\E` reached through `\A`, `IF`, `CASE`, `LET`, `=>`,
+/// an operator call or an instance operator is walked on every branch, before
+/// and after the assignment, as TLC's `getNextStates` does: 2^9 successors of
+/// the initial state, 513 states generated, as TLC counts (#345). Asserted under
+/// the walker engine.
+#[test]
+fn test_should_pass_next_branches_every_disjunct() {
+    if inference_engine_selected() {
+        return;
+    }
+    let path = Path::new(
+        "test_cases/should_pass/next_branches_every_disjunct/next_branches_every_disjunct.tla",
+    );
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => {
+            assert_eq!((stats.states_generated, stats.distinct_states), (513, 2))
+        }
+        other => panic!("got: {other:?}"),
+    }
 }
 
 /// A variable assigned only at an index (`f'[1] = 1`) is not yet assigned, so
@@ -5275,15 +5346,6 @@ fn test_should_error_enabled_error_before_enabled_step() {
             "inference engine: {use_inference_engine}: got {result:?}"
         );
     }
-}
-
-/// An untaken disjunct's side effect under `\E` does not happen once every
-/// variable is assigned: no false violation of `TLCGet(1) = 0` (#345).
-#[test]
-fn test_should_pass_untaken_disjunct_side_effect_exists() {
-    let path = Path::new("test_cases/should_pass/untaken_disjunct_side_effect_exists.tla");
-    let result = check_spec_file(path);
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
 
 /// A call into a parameterized instance keeps its sub-action labels once every

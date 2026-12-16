@@ -229,7 +229,7 @@ fn walk_next_states(
     ctx: &EnumCtx<'_>,
     observe: Option<&StopAt<'_>>,
 ) -> Result<Successors> {
-    use super::walk::{Phase, WalkCtx, walk_next};
+    use super::walk::{Phase, SideEffects, WalkCtx, walk_next};
     let wctx = WalkCtx {
         vars: ctx.vars,
         state_keys: ctx.primed_vars,
@@ -237,6 +237,10 @@ fn walk_next_states(
         phase: Phase::Next,
         require_total: true,
         partial_successors: false,
+        side_effects: SideEffects::known(super::global_state::action_side_effects(
+            effective,
+            || super::walk::performs_side_effect(effective, ctx.defs),
+        )),
     };
     let mut results = Vec::new();
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {

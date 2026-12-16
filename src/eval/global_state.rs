@@ -87,6 +87,7 @@ thread_local! {
     static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
     static STATS_READS: Cell<u64> = const { Cell::new(0) };
     static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
+    static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
 }
 
 pub(crate) fn walked_for_effects(action: &Expr) -> bool {
@@ -99,6 +100,21 @@ pub(crate) fn remember_walked_for_effects(action: &Expr) {
 
 pub(crate) fn forget_walked_for_effects() {
     WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
+    ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
+}
+
+/// Whether `action` can run a side effect, computed by `performs` once per run
+/// for the action last asked about.
+pub(crate) fn action_side_effects(action: &Expr, performs: impl FnOnce() -> bool) -> bool {
+    let key = std::ptr::from_ref(action) as usize;
+    ACTION_SIDE_EFFECTS.with(|cell| match cell.get() {
+        (cached, effects) if cached == key => effects,
+        _ => {
+            let effects = performs();
+            cell.set((key, effects));
+            effects
+        }
+    })
 }
 
 pub(crate) fn note_register_read() {
