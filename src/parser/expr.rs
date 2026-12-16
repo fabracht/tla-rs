@@ -1758,15 +1758,15 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
     }
 }
 
-/// The operators with parameters that the `LET`s directly around `body` define
-/// next: a `RECURSIVE` operator may call any of them.
+/// The operators with parameters that the `LET`s around `body` define next: a
+/// `RECURSIVE` operator may call any of them.
 fn following_let_operators(body: &Expr) -> Vec<Arc<str>> {
     let mut names = Vec::new();
     let mut current = body;
-    while let Expr::Let(name, binding, rest) = current
-        && crate::eval::parameterized_let_op(binding).is_some()
-    {
-        names.push(name.clone());
+    while let Expr::Let(name, binding, rest) = current {
+        if crate::eval::parameterized_let_op(binding).is_some() {
+            names.push(name.clone());
+        }
         current = rest;
     }
     names
