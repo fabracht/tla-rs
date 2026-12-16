@@ -15,6 +15,7 @@
 //! for one release as an escape hatch (`TLA_ENGINE=inference`).
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::Definitions;
@@ -122,25 +123,25 @@ pub(crate) struct WalkCtx<'a> {
 }
 
 /// Whether an action can run a side effect: known, or worked out from the action
-/// the first time it is asked.
+/// the first time it is asked, once for every walk context cloned from it.
 #[derive(Clone)]
 pub(crate) struct SideEffects<'a> {
     action: Option<(&'a Expr, &'a Definitions)>,
-    known: Cell<Option<bool>>,
+    known: Rc<Cell<Option<bool>>>,
 }
 
 impl<'a> SideEffects<'a> {
     pub(crate) fn known(effects: bool) -> Self {
         Self {
             action: None,
-            known: Cell::new(Some(effects)),
+            known: Rc::new(Cell::new(Some(effects))),
         }
     }
 
     fn of(action: &'a Expr, defs: &'a Definitions) -> Self {
         Self {
             action: Some((action, defs)),
-            known: Cell::new(None),
+            known: Rc::new(Cell::new(None)),
         }
     }
 
