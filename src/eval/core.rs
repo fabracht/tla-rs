@@ -1082,7 +1082,10 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::CustomOp(name, left, right) => {
-            if let Some((params, body)) = defs.get(name) {
+            let definition = defs
+                .get(name)
+                .or_else(|| name.strip_prefix('\\').and_then(|symbol| defs.get(symbol)));
+            if let Some((params, body)) = definition {
                 if params.len() != 2 {
                     return Err(EvalError::domain_error(format!(
                         "infix operator {} is defined with {} parameters, expected 2",

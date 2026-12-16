@@ -8012,7 +8012,8 @@ fn test_should_pass_next_reads_queue_after_checked_state() {
 /// An `INSTANCE ... WITH` substitution for an infix constant, `CONSTANT _\preceq_`,
 /// takes the infix symbol on the left of `<-` and on the right an operator symbol
 /// alone (`\leq`, `<`, a user infix operator), an operator name or a `LAMBDA`,
-/// also as the last substitution (#262). TLC: no error, 1 distinct state each.
+/// also as the last substitution; without a substitution it is the instancing
+/// module's operator of that symbol (#262). TLC: no error, 1 distinct state each.
 #[test]
 fn test_should_pass_instance_infix_substitution() {
     let cases = [
@@ -8021,6 +8022,7 @@ fn test_should_pass_instance_infix_substitution() {
         "instance_infix_named_operator",
         "instance_infix_last_substitution",
         "instance_infix_user_operator",
+        "instance_infix_implicit",
     ];
     for name in cases {
         let path = format!("test_cases/should_pass/instance_infix_substitution/{name}.tla");
@@ -8033,12 +8035,16 @@ fn test_should_pass_instance_infix_substitution() {
     }
 }
 
-/// `\preceq <- \geq` makes `1 \preceq 2` false, so `Inv == I!Ok` is violated, as
-/// in TLC (#262).
+/// `\preceq <- \geq`, and an implicit substitution by the root's
+/// `a \preceq b == a >= b`, make `1 \preceq 2` false, so `Inv` is violated, as in
+/// TLC (#262).
 #[test]
 fn test_should_violate_instance_infix_substitution_value() {
-    let path = "test_cases/should_violate/instance_infix_substitution/instance_infix_substitution_value.tla";
-    for (inference, result) in check_on_both_engines(path) {
+    let paths = [
+        "test_cases/should_violate/instance_infix_substitution/instance_infix_substitution_value.tla",
+        "test_cases/should_violate/instance_infix_substitution/instance_infix_implicit_value.tla",
+    ];
+    for (inference, result) in paths.iter().flat_map(|path| check_on_both_engines(path)) {
         assert!(
             matches!(&result, CheckResult::InvariantViolation(..)),
             "inference engine: {inference}: TLC reports Inv violated, got: {result:?}"
