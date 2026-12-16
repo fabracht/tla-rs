@@ -273,11 +273,11 @@ impl Parser {
     }
 
     /// The substitution for an `INSTANCE ... WITH` parameter: an operator symbol
-    /// alone, `\leq`, as the operator it names, ending at `,` or at the next unit,
+    /// alone, `\leq`, as the operator it names, ending at `,`, at `IN` or at the next unit,
     /// or else an expression.
     fn parse_substitution(&mut self) -> Result<Expr> {
         let ends = match self.peek_n(1) {
-            Token::Comma => true,
+            Token::Comma | Token::Def => true,
             _ => {
                 self.pos += 1;
                 let at_unit = self.at_unit_start();

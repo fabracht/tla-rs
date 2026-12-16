@@ -8012,7 +8012,7 @@ fn test_should_pass_next_reads_queue_after_checked_state() {
 /// An `INSTANCE ... WITH` substitution for an infix constant, `CONSTANT _\preceq_`,
 /// takes the infix symbol on the left of `<-` and on the right an operator symbol
 /// alone (`\leq`, `<`, a user infix operator), an operator name or a `LAMBDA`,
-/// also as the last substitution (#262). TLC: no error, 1 distinct state each.
+/// also as the last substitution, before `IN` in a `LET` instance (#262). TLC: no error, 1 distinct state each.
 #[test]
 fn test_should_pass_instance_infix_substitution() {
     let cases = [
@@ -8021,6 +8021,7 @@ fn test_should_pass_instance_infix_substitution() {
         "instance_infix_named_operator",
         "instance_infix_last_substitution",
         "instance_infix_user_operator",
+        "instance_infix_let",
     ];
     for name in cases {
         let path = format!("test_cases/should_pass/instance_infix_substitution/{name}.tla");
