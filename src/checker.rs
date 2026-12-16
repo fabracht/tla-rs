@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Value};
+use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
@@ -1181,6 +1181,17 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         actions.reverse();
         (trace, actions)
     };
+    let leftover_trace = |state_idx: usize,
+                          states: &IndexSet<State>,
+                          parent: &[Option<usize>],
+                          parent_action: &[Option<Arc<str>>],
+                          reached: Transition|
+     -> Steps {
+        let (mut trace, mut actions) = reconstruct_trace(state_idx, states, parent, parent_action);
+        trace.push(reached.state);
+        actions.push(reached.action);
+        (trace, actions)
+    };
 
     let do_export = |states: &IndexSet<State>,
                      parent: &[Option<usize>],
@@ -1530,7 +1541,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 let recorded = RefCell::new(BTreeMap::new());
                 let constraint_env = RefCell::new(&mut constraint_env);
                 let view = RefCell::new(view.as_mut());
-                let observe = |state: &State, _: &[usize]| -> Result<bool, EvalError> {
+                let observe = |transition: &Transition, _: &[usize]| -> Result<bool, EvalError> {
+                    let state = &transition.state;
                     let position = emitted.replace(emitted.get() + 1);
                     let kept_before = fresh_states.borrow().len() + fresh_views.borrow().len();
                     update_checker_stats(EvalCheckerStats {
@@ -1546,8 +1558,28 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     });
                     let within = state_passes_constraints(state, &mut constraint_env.borrow_mut());
                     set_checker_level(depth as i64);
-                    let Ok(within) = within else {
-                        return Ok(true);
+                    let record =
+                        |within: bool, view_key: Option<Value>, outcome: Option<Checked>| {
+                            recorded.borrow_mut().insert(
+                                position,
+                                Emission {
+                                    transition: transition.clone(),
+                                    within,
+                                    view_key,
+                                    outcome,
+                                },
+                            );
+                        };
+                    let within = match within {
+                        Ok(within) => within,
+                        Err(e) => {
+                            record(
+                                false,
+                                None,
+                                Some(Checked::Failed(SuccessorCheck::Constraint, e)),
+                            );
+                            return Ok(true);
+                        }
                     };
                     let mut view_key = None;
                     if within {
@@ -1559,7 +1591,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                                     !view.seen.contains_key(&key)
                                         && fresh_views.borrow_mut().insert(key)
                                 }
-                                Err(_) => return Ok(true),
+                                Err(e) => {
+                                    record(
+                                        within,
+                                        None,
+                                        Some(Checked::Failed(SuccessorCheck::View, e)),
+                                    );
+                                    return Ok(true);
+                                }
                             },
                             None => {
                                 !states.contains(&canonical)
@@ -1567,20 +1606,12 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                             }
                         };
                         if !fresh {
-                            recorded.borrow_mut().insert(
-                                position,
-                                Emission {
-                                    state: state.clone(),
-                                    within,
-                                    view_key,
-                                    verdict: None,
-                                },
-                            );
+                            record(within, view_key, None);
                             return Ok(false);
                         }
                     }
                     let kept_so_far = fresh_states.borrow().len() + fresh_views.borrow().len();
-                    update_checker_stats(EvalCheckerStats {
+                    let checking = EvalCheckerStats {
                         distinct: (states.len() + kept_so_far) as i64,
                         level: depth as i64 + 1,
                         diameter: match kept_so_far {
@@ -1590,23 +1621,20 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         queue: (queue.len() + kept_so_far - usize::from(within)) as i64,
                         duration: elapsed_secs_i64(),
                         generated: (stats.states_generated + position + 1) as i64,
-                    });
+                    };
+                    update_checker_stats(checking.clone());
                     let verdict = first_violated_invariant(spec, state, &base_env, &defs);
+                    update_checker_stats(EvalCheckerStats {
+                        queue: (queue.len() + kept_so_far) as i64,
+                        ..checking
+                    });
                     set_checker_level(depth as i64);
                     let stops = match &verdict {
                         Ok(None) => false,
                         Ok(Some(_)) => !config.continue_on_violation,
                         Err(_) => true,
                     };
-                    recorded.borrow_mut().insert(
-                        position,
-                        Emission {
-                            state: state.clone(),
-                            within,
-                            view_key,
-                            verdict: Some(verdict),
-                        },
-                    );
+                    record(within, view_key, Some(Checked::Invariants(verdict)));
                     Ok(stops)
                 };
                 let generated = observed_next_states(
@@ -1675,7 +1703,42 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 duration: elapsed_secs_i64(),
                 generated: stats.states_generated as i64,
             });
-            let emission = emissions.remove(&first_generated_at);
+            if config.continue_on_violation {
+                let later = emissions.split_off(&first_generated_at);
+                for (_, earlier) in std::mem::replace(&mut emissions, later) {
+                    match settle_leftover(
+                        earlier,
+                        |reached| {
+                            leftover_trace(current_idx, &states, &parent, &parent_action, reached)
+                        },
+                        || do_export(&states, &parent, Some(current_idx), &all_edges),
+                    ) {
+                        Leftover::Ends(result) => return *result,
+                        Leftover::Passes => {}
+                        Leftover::Violates(violated, (trace, actions)) => {
+                            record_invariant_violation(
+                                &mut stats,
+                                &mut violation_counts_by_inv,
+                                violated,
+                                &trace,
+                                &actions,
+                                max_violation_traces,
+                            )
+                        }
+                    }
+                }
+            }
+            let emission = match emissions.remove(&first_generated_at) {
+                Some(Emission {
+                    outcome: Some(Checked::Failed(check, e)),
+                    ..
+                }) => {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+                    return CheckResult::SuccessorError(check, e, trace, actions, dot);
+                }
+                other => other,
+            };
             let within_constraints = match &emission {
                 Some(emission) => Ok(emission.within),
                 None => state_passes_constraints(&transition.state, &mut constraint_env)
@@ -1770,7 +1833,10 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     generated: stats.states_generated as i64,
                 });
                 let violated = emission
-                    .and_then(|emission| emission.verdict)
+                    .and_then(|emission| match emission.outcome {
+                        Some(Checked::Invariants(verdict)) => Some(verdict),
+                        _ => None,
+                    })
                     .unwrap_or_else(|| {
                         first_violated_invariant(spec, &transition.state, &base_env, &defs)
                     });
@@ -1912,26 +1978,15 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
         }
         for (position, emission) in emissions {
-            let violated = match emission.verdict {
-                Some(Ok(Some(first))) => first,
-                Some(Err(e)) => {
-                    let (mut trace, mut actions) =
-                        reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                    trace.push(emission.state);
-                    actions.push(None);
-                    let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    let checked = match emission.within {
-                        true => InvariantState::Explored,
-                        false => InvariantState::Excluded,
-                    };
-                    return CheckResult::InvariantError(e, trace, actions, dot, checked);
-                }
-                _ => continue,
+            let (violated, trace, actions) = match settle_leftover(
+                emission,
+                |reached| leftover_trace(current_idx, &states, &parent, &parent_action, reached),
+                || do_export(&states, &parent, Some(current_idx), &all_edges),
+            ) {
+                Leftover::Ends(result) => return *result,
+                Leftover::Passes => continue,
+                Leftover::Violates(violated, (trace, actions)) => (violated, trace, actions),
             };
-            let (mut trace, mut actions) =
-                reconstruct_trace(current_idx, &states, &parent, &parent_action);
-            trace.push(emission.state);
-            actions.push(None);
             if !config.continue_on_violation {
                 stats.states_generated = generated_before + position + 1;
                 stats.elapsed_secs = elapsed_secs();
@@ -2155,19 +2210,74 @@ impl<'a> StateView<'a> {
     }
 }
 
+/// What checking one successor as it was generated found: whether it is within
+/// the `CONSTRAINT`, its `VIEW` value, and either its invariants' verdict, when it
+/// was checked (a new state, or one outside the `CONSTRAINT`), or the error of the
+/// `CONSTRAINT` or `VIEW` that ended generation.
+struct Emission {
+    transition: Transition,
+    within: bool,
+    view_key: Option<Value>,
+    outcome: Option<Checked>,
+}
+
+/// A trace: its states and the action of each step.
+type Steps = (Vec<State>, Vec<Option<Arc<str>>>);
+
+enum Checked {
+    Invariants(Result<Option<usize>, EvalError>),
+    Failed(SuccessorCheck, EvalError),
+}
+
+enum Leftover {
+    Passes,
+    Violates(usize, Steps),
+    Ends(Box<CheckResult>),
+}
+
+/// What a successor the BFS loop dropped as a repeat still reports: the error of
+/// its `CONSTRAINT`, `VIEW` or invariants as the run's result, or the invariant it
+/// violates with its trace.
+fn settle_leftover(
+    emission: Emission,
+    trace: impl FnOnce(Transition) -> Steps,
+    dot: impl FnOnce() -> Option<String>,
+) -> Leftover {
+    match emission.outcome {
+        Some(Checked::Invariants(Ok(Some(violated)))) => {
+            Leftover::Violates(violated, trace(emission.transition))
+        }
+        Some(Checked::Invariants(Err(e))) => {
+            let (trace, actions) = trace(emission.transition);
+            let checked = match emission.within {
+                true => InvariantState::Explored,
+                false => InvariantState::Excluded,
+            };
+            Leftover::Ends(Box::new(CheckResult::InvariantError(
+                e,
+                trace,
+                actions,
+                dot(),
+                checked,
+            )))
+        }
+        Some(Checked::Failed(check, e)) => {
+            let (trace, actions) = trace(emission.transition);
+            Leftover::Ends(Box::new(CheckResult::SuccessorError(
+                check,
+                e,
+                trace,
+                actions,
+                dot(),
+            )))
+        }
+        Some(Checked::Invariants(Ok(None))) | None => Leftover::Passes,
+    }
+}
+
 /// Adds `state` to the search: its index and whether it is new. The index is that
 /// of an equal state already found or, under a `VIEW`, of the first state found
 /// with the same view.
-/// What checking one successor as it was generated found: whether it is within
-/// the `CONSTRAINT`, its `VIEW` value, and its invariants' verdict when it was
-/// checked (a new state, or one outside the `CONSTRAINT`).
-struct Emission {
-    state: State,
-    within: bool,
-    view_key: Option<Value>,
-    verdict: Option<Result<Option<usize>, EvalError>>,
-}
-
 fn insert_state(
     states: &mut IndexSet<State>,
     view: Option<&mut StateView<'_>>,

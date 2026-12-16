@@ -214,7 +214,9 @@ pub(crate) fn angle_action_enabled_in(
         vars,
         primed_vars,
         defs,
-        &changes_subscript,
+        &|transition: &crate::ast::Transition, unassigned: &[usize]| {
+            changes_subscript(&transition.state, unassigned)
+        },
     )?;
     match successors.last() {
         Some((successor, unassigned)) => changes_subscript(successor, unassigned),

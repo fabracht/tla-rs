@@ -177,7 +177,7 @@ fn next_states_dispatch(
     }
     let (inferred, seen) = without_effects(|| infer_next_states(effective, base_env, &ctx));
     if super::ast_utils::needs_effects_in_order(effective, defs, seen)
-        || (observe.is_some() && seen.register_read)
+        || (observe.is_some() && (seen.register_read || seen.stats_read))
     {
         for primed in primed_vars {
             base_env.remove(primed);

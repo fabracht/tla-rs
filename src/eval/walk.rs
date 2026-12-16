@@ -192,7 +192,7 @@ struct Run<'r> {
 
 /// A test of a successor, given with the indices of the variables it left
 /// unassigned, that ends the walk when it holds.
-pub(crate) type StopAt<'a> = dyn Fn(&crate::ast::State, &[usize]) -> Result<bool> + 'a;
+pub(crate) type StopAt<'a> = dyn Fn(&Transition, &[usize]) -> Result<bool> + 'a;
 
 /// Walk one action (a top-level disjunct, already labelled by the caller) and
 /// append every successor it produces, asking `stop_at` about each as it is
@@ -676,8 +676,8 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
 /// Ask `Run::stop_at` about the successor just recorded.
 fn check_stop(unassigned: &[usize], run: &mut Run<'_>) -> Result<()> {
     if let (Some(stop_at), Some(transition)) = (run.stop_at, run.results.last()) {
-        let state = transition.state.clone();
-        run.stopped = stop_at(&state, unassigned)?;
+        let transition = transition.clone();
+        run.stopped = stop_at(&transition, unassigned)?;
     }
     Ok(())
 }
