@@ -10,7 +10,7 @@ use super::error::{EvalError, Result};
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
     CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, effects_silenced,
-    note_effect, note_register_read,
+    note_effect, note_register_read, note_stats_read,
 };
 use super::helpers::{
     Sequence, apply_fn_value, cartesian_product_records, eval_bool, eval_fn, eval_int, eval_record,
@@ -1539,6 +1539,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     })
                 }),
                 Value::Str(s) => CHECKER_STATS.with(|stats| {
+                    note_stats_read();
                     let stats = stats.borrow();
                     match s.as_ref() {
                         "distinct" => Ok(Value::Int(stats.distinct)),
