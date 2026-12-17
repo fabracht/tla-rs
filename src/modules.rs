@@ -15,6 +15,14 @@ const STANDARD_MODULE_SOURCES: [(&str, &str); 1] =
 
 const STANDARD_MODULE_DIR: &str = "<standard module>";
 
+/// Whether tla-rs ships `module` as TLA+ text, served when no file of that name
+/// is found.
+pub fn ships_standard_module(module: &str) -> bool {
+    STANDARD_MODULE_SOURCES
+        .iter()
+        .any(|(name, _)| *name == module)
+}
+
 fn standard_module_source(path: &Path) -> Option<&'static str> {
     if path.parent() != Some(Path::new(STANDARD_MODULE_DIR)) {
         return None;

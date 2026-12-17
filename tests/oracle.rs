@@ -3140,7 +3140,7 @@ fn test_should_pass_instance_with_substitution() {
 
 /// An unnamed `INSTANCE` of a module that cannot be found is skipped with a
 /// warning, as on the root's `INSTANCE` before: TLC finds modules it bundles
-/// (`TLCExt`, `Json`, ...) that tla-rs does not, so it is not an error.
+/// (`Json`, ...) that tla-rs does not, so it is not an error.
 #[test]
 fn test_should_pass_instance_module_missing() {
     let path =
@@ -4658,9 +4658,10 @@ fn test_should_error_lazy_primed_argument() {
     }
 }
 
-/// `EXTENDS TLCExt` loads TLC's standard module without a file: `AssertEq`,
-/// `TLCNoOp` and `TLCCache` have TLC's meaning, and an operator TLC implements
-/// in Java, such as `Trace`, fails naming itself (#220).
+/// `EXTENDS TLCExt` loads TLC's standard module without a file, also in a
+/// constant module: `AssertEq`, `TLCNoOp` and `TLCCache` have TLC's meaning,
+/// and an operator TLC implements in Java, such as `Trace`, fails naming
+/// itself (#220).
 #[test]
 fn test_tlcext_standard_module() {
     match check_spec_file(Path::new(
@@ -4668,6 +4669,10 @@ fn test_tlcext_standard_module() {
     )) {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
         other => panic!("tlcext_operators.tla should pass, got: {other:?}"),
+    }
+    match check_spec_file(Path::new("test_cases/should_pass/tlcext/tlcext_assume.tla")) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 0),
+        other => panic!("a constant module extending TLCExt checks its ASSUMEs, got: {other:?}"),
     }
     match check_spec_file(Path::new(
         "test_cases/should_violate/tlcext/tlcext_assert_eq.tla",
