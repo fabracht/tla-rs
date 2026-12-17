@@ -1,5 +1,8 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::{
@@ -134,15 +137,124 @@ fn read_module_source(path: &Path) -> std::io::Result<String> {
     }
 }
 
+/// A module's text parsed with the cfg's operator substitutions and the infix
+/// symbols it inherits.
+struct ParsedSource {
+    source: String,
+    overrides: parser::OperatorOverrides,
+    symbols: BTreeSet<Arc<str>>,
+    parsed: Result<Spec, parser::ParseError>,
+}
+
+thread_local! {
+    static PARSED_SOURCES: RefCell<Vec<ParsedSource>> = const { RefCell::new(Vec::new()) };
+    static SHARING_SCOPES: Cell<usize> = const { Cell::new(0) };
+}
+
+const PARSED_SOURCES_CAPACITY: usize = 64;
+
+/// The span of one check on this thread, from the root's merged declarations
+/// to the loads of `prepare_spec`: while one is alive, [`parse_module_source`]
+/// keeps what it parses, so each module of the check is parsed once; when the
+/// outermost one ends, the parses are dropped, so none outlives its check.
+pub struct SharedModuleParses(PhantomData<Rc<()>>);
+
+impl SharedModuleParses {
+    pub fn begin() -> Self {
+        SHARING_SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
+        SharedModuleParses(PhantomData)
+    }
+}
+
+impl Drop for SharedModuleParses {
+    fn drop(&mut self) {
+        let remaining = SHARING_SCOPES.with(|scopes| {
+            let remaining = scopes.get().saturating_sub(1);
+            scopes.set(remaining);
+            remaining
+        });
+        if remaining == 0 {
+            PARSED_SOURCES.with(|cache| *cache.borrow_mut() = Vec::new());
+        }
+    }
+}
+
+/// `run` within a [`SharedModuleParses`].
+pub fn sharing_module_parses<T>(run: impl FnOnce() -> T) -> T {
+    let module_parses = SharedModuleParses::begin();
+    let result = run();
+    drop(module_parses);
+    result
+}
+
+/// [`parser::parse_with_infix_symbols`] of a module's `source`, remembered
+/// while a [`SharedModuleParses`] is alive, so that each module of a check is
+/// parsed once, although the root's merged declarations, the modules it
+/// extends and the modules it instances each load it with their own
+/// [`ModuleRegistry`]. A parse depends only on the text, the substitutions and
+/// the symbols, which key the entry, so an edited file is parsed again; the
+/// table is emptied when it reaches its capacity.
+fn parse_module_source(
+    source: &str,
+    overrides: &parser::OperatorOverrides,
+    symbols: &BTreeSet<Arc<str>>,
+) -> Result<Spec, parser::ParseError> {
+    let parse =
+        || parser::parse_with_infix_symbols(source, overrides, symbols).map(|(spec, _)| spec);
+    if SHARING_SCOPES.with(Cell::get) == 0 {
+        return parse();
+    }
+    let known = PARSED_SOURCES.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.source == source && entry.overrides == *overrides && entry.symbols == *symbols
+            })
+            .map(|entry| entry.parsed.clone())
+    });
+    if let Some(parsed) = known {
+        return parsed;
+    }
+    let parsed = parse();
+    PARSED_SOURCES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= PARSED_SOURCES_CAPACITY {
+            cache.clear();
+        }
+        cache.push(ParsedSource {
+            source: source.to_string(),
+            overrides: overrides.clone(),
+            symbols: symbols.clone(),
+            parsed: parsed.clone(),
+        });
+    });
+    parsed
+}
+
 #[derive(Debug)]
 pub enum ModuleError {
     NotFound(Arc<str>),
     ParseError(String),
-    CyclicDependency(Arc<str>),
+    /// The modules of a cycle in the order they import each other, by `EXTENDS`
+    /// or `INSTANCE`, the first repeated at the end.
+    CyclicDependency(Vec<Arc<str>>),
     IoError(String),
 }
 
 impl ModuleError {
+    /// The cycle closed by importing `module` from the last of `importing`, the
+    /// modules being imported, outermost first, `module` among them.
+    pub fn cycle(importing: &[Arc<str>], module: &Arc<str>) -> Self {
+        let cycle = importing
+            .iter()
+            .skip_while(|importer| *importer != module)
+            .chain(std::iter::once(module))
+            .cloned()
+            .collect();
+        ModuleError::CyclicDependency(cycle)
+    }
+
     pub fn describe(&self, module: &str) -> String {
         match self {
             ModuleError::ParseError(message) => {
@@ -151,7 +263,9 @@ impl ModuleError {
             ModuleError::NotFound(_) => {
                 format!("module {module} not found (no file {module}.tla in spec directory)")
             }
-            ModuleError::CyclicDependency(dep) => format!("cyclic dependency loading module {dep}"),
+            ModuleError::CyclicDependency(cycle) => {
+                format!("cyclic module dependency: {}", cycle.join(" -> "))
+            }
             ModuleError::IoError(message) => {
                 format!("I/O error loading module {module}: {message}")
             }
@@ -162,7 +276,6 @@ impl ModuleError {
 pub struct ModuleRegistry {
     modules: BTreeMap<Arc<str>, Spec>,
     search_paths: Vec<PathBuf>,
-    loading_stack: Vec<Arc<str>>,
     overrides: parser::OperatorOverrides,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
 }
@@ -190,7 +303,6 @@ impl ModuleRegistry {
         Self {
             modules: BTreeMap::new(),
             search_paths: Vec::new(),
-            loading_stack: Vec::new(),
             overrides,
             written: BTreeMap::new(),
         }
@@ -203,10 +315,6 @@ impl ModuleRegistry {
     pub fn load(&mut self, name: &str, base_path: &Path) -> Result<&Spec, ModuleError> {
         let name: Arc<str> = name.into();
 
-        if self.loading_stack.contains(&name) {
-            return Err(ModuleError::CyclicDependency(name));
-        }
-
         if self.modules.contains_key(&name) {
             return self.modules.get(&name).ok_or(ModuleError::NotFound(name));
         }
@@ -215,23 +323,22 @@ impl ModuleRegistry {
         let content = read_module_source(&file_path)
             .map_err(|e| ModuleError::IoError(format!("{}: {}", file_path.display(), e)))?;
 
-        self.loading_stack.push(name.clone());
-
         let file: Arc<str> = file_path.display().to_string().into();
-        let parsed = parser::parse_with_overrides(&content, &self.overrides).map_err(|e| {
-            let location = match e.span {
-                Some(span) => {
-                    let (line, column) = crate::source::Source::new(name.clone(), content.as_str())
-                        .line_char_col(span.start);
-                    format!("{file}:{line}:{column}")
-                }
-                None => file.to_string(),
-            };
-            ModuleError::ParseError(format!("{location}: {e}"))
-        });
+        let parsed =
+            parse_module_source(&content, &self.overrides, &BTreeSet::new()).map_err(|e| {
+                let location = match e.span {
+                    Some(span) => {
+                        let (line, column) =
+                            crate::source::Source::new(name.clone(), content.as_str())
+                                .line_char_col(span.start);
+                        format!("{file}:{line}:{column}")
+                    }
+                    None => file.to_string(),
+                };
+                ModuleError::ParseError(format!("{location}: {e}"))
+            });
 
-        self.loading_stack.pop();
-        let (mut spec, _) = parsed?;
+        let mut spec = parsed?;
         locate_unparsed(&mut spec, &file);
         self.modules.insert(name.clone(), spec);
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
@@ -337,7 +444,7 @@ impl ModuleRegistry {
             .collect();
         let content = read_module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let (mut written, _) = parser::parse_with_overrides(&content, &uses_only)
+        let mut written = parse_module_source(&content, &uses_only, &BTreeSet::new())
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         written.operator_overrides = uses_only;
         merge_module_declarations(&mut written, base_path, source_path)?;
@@ -441,7 +548,7 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
-    merge_module_declarations(spec, spec_path, spec_path)
+    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))
 }
 
 /// The `warnings` of the root's parse that still hold for `spec` once
@@ -482,8 +589,8 @@ fn reparse_with_infix_symbols(
     let file: Arc<str> = source_path.display().to_string().into();
     let content = read_module_source(source_path).map_err(|e| format!("{file}: {e}"))?;
     let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
-    let (mut reparsed, _) = parser::parse_with_infix_symbols(&content, overrides, &symbols)
-        .map_err(|e| format!("{file}: {e}"))?;
+    let mut reparsed =
+        parse_module_source(&content, overrides, &symbols).map_err(|e| format!("{file}: {e}"))?;
     reparsed.operator_overrides = spec.operator_overrides.clone();
     if source_path != spec_path {
         locate_unparsed(&mut reparsed, &file);
@@ -1067,6 +1174,36 @@ pub fn module_parse_errors(spec: &Spec, spec_path: &Path) -> Vec<String> {
     errors
 }
 
+/// The shortest cycle of modules importing each other, by `EXTENDS` or
+/// `INSTANCE` as their files write it, from `module` back to it: a module's
+/// named instances include those of the modules it extends, so a cycle found
+/// through them passes through modules that only the `EXTENDS` show.
+pub fn import_cycle(module: &Arc<str>, spec_path: &Path) -> Option<Vec<Arc<str>>> {
+    let mut registry = ModuleRegistry::new();
+    let mut importer: BTreeMap<Arc<str>, Arc<str>> = BTreeMap::new();
+    let mut pending = std::collections::VecDeque::from([module.clone()]);
+    while let Some(current) = pending.pop_front() {
+        let Ok(loaded) = registry.load(&current, spec_path) else {
+            continue;
+        };
+        for imported in used_modules(&loaded.extends, &loaded.instances) {
+            if imported == *module {
+                let mut cycle = vec![module.clone(), current.clone()];
+                while let Some(previous) = importer.get(cycle.last()?) {
+                    cycle.push(previous.clone());
+                }
+                cycle.reverse();
+                return Some(cycle);
+            }
+            if !crate::stdlib::is_stdlib_module(&imported) && !importer.contains_key(&imported) {
+                importer.insert(imported.clone(), current.clone());
+                pending.push_back(imported);
+            }
+        }
+    }
+    None
+}
+
 fn referenced_modules(spec: &Spec) -> Vec<Arc<str>> {
     spec.extends
         .iter()
@@ -1424,7 +1561,7 @@ impl InstanceResolver {
         loading: &mut Vec<Arc<str>>,
     ) -> Result<Option<Imports>, String> {
         if loading.contains(name) {
-            return Err(ModuleError::CyclicDependency(name.clone()).describe(name));
+            return Err(ModuleError::cycle(loading, name).describe(name));
         }
         let module = match self.registry.load(name, &self.spec_path) {
             Ok(module) => module,
@@ -2120,6 +2257,110 @@ mod tests {
     }
 
     #[test]
+    fn registries_share_a_module_parse_until_the_file_changes() {
+        let dir = std::env::temp_dir().join("tlc_test_shared_module_parse");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let module_path = dir.join("Shared.tla");
+        let base = dir.join("base.tla");
+        let first = "---- MODULE Shared ----\nFoo == 1\n====\n";
+        std::fs::write(&module_path, first).expect("write module");
+        let parses_of = |source: &str| {
+            PARSED_SOURCES.with(|cache| {
+                cache
+                    .borrow()
+                    .iter()
+                    .filter(|entry| entry.source == source)
+                    .count()
+            })
+        };
+
+        let module_parses = SharedModuleParses::begin();
+        for _ in 0..2 {
+            let mut registry = ModuleRegistry::new();
+            let loaded = registry.load("Shared", &base).expect("module loads");
+            assert!(loaded.definitions.contains_key("Foo"));
+        }
+        assert_eq!(parses_of(first), 1);
+
+        let edited = "---- MODULE Shared ----\nBar == 1\n====\n";
+        std::fs::write(&module_path, edited).expect("rewrite module");
+        let mut registry = ModuleRegistry::new();
+        let loaded = registry.load("Shared", &base).expect("edited module loads");
+        assert!(loaded.definitions.contains_key("Bar"));
+        assert!(!loaded.definitions.contains_key("Foo"));
+        assert_eq!(parses_of(edited), 1);
+        drop(module_parses);
+
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+    }
+
+    fn kept_parses() -> usize {
+        PARSED_SOURCES.with(|cache| cache.borrow().len())
+    }
+
+    #[test]
+    fn a_check_parses_each_module_once_and_keeps_no_parse_after_it() {
+        let dir = std::env::temp_dir().join("tlc_test_parses_of_one_check");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let modules = [
+            (
+                "A",
+                "---- MODULE A ----\nEXTENDS Naturals, B\nLim == Base + 2\n====",
+            ),
+            (
+                "B",
+                "---- MODULE B ----\nEXTENDS Naturals\nBase == 1\nBOk(v) == v >= 0\n====",
+            ),
+            (
+                "C",
+                "---- MODULE C ----\nEXTENDS Naturals, B\nVARIABLE y\nCOk == y >= Base - 1\n====",
+            ),
+            (
+                "D",
+                "---- MODULE D ----\nEXTENDS Naturals, B\nVARIABLE z\nJ == INSTANCE E WITH w <- z\nDOk == z >= 0 /\\ J!EOk\n====",
+            ),
+            (
+                "E",
+                "---- MODULE E ----\nEXTENDS Naturals\nVARIABLE w\nEOk == w < 100\n====",
+            ),
+            (
+                "Root",
+                "---- MODULE Root ----\nEXTENDS Naturals, A\nVARIABLE x\nINSTANCE C WITH y <- x\nI == INSTANCE D WITH z <- x\nInit == x = 0\nNext == x < Lim /\\ x' = x + 1\nInv == /\\ x <= Lim /\\ BOk(x) /\\ COk /\\ I!DOk\n====",
+            ),
+        ];
+        for (name, text) in modules {
+            std::fs::write(dir.join(format!("{name}.tla")), text).expect("write module");
+        }
+        std::fs::write(
+            dir.join("Root.cfg"),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+        )
+        .expect("write cfg");
+        let root = dir.join("Root.tla");
+        let check_root = || {
+            let prepared = crate::load::prepare_from_path(&root, None, &[]).expect("spec prepares");
+            crate::checker::check(&prepared.spec, &prepared.domains, &prepared.checker_config)
+        };
+
+        let parses_in_check = sharing_module_parses(|| {
+            let result = check_root();
+            assert!(
+                matches!(result, crate::checker::CheckResult::Ok(_)),
+                "the spec passes, got {result:?}"
+            );
+            kept_parses()
+        });
+        assert_eq!(parses_in_check, 5);
+        assert_eq!(kept_parses(), 0);
+
+        let result = check_root();
+        assert!(matches!(result, crate::checker::CheckResult::Ok(_)));
+        assert_eq!(kept_parses(), 0);
+
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+    }
+
+    #[test]
     fn load_and_cache_module() {
         let dir = std::env::temp_dir().join("tlc_test_load_cache");
         let _ = std::fs::create_dir_all(&dir);
@@ -2221,15 +2462,6 @@ mod tests {
             matches!(second, Err(ModuleError::ParseError(_))),
             "loading again after a parse error must not report a cycle: {second:?}"
         );
-    }
-
-    #[test]
-    fn cyclic_dependency_detected() {
-        let mut reg = ModuleRegistry::new();
-        reg.loading_stack.push(var("CyclicMod"));
-        let result = reg.load("CyclicMod", Path::new("/tmp/fake.tla"));
-        assert!(matches!(result, Err(ModuleError::CyclicDependency(_))));
-        reg.loading_stack.pop();
     }
 
     #[test]

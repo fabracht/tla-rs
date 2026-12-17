@@ -667,6 +667,7 @@ impl SafetyProperty {
     }
 }
 
+#[derive(Clone)]
 pub struct Spec {
     pub vars: Vec<Arc<str>>,
     pub constants: Vec<Arc<str>>,

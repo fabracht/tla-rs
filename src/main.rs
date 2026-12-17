@@ -892,6 +892,7 @@ fn main() -> ExitCode {
         }
     };
 
+    let module_parses = tla_checker::modules::SharedModuleParses::begin();
     let merged =
         tla_checker::modules::merge_extended_declarations(&mut spec, Path::new(&spec_path));
     for warning in &tla_checker::modules::merged_warnings(&spec, parse_warnings) {
@@ -1191,6 +1192,7 @@ fn main() -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
+        drop(module_parses);
         return run_sweep(&spec, &domains, &config, &sweep_name, &sweep_values);
     }
 
@@ -1202,6 +1204,7 @@ fn main() -> ExitCode {
     }
 
     let result = check(&spec, &domains, &config);
+    drop(module_parses);
     for message in tla_checker::eval::bounded_integer_warnings() {
         eprintln!("Warning: {message}");
     }

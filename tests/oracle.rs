@@ -36,7 +36,11 @@ fn check_spec_file_with_config(path: &Path, mut config: CheckerConfig) -> CheckR
 /// Parse a spec (with its adjacent cfg) and check it under exactly the engine the
 /// caller's config names — no `TLA_ENGINE` override. Used by the differential test
 /// that must exercise both engines in one process.
-fn check_loaded(path: &Path, mut config: CheckerConfig) -> CheckResult {
+fn check_loaded(path: &Path, config: CheckerConfig) -> CheckResult {
+    tla_checker::modules::sharing_module_parses(|| check_loaded_spec(path, config))
+}
+
+fn check_loaded_spec(path: &Path, mut config: CheckerConfig) -> CheckResult {
     let input = fs::read_to_string(path).expect("failed to read spec file");
     let mut spec = match parse(&input) {
         Ok(s) => s,
@@ -3879,24 +3883,47 @@ fn test_should_pass_unused_unsupported_definitions() {
     }
 }
 
+fn module_cycle_error(path: &str) -> String {
+    match check_spec_file_allow_deadlock(Path::new(path)) {
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
+        other => panic!("{path} should report a module cycle, got: {other:?}"),
+    }
+}
+
 #[test]
 fn test_should_error_extends_cycle() {
-    let path = Path::new("test_cases/should_error/extends_cycle/extends_cycle.tla");
-    let result = check_spec_file_allow_deadlock(path);
-    match result {
-        CheckResult::PrepareError(PrepareSpecError::InstanceError(e)) => {
-            let msg = format!("{:?}", e);
-            assert!(
-                msg.contains("cyclic"),
-                "error should mention cyclic dependency, got: {}",
-                msg
-            );
-        }
-        other => panic!(
-            "extends_cycle.tla should produce PrepareSpecError::InstanceError, got: {:?}",
-            other
+    assert_eq!(
+        module_cycle_error("test_cases/should_error/extends_cycle/extends_cycle.tla"),
+        "cyclic module dependency: CycleA -> CycleB -> CycleA"
+    );
+}
+
+#[test]
+fn test_should_error_instance_cycle() {
+    assert_eq!(
+        module_cycle_error("test_cases/should_error/instance_cycle/instance_cycle.tla"),
+        "cyclic module dependency: InstA -> InstB -> InstA"
+    );
+}
+
+#[test]
+fn test_should_error_unnamed_instance_cycle() {
+    assert_eq!(
+        module_cycle_error(
+            "test_cases/should_error/unnamed_instance_cycle/unnamed_instance_cycle.tla"
         ),
-    }
+        "cyclic module dependency: InstA -> InstB -> InstA"
+    );
+}
+
+#[test]
+fn test_should_error_extends_instance_cycle() {
+    assert_eq!(
+        module_cycle_error(
+            "test_cases/should_error/extends_instance_cycle/extends_instance_cycle.tla"
+        ),
+        "cyclic module dependency: ExtB -> ExtA -> ExtB"
+    );
 }
 
 #[test]

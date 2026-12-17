@@ -198,6 +198,10 @@ fn liveness_engine(input: Option<LivenessEngineInput>) -> LivenessEngine {
 }
 
 pub fn validate_spec(input: &ValidateSpecInput) -> ValidateSpecOutput {
+    crate::modules::sharing_module_parses(|| validate_spec_of_one_check(input))
+}
+
+fn validate_spec_of_one_check(input: &ValidateSpecInput) -> ValidateSpecOutput {
     match prepare(
         &input.spec_path,
         input.config_path.as_deref(),
@@ -248,6 +252,10 @@ pub fn validate_spec(input: &ValidateSpecInput) -> ValidateSpecOutput {
 }
 
 pub fn list_invariants(input: &ListInvariantsInput) -> ListInvariantsOutput {
+    crate::modules::sharing_module_parses(|| list_invariants_of_one_check(input))
+}
+
+fn list_invariants_of_one_check(input: &ListInvariantsInput) -> ListInvariantsOutput {
     match prepare(
         &input.spec_path,
         input.config_path.as_deref(),
@@ -260,6 +268,10 @@ pub fn list_invariants(input: &ListInvariantsInput) -> ListInvariantsOutput {
 }
 
 pub fn replay_scenario(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
+    crate::modules::sharing_module_parses(|| replay_scenario_of_one_check(input))
+}
+
+fn replay_scenario_of_one_check(input: &ReplayScenarioInput) -> ReplayScenarioOutput {
     let loaded = match prepare(
         &input.spec_path,
         input.config_path.as_deref(),
@@ -321,6 +333,10 @@ fn scenario_result_to_output(result: ScenarioResult, spec: &Spec) -> ReplayScena
 }
 
 pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
+    crate::modules::sharing_module_parses(|| check_spec_of_one_check(input))
+}
+
+fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
     let mut loaded = match prepare(
         &input.spec_path,
         input.config_path.as_deref(),
