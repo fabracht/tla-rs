@@ -959,7 +959,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             SafetyProperty::Init { predicate, .. } => predicate,
             SafetyProperty::Action { formula, .. } => formula,
         });
-    let trace = [init_expr, next_expr]
+    let evaluated: Vec<&Expr> = [init_expr, next_expr]
         .into_iter()
         .chain(&spec.invariants)
         .chain(&config.state_constraints)
@@ -986,9 +986,13 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 .map(|property| &property.formula),
         )
         .chain(&spec.temporal_assumptions)
-        .any(|expr| reads_trace(expr, &defs))
-        .then(|| track_trace(&spec.vars));
-    if trace.is_some() && !symmetry.is_empty() {
+        .collect();
+    let reads = |unknown_calls_count: bool| {
+        evaluated
+            .iter()
+            .any(|expr| reads_trace(expr, &defs, unknown_calls_count))
+    };
+    if !symmetry.is_empty() && reads(false) {
         let name = config
             .symmetry_definition
             .as_ref()
@@ -1002,6 +1006,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 .to_string(),
         ));
     }
+    let trace = (symmetry.is_empty() && reads(true)).then(|| track_trace(&spec.vars));
 
     if !config.quiet {
         eprintln!("  Computing initial states...");

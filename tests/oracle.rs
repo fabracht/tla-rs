@@ -4861,16 +4861,42 @@ fn test_tlcext_trace_in_fairness() {
 /// state it reached (#220).
 #[test]
 fn test_tlcext_trace_under_symmetry() {
-    let path = "test_cases/should_error/tlcext/tlcext_trace_symmetry.tla";
-    for (inference, result) in check_on_both_engines(path) {
-        match result {
-            CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(_, reason)) => assert!(
-                reason.contains("TLCExt!Trace cannot be used with SYMMETRY"),
-                "inference={inference}, got: {reason}"
-            ),
-            other => panic!(
-                "{path} inference={inference}: Trace with SYMMETRY is rejected, got: {other:?}"
-            ),
+    for path in [
+        "test_cases/should_error/tlcext/tlcext_trace_symmetry.tla",
+        "test_cases/should_error/tlcext/tlcext_trace_symmetry_instance.tla",
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(_, reason)) => {
+                    assert!(
+                        reason.contains("TLCExt!Trace cannot be used with SYMMETRY"),
+                        "{path} inference={inference}, got: {reason}"
+                    )
+                }
+                other => panic!(
+                    "{path} inference={inference}: Trace with SYMMETRY is rejected, got: {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// A spec under `SYMMETRY` that never reads `Trace` is not rejected, even when
+/// it calls an operator of a parameterized instance or extends `TLCExt` (TLC: 3
+/// distinct states) (#220).
+#[test]
+fn test_tlcext_symmetry_without_trace() {
+    for path in [
+        "test_cases/should_pass/tlcext/tlcext_symmetry_instance.tla",
+        "test_cases/should_pass/tlcext/tlcext_symmetry_instance_tlcext.tla",
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.distinct_states, 3, "{path} inference={inference}")
+                }
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
         }
     }
 }

@@ -633,9 +633,10 @@ pub(crate) fn needs_effects_in_order(
 }
 
 /// Whether evaluating `expr` can read `TLCExt!Trace`, directly or through the
-/// definitions and instance operators it calls. A call to an unknown operator
-/// counts as one.
-pub(crate) fn reads_trace(expr: &Expr, defs: &Definitions) -> bool {
+/// definitions and instance operators it calls. A call to an operator it cannot
+/// resolve counts as one when `unknown_calls_count`; otherwise only a reference
+/// it finds does.
+pub(crate) fn reads_trace(expr: &Expr, defs: &Definitions, unknown_calls_count: bool) -> bool {
     refers_through_defs(
         expr,
         defs,
@@ -644,7 +645,7 @@ pub(crate) fn reads_trace(expr: &Expr, defs: &Definitions) -> bool {
         Walk {
             substitutes_operators: true,
             lets: LetScope::Resolved,
-            unknown_calls_match: true,
+            unknown_calls_match: unknown_calls_count,
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
@@ -1080,6 +1081,43 @@ fn refers_through_defs(
                             return result;
                         }
                         scope.unknown_calls_match
+                    })
+                }
+                Expr::FnCall(_, _) if scope.unknown_calls_match => true,
+                Expr::FnCall(instance_name, instance_args) => {
+                    if instance_args
+                        .iter()
+                        .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
+                    {
+                        return true;
+                    }
+                    use super::global_state::PARAMETERIZED_INSTANCES;
+                    PARAMETERIZED_INSTANCES.with(|inst_ref| {
+                        let instances = inst_ref.borrow();
+                        let Some(param_inst) = instances.get(instance_name) else {
+                            return false;
+                        };
+                        if instance_args.len() != param_inst.params.len() {
+                            return false;
+                        }
+                        let instance_defs = super::resolve_parameterized_defs_symbolic(
+                            param_inst,
+                            instance_args.to_vec(),
+                        );
+                        let scoped = crate::ast::instance_key(instance_name, op);
+                        let Some((_, body)) = instance_defs.get(&scoped) else {
+                            return false;
+                        };
+                        let marker: Arc<str> = Arc::from(format!("{instance_name}(..)!{op}"));
+                        if !visited.insert(marker.clone()) {
+                            return false;
+                        }
+                        let merged =
+                            super::with_instance_definitions(defs, instance_name, &instance_defs);
+                        let result = refers_through_defs(body, &merged, visited, leaf, scope);
+                        visited.leave_scope(&merged);
+                        visited.remove(&marker);
+                        result
                     })
                 }
                 _ => scope.unknown_calls_match,
