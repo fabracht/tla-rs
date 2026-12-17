@@ -3140,7 +3140,7 @@ fn test_should_pass_instance_with_substitution() {
 
 /// An unnamed `INSTANCE` of a module that cannot be found is skipped with a
 /// warning, as on the root's `INSTANCE` before: TLC finds modules it bundles
-/// (`TLCExt`, `Json`, ...) that tla-rs does not, so it is not an error.
+/// (`Json`, ...) that tla-rs does not, so it is not an error.
 #[test]
 fn test_should_pass_instance_module_missing() {
     let path =
@@ -4655,6 +4655,40 @@ fn test_should_error_lazy_primed_argument() {
             assert!(e.to_string().contains("division by zero"), "got: {e}")
         }
         other => panic!("6 \\div x' is 6 \\div 0, got: {other:?}"),
+    }
+}
+
+/// `EXTENDS TLCExt` loads TLC's standard module without a file, also in a
+/// constant module: `AssertEq`, `TLCNoOp` and `TLCCache` have TLC's meaning,
+/// and an operator tla-rs does not implement, such as `Trace`, fails naming
+/// itself (#220).
+#[test]
+fn test_tlcext_standard_module() {
+    match check_spec_file(Path::new(
+        "test_cases/should_pass/tlcext/tlcext_operators.tla",
+    )) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("tlcext_operators.tla should pass, got: {other:?}"),
+    }
+    match check_spec_file(Path::new("test_cases/should_pass/tlcext/tlcext_assume.tla")) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 0),
+        other => panic!("a constant module extending TLCExt checks its ASSUMEs, got: {other:?}"),
+    }
+    match check_spec_file(Path::new(
+        "test_cases/should_violate/tlcext/tlcext_assert_eq.tla",
+    )) {
+        CheckResult::InvariantViolation(cex, _) => {
+            let x = cex.trace.last().and_then(|s| s.values.first());
+            assert_eq!(x, Some(&Value::Int(2)));
+        }
+        other => panic!("AssertEq(x, x % 2) fails at x = 2, got: {other:?}"),
+    }
+    match check_spec_file(Path::new("test_cases/should_error/tlcext/tlcext_trace.tla")) {
+        CheckResult::InvariantError(e, ..) => assert!(
+            e.to_string().contains("TLCExt!Trace is not supported"),
+            "got: {e}"
+        ),
+        other => panic!("Trace should fail naming itself, got: {other:?}"),
     }
 }
 

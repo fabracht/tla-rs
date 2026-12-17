@@ -352,6 +352,16 @@ pub enum PrepareSpecError {
 
 pub const MISSING_INIT_MESSAGE: &str = "missing Init definition";
 
+/// Whether `module` is a standard module: built in, or shipped as TLA+ text
+/// without ASSUMEs.
+fn is_standard_module(module: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::modules::ships_standard_module(module) {
+        return true;
+    }
+    stdlib::is_stdlib_module(module)
+}
+
 /// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
 /// constant module (no variables, no Init or Next), as TLC checks one, with no
 /// invariant, property, constraint, view, count or export to apply, which TLC
@@ -371,10 +381,7 @@ pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
         return false;
     }
     spec.vars.is_empty()
-        && spec
-            .extends
-            .iter()
-            .all(|module| stdlib::is_stdlib_module(module))
+        && spec.extends.iter().all(|module| is_standard_module(module))
         && config.action_constraints.is_empty()
         && config.symmetric_constants.is_empty()
         && config.symmetry_definition.is_none()

@@ -7,6 +7,42 @@ use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
 use crate::substitution::{apply_substitutions, substitute_expr};
 
+/// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
+/// built-in operators, served when no file of that name is found. An operator
+/// tla-rs does not implement fails with an assertion naming it.
+const STANDARD_MODULE_SOURCES: [(&str, &str); 1] =
+    [("TLCExt", include_str!("standard_modules/TLCExt.tla"))];
+
+const STANDARD_MODULE_DIR: &str = "<standard module>";
+
+/// Whether tla-rs ships `module` as TLA+ text, served when no file of that name
+/// is found.
+pub fn ships_standard_module(module: &str) -> bool {
+    STANDARD_MODULE_SOURCES
+        .iter()
+        .any(|(name, _)| *name == module)
+}
+
+fn standard_module_source(path: &Path) -> Option<&'static str> {
+    if path.parent() != Some(Path::new(STANDARD_MODULE_DIR)) {
+        return None;
+    }
+    let name = path.file_stem()?.to_str()?;
+    STANDARD_MODULE_SOURCES
+        .iter()
+        .find(|(module, _)| *module == name)
+        .map(|(_, source)| *source)
+}
+
+/// The text of the module at `path`: a file, or a standard module that
+/// [`ModuleRegistry::find_module`] resolved to its source.
+fn read_module_source(path: &Path) -> std::io::Result<String> {
+    match standard_module_source(path) {
+        Some(source) => Ok(source.to_string()),
+        None => std::fs::read_to_string(path),
+    }
+}
+
 #[derive(Debug)]
 pub enum ModuleError {
     NotFound(Arc<str>),
@@ -85,7 +121,7 @@ impl ModuleRegistry {
         }
 
         let file_path = self.find_module(&name, base_path)?;
-        let content = std::fs::read_to_string(&file_path)
+        let content = read_module_source(&file_path)
             .map_err(|e| ModuleError::IoError(format!("{}: {}", file_path.display(), e)))?;
 
         self.loading_stack.push(name.clone());
@@ -123,6 +159,11 @@ impl ModuleRegistry {
             if candidate.exists() {
                 return Ok(candidate);
             }
+        }
+
+        let standard = Path::new(STANDARD_MODULE_DIR).join(&filename);
+        if standard_module_source(&standard).is_some() {
+            return Ok(standard);
         }
 
         Err(ModuleError::NotFound(name.into()))
@@ -203,7 +244,7 @@ impl ModuleRegistry {
                 (overridden.clone(), replacements)
             })
             .collect();
-        let content = std::fs::read_to_string(source_path)
+        let content = read_module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         let (mut written, _) = parser::parse_with_overrides(&content, &uses_only)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
@@ -334,7 +375,7 @@ fn reparse_with_infix_symbols(
     symbols: BTreeSet<Arc<str>>,
 ) -> Result<Spec, String> {
     let file: Arc<str> = source_path.display().to_string().into();
-    let content = std::fs::read_to_string(source_path).map_err(|e| format!("{file}: {e}"))?;
+    let content = read_module_source(source_path).map_err(|e| format!("{file}: {e}"))?;
     let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
     let (mut reparsed, _) = parser::parse_with_infix_symbols(&content, overrides, &symbols)
         .map_err(|e| format!("{file}: {e}"))?;
@@ -495,7 +536,7 @@ fn declares_local(registry: &ModuleRegistry, module: &str, name: &str, spec_path
     let Ok(path) = registry.find_module(module, spec_path) else {
         return false;
     };
-    let Ok(content) = std::fs::read_to_string(path) else {
+    let Ok(content) = read_module_source(&path) else {
         return false;
     };
     let Ok(tokens) = crate::lexer::Lexer::new(&content).tokenize() else {
