@@ -81,12 +81,15 @@ fn substitute_operator(
     (renamed, substitute_expr(&body, &free))
 }
 
+/// The name [`primed_application`] binds its operator to.
+const PRIMED: &str = "$primed";
+
 /// `Op(args)'` (or `I!Op(args)'`) as `LET $primed == Op(args) IN $primed'`: priming an operator with
 /// no parameters evaluates its body in the next state, the arguments and every
 /// state variable the operator reads included. `$` cannot appear in an identifier,
 /// so the name shadows nothing a spec defines.
 pub(crate) fn primed_application(call: &Expr) -> Expr {
-    let name: Arc<str> = Arc::from("$primed");
+    let name: Arc<str> = Arc::from(PRIMED);
     let operator = Expr::Let(
         Arc::from("_params"),
         Box::new(Expr::TupleLit(Vec::new())),
@@ -110,160 +113,281 @@ pub(crate) fn angle_action_step(action: &Expr, subscript: &Expr) -> Expr {
     )
 }
 
-fn prime_expr(expr: &Expr) -> Expr {
-    let p = |e: &Expr| Box::new(prime_expr(e));
-    match expr {
-        Expr::Var(name) => Expr::Prime(name.clone()),
+/// Distribute a prime over an expression: `(x >= 0)'` becomes `x' >= 0`.
+/// Every state-variable leaf is primed; `constants` and quantifier/`LET`-bound
+/// names are left rigid. Zero-arg operators are already inlined at their use
+/// sites, so `NonNegative'` reaches here as its body and primes correctly. A
+/// call left uninlined (to a `RECURSIVE` operator or an `INSTANCE`'s operator,
+/// say) is evaluated whole in the next state: priming its arguments alone would
+/// leave its body reading the current one. An operator defined by a `LET` inside
+/// the primed expression has its body primed here, so a call of it primes only
+/// its arguments. A `LET` whose name or parameter is read by a part evaluated
+/// whole in the next state is itself evaluated whole there: its definition is
+/// primed here, so that part would prime it a second time
+/// (`(LET z == x IN I!Eq(z))'` is `I!Eq(x)` in the next state, not `I!Eq(x')`).
+pub(crate) fn prime_distribute(expr: &Expr, constants: &[Arc<str>]) -> Expr {
+    PrimeDistribution { constants }.distribute(expr, &mut Vec::new())
+}
 
-        Expr::Lit(_)
-        | Expr::Prime(_)
-        | Expr::OldValue
-        | Expr::Unbounded(..)
-        | Expr::Unparsed(_)
-        | Expr::JavaTime
-        | Expr::SystemTime
-        | Expr::Any
-        | Expr::EmptyBag => expr.clone(),
+/// The names [`prime_distribute`] leaves rigid besides the bound ones.
+struct PrimeDistribution<'a> {
+    constants: &'a [Arc<str>],
+}
 
-        Expr::FnApp(f, a) => Expr::FnApp(p(f), p(a)),
-        Expr::RecordAccess(r, field) => Expr::RecordAccess(p(r), field.clone()),
-        Expr::TupleAccess(t, idx) => Expr::TupleAccess(p(t), *idx),
+impl PrimeDistribution<'_> {
+    fn distribute(&self, expr: &Expr, bound: &mut Vec<Arc<str>>) -> Expr {
+        use Expr::*;
+        let un = |e: &Expr, b: &mut Vec<Arc<str>>| Box::new(self.distribute(e, b));
+        let binder = |s: &Self, n: &Arc<str>, dom: &Expr, body: &Expr, b: &mut Vec<Arc<str>>| {
+            let d = Box::new(s.distribute(dom, b));
+            b.push(n.clone());
+            let body = Box::new(s.distribute(body, b));
+            b.pop();
+            (d, body)
+        };
+        match expr {
+            Var(v) => {
+                if bound.iter().any(|x| x == v) || self.constants.iter().any(|c| c == v) {
+                    Var(v.clone())
+                } else {
+                    Prime(v.clone())
+                }
+            }
+            Prime(v) => Prime(v.clone()),
+            Lit(x) => Lit(x.clone()),
+            OldValue => OldValue,
+            Unbounded(quantifier, name) => Unbounded(*quantifier, name.clone()),
+            Unparsed(unparsed) => Unparsed(unparsed.clone()),
+            JavaTime => JavaTime,
+            SystemTime => SystemTime,
+            Any => Any,
+            EmptyBag => EmptyBag,
+            Unchanged(vs) => Unchanged(vs.clone()),
 
-        Expr::And(l, r) => Expr::And(p(l), p(r)),
-        Expr::Or(l, r) => Expr::Or(p(l), p(r)),
-        Expr::Not(e) => Expr::Not(p(e)),
-        Expr::Implies(l, r) => Expr::Implies(p(l), p(r)),
-        Expr::Equiv(l, r) => Expr::Equiv(p(l), p(r)),
-        Expr::Eq(l, r) => Expr::Eq(p(l), p(r)),
-        Expr::Neq(l, r) => Expr::Neq(p(l), p(r)),
-        Expr::In(l, r) => Expr::In(p(l), p(r)),
-        Expr::NotIn(l, r) => Expr::NotIn(p(l), p(r)),
+            Not(e) => Not(un(e, bound)),
+            Neg(e) => Neg(un(e, bound)),
+            TransitiveClosure(e) => TransitiveClosure(un(e, bound)),
+            ReflexiveTransitiveClosure(e) => ReflexiveTransitiveClosure(un(e, bound)),
+            Powerset(e) => Powerset(un(e, bound)),
+            Cardinality(e) => Cardinality(un(e, bound)),
+            IsFiniteSet(e) => IsFiniteSet(un(e, bound)),
+            BigUnion(e) => BigUnion(un(e, bound)),
+            Domain(e) => Domain(un(e, bound)),
+            Len(e) => Len(un(e, bound)),
+            Head(e) => Head(un(e, bound)),
+            Tail(e) => Tail(un(e, bound)),
+            SeqSet(e) => SeqSet(un(e, bound)),
+            PrintT(e) => PrintT(un(e, bound)),
+            Permutations(e) => Permutations(un(e, bound)),
+            TLCToString(e) => TLCToString(un(e, bound)),
+            RandomElement(e) => RandomElement(un(e, bound)),
+            TLCGet(e) => TLCGet(un(e, bound)),
+            TLCEval(e) => TLCEval(un(e, bound)),
+            IsABag(e) => IsABag(un(e, bound)),
+            BagToSet(e) => BagToSet(un(e, bound)),
+            SetToBag(e) => SetToBag(un(e, bound)),
+            BagUnion(e) => BagUnion(un(e, bound)),
+            SubBag(e) => SubBag(un(e, bound)),
+            BagCardinality(e) => BagCardinality(un(e, bound)),
+            Always(e) => Always(un(e, bound)),
+            Eventually(e) => Eventually(un(e, bound)),
+            EnabledOp(_) => primed_application(expr),
 
-        Expr::Add(l, r) => Expr::Add(p(l), p(r)),
-        Expr::Sub(l, r) => Expr::Sub(p(l), p(r)),
-        Expr::Mul(l, r) => Expr::Mul(p(l), p(r)),
-        Expr::Div(l, r) => Expr::Div(p(l), p(r)),
-        Expr::Mod(l, r) => Expr::Mod(p(l), p(r)),
-        Expr::Exp(l, r) => Expr::Exp(p(l), p(r)),
-        Expr::Neg(e) => Expr::Neg(p(e)),
-        Expr::BitwiseAnd(l, r) => Expr::BitwiseAnd(p(l), p(r)),
-        Expr::TransitiveClosure(e) => Expr::TransitiveClosure(p(e)),
-        Expr::ReflexiveTransitiveClosure(e) => Expr::ReflexiveTransitiveClosure(p(e)),
-        Expr::ActionCompose(l, r) => Expr::ActionCompose(p(l), p(r)),
-        Expr::Lt(l, r) => Expr::Lt(p(l), p(r)),
-        Expr::Le(l, r) => Expr::Le(p(l), p(r)),
-        Expr::Gt(l, r) => Expr::Gt(p(l), p(r)),
-        Expr::Ge(l, r) => Expr::Ge(p(l), p(r)),
+            And(l, r) => And(un(l, bound), un(r, bound)),
+            Or(l, r) => Or(un(l, bound), un(r, bound)),
+            Implies(l, r) => Implies(un(l, bound), un(r, bound)),
+            Equiv(l, r) => Equiv(un(l, bound), un(r, bound)),
+            Eq(l, r) => Eq(un(l, bound), un(r, bound)),
+            Neq(l, r) => Neq(un(l, bound), un(r, bound)),
+            In(l, r) => In(un(l, bound), un(r, bound)),
+            NotIn(l, r) => NotIn(un(l, bound), un(r, bound)),
+            Add(l, r) => Add(un(l, bound), un(r, bound)),
+            Sub(l, r) => Sub(un(l, bound), un(r, bound)),
+            Mul(l, r) => Mul(un(l, bound), un(r, bound)),
+            Div(l, r) => Div(un(l, bound), un(r, bound)),
+            Mod(l, r) => Mod(un(l, bound), un(r, bound)),
+            Exp(l, r) => Exp(un(l, bound), un(r, bound)),
+            BitwiseAnd(l, r) => BitwiseAnd(un(l, bound), un(r, bound)),
+            ActionCompose(l, r) => ActionCompose(un(l, bound), un(r, bound)),
+            Lt(l, r) => Lt(un(l, bound), un(r, bound)),
+            Le(l, r) => Le(un(l, bound), un(r, bound)),
+            Gt(l, r) => Gt(un(l, bound), un(r, bound)),
+            Ge(l, r) => Ge(un(l, bound), un(r, bound)),
+            SetRange(l, r) => SetRange(un(l, bound), un(r, bound)),
+            Union(l, r) => Union(un(l, bound), un(r, bound)),
+            Intersect(l, r) => Intersect(un(l, bound), un(r, bound)),
+            SetMinus(l, r) => SetMinus(un(l, bound), un(r, bound)),
+            Subset(l, r) => Subset(un(l, bound), un(r, bound)),
+            ProperSubset(l, r) => ProperSubset(un(l, bound), un(r, bound)),
+            FnApp(l, r) => FnApp(un(l, bound), un(r, bound)),
+            FnMerge(l, r) => FnMerge(un(l, bound), un(r, bound)),
+            SingleFn(l, r) => SingleFn(un(l, bound), un(r, bound)),
+            FunctionSet(l, r) => FunctionSet(un(l, bound), un(r, bound)),
+            Append(l, r) => Append(un(l, bound), un(r, bound)),
+            Concat(l, r) => Concat(un(l, bound), un(r, bound)),
+            SelectSeq(l, r) => SelectSeq(un(l, bound), un(r, bound)),
+            Print(l, r) => Print(un(l, bound), un(r, bound)),
+            Assert(l, r) => Assert(un(l, bound), un(r, bound)),
+            TLCSet(l, r) => TLCSet(un(l, bound), un(r, bound)),
+            SortSeq(l, r) => SortSeq(un(l, bound), un(r, bound)),
+            BagIn(l, r) => BagIn(un(l, bound), un(r, bound)),
+            BagAdd(l, r) => BagAdd(un(l, bound), un(r, bound)),
+            BagSub(l, r) => BagSub(un(l, bound), un(r, bound)),
+            SqSubseteq(l, r) => SqSubseteq(un(l, bound), un(r, bound)),
+            BagOfAll(l, r) => BagOfAll(un(l, bound), un(r, bound)),
+            CopiesIn(l, r) => CopiesIn(un(l, bound), un(r, bound)),
+            LeadsTo(l, r) => LeadsTo(un(l, bound), un(r, bound)),
 
-        Expr::SetEnum(elems) => Expr::SetEnum(elems.iter().map(prime_expr).collect()),
-        Expr::SetRange(l, r) => Expr::SetRange(p(l), p(r)),
-        Expr::SetFilter(var, domain, pred) => Expr::SetFilter(var.clone(), p(domain), p(pred)),
-        Expr::SetMap(var, domain, body) => Expr::SetMap(var.clone(), p(domain), p(body)),
-        Expr::Union(l, r) => Expr::Union(p(l), p(r)),
-        Expr::Intersect(l, r) => Expr::Intersect(p(l), p(r)),
-        Expr::SetMinus(l, r) => Expr::SetMinus(p(l), p(r)),
-        Expr::Cartesian(sets) => Expr::Cartesian(sets.iter().map(prime_expr).collect()),
-        Expr::Subset(l, r) => Expr::Subset(p(l), p(r)),
-        Expr::ProperSubset(l, r) => Expr::ProperSubset(p(l), p(r)),
-        Expr::Powerset(e) => Expr::Powerset(p(e)),
-        Expr::Cardinality(e) => Expr::Cardinality(p(e)),
-        Expr::IsFiniteSet(e) => Expr::IsFiniteSet(p(e)),
-        Expr::BigUnion(e) => Expr::BigUnion(p(e)),
+            If(c, t, e) => If(un(c, bound), un(t, bound), un(e, bound)),
+            SubSeq(a, b, c) => SubSeq(un(a, bound), un(b, bound), un(c, bound)),
 
-        Expr::Exists(var, domain, body) => Expr::Exists(var.clone(), p(domain), p(body)),
-        Expr::Forall(var, domain, body) => Expr::Forall(var.clone(), p(domain), p(body)),
-        Expr::Choose(var, domain, body) => Expr::Choose(var.clone(), p(domain), p(body)),
-        Expr::ChooseUnbounded(var, body) => Expr::ChooseUnbounded(var.clone(), p(body)),
+            Exists(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                Exists(n.clone(), d, b)
+            }
+            Forall(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                Forall(n.clone(), d, b)
+            }
+            Choose(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                Choose(n.clone(), d, b)
+            }
+            FnDef(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                FnDef(n.clone(), d, b)
+            }
+            SetFilter(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                SetFilter(n.clone(), d, b)
+            }
+            SetMap(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                SetMap(n.clone(), d, b)
+            }
+            CustomOp(n, d, b) => {
+                let (d, b) = binder(self, n, d, b, bound);
+                CustomOp(n.clone(), d, b)
+            }
+            ChooseUnbounded(n, b) => {
+                bound.push(n.clone());
+                let body = Box::new(self.distribute(b, bound));
+                bound.pop();
+                ChooseUnbounded(n.clone(), body)
+            }
+            Lambda(params, b) => {
+                for p in params {
+                    bound.push(p.clone());
+                }
+                let body = Box::new(self.distribute(b, bound));
+                for _ in params {
+                    bound.pop();
+                }
+                Lambda(params.clone(), body)
+            }
+            Let(_, _, body) if crate::eval::contains_enabled(body) => primed_application(expr),
+            Let(n, binding, body) => {
+                let outer = bound.len();
+                let mut names = vec![n.clone()];
+                let binding = match (crate::eval::parameterized_let_op(binding), binding.as_ref()) {
+                    (Some((params, op_body)), _) => {
+                        names.extend(params.iter().cloned());
+                        bound.push(n.clone());
+                        bound.extend(params.iter().cloned());
+                        let op_body = self.distribute(op_body, bound);
+                        Box::new(Let(
+                            Arc::from("_params"),
+                            Box::new(TupleLit(params.into_iter().map(Var).collect())),
+                            Box::new(op_body),
+                        ))
+                    }
+                    (None, FnDef(..)) => {
+                        bound.push(n.clone());
+                        un(binding, bound)
+                    }
+                    (None, _) => un(binding, bound),
+                };
+                bound.truncate(outer);
+                bound.push(n.clone());
+                let body = Box::new(self.distribute(body, bound));
+                bound.pop();
+                if reads_in_next_state(&binding, &names) || reads_in_next_state(&body, &names) {
+                    return primed_application(expr);
+                }
+                Let(n.clone(), binding, body)
+            }
 
-        Expr::FnDef(var, domain, body) => Expr::FnDef(var.clone(), p(domain), p(body)),
-        Expr::FnCall(_, _) | Expr::QualifiedCall(_, _, _) => primed_application(expr),
-        Expr::Lambda(params, body) => Expr::Lambda(params.clone(), p(body)),
-        Expr::FnMerge(l, r) => Expr::FnMerge(p(l), p(r)),
-        Expr::SingleFn(l, r) => Expr::SingleFn(p(l), p(r)),
-        Expr::CustomOp(name, l, r) => Expr::CustomOp(name.clone(), p(l), p(r)),
-        Expr::Except(base, updates) => {
-            let new_updates: Vec<_> = updates
-                .iter()
-                .map(|(keys, val)| {
-                    let new_keys: Vec<_> = keys.iter().map(prime_expr).collect();
-                    (new_keys, prime_expr(val))
-                })
-                .collect();
-            Expr::Except(p(base), new_updates)
+            SetEnum(elems) => SetEnum(elems.iter().map(|e| self.distribute(e, bound)).collect()),
+            TupleLit(elems) => TupleLit(elems.iter().map(|e| self.distribute(e, bound)).collect()),
+            Cartesian(sets) => Cartesian(sets.iter().map(|e| self.distribute(e, bound)).collect()),
+            RecordLit(fields) => RecordLit(
+                fields
+                    .iter()
+                    .map(|(k, e)| (k.clone(), self.distribute(e, bound)))
+                    .collect(),
+            ),
+            RecordSet(fields) => RecordSet(
+                fields
+                    .iter()
+                    .map(|(k, e)| (k.clone(), self.distribute(e, bound)))
+                    .collect(),
+            ),
+            RecordAccess(e, f) => RecordAccess(un(e, bound), f.clone()),
+            TupleAccess(e, i) => TupleAccess(un(e, bound), *i),
+            Except(base, updates) => Except(
+                un(base, bound),
+                updates
+                    .iter()
+                    .map(|(path, val)| {
+                        (
+                            path.iter().map(|p| self.distribute(p, bound)).collect(),
+                            self.distribute(val, bound),
+                        )
+                    })
+                    .collect(),
+            ),
+            FnCall(name, args) if bound.contains(name) => FnCall(
+                name.clone(),
+                args.iter().map(|arg| self.distribute(arg, bound)).collect(),
+            ),
+            FnCall(_, _) => primed_application(expr),
+            QualifiedCall(_, _, _) => primed_application(expr),
+            Case(branches) => Case(
+                branches
+                    .iter()
+                    .map(|(c, r)| (self.distribute(c, bound), self.distribute(r, bound)))
+                    .collect(),
+            ),
+            LabeledAction(n, a) => LabeledAction(n.clone(), un(a, bound)),
+            WeakFairness(v, e) => WeakFairness(un(v, bound), un(e, bound)),
+            StrongFairness(v, e) => StrongFairness(un(v, bound), un(e, bound)),
+            BoxAction(e, v) => BoxAction(un(e, bound), un(v, bound)),
+            DiamondAction(e, v) => DiamondAction(un(e, bound), un(v, bound)),
         }
-        Expr::Domain(e) => Expr::Domain(p(e)),
-        Expr::FunctionSet(l, r) => Expr::FunctionSet(p(l), p(r)),
-
-        Expr::RecordLit(fields) => Expr::RecordLit(
-            fields
-                .iter()
-                .map(|(name, val)| (name.clone(), prime_expr(val)))
-                .collect(),
-        ),
-        Expr::RecordSet(fields) => Expr::RecordSet(
-            fields
-                .iter()
-                .map(|(name, val)| (name.clone(), prime_expr(val)))
-                .collect(),
-        ),
-
-        Expr::TupleLit(elems) => Expr::TupleLit(elems.iter().map(prime_expr).collect()),
-
-        Expr::Len(e) => Expr::Len(p(e)),
-        Expr::Head(e) => Expr::Head(p(e)),
-        Expr::Tail(e) => Expr::Tail(p(e)),
-        Expr::Append(l, r) => Expr::Append(p(l), p(r)),
-        Expr::Concat(l, r) => Expr::Concat(p(l), p(r)),
-        Expr::SubSeq(seq, lo, hi) => Expr::SubSeq(p(seq), p(lo), p(hi)),
-        Expr::SelectSeq(seq, test) => Expr::SelectSeq(p(seq), p(test)),
-        Expr::SeqSet(e) => Expr::SeqSet(p(e)),
-        Expr::Print(a, b) => Expr::Print(p(a), p(b)),
-        Expr::PrintT(e) => Expr::PrintT(p(e)),
-        Expr::Assert(a, b) => Expr::Assert(p(a), p(b)),
-        Expr::Permutations(e) => Expr::Permutations(p(e)),
-        Expr::SortSeq(a, b) => Expr::SortSeq(p(a), p(b)),
-        Expr::TLCToString(e) => Expr::TLCToString(p(e)),
-        Expr::RandomElement(e) => Expr::RandomElement(p(e)),
-        Expr::TLCGet(e) => Expr::TLCGet(p(e)),
-        Expr::TLCSet(a, b) => Expr::TLCSet(p(a), p(b)),
-        Expr::TLCEval(e) => Expr::TLCEval(p(e)),
-
-        Expr::IsABag(e) => Expr::IsABag(p(e)),
-        Expr::BagToSet(e) => Expr::BagToSet(p(e)),
-        Expr::SetToBag(e) => Expr::SetToBag(p(e)),
-        Expr::BagIn(l, r) => Expr::BagIn(p(l), p(r)),
-        Expr::BagAdd(l, r) => Expr::BagAdd(p(l), p(r)),
-        Expr::BagSub(l, r) => Expr::BagSub(p(l), p(r)),
-        Expr::BagUnion(e) => Expr::BagUnion(p(e)),
-        Expr::SqSubseteq(l, r) => Expr::SqSubseteq(p(l), p(r)),
-        Expr::SubBag(e) => Expr::SubBag(p(e)),
-        Expr::BagOfAll(l, r) => Expr::BagOfAll(p(l), p(r)),
-        Expr::BagCardinality(e) => Expr::BagCardinality(p(e)),
-        Expr::CopiesIn(l, r) => Expr::CopiesIn(p(l), p(r)),
-
-        Expr::If(cond, then_br, else_br) => Expr::If(p(cond), p(then_br), p(else_br)),
-        Expr::Let(_, _, body) if crate::eval::contains_enabled(body) => primed_application(expr),
-        Expr::Let(var, binding, body) => Expr::Let(var.clone(), p(binding), p(body)),
-        Expr::Case(branches) => Expr::Case(
-            branches
-                .iter()
-                .map(|(cond, result)| (prime_expr(cond), prime_expr(result)))
-                .collect(),
-        ),
-
-        Expr::Unchanged(_) => expr.clone(),
-
-        Expr::Always(e) => Expr::Always(p(e)),
-        Expr::Eventually(e) => Expr::Eventually(p(e)),
-        Expr::LeadsTo(l, r) => Expr::LeadsTo(p(l), p(r)),
-        Expr::WeakFairness(subscript, action) => Expr::WeakFairness(p(subscript), p(action)),
-        Expr::StrongFairness(subscript, action) => Expr::StrongFairness(p(subscript), p(action)),
-        Expr::BoxAction(action, subscript) => Expr::BoxAction(p(action), p(subscript)),
-        Expr::DiamondAction(action, subscript) => Expr::DiamondAction(p(action), p(subscript)),
-        Expr::EnabledOp(_) => primed_application(expr),
-
-        Expr::LabeledAction(label, action) => Expr::LabeledAction(label.clone(), p(action)),
     }
+}
+
+/// The operator a [`primed_application`] evaluates whole in the next state,
+/// when `expr` is one.
+fn primed_operand(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Let(name, operator, body)
+            if name.as_ref() == PRIMED
+                && matches!(body.as_ref(), Expr::Prime(primed) if primed.as_ref() == PRIMED) =>
+        {
+            Some(operator)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a part of `expr` that a [`primed_application`] evaluates whole in the
+/// next state reads one of `names`.
+fn reads_in_next_state(expr: &Expr, names: &[Arc<str>]) -> bool {
+    crate::eval::refers_through_definitions(expr, &Definitions::new(), &|node| {
+        primed_operand(node)
+            .is_some_and(|operator| names.iter().any(|name| expr_references(operator, name)))
+    })
 }
 
 /// `UNCHANGED vars` with `subs` applied: a name replaced by a name or a tuple of
@@ -277,7 +401,7 @@ fn substitute_unchanged(vars: &[Arc<str>], subs: &[(Arc<str>, Expr)]) -> Expr {
             Some((_, replacement)) => match unchanged_names(replacement) {
                 Some(replaced) => names.extend(replaced),
                 None => equations.push(Expr::Eq(
-                    Box::new(prime_expr(replacement)),
+                    Box::new(prime_distribute(replacement, &[])),
                     Box::new(replacement.clone()),
                 )),
             },
@@ -685,7 +809,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::Prime(var) => {
             for (param, replacement) in subs {
                 if param == var {
-                    return prime_expr(replacement);
+                    return prime_distribute(replacement, &[]);
                 }
             }
             Expr::Prime(var.clone())
@@ -941,14 +1065,14 @@ mod tests {
 
     #[test]
     fn prime_simple_var() {
-        let result = prime_expr(&var_expr("x"));
+        let result = prime_distribute(&var_expr("x"), &[]);
         assert_eq!(result, Expr::Prime(var("x")));
     }
 
     #[test]
     fn prime_fn_app() {
         let expr = Expr::FnApp(Box::new(var_expr("channels")), Box::new(lit_int(1)));
-        let result = prime_expr(&expr);
+        let result = prime_distribute(&expr, &[]);
         let expected = Expr::FnApp(Box::new(Expr::Prime(var("channels"))), Box::new(lit_int(1)));
         assert_eq!(result, expected);
     }
@@ -956,7 +1080,7 @@ mod tests {
     #[test]
     fn prime_binary_add() {
         let expr = Expr::Add(Box::new(var_expr("a")), Box::new(var_expr("b")));
-        let result = prime_expr(&expr);
+        let result = prime_distribute(&expr, &[]);
         let expected = Expr::Add(
             Box::new(Expr::Prime(var("a"))),
             Box::new(Expr::Prime(var("b"))),
@@ -971,7 +1095,7 @@ mod tests {
             Box::new(var_expr("a")),
             Box::new(var_expr("b")),
         );
-        let result = prime_expr(&expr);
+        let result = prime_distribute(&expr, &[]);
         let expected = Expr::If(
             Box::new(Expr::Prime(var("cond"))),
             Box::new(Expr::Prime(var("a"))),
@@ -983,14 +1107,14 @@ mod tests {
     #[test]
     fn prime_literal_unchanged() {
         let expr = lit_int(42);
-        let result = prime_expr(&expr);
+        let result = prime_distribute(&expr, &[]);
         assert_eq!(result, lit_int(42));
     }
 
     #[test]
     fn prime_record_access() {
         let expr = Expr::RecordAccess(Box::new(var_expr("state")), var("field"));
-        let result = prime_expr(&expr);
+        let result = prime_distribute(&expr, &[]);
         let expected = Expr::RecordAccess(Box::new(Expr::Prime(var("state"))), var("field"));
         assert_eq!(result, expected);
     }

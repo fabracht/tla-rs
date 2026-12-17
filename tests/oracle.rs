@@ -8176,6 +8176,53 @@ fn test_should_pass_instance_infix_substitution() {
     }
 }
 
+/// A primed `LET` whose name or operator parameter an instance operator call
+/// reads, `(LET z == x IN I!Eq(z))'`, is evaluated whole in the next state, so
+/// the call reads `x'` once, not a second time, also with an `ENABLED` in the
+/// instanced operator, a nested `LET` and a `LET` operator (#279). TLC: no
+/// error, 2 distinct states each.
+#[test]
+fn test_should_pass_primed_let_instance_call() {
+    let cases = [
+        "primed_let_instance_call",
+        "primed_let_instance_enabled",
+        "primed_let_instance_nested",
+        "primed_let_instance_parameter",
+    ];
+    for name in cases {
+        let path = format!("test_cases/should_pass/primed_let_instance/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 2),
+                "{name}, inference engine: {inference}: TLC finds 2 states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A refinement mapping `y <- MapSeq(x, LAMBDA m : m + 1)`, whose operator
+/// defines a recursive function in a `LET`, is primed once in the instanced
+/// `y'`, so the refinement `I!MSpec` holds (TLC: no error, 3 distinct states) and
+/// one stepping by 2 is violated on the first step (TLC: 2-state trace) (#279).
+#[test]
+fn test_primed_let_refinement_mapping() {
+    let holds = "test_cases/should_pass/primed_let_refinement/primed_let_refinement.tla";
+    for (inference, result) in check_on_both_engines(holds) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 3),
+            "inference engine: {inference}: TLC finds 3 states, got: {result:?}"
+        );
+    }
+    let broken = "test_cases/should_violate/primed_let_refinement/primed_let_refinement_broken.tla";
+    for (inference, result) in check_on_both_engines(broken) {
+        assert!(
+            matches!(&result, CheckResult::PropertyViolation(violation, _)
+                if violation.property.as_ref() == "ISpec" && violation.trace.len() == 2),
+            "inference engine: {inference}: TLC reports ISpec violated in 2 states, got: {result:?}"
+        );
+    }
+}
+
 /// `(LET f(a) == a + x IN f(y))' = 2 * x + 1` holds only when `y' = x`, so `Inv`
 /// fails on the second step, as in TLC (3-state trace) (#274).
 #[test]

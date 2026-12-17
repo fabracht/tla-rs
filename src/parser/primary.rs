@@ -739,7 +739,10 @@ impl Parser {
         let unchanged = match names {
             Some(names) => Expr::Unchanged(names),
             None => Expr::Eq(
-                Box::new(self.prime_distribute(&subscript, &mut Vec::new())),
+                Box::new(crate::substitution::prime_distribute(
+                    &subscript,
+                    &self.constants,
+                )),
                 Box::new(subscript),
             ),
         };
@@ -916,7 +919,7 @@ impl Parser {
                 .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)))
                 .unwrap_or_else(|| Expr::Unchanged(Vec::new())),
             _ => {
-                let primed = self.prime_distribute(&operand, &mut Vec::new());
+                let primed = crate::substitution::prime_distribute(&operand, &self.constants);
                 Expr::Eq(Box::new(primed), Box::new(operand))
             }
         }
