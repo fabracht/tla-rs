@@ -1338,12 +1338,16 @@ impl InstanceResolver {
                     .iter()
                     .map(|link| (link.name.clone(), Expr::Var(link.key.clone()))),
             )
-            .chain(path_renames(&own_paths, |head| {
-                own_instances
-                    .iter()
-                    .find(|(_, nested)| nested.alias.as_ref() == Some(head))
-                    .map(|(key, _)| key.clone())
-            }))
+            .chain(path_renames(
+                &own_paths,
+                |head| {
+                    own_instances
+                        .iter()
+                        .find(|(_, nested)| nested.alias.as_ref() == Some(head))
+                        .map(|(key, _)| key.clone())
+                },
+                &[],
+            ))
             .collect();
         let inherited: Vec<(Arc<str>, Expr)> = declared_substitutions(substitutions, &declared)
             .into_iter()
@@ -1360,7 +1364,7 @@ impl InstanceResolver {
                 ..(*nested).clone()
             })
             .chain(inner.instances)
-            .map(|nested| scoped_instance(nested, &renamings, &inherited))
+            .map(|nested| scoped_instance(nested, &[], &renamings, &inherited))
             .collect();
         let mut scoped = substitute_definitions(&inner.scoped, &renamings);
         let own = substitute_definitions(&definitions, &renamings);
@@ -1473,16 +1477,57 @@ fn declared_names(module: &Spec) -> Vec<Arc<str>> {
 /// `nested`, a named instance declared in an instanced module, with the
 /// instance's `renamings` applied to its `WITH` expressions, and the instance's
 /// substitutions `inherited` for the names it leaves to the implicit
-/// substitution, which refer to the instanced module's.
+/// substitution, which refer to the instanced module's. When the instance has
+/// the parameters `outer`, `nested` takes them before its own, so `Q(x)` in the
+/// module of `P(k)` becomes `P!Q(k, x)`; an own parameter that is one of
+/// `outer`, or a name `renamings` or `inherited` replace or use, is renamed to
+/// a fresh name, so that neither captures nor replaces it.
 fn scoped_instance(
     nested: InstanceDecl,
+    outer: &[Arc<str>],
     renamings: &[(Arc<str>, Expr)],
     inherited: &[(Arc<str>, Expr)],
 ) -> InstanceDecl {
-    let explicit: Vec<(Arc<str>, Expr)> = nested
+    let used = |name: &Arc<str>| {
+        outer.contains(name)
+            || renamings
+                .iter()
+                .chain(inherited)
+                .any(|(target, replacement)| {
+                    target == name || crate::eval::expr_references(replacement, name)
+                })
+    };
+    let params: Vec<Arc<str>> = nested
+        .params
+        .iter()
+        .map(|param| match used(param) {
+            true => crate::substitution::fresh_name(param, |candidate| {
+                used(candidate) || nested.params.contains(candidate)
+            }),
+            false => param.clone(),
+        })
+        .collect();
+    let fresh: Vec<(Arc<str>, Expr)> = nested
+        .params
+        .iter()
+        .zip(&params)
+        .filter(|(param, renamed)| param != renamed)
+        .map(|(param, renamed)| (param.clone(), Expr::Var(renamed.clone())))
+        .collect();
+    let renamings: Vec<(Arc<str>, Expr)> = fresh.iter().chain(renamings).cloned().collect();
+    let written: Vec<(Arc<str>, Expr)> = nested
         .substitutions
         .iter()
-        .map(|(target, expr)| (target.clone(), substitute_expr(expr, renamings)))
+        .map(|(target, expr)| (target.clone(), substitute_expr(expr, &renamings)))
+        .collect();
+    let explicit: Vec<(Arc<str>, Expr)> = written
+        .iter()
+        .cloned()
+        .chain(
+            fresh
+                .into_iter()
+                .filter(|(param, _)| !written.iter().any(|(own, _)| own == param)),
+        )
         .collect();
     let implicit = inherited
         .iter()
@@ -1490,6 +1535,7 @@ fn scoped_instance(
         .cloned();
     let substitutions = explicit.iter().cloned().chain(implicit).collect();
     InstanceDecl {
+        params: outer.iter().cloned().chain(params).collect(),
         substitutions,
         local: false,
         ..nested
@@ -1550,21 +1596,34 @@ fn nested_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
     format!("{outer}!{inner}").into()
 }
 
-/// Every path by which a module whose named instances are `instances` refers
-/// to one of them or to theirs in turn, `J`, `J!K`, ..., with the instance it
-/// starts from; `lookup` gives the named instances of a module, and `enclosing`
-/// the modules the path is already inside of.
+/// A path by which a module refers to one of its named instances or to theirs
+/// in turn, `J`, `J!K`, ..., with the instance it starts from and the number of
+/// arguments the instances along it take together, which a use of the path
+/// passes in order (`Q(a)!K(b)!Op` is `Q!K(a, b)!Op`).
+struct NestedPath {
+    head: Arc<str>,
+    path: Arc<str>,
+    arity: usize,
+}
+
+/// Every [`NestedPath`] of a module whose named instances are `instances`;
+/// `lookup` gives the named instances of a module, and `enclosing` the modules
+/// the path is already inside of.
 fn nested_paths(
     instances: &[InstanceDecl],
     lookup: &mut dyn FnMut(&Arc<str>) -> Option<Vec<InstanceDecl>>,
     enclosing: &mut Vec<Arc<str>>,
-) -> Vec<(Arc<str>, Arc<str>)> {
+) -> Vec<NestedPath> {
     let mut paths = Vec::new();
     for nested in instances.iter().filter(|nested| is_nested_instance(nested)) {
         let Some(head) = nested.alias.as_ref() else {
             continue;
         };
-        paths.push((head.clone(), head.clone()));
+        paths.push(NestedPath {
+            head: head.clone(),
+            path: head.clone(),
+            arity: nested.params.len(),
+        });
         if enclosing.contains(&nested.module_name) {
             continue;
         }
@@ -1572,8 +1631,12 @@ fn nested_paths(
             continue;
         };
         enclosing.push(nested.module_name.clone());
-        for (_, path) in nested_paths(&inner, lookup, enclosing) {
-            paths.push((head.clone(), format!("{head}!{path}").into()));
+        for inner_path in nested_paths(&inner, lookup, enclosing) {
+            paths.push(NestedPath {
+                head: head.clone(),
+                path: format!("{head}!{}", inner_path.path).into(),
+                arity: nested.params.len() + inner_path.arity,
+            });
         }
         enclosing.pop();
     }
@@ -1581,19 +1644,47 @@ fn nested_paths(
 }
 
 /// Each of `paths` renamed to start from the alias `alias_of` gives the
-/// instance it starts from, so `J!K` follows `J` to `I!J!K`.
+/// instance it starts from, so `J!K` follows `J` to `I!J!K`, as the
+/// [`instance_reference`] of an instance with the parameters `outer`.
 fn path_renames(
-    paths: &[(Arc<str>, Arc<str>)],
+    paths: &[NestedPath],
     alias_of: impl Fn(&Arc<str>) -> Option<Arc<str>>,
+    outer: &[Arc<str>],
 ) -> Vec<(Arc<str>, Expr)> {
     paths
         .iter()
-        .filter_map(|(head, path)| {
-            let alias = alias_of(head)?;
-            let rest = &path[head.len()..];
-            Some((path.clone(), Expr::Var(format!("{alias}{rest}").into())))
+        .filter_map(|nested| {
+            let alias = alias_of(&nested.head)?;
+            let rest = &nested.path[nested.head.len()..];
+            let reference =
+                instance_reference(format!("{alias}{rest}").into(), outer, nested.arity);
+            Some((nested.path.clone(), reference))
         })
         .collect()
+}
+
+/// What replaces a path to the instance `name` in a module instanced with the
+/// parameters `outer`, when the path is written with `arity` arguments of its
+/// own: `name` itself without `outer`, keeping the written arguments; otherwise
+/// a call with `outer` first, as an operator of the written arguments when
+/// there are some, so `J` becomes `P!J(k)` and `Q(a)` becomes `P!Q(k, a)` in the
+/// module of `P(k) == INSTANCE M`.
+fn instance_reference(name: Arc<str>, outer: &[Arc<str>], arity: usize) -> Expr {
+    if outer.is_empty() {
+        return Expr::Var(name);
+    }
+    let written: Vec<Arc<str>> = (0..arity).map(|i| format!("arg${i}").into()).collect();
+    let args = outer
+        .iter()
+        .chain(&written)
+        .cloned()
+        .map(Expr::Var)
+        .collect();
+    let call = Expr::FnCall(name, args);
+    match written.is_empty() {
+        true => call,
+        false => Expr::Lambda(written, Box::new(call)),
+    }
 }
 
 /// The substitutions of `substitutions` for names in `declared`.
@@ -1608,20 +1699,18 @@ fn declared_substitutions(
         .collect()
 }
 
-/// A named instance without parameters of a user module, resolved per instance
-/// of the module that declares it; a standard module has no definitions to
-/// instance.
+/// A named instance of a user module, resolved per instance of the module that
+/// declares it; a standard module has no definitions to instance.
 fn is_nested_instance(nested: &InstanceDecl) -> bool {
-    nested.alias.is_some()
-        && nested.params.is_empty()
-        && !crate::stdlib::is_stdlib_module(&nested.module_name)
+    nested.alias.is_some() && !crate::stdlib::is_stdlib_module(&nested.module_name)
 }
 
-/// The named instances `J == INSTANCE N WITH ...` without parameters declared in
-/// `module`, the module of the named instance `inst`, as instances of their own
-/// under `I!J`: with `inst`'s substitutions for the names `module`
-/// declares applied to their `WITH` expressions, and inherited for the names
-/// they leave to the implicit substitution, which refer to `module`'s. Those of
+/// The named instances `J == INSTANCE N WITH ...` declared in `module`, the
+/// module of the named instance `inst`, as instances of their own under `I!J`,
+/// taking `inst`'s parameters before their own (see [`scoped_instance`]): with
+/// `inst`'s substitutions for the names `module` declares applied to their
+/// `WITH` expressions, and inherited for the names they leave to the implicit
+/// substitution, which refer to `module`'s. Those of
 /// an unnamed instance are found by [`merge_extended_declarations`], which
 /// scopes each copy of the module.
 pub fn declared_instances(
@@ -1638,10 +1727,11 @@ pub fn declared_instances(
         &mut |name| registry.get(name).map(|loaded| loaded.instances.clone()),
         &mut vec![inst.module_name.clone()],
     );
+    let outer_reference = instance_reference(outer.clone(), &inst.params, 0);
     let own_definitions = definition_renamings(
         module.definitions.keys().map(|name| {
             let qualified =
-                Expr::QualifiedCall(Box::new(Expr::Var(outer.clone())), name.clone(), Vec::new());
+                Expr::QualifiedCall(Box::new(outer_reference.clone()), name.clone(), Vec::new());
             (name.clone(), qualified)
         }),
         &declared_names(module),
@@ -1649,7 +1739,11 @@ pub fn declared_instances(
     let renamings: Vec<(Arc<str>, Expr)> = inherited
         .iter()
         .cloned()
-        .chain(path_renames(&paths, |head| Some(nested_alias(outer, head))))
+        .chain(path_renames(
+            &paths,
+            |head| Some(nested_alias(outer, head)),
+            &inst.params,
+        ))
         .chain(own_definitions.iter().cloned())
         .collect();
     let inherited: Vec<(Arc<str>, Expr)> = inherited.into_iter().chain(own_definitions).collect();
@@ -1663,7 +1757,12 @@ pub fn declared_instances(
                 alias: Some(nested_alias(outer, inner)),
                 ..nested.clone()
             };
-            Some(scoped_instance(scoped, &renamings, &inherited))
+            Some(scoped_instance(
+                scoped,
+                &inst.params,
+                &renamings,
+                &inherited,
+            ))
         })
         .collect()
 }
@@ -1694,18 +1793,18 @@ pub fn resolve_instance_list(
         };
 
         if let Some(module) = registry.get(&inst.module_name) {
+            let renames = match &inst.alias {
+                Some(outer) => {
+                    let paths = nested_paths(
+                        &module.instances,
+                        &mut |name| registry.get(name).map(|loaded| loaded.instances.clone()),
+                        &mut vec![inst.module_name.clone()],
+                    );
+                    path_renames(&paths, |head| Some(nested_alias(outer, head)), &inst.params)
+                }
+                None => Vec::new(),
+            };
             if inst.params.is_empty() {
-                let renames = match &inst.alias {
-                    Some(outer) => {
-                        let paths = nested_paths(
-                            &module.instances,
-                            &mut |name| registry.get(name).map(|loaded| loaded.instances.clone()),
-                            &mut vec![inst.module_name.clone()],
-                        );
-                        path_renames(&paths, |head| Some(nested_alias(outer, head)))
-                    }
-                    None => Vec::new(),
-                };
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &declared_names(module));
                 substitutions.extend(renames);
@@ -1738,7 +1837,7 @@ pub fn resolve_instance_list(
                     ParameterizedInstance {
                         params: inst.params.clone(),
                         module_defs,
-                        substitutions: inst.substitutions.clone(),
+                        substitutions: inst.substitutions.iter().cloned().chain(renames).collect(),
                     },
                 );
             }

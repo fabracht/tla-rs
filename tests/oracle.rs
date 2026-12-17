@@ -7890,6 +7890,31 @@ fn test_should_pass_unchanged_instanced_definition() {
     }
 }
 
+/// The named instances a parameterized instance's module declares are resolved
+/// per `P(args)`, with `P`'s parameters and `WITH` applied to theirs (#254):
+/// `P(1)!GetJ`, `P(1)!J!Get`, two and three levels down, with a state-level
+/// argument, an unnamed `INSTANCE` and a parameterized `Q(x)` in that module,
+/// which a static instance's module may declare too (`N!Q(1)!Get`, #497), a
+/// `LET` instance in that module, through variables with priming, `UNCHANGED`
+/// and `ENABLED`, and with parameter names shared between the levels. TLC: no
+/// error, 2, 12 and 7 distinct states.
+#[test]
+fn test_should_pass_parameterized_nested_instance() {
+    for (name, states) in [
+        ("parameterized_nested_instance", 2),
+        ("parameterized_nested_instance_vars", 12),
+        ("parameterized_nested_instance_scope", 7),
+    ] {
+        let path = format!("test_cases/should_pass/parameterized_nested_instance/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{name}, inference engine: {inference}: TLC finds {states} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_should_pass_unchanged_sum_action_property() {
     for (inference, result) in
