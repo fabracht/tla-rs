@@ -4132,9 +4132,9 @@ fn test_bounded_nat_membership_does_not_warn_with_symbolic_integers() {
     assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
-/// Membership in a `UNION`, a set filter, or an operator call or `LET` that
-/// builds one is tested without building the set, as TLC does, so `Nat` in them
-/// is never enumerated (#233).
+/// Membership in a `UNION`, in a filter over a function set or `SUBSET`, or in
+/// an operator call or `LET` that builds a `UNION` is tested without building
+/// the set, as TLC does, so `Nat` in them is never enumerated (#233).
 #[test]
 fn test_lazy_set_membership_does_not_build_the_set() {
     let (result, warnings) = bounded_integer_warnings_after(
@@ -4158,6 +4158,25 @@ fn test_lazy_set_membership_does_not_build_the_set() {
         other => panic!("lazy_set_membership_violated.tla should violate at x = 3, got: {other:?}"),
     }
     assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
+/// Every member set of a `UNION` is evaluated, and a filter over a set TLC
+/// enumerates evaluates its predicate on every element, so their errors are
+/// reported as in TLC even when the value is found first (#233).
+#[test]
+fn test_lazy_set_membership_reports_errors_tlc_reports() {
+    for (name, expected) in [
+        ("union_member_error", "sequence index 5 out of bounds"),
+        ("filter_predicate_error", "division by zero"),
+    ] {
+        let path = format!("test_cases/should_error/lazy_set_membership/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantError(e, ..) => {
+                assert!(e.to_string().contains(expected), "{name}: got: {e}")
+            }
+            other => panic!("{name} should fail with {expected}, got: {other:?}"),
+        }
+    }
 }
 
 #[test]
