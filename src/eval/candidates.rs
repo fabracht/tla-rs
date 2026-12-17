@@ -165,9 +165,8 @@ fn apply_update(base: &Value, keys: &[Value], new_val: Value) -> Option<Value> {
 }
 
 /// The candidates of every primed variable in `next`, none for one it does not
-/// assign. With `strict`, an
-/// evaluation error that TLC would raise while generating the successors of the
-/// current state is returned (see [`collect_candidates_impl`]); without it,
+/// assign. With `strict`, an evaluation error that TLC would raise while
+/// generating the successors of the current state is returned (see [`collect_candidates_impl`]); without it,
 /// every error only means a subexpression gives no candidate.
 pub(crate) fn infer_all_candidates(
     next: &Expr,
@@ -401,9 +400,11 @@ fn collect_in_call<T: CandidateTarget>(
 /// `expr` is *reached* when TLC evaluates it while generating the successors of
 /// the current state: every conjunct before it on its path is unprimed and
 /// holds, every `IF`/`CASE` guard and `=>` antecedent above it is unprimed and
-/// selects it, and every operator parameter or `LET` name it may read is bound.
-/// An evaluation error in the unprimed value of a reached `x' = value` is the
-/// spec's own error and is kept pending in `target`. Anywhere else an error only means the
+/// selects it, and every operator parameter it may read is bound. A `LET` whose
+/// value fails is lazy, as in TLC: a body that does not read the name is
+/// collected, one that does gives no candidate. An evaluation error in the
+/// unprimed value of a reached `x' = value` is the spec's own error and is kept
+/// pending in `target`. Anywhere else an error only means the
 /// expression gives no candidate, since the primed variables it reads are not
 /// bound yet or are bound to candidates of other branches. With `reached`, the
 /// guards below are taken to hold until an error says otherwise (see
@@ -513,23 +514,33 @@ fn collect_candidates_impl<T: CandidateTarget>(
 
         Expr::Let(bound, binding, body)
             if contains_prime_ref(binding, defs)
-                || super::ast_utils::is_operator_reference(binding, env, defs) =>
+                || super::ast_utils::is_operator_reference(binding, env, defs)
+                || super::ast_utils::let_reaches_primed(bound, binding, body, defs) =>
         {
             let applied =
                 crate::substitution::substitute_expr(body, &[(bound.clone(), (**binding).clone())]);
             collect_candidates_impl(&applied, env, defs, target, expanding, reached)?;
         }
 
-        Expr::Let(bound, binding, body) => {
-            let (prev, body_reached) = match eval(binding, env, defs) {
-                Ok(val) => (env.insert(bound.clone(), val), reached),
-                Err(_) => (env.remove(bound), false),
-            };
-            let collected =
-                collect_candidates_impl(body, env, defs, target, expanding, body_reached);
-            restore_env(env, vec![(bound.clone(), prev)]);
-            collected?;
-        }
+        Expr::Let(bound, binding, body) => match eval(binding, env, defs) {
+            Ok(val) => {
+                let prev = env.insert(bound.clone(), val);
+                let collected =
+                    collect_candidates_impl(body, env, defs, target, expanding, reached);
+                restore_env(env, vec![(bound.clone(), prev)]);
+                collected?;
+            }
+            Err(_)
+                if !super::ast_utils::refers_through_definitions(
+                    body,
+                    &Definitions::new(),
+                    &|node| matches!(node, Expr::Var(name) | Expr::Prime(name) if name == bound),
+                ) =>
+            {
+                collect_candidates_impl(body, env, defs, target, expanding, reached)?;
+            }
+            Err(_) => {}
+        },
 
         Expr::Unchanged(vars) => {
             let expanded = super::core::expand_unchanged_vars(vars, defs);

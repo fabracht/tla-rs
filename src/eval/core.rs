@@ -2397,6 +2397,7 @@ fn let_value(
         let binding_arg = std::slice::from_ref(binding);
         if super::ast_utils::is_operator_reference(binding, env, defs)
             || primed_binding_read_by_enabled(var, binding, body)
+            || super::ast_utils::let_reaches_primed(var, binding, body, defs)
         {
             return eval_substituted(body, bound, binding_arg, env, defs);
         }
