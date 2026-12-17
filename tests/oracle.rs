@@ -4839,7 +4839,8 @@ fn test_community_module_override_incomparable_node() {
 /// to it, and the folds, `SetToSeq` and `Contains` have the values of TLC's Java
 /// overrides (TLC with `modules.jar`: 16 distinct states). A `SequencesExt.tla`
 /// next to the spec takes precedence over the shipped one (TLC: 3 distinct
-/// states) (#221).
+/// states); a module header in a comment or a string does not hide the shipped
+/// one (TLC: 1 distinct state) (#221).
 #[test]
 fn test_community_modules_shipped() {
     for (path, distinct) in [
@@ -4850,6 +4851,10 @@ fn test_community_modules_shipped() {
         (
             "test_cases/should_pass/community_modules/local_copy/community_local_copy.tla",
             3,
+        ),
+        (
+            "test_cases/should_pass/community_modules/commented_header/community_commented_header.tla",
+            1,
         ),
     ] {
         for (inference, result) in check_on_both_engines(path) {
