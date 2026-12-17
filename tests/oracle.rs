@@ -4778,7 +4778,8 @@ fn test_tlcext_standard_module() {
 /// are evaluated natively when they are defined in modules named `Graphs`,
 /// `UndirectedGraphs` and `IOUtils`, and agree with finite reference definitions;
 /// a module of another name keeps its own `AreConnectedIn` (TLC with
-/// `modules.jar`: 64, 48 and 4 distinct states) (#221).
+/// `modules.jar`: 64, 48 and 4 distinct states). `atoi` reads the decimal digits
+/// of any script `Integer.parseInt` reads (TLC: 5 distinct states) (#221).
 #[test]
 fn test_community_module_overrides() {
     for (path, distinct) in [
@@ -4794,6 +4795,10 @@ fn test_community_module_overrides() {
             "test_cases/should_pass/community_overrides/community_ioutils.tla",
             4,
         ),
+        (
+            "test_cases/should_pass/community_overrides/community_atoi_digits.tla",
+            5,
+        ),
     ] {
         for (inference, result) in check_on_both_engines(path) {
             match result {
@@ -4803,6 +4808,23 @@ fn test_community_module_overrides() {
                 ),
                 other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
             }
+        }
+    }
+}
+
+/// A node the overrides cannot compare with the graph's nodes is TLC's error, as
+/// `SetEnumValue.member` raises it, not FALSE (#221).
+#[test]
+fn test_community_module_override_incomparable_node() {
+    let path = "test_cases/should_error/community_overrides/community_graphs_incomparable.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(e, ..) => assert!(
+                e.to_string()
+                    .contains("Attempted to check equality of integer 1 with non-integer"),
+                "inference={inference}, got: {e}"
+            ),
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
         }
     }
 }

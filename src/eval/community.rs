@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
+use super::compare::{lenient_membership, set_contains};
 use super::error::{EvalError, Result};
 use crate::ast::{CommunityOperator, GraphKind, Value};
 use crate::checker::format_value;
@@ -17,7 +18,7 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
         }
         (CommunityOperator::AreConnectedIn(kind), [from, to, graph]) => {
             let graph = Graph::of("AreConnectedIn", "third", kind, graph)?;
-            Ok(Value::Bool(graph.connects(from, to)))
+            Ok(Value::Bool(graph.connects(from, to)?))
         }
         (CommunityOperator::IsStronglyConnected, [graph]) => {
             let graph = Graph::of("IsStronglyConnected", "first", GraphKind::Directed, graph)?;
@@ -55,21 +56,59 @@ fn process_environment() -> &'static Value {
     })
 }
 
-fn atoi(text: &Value) -> Result<Value> {
-    match text {
-        Value::Str(digits) => digits
-            .parse::<i32>()
-            .map(|number| Value::Int(i64::from(number)))
-            .map_err(|_| atoi_error(text)),
-        other => Err(atoi_error(other)),
-    }
+/// The first code unit of each run of ten decimal digits Java's
+/// `Character.digit(c, 10)` accepts; `Integer.parseInt` reads UTF-16 code units,
+/// so digits outside the Basic Multilingual Plane are not digits to it.
+const DECIMAL_DIGIT_ZEROS: [u32; 37] = [
+    0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
+    0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80,
+    0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
+    0xFF10,
+];
+
+fn decimal_digit(character: char) -> Option<i64> {
+    let code = u32::from(character);
+    DECIMAL_DIGIT_ZEROS
+        .iter()
+        .find(|zero| (**zero..**zero + 10).contains(&code))
+        .map(|zero| i64::from(code - zero))
 }
 
-fn atoi_error(argument: &Value) -> EvalError {
-    EvalError::domain_error(format!(
-        "The argument of atoi should be a string, but instead it is: {}",
-        format_value(argument)
-    ))
+/// `Integer.parseInt`: an optional sign followed by at least one decimal digit,
+/// denoting a 32-bit integer.
+fn parse_int(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.chars().next() {
+        Some('-') => (true, &text[1..]),
+        Some('+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let magnitude = digits.chars().try_fold(0i64, |value, character| {
+        let digit = decimal_digit(character)?;
+        value
+            .checked_mul(10)?
+            .checked_add(digit)
+            .filter(|value| *value <= i64::from(i32::MAX) + 1)
+    })?;
+    let number = if negative { -magnitude } else { magnitude };
+    i32::try_from(number).ok().map(i64::from)
+}
+
+fn atoi(text: &Value) -> Result<Value> {
+    match text {
+        Value::Str(digits) => parse_int(digits).map(Value::Int).ok_or_else(|| {
+            EvalError::domain_error(format!(
+                "The argument of atoi should be a string denoting a 32-bit integer, but instead it is: {}",
+                format_value(text)
+            ))
+        }),
+        other => Err(EvalError::domain_error(format!(
+            "The argument of atoi should be a string, but instead it is: {}",
+            format_value(other)
+        ))),
+    }
 }
 
 struct Graph {
@@ -101,11 +140,10 @@ impl Graph {
         };
         let mut successors = Adjacency::new();
         let mut predecessors = Adjacency::new();
-        let pairs = edges
-            .iter()
-            .filter_map(|edge| endpoints(kind, edge))
-            .filter(|(from, to)| nodes.contains(from) && nodes.contains(to));
-        for (from, to) in pairs {
+        for (from, to) in edges.iter().filter_map(|edge| endpoints(kind, edge)) {
+            if !(is_member(nodes, &from)? && is_member(nodes, &to)?) {
+                continue;
+            }
             if kind == GraphKind::Undirected && from != to {
                 successors.entry(to.clone()).or_default().push(from.clone());
                 predecessors
@@ -123,10 +161,10 @@ impl Graph {
         })
     }
 
-    fn connects(&self, from: &Value, to: &Value) -> bool {
-        self.nodes.contains(from)
-            && self.nodes.contains(to)
-            && (from == to || reachable(from, &self.successors).contains(to))
+    fn connects(&self, from: &Value, to: &Value) -> Result<bool> {
+        Ok(is_member(&self.nodes, from)?
+            && is_member(&self.nodes, to)?
+            && (from == to || reachable(from, &self.successors).contains(to)))
     }
 
     fn is_strongly_connected(&self) -> bool {
@@ -185,6 +223,12 @@ fn endpoints(kind: GraphKind, edge: &Value) -> Option<(Value, Value)> {
         }
         _ => None,
     }
+}
+
+/// `value \in nodes` as `\in` decides it: TLC's error when `value` cannot be
+/// compared with the nodes, as the overrides' `SetEnumValue.member` raises it.
+fn is_member(nodes: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
+    lenient_membership(|| set_contains(nodes, value))
 }
 
 fn reachable(start: &Value, adjacency: &Adjacency) -> BTreeSet<Value> {
