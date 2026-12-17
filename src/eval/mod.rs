@@ -212,10 +212,13 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_expands_nested_tuple_definitions() {
+    fn unchanged_splits_nested_tuple_definitions() {
+        use self::core::UnchangedPart::{Expression, Variable};
         let tuple =
             |names: &[&str]| Expr::TupleLit(names.iter().map(|n| Expr::Var(var(n))).collect());
         let definition = |body: Expr| (vec![], Arc::new(body));
+        let sum = Expr::Add(Box::new(Expr::Var(var("x"))), Box::new(Expr::Var(var("y"))));
+        let record = Expr::RecordLit(vec![(var("a"), Expr::Var(var("x")))]);
         let defs: Definitions = [
             (var("vars"), definition(tuple(&["x", "y"]))),
             (var("tvars"), definition(tuple(&["vars", "l"]))),
@@ -228,24 +231,39 @@ mod tests {
                 ])),
             ),
             (var("loop"), definition(Expr::Var(var("loop")))),
+            (var("sum"), definition(sum.clone())),
+            (var("rec"), definition(record)),
             (
-                var("sum"),
-                definition(Expr::Add(
-                    Box::new(Expr::Var(var("x"))),
-                    Box::new(Expr::Var(var("y"))),
-                )),
+                var("mixed"),
+                definition(Expr::TupleLit(vec![sum.clone(), tuple(&["rec", "l"])])),
             ),
         ]
         .into_iter()
         .collect();
-        let expand = |names: &[&str]| -> Vec<Arc<str>> {
-            core::expand_unchanged_vars(&names.iter().map(|n| var(n)).collect::<Vec<_>>(), &defs)
+        let parts = |names: &[&str]| {
+            core::unchanged_parts(&names.iter().map(|n| var(n)).collect::<Vec<_>>(), &defs)
         };
-        assert_eq!(expand(&["tvars"]), [var("x"), var("y"), var("l")]);
-        assert_eq!(expand(&["deep"]), [var("x"), var("y"), var("l")]);
-        assert_eq!(expand(&["vars", "x"]), [var("x"), var("y")]);
-        assert_eq!(expand(&["loop"]), [var("loop")]);
-        assert_eq!(expand(&["sum"]), [var("sum")]);
+        let variables = |names: &[&str]| -> Vec<core::UnchangedPart> {
+            names.iter().map(|n| Variable(var(n))).collect()
+        };
+        assert_eq!(parts(&["tvars"]), variables(&["x", "y", "l"]));
+        assert_eq!(parts(&["deep"]), variables(&["x", "y", "l"]));
+        assert_eq!(parts(&["vars", "x"]), variables(&["x", "y"]));
+        assert_eq!(parts(&["loop"]), [Expression(Expr::Var(var("loop")))]);
+        assert_eq!(parts(&["sum"]), [Expression(Expr::Var(var("sum")))]);
+        assert_eq!(parts(&["rec"]), [Expression(Expr::Var(var("rec")))]);
+        assert_eq!(
+            parts(&["mixed"]),
+            [
+                Expression(sum),
+                Expression(Expr::Var(var("rec"))),
+                Variable(var("l"))
+            ]
+        );
+        assert_eq!(
+            core::expand_unchanged_vars(&[var("mixed"), var("tvars")], &defs),
+            [var("l"), var("x"), var("y")]
+        );
     }
 
     #[test]
