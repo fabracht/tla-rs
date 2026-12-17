@@ -4835,6 +4835,128 @@ fn test_community_module_override_incomparable_node() {
     }
 }
 
+/// The CommunityModules ship with tla-rs: a spec extends them with no file next
+/// to it, and the folds, `SetToSeq` and `Contains` have the values of TLC's Java
+/// overrides (TLC with `modules.jar`: 16 distinct states). A `SequencesExt.tla`
+/// next to the spec takes precedence over the shipped one (TLC: 3 distinct
+/// states); a module header in a comment or a string does not hide the shipped
+/// one (TLC: 1 distinct state). `DyadicRationals`' `Reduce` divides by the
+/// greatest common divisor as TLC's override does, negative numerators
+/// included, where the module's definition finds no divisor of `-2` (TLC: 1
+/// distinct state) (#221).
+#[test]
+fn test_community_modules_shipped() {
+    for (path, distinct) in [
+        (
+            "test_cases/should_pass/community_modules/community_bundled.tla",
+            16,
+        ),
+        (
+            "test_cases/should_pass/community_modules/local_copy/community_local_copy.tla",
+            3,
+        ),
+        (
+            "test_cases/should_pass/community_modules/commented_header/community_commented_header.tla",
+            1,
+        ),
+        (
+            "test_cases/should_pass/community_modules/community_dyadic.tla",
+            1,
+        ),
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, distinct,
+                    "{path} inference={inference}"
+                ),
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A nested module shadows a shipped module of the same name, as a file next to
+/// the spec does: an unnamed `INSTANCE` of it reads the nested definitions (TLC:
+/// 1 distinct state), and a named one is not resolved to the shipped copy
+/// (named instances of nested modules are not supported yet, #323: the
+/// inference engine finds no initial state) (#221). The shadowing holds in the
+/// module that nests it, not only in the root: a spec extending a module whose
+/// `INSTANCE SequencesExt` names its nested module does not see the shipped
+/// `Front` (TLC: "Unknown operator: `Front'").
+#[test]
+fn test_community_module_shadowed_by_nested_module() {
+    let unnamed = "test_cases/should_pass/community_modules/community_nested_unnamed.tla";
+    for (inference, result) in check_on_both_engines(unnamed) {
+        match result {
+            CheckResult::Ok(stats) => {
+                assert_eq!(stats.distinct_states, 1, "inference={inference}")
+            }
+            other => panic!("{unnamed} should pass, inference={inference}, got: {other:?}"),
+        }
+    }
+    let named = "test_cases/should_error/community_modules/community_nested_named.tla";
+    for (inference, result) in check_on_both_engines(named) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string().contains("instance S not found"),
+                "inference={inference}, got: {e}"
+            ),
+            CheckResult::NoInitialStates if inference => {}
+            other => panic!("{named} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+    let extended = "test_cases/should_error/community_modules/nested_in_extended/community_nested_extended.tla";
+    for (inference, result) in check_on_both_engines(extended) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string().contains("Front"),
+                "inference={inference}, got: {e}"
+            ),
+            CheckResult::NoInitialStates if inference => {}
+            other => panic!("{extended} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
+/// A CommunityModules operator TLC computes only in Java fails with a message
+/// naming it, not with the value of its placeholder TLA+ definition
+/// (`CSVRecords == CHOOSE n : n \in Nat`) (#221).
+#[test]
+fn test_community_module_unsupported_operator() {
+    let path = "test_cases/should_error/community_modules/community_unsupported.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string()
+                    .contains("CSV!CSVRecords is not supported by tla-rs"),
+                "inference={inference}, got: {e}"
+            ),
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
+/// `Contains` evaluates its element even for the empty sequence, as TLC's
+/// override does, so the failing argument is an error in the state where
+/// `x = 2` (TLC: error in the third state) (#221).
+#[test]
+fn test_community_module_contains_evaluates_both_arguments() {
+    let path = "test_cases/should_error/community_modules/community_contains_strict.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(e, trace, ..) => {
+                assert!(
+                    e.to_string().contains("CHOOSE"),
+                    "inference={inference}, got: {e}"
+                );
+                assert_eq!(trace.len(), 3, "inference={inference}");
+            }
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
 /// `TLCExt!Trace` is the path from an initial state to the state evaluated: in
 /// the next-state relation the state expanded, in an invariant the successor
 /// checked, also when invariants are checked as successors are generated. `h`

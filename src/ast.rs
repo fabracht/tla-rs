@@ -203,8 +203,11 @@ pub enum GraphKind {
 
 /// An operator of a CommunityModules module that TLC evaluates through a Java
 /// override in `modules.jar` (`tlc2.overrides.Graphs`, `UndirectedGraphs`,
-/// `IOUtils`) because its TLA+ definition cannot be enumerated; the parser gives
-/// it the body of the definition of that name in the module of that name.
+/// `IOUtils`, `FiniteSetsExt`, `Functions`, `SequencesExt`, `BagsExt`,
+/// `DyadicRationals`) because
+/// its TLA+ definition cannot be enumerated, is too slow, or computes another
+/// value (the folds' order, `Contains` evaluating both arguments); the parser
+/// gives it the body of the definition of that name in the module of that name.
 ///
 /// A graph is a record with a set field `node` and a set field `edge`; edges that
 /// are not a pair of nodes (`<<a, b>>` directed, `{a, b}` or `{a}` undirected) are
@@ -226,7 +229,70 @@ pub enum CommunityOperator {
     IoEnv,
     /// `atoi(str)` of `IOUtils`: the 32-bit integer the string denotes.
     Atoi,
+    /// `FoldSet(op, base, S)` of `FiniteSetsExt`: `op(x, acc)` over the elements
+    /// of `S` in order, from `base`.
+    FoldSet,
+    /// `FoldFunction(op, base, f)` of `Functions`: `op(f[x], acc)` over `DOMAIN f`
+    /// in order, from `base`.
+    FoldFunction,
+    /// `FoldFunctionOnSet(op, base, f, S)` of `Functions`: `op(f[x], acc)` over
+    /// `S` in order, from `base`.
+    FoldFunctionOnSet,
+    /// `FoldSeq(op, base, s)` of `SequencesExt`: `FoldFunction(op, base, s)`.
+    FoldSeq,
+    /// `FoldBag(op, base, B)` of `BagsExt`: `op(acc, x)` once per copy of each
+    /// element `x` of `DOMAIN B` in order, from `base`.
+    FoldBag,
+    /// `SetToSeq(S)` of `SequencesExt`: the elements of `S` in order.
+    SetToSeq,
+    /// `Contains(s, e)` of `SequencesExt`: `e` is an element of the sequence `s`,
+    /// both evaluated.
+    Contains,
+    /// `Reduce(p)` of `DyadicRationals`: the record `p` with `num` and `den`
+    /// divided by their greatest common divisor, `p` itself when that is 1, as
+    /// TLC's override computes it (the module's definition takes the maximum of
+    /// the common divisors, each found by a search over `1..den`).
+    Reduce,
+    /// An operator whose Java override reads or writes files, runs processes or
+    /// computes a value its TLA+ definition does not (`TRUE`, an unbounded
+    /// `CHOOSE`, a placeholder record): evaluating it is an error naming it.
+    Unsupported(UnsupportedCommunityOperator),
 }
+
+/// A CommunityModules operator tla-rs does not evaluate: its module and name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedCommunityOperator {
+    pub module: &'static str,
+    pub name: &'static str,
+}
+
+/// The CommunityModules operators TLC evaluates only through a Java override that
+/// tla-rs lacks: module, name and arity.
+const UNSUPPORTED_COMMUNITY_OPERATORS: [(&str, &str, usize); 23] = [
+    ("CBOR", "ToCBOR", 1),
+    ("CBOR", "FromCBOR", 1),
+    ("CBOR", "CBORSerialize", 2),
+    ("CBOR", "CBORDeserialize", 1),
+    ("CSV", "CSVWrite", 3),
+    ("CSV", "CSVWriteRecord", 4),
+    ("CSV", "CSVRead", 3),
+    ("CSV", "CSVRecords", 1),
+    ("GraphViz", "DotDiGraph", 3),
+    ("IOUtils", "IOSerialize", 3),
+    ("IOUtils", "IODeserialize", 2),
+    ("IOUtils", "Serialize", 3),
+    ("IOUtils", "Deserialize", 2),
+    ("IOUtils", "IOExec", 1),
+    ("IOUtils", "IOEnvExec", 2),
+    ("IOUtils", "IOExecTemplate", 2),
+    ("IOUtils", "IOEnvExecTemplate", 3),
+    ("Statistics", "ChiSquare", 3),
+    ("SVG", "SVGElemToString", 1),
+    ("SVG", "NodeOfRingNetwork", 5),
+    ("SVG", "NodesOfDirectedMultiGraph", 3),
+    ("SVG", "PointOnLine", 3),
+    ("VectorClocks", "CausalOrder", 4),
+];
 
 impl CommunityOperator {
     /// The operator that the definition `name` with `arity` parameters of the
@@ -242,7 +308,20 @@ impl CommunityOperator {
             ("UndirectedGraphs", "ConnectedComponents", 1) => Some(Self::ConnectedComponents),
             ("IOUtils", "IOEnv", 0) => Some(Self::IoEnv),
             ("IOUtils", "atoi", 1) => Some(Self::Atoi),
-            _ => None,
+            ("FiniteSetsExt", "FoldSet", 3) => Some(Self::FoldSet),
+            ("Functions", "FoldFunction", 3) => Some(Self::FoldFunction),
+            ("Functions", "FoldFunctionOnSet", 4) => Some(Self::FoldFunctionOnSet),
+            ("SequencesExt", "FoldSeq", 3) => Some(Self::FoldSeq),
+            ("BagsExt", "FoldBag", 3) => Some(Self::FoldBag),
+            ("SequencesExt", "SetToSeq", 1) => Some(Self::SetToSeq),
+            ("SequencesExt", "Contains", 2) => Some(Self::Contains),
+            ("DyadicRationals", "Reduce", 1) => Some(Self::Reduce),
+            _ => UNSUPPORTED_COMMUNITY_OPERATORS
+                .iter()
+                .find(|unsupported| **unsupported == (module, name, arity))
+                .map(|(module, name, _)| {
+                    Self::Unsupported(UnsupportedCommunityOperator { module, name })
+                }),
         }
     }
 }
@@ -402,44 +481,44 @@ impl Env {
         }
     }
 
-    pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
-        let ptr = Arc::as_ptr(key);
-        for (k, v) in &self.entries {
-            if std::ptr::addr_eq(Arc::as_ptr(k), ptr) || **k == **key {
-                return Some(v);
+    /// Where `key` is bound. The keys are distinct, so the search runs from the
+    /// latest binding, which a bound variable or parameter usually is, and
+    /// compares a name's text only when the pointer differs and the length is
+    /// the same.
+    fn position(&self, key: &Arc<str>) -> Option<usize> {
+        let text: &str = key;
+        let mut index = self.entries.len();
+        while index > 0 {
+            index -= 1;
+            let name: &str = &self.entries[index].0;
+            if std::ptr::eq(name, text) || (name.len() == text.len() && name == text) {
+                return Some(index);
             }
         }
         None
+    }
+
+    pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
+        self.position(key).map(|index| &self.entries[index].1)
     }
 
     pub fn insert(&mut self, key: Arc<str>, value: Value) -> Option<Value> {
-        let ptr = Arc::as_ptr(&key);
-        for (k, v) in &mut self.entries {
-            if std::ptr::addr_eq(Arc::as_ptr(k), ptr) || **k == *key {
-                return Some(std::mem::replace(v, value));
+        match self.position(&key) {
+            Some(index) => Some(std::mem::replace(&mut self.entries[index].1, value)),
+            None => {
+                self.entries.push((key, value));
+                None
             }
         }
-        self.entries.push((key, value));
-        None
     }
 
     pub fn remove(&mut self, key: &Arc<str>) -> Option<Value> {
-        let ptr = Arc::as_ptr(key);
-        for i in 0..self.entries.len() {
-            if std::ptr::addr_eq(Arc::as_ptr(&self.entries[i].0), ptr)
-                || *self.entries[i].0 == **key
-            {
-                return Some(self.entries.remove(i).1);
-            }
-        }
-        None
+        let index = self.position(key)?;
+        Some(self.entries.remove(index).1)
     }
 
     pub fn contains_key(&self, key: &Arc<str>) -> bool {
-        let ptr = Arc::as_ptr(key);
-        self.entries
-            .iter()
-            .any(|(k, _)| std::ptr::addr_eq(Arc::as_ptr(k), ptr) || **k == **key)
+        self.position(key).is_some()
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &Arc<str>> {

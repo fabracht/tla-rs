@@ -24,14 +24,95 @@ const STANDARD_MODULE_SOURCES: [(&str, &str); 6] = [
     ("RealTime", include_str!("standard_modules/RealTime.tla")),
 ];
 
+/// The CommunityModules (MIT, `community_modules/LICENSE`) that TLC loads from
+/// its classpath, as published, served when no file of that name is found and
+/// after the tla2tools.jar modules (`Json` is tla2tools.jar's). The operators
+/// TLC evaluates only through a Java override that tla-rs lacks fail when
+/// evaluated (`ast::CommunityOperator::Unsupported`).
+const COMMUNITY_MODULE_SOURCES: [(&str, &str); 27] = [
+    ("BagsExt", include_str!("community_modules/BagsExt.tla")),
+    ("CBOR", include_str!("community_modules/CBOR.tla")),
+    (
+        "Combinatorics",
+        include_str!("community_modules/Combinatorics.tla"),
+    ),
+    ("CSV", include_str!("community_modules/CSV.tla")),
+    (
+        "DifferentialEquations",
+        include_str!("community_modules/DifferentialEquations.tla"),
+    ),
+    (
+        "DyadicRationals",
+        include_str!("community_modules/DyadicRationals.tla"),
+    ),
+    (
+        "FiniteSetsExt",
+        include_str!("community_modules/FiniteSetsExt.tla"),
+    ),
+    (
+        "FiniteSetsExtTheorems",
+        include_str!("community_modules/FiniteSetsExtTheorems.tla"),
+    ),
+    ("Folds", include_str!("community_modules/Folds.tla")),
+    (
+        "FoldsTheorems",
+        include_str!("community_modules/FoldsTheorems.tla"),
+    ),
+    ("Functions", include_str!("community_modules/Functions.tla")),
+    (
+        "FunctionTheorems",
+        include_str!("community_modules/FunctionTheorems.tla"),
+    ),
+    ("Graphs", include_str!("community_modules/Graphs.tla")),
+    (
+        "GraphTheorems",
+        include_str!("community_modules/GraphTheorems.tla"),
+    ),
+    ("GraphViz", include_str!("community_modules/GraphViz.tla")),
+    ("HTML", include_str!("community_modules/HTML.tla")),
+    ("IOUtils", include_str!("community_modules/IOUtils.tla")),
+    ("Quorum", include_str!("community_modules/Quorum.tla")),
+    (
+        "QuorumTheorems",
+        include_str!("community_modules/QuorumTheorems.tla"),
+    ),
+    ("Relation", include_str!("community_modules/Relation.tla")),
+    (
+        "SequencesExt",
+        include_str!("community_modules/SequencesExt.tla"),
+    ),
+    (
+        "SequencesExtTheorems",
+        include_str!("community_modules/SequencesExtTheorems.tla"),
+    ),
+    ("ShiViz", include_str!("community_modules/ShiViz.tla")),
+    (
+        "Statistics",
+        include_str!("community_modules/Statistics.tla"),
+    ),
+    ("SVG", include_str!("community_modules/SVG.tla")),
+    (
+        "UndirectedGraphs",
+        include_str!("community_modules/UndirectedGraphs.tla"),
+    ),
+    (
+        "VectorClocks",
+        include_str!("community_modules/VectorClocks.tla"),
+    ),
+];
+
 const STANDARD_MODULE_DIR: &str = "<standard module>";
+
+fn shipped_module_sources() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    STANDARD_MODULE_SOURCES
+        .iter()
+        .chain(COMMUNITY_MODULE_SOURCES.iter())
+}
 
 /// Whether tla-rs ships `module` as TLA+ text, served when no file of that name
 /// is found.
 pub fn ships_standard_module(module: &str) -> bool {
-    STANDARD_MODULE_SOURCES
-        .iter()
-        .any(|(name, _)| *name == module)
+    shipped_module_sources().any(|(name, _)| *name == module)
 }
 
 fn standard_module_source(path: &Path) -> Option<&'static str> {
@@ -39,8 +120,7 @@ fn standard_module_source(path: &Path) -> Option<&'static str> {
         return None;
     }
     let name = path.file_stem()?.to_str()?;
-    STANDARD_MODULE_SOURCES
-        .iter()
+    shipped_module_sources()
         .find(|(module, _)| *module == name)
         .map(|(_, source)| *source)
 }
