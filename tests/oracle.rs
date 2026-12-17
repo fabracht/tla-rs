@@ -8666,7 +8666,7 @@ fn test_should_pass_primed_instance_call() {
 /// behind a definition `y == x`, so `x' = 3 - y` decides `x'` and `Inv`
 /// (`x # 2`) is never violated. TLC: no error, 4 distinct states; tla-rs
 /// evaluates `y'` as the definition primed and stops with an error before `x'`
-/// is assigned, a known difference (#268). Default engine only: the inference
+/// is assigned, a known difference (#588). Default engine only: the inference
 /// engine reports the violation.
 #[test]
 fn test_primed_bound_name_is_no_definition() {
