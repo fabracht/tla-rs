@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{DefinitionMap, Expr, InstanceDecl, Spec, UnparsedDefinition, instance_key};
+use crate::ast::{
+    DefinitionMap, Expr, InstanceDecl, SlashUses, Spec, UnparsedDefinition, instance_key,
+};
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
 use crate::substitution::{apply_substitutions, substitute_expr};
@@ -10,7 +12,7 @@ use crate::substitution::{apply_substitutions, substitute_expr};
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
 /// tla-rs does not implement fails with an assertion naming it.
-const STANDARD_MODULE_SOURCES: [(&str, &str); 4] = [
+const STANDARD_MODULE_SOURCES: [(&str, &str); 6] = [
     ("TLCExt", include_str!("standard_modules/TLCExt.tla")),
     (
         "Randomization",
@@ -18,6 +20,8 @@ const STANDARD_MODULE_SOURCES: [(&str, &str); 4] = [
     ),
     ("Json", include_str!("standard_modules/Json.tla")),
     ("Toolbox", include_str!("standard_modules/Toolbox.tla")),
+    ("Reals", include_str!("standard_modules/Reals.tla")),
+    ("RealTime", include_str!("standard_modules/RealTime.tla")),
 ];
 
 const STANDARD_MODULE_DIR: &str = "<standard module>";
@@ -360,6 +364,20 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
     merge_module_declarations(spec, spec_path, spec_path)
 }
 
+/// The `warnings` of the root's parse that still hold for `spec` once
+/// [`merge_extended_declarations`] completed it: a `/` is not integer division
+/// where `spec` extends a definition of `/`, such as the Reals module's.
+pub fn merged_warnings(
+    spec: &Spec,
+    warnings: Vec<crate::span::Spanned<String>>,
+) -> Vec<crate::span::Spanned<String>> {
+    let slash_defined = spec.infix_symbols.contains("/");
+    warnings
+        .into_iter()
+        .filter(|warning| !(slash_defined && warning.value == parser::SLASH_DIVISION_WARNING))
+        .collect()
+}
+
 fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
     for (_, body) in spec.definitions.values_mut() {
         if let Expr::Unparsed(unparsed) = body.as_ref() {
@@ -391,6 +409,83 @@ fn reparse_with_infix_symbols(
         locate_unparsed(&mut reparsed, &file);
     }
     Ok(reparsed)
+}
+
+/// The modules `spec` reaches through `EXTENDS` and every `INSTANCE` (named,
+/// parameterized, `LOCAL` or unnamed), transitively, as loaded by `resolver`.
+fn module_closure(spec: &Spec, resolver: &mut InstanceResolver) -> Vec<(Arc<str>, SlashUses)> {
+    let referenced = |module: &Spec| -> Vec<Arc<str>> {
+        module
+            .extends
+            .iter()
+            .chain(module.instances.iter().map(|inst| &inst.module_name))
+            .cloned()
+            .collect()
+    };
+    let mut pending = referenced(spec);
+    let mut closure: Vec<(Arc<str>, SlashUses)> = Vec::new();
+    while let Some(name) = pending.pop() {
+        if crate::stdlib::is_stdlib_module(&name) || closure.iter().any(|(seen, _)| *seen == name) {
+            continue;
+        }
+        let spec_path = resolver.spec_path.clone();
+        let Ok(module) = resolver.registry.load(&name, &spec_path) else {
+            continue;
+        };
+        let slash_uses = module.slash_uses;
+        pending.extend(referenced(module));
+        closure.push((name, slash_uses));
+    }
+    closure
+}
+
+/// The error for a `/` that `spec` or a module in its [`module_closure`] parsed
+/// as integer division, where one of them defines `/` (Reals among them): no
+/// definition reaches that use, as SANY reports it. A module whose use the
+/// definitions it extends will resolve, when it is parsed again knowing them,
+/// is not one.
+fn reject_slash_out_of_scope(
+    spec: &Spec,
+    source_path: &Path,
+    resolver: &mut InstanceResolver,
+) -> Result<(), String> {
+    let closure = module_closure(spec, resolver);
+    if !spec.slash_uses.defined && !closure.iter().any(|(_, uses)| uses.defined) {
+        return Ok(());
+    }
+    let located = |path: &Path, span: crate::span::Span| {
+        let file = path.display().to_string();
+        let location = match read_module_source(path) {
+            Ok(content) => {
+                let (line, column) = crate::source::Source::new(file.as_str(), content.as_str())
+                    .line_char_col(span.start);
+                format!("{file}:{line}:{column}")
+            }
+            Err(_) => file,
+        };
+        format!("{location}: {}", parser::SLASH_OUT_OF_SCOPE)
+    };
+    if let Some(span) = spec.slash_uses.integer_division {
+        return Err(located(source_path, span));
+    }
+    for (name, uses) in &closure {
+        let Some(span) = uses.integer_division else {
+            continue;
+        };
+        let imported = match resolver.registry.get(name) {
+            Some(module) => imported_modules(&module.extends, &module.instances),
+            None => continue,
+        };
+        if extended_infix_symbols(&imported, resolver, &mut Vec::new()).contains("/") {
+            continue;
+        }
+        let path = resolver
+            .registry
+            .find_module(name, source_path)
+            .map_err(|error| error.describe(name))?;
+        return Err(ModuleError::ParseError(located(&path, span)).describe(name));
+    }
+    Ok(())
 }
 
 fn merge_module_declarations(
@@ -428,6 +523,7 @@ fn merge_module_declarations(
         )?;
         return merge_module_declarations(spec, spec_path, source_path);
     }
+    reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
 
     let imported = imported_definitions(&imports, imports.links.iter(), &spec.definitions);
     for inst in spec
@@ -2099,6 +2195,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -2142,6 +2239,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();

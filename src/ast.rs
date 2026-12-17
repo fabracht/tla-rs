@@ -633,6 +633,18 @@ pub struct Spec {
     /// TLC applies no `SYMMETRY` whose count is at least its number of
     /// permutations. `None` for a body that is a `LET`, which applies no operator.
     pub operator_arities: BTreeMap<Arc<str>, Option<usize>>,
+    /// How the module uses and defines `/`, which decides across the modules of
+    /// a spec whether a `/` without a definition is integer division or an error.
+    pub slash_uses: SlashUses,
+}
+
+/// Whether a module parsed a `/` as integer division, where no definition of
+/// `/` was in scope, and whether it defines `/` anywhere (in a `LET` or a
+/// nested module too). A module never has both: that is a parse error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SlashUses {
+    pub integer_division: Option<crate::span::Span>,
+    pub defined: bool,
 }
 
 /// A definition whose text did not parse. It stays defined, with this as its body,

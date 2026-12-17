@@ -56,7 +56,7 @@ pub fn prepare_from_path_with_engine(
         .map_err(|e| PrepareError::Io(format!("failed to read {}: {}", spec_path.display(), e)))?;
     let source = Source::new(spec_path.display().to_string(), contents.clone());
 
-    let (mut spec, mut warnings) =
+    let (mut spec, parse_warnings) =
         parse_with_warnings(&contents).map_err(|err| PrepareError::Parse {
             message: err.message.clone(),
             span: err.span,
@@ -67,6 +67,7 @@ pub fn prepare_from_path_with_engine(
             span: None,
         }
     })?;
+    let mut warnings = crate::modules::merged_warnings(&spec, parse_warnings);
     warnings.extend(
         spec.unparsed_extended_definitions()
             .map(|unparsed| Spanned::new(unparsed.to_string(), Span::default())),

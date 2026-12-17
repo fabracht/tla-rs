@@ -120,10 +120,21 @@ pub fn parse_with_overrides(
     parse_with_infix_symbols(input, overrides, &BTreeSet::new())
 }
 
+/// The warning for a `/` parsed as integer division, which a spec that extends
+/// a definition of `/` (the Reals module's) does not apply.
+pub const SLASH_DIVISION_WARNING: &str = "`/` is treated as integer division (like `\\div`); in TLA+ `/` is real \
+     division from the Reals module, which TLC cannot evaluate and tla-rs \
+     does not support — use `\\div` for integer division to silence this";
+
+/// The error for a `/` that no definition reaches in a spec that defines `/`
+/// somewhere: SANY finds no definition for it, and it is not integer division.
+pub const SLASH_OUT_OF_SCOPE: &str = "could not find a definition of `/` where it is used: the spec \
+     defines `/` only where this use cannot see it";
+
 /// Infix symbols a module can define although they are built in. A module that
 /// extends one defining them must be parsed knowing it, since a use of a built-in
 /// symbol parses to the built-in operator.
-pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 5] = ["oplus", "ominus", "o", ":>", "@@"];
+pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 6] = ["oplus", "ominus", "o", ":>", "@@", "/"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
 /// `symbols` refer to definitions it extends.

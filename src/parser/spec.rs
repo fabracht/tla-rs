@@ -4,7 +4,7 @@ use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Spec,
     TlcExtOperator, UnparsedDefinition,
 };
-use crate::lexer::Token;
+use crate::lexer::{NestedModuleBound, Token};
 use crate::span::Span;
 
 use super::error::{ParseError, Result};
@@ -33,7 +33,36 @@ impl Parser {
             Token::Concat => Some(Arc::from("o")),
             Token::ColonGt => Some(Arc::from(":>")),
             Token::AtAt => Some(Arc::from("@@")),
+            Token::Slash => Some(Arc::from("/")),
             _ => None,
+        }
+    }
+
+    /// Enters and leaves the nested modules whose bounds the parser has passed:
+    /// entering one records whether `/` is in scope around it, leaving it puts
+    /// that back, so a definition of `/` in it does not reach the module after it.
+    fn pass_module_bounds(&mut self) {
+        let at = self.current_span().start;
+        while let Some(&bound) = self.nested_module_bounds.get(self.passed_module_bounds) {
+            match bound {
+                NestedModuleBound::Open(offset) if at >= offset => {
+                    self.enclosing_slash_scopes
+                        .push(self.user_infix_ops.contains("/"));
+                }
+                NestedModuleBound::Close(offset) if at >= offset => {
+                    match self.enclosing_slash_scopes.pop() {
+                        Some(true) => {
+                            self.user_infix_ops.insert("/".into());
+                        }
+                        Some(false) => {
+                            self.user_infix_ops.remove("/");
+                        }
+                        None => {}
+                    }
+                }
+                _ => return,
+            }
+            self.passed_module_bounds += 1;
         }
     }
 
@@ -49,6 +78,7 @@ impl Parser {
             self.let_scope.clear();
             self.let_instances.clear();
             self.let_arities.clear();
+            self.pass_module_bounds();
             match self.peek() {
                 Token::Module => {
                     self.advance();
@@ -58,6 +88,12 @@ impl Parser {
                 Token::Extends => {
                     self.advance();
                     let modules = self.parse_var_list()?;
+                    if modules
+                        .iter()
+                        .any(|module| matches!(module.as_ref(), "Reals" | "RealTime"))
+                    {
+                        self.user_infix_ops.insert("/".into());
+                    }
                     self.extends.extend(modules);
                 }
                 Token::Variables => {
@@ -103,7 +139,7 @@ impl Parser {
                         self.advance();
                         let start = self.pos;
                         let warnings = self.warnings.len();
-                        let warned_slash = self.warned_slash;
+                        let integer_slash = self.integer_slash;
                         match self.parse_expr() {
                             Ok(expr)
                                 if self.at_unit_start()
@@ -119,7 +155,7 @@ impl Parser {
                             _ => {
                                 self.pos = start;
                                 self.warnings.truncate(warnings);
-                                self.warned_slash = warned_slash;
+                                self.integer_slash = integer_slash;
                             }
                         }
                     }
@@ -190,6 +226,10 @@ impl Parser {
                     if self.theorem_names.remove(&name) {
                         self.definitions.remove(&name);
                     }
+                    if matches!(&definition, Definition::Infix { symbol, .. } if symbol.as_ref() == "/")
+                    {
+                        self.slash_defined = true;
+                    }
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {
                             self.user_infix_ops.insert(symbol.clone());
@@ -254,6 +294,12 @@ impl Parser {
                     return Err(err);
                 }
             }
+        }
+
+        if self.slash_defined
+            && let Some(use_span) = self.integer_slash
+        {
+            return Err(ParseError::new(super::SLASH_OUT_OF_SCOPE).with_span(use_span));
         }
 
         if !self.operator_overrides.is_empty() {
@@ -360,6 +406,10 @@ impl Parser {
             local_infix_symbols: self.local_infix_ops.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
+            slash_uses: crate::ast::SlashUses {
+                integer_division: self.integer_slash,
+                defined: self.slash_defined,
+            },
         })
     }
 

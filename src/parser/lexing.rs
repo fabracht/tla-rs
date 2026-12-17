@@ -48,9 +48,20 @@ pub struct Parser {
     /// apply inside parentheses: the stack is kept there, and readers check
     /// `paren_depth` before using it.
     pub(super) list_col_stack: Vec<u32>,
-    /// Whether the `/`-is-integer-division warning has already been emitted, so a
-    /// spec with many `/` uses gets one warning, not one per occurrence.
-    pub(super) warned_slash: bool,
+    /// The first `/` parsed as integer division, which carries the spec's one
+    /// warning for it. With [`Self::slash_defined`] it is an error instead, as a
+    /// use of `/` where no definition of it is in scope.
+    pub(super) integer_slash: Option<Span>,
+    /// Whether the text defines `/` anywhere, in a module, a nested module or a
+    /// `LET`: `/` is integer division only in a spec that never defines it.
+    pub(super) slash_defined: bool,
+    /// Where the nested modules open and close, from the lexer, and how many of
+    /// those bounds the parser has passed.
+    pub(super) nested_module_bounds: Vec<crate::lexer::NestedModuleBound>,
+    pub(super) passed_module_bounds: usize,
+    /// For each nested module being parsed, whether `/` was in scope in the
+    /// module around it, restored when it closes, so its own `/` does not leak.
+    pub(super) enclosing_slash_scopes: Vec<bool>,
     /// Canonical names of infix operators the module defines itself (e.g. `oplus`
     /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
     /// definition instead of the built-in, shadowing it within the module.
@@ -140,7 +151,11 @@ impl Parser {
             let_arities: Vec::new(),
             call_arguments: None,
             list_col_stack: Vec::new(),
-            warned_slash: false,
+            integer_slash: None,
+            slash_defined: false,
+            nested_module_bounds: lexer.nested_module_bounds().to_vec(),
+            passed_module_bounds: 0,
+            enclosing_slash_scopes: Vec::new(),
             user_infix_ops: BTreeSet::new(),
             local_infix_ops: BTreeSet::new(),
             defined_infix_ops: BTreeSet::new(),
