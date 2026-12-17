@@ -224,22 +224,142 @@ fn membership_in_both(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<(Result<bool>, Result<bool>)> {
-    let mut side = |set: &Expr| {
-        let before = super::compare::operand_errors();
-        let result = in_set_symbolic(val, set, env, defs);
-        match result {
-            Err(error)
-                if super::compare::operand_errors() != before
-                    || !matches!(error, EvalError::Incomparable { .. }) =>
-            {
-                Err(error)
-            }
-            kept => Ok(kept),
-        }
-    };
-    let left = side(left)?;
-    let right = side(right)?;
+    let left = membership_in_part(val, left, env, defs)?;
+    let right = membership_in_part(val, right, env, defs)?;
     Ok((left, right))
+}
+
+fn membership_in_part(
+    val: &Value,
+    set: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Result<bool>> {
+    let before = super::compare::operand_errors();
+    match in_set_symbolic(val, set, env, defs) {
+        Err(error)
+            if super::compare::operand_errors() != before
+                || !matches!(error, EvalError::Incomparable { .. }) =>
+        {
+            Err(error)
+        }
+        kept => Ok(kept),
+    }
+}
+
+/// Combines `val`'s membership in the parts of a union as `\cup` does: a part
+/// holding `val` decides, then a part that does not, then the first part that
+/// cannot compare `val` with its members.
+#[derive(Default)]
+struct UnionMembership {
+    excluded: bool,
+    incomparable: Option<EvalError>,
+}
+
+impl UnionMembership {
+    fn add(&mut self, part: Result<bool>) -> bool {
+        match part {
+            Ok(true) => return true,
+            Ok(false) => self.excluded = true,
+            Err(error) => {
+                self.incomparable.get_or_insert(error);
+            }
+        }
+        false
+    }
+
+    fn finish(self) -> Result<bool> {
+        match self.incomparable {
+            Some(error) if !self.excluded => Err(error),
+            _ => Ok(false),
+        }
+    }
+}
+
+/// `val \in UNION sets` without building the union: each member set of `sets`
+/// is tested for `val` in turn, symbolically when `sets` is written out as an
+/// enumeration or as `{e : x \in D}`, as TLC tests membership in a `UNION`
+/// member by member.
+fn in_big_union(val: &Value, sets: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    let mut membership = UnionMembership::default();
+    match sets {
+        Expr::SetEnum(parts) => {
+            for part in parts {
+                if membership.add(membership_in_part(val, part, env, defs)?) {
+                    return Ok(true);
+                }
+            }
+        }
+        Expr::SetMap(var, domain, part) => {
+            let prev = env.remove(var);
+            let found = eval_set(domain, env, defs).and_then(|bindings| {
+                for binding in bindings {
+                    env.insert(var.clone(), binding);
+                    if membership.add(membership_in_part(val, part, env, defs)?) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            });
+            match prev {
+                Some(old) => {
+                    env.insert(var.clone(), old);
+                }
+                None => {
+                    env.remove(var);
+                }
+            }
+            if found? {
+                return Ok(true);
+            }
+        }
+        _ => {
+            for member in eval_set(sets, env, defs)? {
+                let part = match member {
+                    Value::Set(s) => set_contains(&s, val),
+                    Value::IntSet(d) => infinite_set_contains(d, val),
+                    other => {
+                        return Err(EvalError::TypeMismatch {
+                            expected: "Set",
+                            got: other,
+                            context: Some("UNION element"),
+                            span: None,
+                        });
+                    }
+                };
+                if membership.add(part) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    membership.finish()
+}
+
+/// `val \in {x \in S : P}` without building the set: `val \in S`, then `P`
+/// with `x` bound to `val`.
+fn in_set_filter(
+    val: &Value,
+    var: &Arc<str>,
+    domain: &Expr,
+    predicate: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    if !in_set_symbolic(val, domain, env, defs)? {
+        return Ok(false);
+    }
+    let prev = env.insert(var.clone(), val.clone());
+    let holds = eval_bool(predicate, env, defs);
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    holds
 }
 
 pub(crate) fn in_set_symbolic(
@@ -333,12 +453,122 @@ pub(crate) fn in_set_symbolic(
             ),
             _ => Ok(false),
         },
-        _ => match operand(eval(set_expr, env, defs))? {
-            Value::Set(s) => set_contains(&s, val),
-            Value::IntSet(d) => infinite_set_contains(d, val),
-            other => Err(EvalError::type_mismatch("Set", other)),
+        Expr::BigUnion(sets) => in_big_union(val, sets, env, defs),
+        Expr::SetFilter(var, domain, predicate) => {
+            in_set_filter(val, var, domain, predicate, env, defs)
+        }
+        Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
+            Some(membership) => membership,
+            None => in_evaluated_set(val, set_expr, env, defs),
         },
+        Expr::Let(var, binding, body) => match in_let_set(val, var, binding, body, env, defs) {
+            Some(membership) => membership,
+            None => in_evaluated_set(val, set_expr, env, defs),
+        },
+        _ => in_evaluated_set(val, set_expr, env, defs),
     }
+}
+
+/// `val \in LET var == binding IN body` with `var` bound to the binding's value,
+/// as `eval` binds it, and membership tested in `body`: an inlined call such as
+/// `Bounded(Nat)` is a `LET S == Nat IN UNION {...}`. `None` for an operator or
+/// function definition, an operator or primed binding, or a binding whose
+/// evaluation fails, which `eval` of the whole `LET` handles.
+fn in_let_set(
+    val: &Value,
+    var: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<Result<bool>> {
+    if super::ast_utils::parameterized_let_op(binding).is_some()
+        || matches!(binding, Expr::FnDef(..))
+        || super::ast_utils::is_operator_reference(binding, env, defs)
+    {
+        return None;
+    }
+    let value = eval(binding, env, defs).ok()?;
+    let prev = env.insert(var.clone(), value);
+    let membership =
+        super::global_state::with_value_bound_name(var, || in_set_symbolic(val, body, env, defs));
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Some(membership)
+}
+
+fn in_evaluated_set(
+    val: &Value,
+    set_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    match operand(eval(set_expr, env, defs))? {
+        Value::Set(s) => set_contains(&s, val),
+        Value::IntSet(d) => infinite_set_contains(d, val),
+        other => Err(EvalError::type_mismatch("Set", other)),
+    }
+}
+
+/// `val \in Op(args)` for a definition `Op` whose body builds a set, tested in
+/// the body with the parameters bound to the arguments' values, so the set is not
+/// built: `Seq <- LimitedSeq` with `LimitedSeq(S) == UNION {[1..n -> S] : ...}`.
+/// `None` when the call is evaluated as a whole instead: an operator argument, a
+/// primed parameter, or an argument whose evaluation fails.
+fn in_called_set(
+    val: &Value,
+    name: &str,
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<Result<bool>> {
+    let (params, body) = defs.get(name)?;
+    let builds_set = matches!(
+        body.as_ref(),
+        Expr::BigUnion(_)
+            | Expr::SetFilter(..)
+            | Expr::FunctionSet(..)
+            | Expr::SeqSet(_)
+            | Expr::Powerset(_)
+            | Expr::RecordSet(_)
+    );
+    if !builds_set
+        || params.len() != args.len()
+        || args
+            .iter()
+            .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
+        || super::ast_utils::operator_primes_parameter(params, body, defs)
+    {
+        return None;
+    }
+    let values: Vec<Value> = args
+        .iter()
+        .map(|arg| eval(arg, env, defs))
+        .collect::<Result<_>>()
+        .ok()?;
+    let prevs: Vec<(Arc<str>, Option<Value>)> = params
+        .iter()
+        .zip(values)
+        .map(|(param, value)| (param.clone(), env.insert(param.clone(), value)))
+        .collect();
+    let membership = in_set_symbolic(val, body, env, defs);
+    for (param, prev) in prevs.into_iter().rev() {
+        match prev {
+            Some(old) => {
+                env.insert(param, old);
+            }
+            None => {
+                env.remove(&param);
+            }
+        }
+    }
+    Some(membership)
 }
 
 pub(crate) fn eval_set(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<BTreeSet<Value>> {
