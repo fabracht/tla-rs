@@ -36,7 +36,11 @@ fn check_spec_file_with_config(path: &Path, mut config: CheckerConfig) -> CheckR
 /// Parse a spec (with its adjacent cfg) and check it under exactly the engine the
 /// caller's config names — no `TLA_ENGINE` override. Used by the differential test
 /// that must exercise both engines in one process.
-fn check_loaded(path: &Path, mut config: CheckerConfig) -> CheckResult {
+fn check_loaded(path: &Path, config: CheckerConfig) -> CheckResult {
+    tla_checker::modules::sharing_module_parses(|| check_loaded_spec(path, config))
+}
+
+fn check_loaded_spec(path: &Path, mut config: CheckerConfig) -> CheckResult {
     let input = fs::read_to_string(path).expect("failed to read spec file");
     let mut spec = match parse(&input) {
         Ok(s) => s,
@@ -3881,10 +3885,7 @@ fn test_should_pass_unused_unsupported_definitions() {
 
 fn module_cycle_error(path: &str) -> String {
     match check_spec_file_allow_deadlock(Path::new(path)) {
-        CheckResult::PrepareError(PrepareSpecError::InstanceError(
-            tla_checker::eval::EvalError::DomainError { message, .. },
-        ))
-        | CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
         other => panic!("{path} should report a module cycle, got: {other:?}"),
     }
 }

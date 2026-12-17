@@ -553,7 +553,9 @@ fn load_instanced_module(
 fn module_load_error(name: &str, error: ModuleError) -> PrepareSpecError {
     let message = error.describe(name);
     match error {
-        ModuleError::ParseError(_) => PrepareSpecError::ModuleParse(message),
+        ModuleError::ParseError(_) | ModuleError::CyclicDependency(_) => {
+            PrepareSpecError::ModuleParse(message)
+        }
         _ => PrepareSpecError::InstanceError(EvalError::DomainError {
             message,
             span: None,
@@ -830,7 +832,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         subbag: config.max_subbag_copies,
     });
     #[cfg(not(target_arch = "wasm32"))]
-    let prep = prepare_spec(spec, domains, config.spec_path.as_ref(), config.quiet);
+    let prep = crate::modules::sharing_module_parses(|| {
+        prepare_spec(spec, domains, config.spec_path.as_ref(), config.quiet)
+    });
     #[cfg(target_arch = "wasm32")]
     let prep = prepare_spec(spec, domains);
     let substituted_constants: BTreeMap<Arc<str>, Arc<str>> = spec

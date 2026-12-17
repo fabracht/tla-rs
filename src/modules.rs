@@ -1,6 +1,8 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::{
@@ -146,21 +148,62 @@ struct ParsedSource {
 
 thread_local! {
     static PARSED_SOURCES: RefCell<Vec<ParsedSource>> = const { RefCell::new(Vec::new()) };
+    static SHARING_SCOPES: Cell<usize> = const { Cell::new(0) };
 }
 
 const PARSED_SOURCES_CAPACITY: usize = 64;
 
-/// [`parser::parse_with_infix_symbols`] of a module's `source`, remembered so
-/// that each module of a check is parsed once, although the root's merged
-/// declarations, the modules it extends and the modules it instances each load
-/// it with their own [`ModuleRegistry`]. A parse depends only on the text, the
-/// substitutions and the symbols, which key the entry, so an edited file is
-/// parsed again; the table is emptied when it reaches its capacity.
+/// The span of one check on this thread, from the root's merged declarations
+/// to the loads of `prepare_spec`: while one is alive, [`parse_module_source`]
+/// keeps what it parses, so each module of the check is parsed once; when the
+/// outermost one ends, the parses are dropped, so none outlives its check.
+pub struct SharedModuleParses(PhantomData<Rc<()>>);
+
+impl SharedModuleParses {
+    pub fn begin() -> Self {
+        SHARING_SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
+        SharedModuleParses(PhantomData)
+    }
+}
+
+impl Drop for SharedModuleParses {
+    fn drop(&mut self) {
+        let remaining = SHARING_SCOPES.with(|scopes| {
+            let remaining = scopes.get().saturating_sub(1);
+            scopes.set(remaining);
+            remaining
+        });
+        if remaining == 0 {
+            PARSED_SOURCES.with(|cache| *cache.borrow_mut() = Vec::new());
+        }
+    }
+}
+
+/// `run` within a [`SharedModuleParses`].
+pub fn sharing_module_parses<T>(run: impl FnOnce() -> T) -> T {
+    let module_parses = SharedModuleParses::begin();
+    let result = run();
+    drop(module_parses);
+    result
+}
+
+/// [`parser::parse_with_infix_symbols`] of a module's `source`, remembered
+/// while a [`SharedModuleParses`] is alive, so that each module of a check is
+/// parsed once, although the root's merged declarations, the modules it
+/// extends and the modules it instances each load it with their own
+/// [`ModuleRegistry`]. A parse depends only on the text, the substitutions and
+/// the symbols, which key the entry, so an edited file is parsed again; the
+/// table is emptied when it reaches its capacity.
 fn parse_module_source(
     source: &str,
     overrides: &parser::OperatorOverrides,
     symbols: &BTreeSet<Arc<str>>,
 ) -> Result<Spec, parser::ParseError> {
+    let parse =
+        || parser::parse_with_infix_symbols(source, overrides, symbols).map(|(spec, _)| spec);
+    if SHARING_SCOPES.with(Cell::get) == 0 {
+        return parse();
+    }
     let known = PARSED_SOURCES.with(|cache| {
         cache
             .borrow()
@@ -173,7 +216,7 @@ fn parse_module_source(
     if let Some(parsed) = known {
         return parsed;
     }
-    let parsed = parser::parse_with_infix_symbols(source, overrides, symbols).map(|(spec, _)| spec);
+    let parsed = parse();
     PARSED_SOURCES.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= PARSED_SOURCES_CAPACITY {
@@ -505,7 +548,7 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
-    merge_module_declarations(spec, spec_path, spec_path)
+    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))
 }
 
 /// The `warnings` of the root's parse that still hold for `spec` once
@@ -2231,6 +2274,7 @@ mod tests {
             })
         };
 
+        let module_parses = SharedModuleParses::begin();
         for _ in 0..2 {
             let mut registry = ModuleRegistry::new();
             let loaded = registry.load("Shared", &base).expect("module loads");
@@ -2245,6 +2289,73 @@ mod tests {
         assert!(loaded.definitions.contains_key("Bar"));
         assert!(!loaded.definitions.contains_key("Foo"));
         assert_eq!(parses_of(edited), 1);
+        drop(module_parses);
+
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+    }
+
+    fn kept_parses() -> usize {
+        PARSED_SOURCES.with(|cache| cache.borrow().len())
+    }
+
+    #[test]
+    fn a_check_parses_each_module_once_and_keeps_no_parse_after_it() {
+        let dir = std::env::temp_dir().join("tlc_test_parses_of_one_check");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let modules = [
+            (
+                "A",
+                "---- MODULE A ----\nEXTENDS Naturals, B\nLim == Base + 2\n====",
+            ),
+            (
+                "B",
+                "---- MODULE B ----\nEXTENDS Naturals\nBase == 1\nBOk(v) == v >= 0\n====",
+            ),
+            (
+                "C",
+                "---- MODULE C ----\nEXTENDS Naturals, B\nVARIABLE y\nCOk == y >= Base - 1\n====",
+            ),
+            (
+                "D",
+                "---- MODULE D ----\nEXTENDS Naturals, B\nVARIABLE z\nJ == INSTANCE E WITH w <- z\nDOk == z >= 0 /\\ J!EOk\n====",
+            ),
+            (
+                "E",
+                "---- MODULE E ----\nEXTENDS Naturals\nVARIABLE w\nEOk == w < 100\n====",
+            ),
+            (
+                "Root",
+                "---- MODULE Root ----\nEXTENDS Naturals, A\nVARIABLE x\nINSTANCE C WITH y <- x\nI == INSTANCE D WITH z <- x\nInit == x = 0\nNext == x < Lim /\\ x' = x + 1\nInv == /\\ x <= Lim /\\ BOk(x) /\\ COk /\\ I!DOk\n====",
+            ),
+        ];
+        for (name, text) in modules {
+            std::fs::write(dir.join(format!("{name}.tla")), text).expect("write module");
+        }
+        std::fs::write(
+            dir.join("Root.cfg"),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+        )
+        .expect("write cfg");
+        let root = dir.join("Root.tla");
+        let check_root = || {
+            let prepared = crate::load::prepare_from_path(&root, None, &[]).expect("spec prepares");
+            crate::checker::check(&prepared.spec, &prepared.domains, &prepared.checker_config)
+        };
+
+        let parses_in_check = sharing_module_parses(|| {
+            let result = check_root();
+            assert!(
+                matches!(result, crate::checker::CheckResult::Ok(_)),
+                "the spec passes, got {result:?}"
+            );
+            kept_parses()
+        });
+        assert_eq!(parses_in_check, 5);
+        assert_eq!(kept_parses(), 0);
+
+        let result = check_root();
+        assert!(matches!(result, crate::checker::CheckResult::Ok(_)));
+        assert_eq!(kept_parses(), 0);
 
         std::fs::remove_dir_all(&dir).expect("remove dir");
     }
