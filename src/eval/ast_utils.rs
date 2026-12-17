@@ -1122,7 +1122,9 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
                 })
         }
         Expr::FnCall(_, args) => args.iter().any(|a| expr_references(a, name)),
-        Expr::QualifiedCall(_, _, args) => args.iter().any(|a| expr_references(a, name)),
+        Expr::QualifiedCall(instance, _, args) => {
+            expr_references(instance, name) || args.iter().any(|a| expr_references(a, name))
+        }
         Expr::Lambda(params, body) => !params.contains(name) && expr_references(body, name),
         Expr::Let(v, binding, body) => {
             expr_references(binding, name) || (v != name && expr_references(body, name))
