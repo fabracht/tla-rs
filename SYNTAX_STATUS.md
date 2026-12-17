@@ -139,7 +139,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 ### State Operators
 | ASCII | Description |
 |-------|-------------|
-| `x'` | Primed variable (next state); prime distributes over expressions and defined operators, so `Op'` and `(f[i])'` prime every state variable within; bound variables and constants keep their value, a primed operator parameter primes its argument, and a primed `LET` whose name is read by a call evaluated whole in the next state, such as an instance operator call or `ENABLED`, is itself evaluated in the next state; a primed instance operator whose definition is a state variable, `I!Op'`, is that variable primed and can be assigned |
+| `x'` | Primed variable (next state); prime distributes over expressions and defined operators, so `Op'` and `(f[i])'` prime every state variable within; bound variables and constants keep their value, a primed operator parameter primes its argument, and a primed `LET` whose name is read by a call evaluated whole in the next state, such as an instance operator call or `ENABLED`, is itself evaluated in the next state; a primed definition that stands for a state variable (through instance substitutions, nested instances and `LET` bodies), `I!Op'` or an unnamed instance's `Op'`, is that variable primed and can be assigned |
 | `UNCHANGED <<x, y>>` | Variables unchanged; `UNCHANGED e` for any expression `e` of the current state is `e' = e` (`UNCHANGED Len(q)`, `UNCHANGED (a + b)`, `UNCHANGED <<x, f[i]>>`, `UNCHANGED (f)[1]`), each component of a tuple separately; an operand that unfolds through `LET` to a variable assigns it; a primed operand is rejected |
 
 ### Relation Operators
