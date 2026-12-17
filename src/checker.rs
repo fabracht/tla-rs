@@ -470,17 +470,8 @@ fn load_module_extends(
     extended_defs: &mut Definitions,
     ancestors: &mut Vec<Arc<str>>,
 ) -> Result<(), PrepareSpecError> {
-    if ancestors.iter().any(|a| a == name) {
-        let mut cycle_path: Vec<String> = ancestors
-            .iter()
-            .skip_while(|a| a.as_ref() != name.as_ref())
-            .map(|a| a.to_string())
-            .collect();
-        cycle_path.push(name.to_string());
-        return Err(PrepareSpecError::InstanceError(EvalError::DomainError {
-            message: format!("cyclic EXTENDS dependency: {}", cycle_path.join(" -> ")),
-            span: None,
-        }));
+    if ancestors.contains(name) {
+        return Err(module_load_error(name, ModuleError::cycle(ancestors, name)));
     }
 
     if let Some(cached) = registry.get(name) {
@@ -656,7 +647,10 @@ pub fn resolve_spec_instances(
             continue;
         }
         if enclosing.contains(&inst.module_name) {
-            let error = ModuleError::CyclicDependency(inst.module_name.clone());
+            let error = match crate::modules::import_cycle(&inst.module_name, spec_path) {
+                Some(cycle) => ModuleError::CyclicDependency(cycle),
+                None => ModuleError::cycle(&enclosing, &inst.module_name),
+            };
             return Err(module_load_error(&inst.module_name, error));
         }
         load_instanced_module(
