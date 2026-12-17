@@ -125,6 +125,24 @@ fn standard_module_source(path: &Path) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
+/// Whether the module file at `path` declares a nested module `name`, which
+/// shadows a shipped module of that name as a file next to the spec does.
+fn declares_nested_module(path: &Path, name: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    content
+        .lines()
+        .filter(|line| line.trim_start().starts_with("----"))
+        .filter_map(|line| {
+            let mut words = line.split(|c: char| c == '-' || c.is_whitespace());
+            words.find(|word| *word == "MODULE")?;
+            words.find(|word| !word.is_empty())
+        })
+        .skip(1)
+        .any(|declared| declared == name)
+}
+
 /// The text of the module at `path`: a file, or a standard module that
 /// [`ModuleRegistry::find_module`] resolved to its source.
 fn read_module_source(path: &Path) -> std::io::Result<String> {
@@ -253,7 +271,7 @@ impl ModuleRegistry {
         }
 
         let standard = Path::new(STANDARD_MODULE_DIR).join(&filename);
-        if standard_module_source(&standard).is_some() {
+        if standard_module_source(&standard).is_some() && !declares_nested_module(base_path, name) {
             return Ok(standard);
         }
 

@@ -4864,6 +4864,35 @@ fn test_community_modules_shipped() {
     }
 }
 
+/// A nested module shadows a shipped module of the same name, as a file next to
+/// the spec does: an unnamed `INSTANCE` of it reads the nested definitions (TLC:
+/// 1 distinct state), and a named one is not resolved to the shipped copy
+/// (named instances of nested modules are not supported yet, #323: the
+/// inference engine finds no initial state) (#221).
+#[test]
+fn test_community_module_shadowed_by_nested_module() {
+    let unnamed = "test_cases/should_pass/community_modules/community_nested_unnamed.tla";
+    for (inference, result) in check_on_both_engines(unnamed) {
+        match result {
+            CheckResult::Ok(stats) => {
+                assert_eq!(stats.distinct_states, 1, "inference={inference}")
+            }
+            other => panic!("{unnamed} should pass, inference={inference}, got: {other:?}"),
+        }
+    }
+    let named = "test_cases/should_error/community_modules/community_nested_named.tla";
+    for (inference, result) in check_on_both_engines(named) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string().contains("instance S not found"),
+                "inference={inference}, got: {e}"
+            ),
+            CheckResult::NoInitialStates if inference => {}
+            other => panic!("{named} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
 /// A CommunityModules operator TLC computes only in Java fails with a message
 /// naming it, not with the value of its placeholder TLA+ definition
 /// (`CSVRecords == CHOOSE n : n \in Nat`) (#221).

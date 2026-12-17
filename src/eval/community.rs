@@ -65,7 +65,7 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
         },
         (CommunityOperator::Contains, [sequence, element]) => match sequence {
             Value::Tuple(elements) => Ok(Value::Bool(elements.contains(element))),
-            other => Err(argument_error("first", "Contains", "sequence", other)),
+            other => Err(argument_error("first", "Contains", "a sequence", other)),
         },
         _ => Err(EvalError::domain_error(format!(
             "CommunityModules operator {operator:?} applied to {} arguments",
@@ -76,7 +76,7 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
 
 fn argument_error(position: &str, operator: &str, expected: &str, got: &Value) -> EvalError {
     EvalError::domain_error(format!(
-        "The {position} argument of {operator} should be a {expected}, but instead it is: {}",
+        "The {position} argument of {operator} should be {expected}, but instead it is: {}",
         format_value(got)
     ))
 }
@@ -156,7 +156,7 @@ fn function_map(
 ) -> Result<BTreeMap<Value, Value>> {
     function
         .as_function_map()
-        .ok_or_else(|| argument_error(position, operator, "function", function))
+        .ok_or_else(|| argument_error(position, operator, "a function", function))
 }
 
 /// `op(left, right)` for the operator argument `op` of a fold: a two-parameter
