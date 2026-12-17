@@ -104,13 +104,6 @@
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
-  "id": "DyrReduce1",
-  "tlc": "pass 45",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
- },
- {
   "id": "E5",
   "tlc": "error",
   "observed": "pass 3",

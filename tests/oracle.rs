@@ -4840,7 +4840,10 @@ fn test_community_module_override_incomparable_node() {
 /// overrides (TLC with `modules.jar`: 16 distinct states). A `SequencesExt.tla`
 /// next to the spec takes precedence over the shipped one (TLC: 3 distinct
 /// states); a module header in a comment or a string does not hide the shipped
-/// one (TLC: 1 distinct state) (#221).
+/// one (TLC: 1 distinct state). `DyadicRationals`' `Reduce` divides by the
+/// greatest common divisor as TLC's override does, negative numerators
+/// included, where the module's definition finds no divisor of `-2` (TLC: 1
+/// distinct state) (#221).
 #[test]
 fn test_community_modules_shipped() {
     for (path, distinct) in [
@@ -4854,6 +4857,10 @@ fn test_community_modules_shipped() {
         ),
         (
             "test_cases/should_pass/community_modules/commented_header/community_commented_header.tla",
+            1,
+        ),
+        (
+            "test_cases/should_pass/community_modules/community_dyadic.tla",
             1,
         ),
     ] {

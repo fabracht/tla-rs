@@ -203,7 +203,8 @@ pub enum GraphKind {
 
 /// An operator of a CommunityModules module that TLC evaluates through a Java
 /// override in `modules.jar` (`tlc2.overrides.Graphs`, `UndirectedGraphs`,
-/// `IOUtils`, `FiniteSetsExt`, `Functions`, `SequencesExt`, `BagsExt`) because
+/// `IOUtils`, `FiniteSetsExt`, `Functions`, `SequencesExt`, `BagsExt`,
+/// `DyadicRationals`) because
 /// its TLA+ definition cannot be enumerated, is too slow, or computes another
 /// value (the folds' order, `Contains` evaluating both arguments); the parser
 /// gives it the body of the definition of that name in the module of that name.
@@ -247,6 +248,11 @@ pub enum CommunityOperator {
     /// `Contains(s, e)` of `SequencesExt`: `e` is an element of the sequence `s`,
     /// both evaluated.
     Contains,
+    /// `Reduce(p)` of `DyadicRationals`: the record `p` with `num` and `den`
+    /// divided by their greatest common divisor, `p` itself when that is 1, as
+    /// TLC's override computes it (the module's definition takes the maximum of
+    /// the common divisors, each found by a search over `1..den`).
+    Reduce,
     /// An operator whose Java override reads or writes files, runs processes or
     /// computes a value its TLA+ definition does not (`TRUE`, an unbounded
     /// `CHOOSE`, a placeholder record): evaluating it is an error naming it.
@@ -309,6 +315,7 @@ impl CommunityOperator {
             ("BagsExt", "FoldBag", 3) => Some(Self::FoldBag),
             ("SequencesExt", "SetToSeq", 1) => Some(Self::SetToSeq),
             ("SequencesExt", "Contains", 2) => Some(Self::Contains),
+            ("DyadicRationals", "Reduce", 1) => Some(Self::Reduce),
             _ => UNSUPPORTED_COMMUNITY_OPERATORS
                 .iter()
                 .find(|unsupported| **unsupported == (module, name, arity))

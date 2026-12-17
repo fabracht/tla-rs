@@ -67,10 +67,46 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
             Value::Tuple(elements) => Ok(Value::Bool(elements.contains(element))),
             other => Err(argument_error("first", "Contains", "a sequence", other)),
         },
+        (CommunityOperator::Reduce, [rational]) => reduce(rational),
         _ => Err(EvalError::domain_error(format!(
             "CommunityModules operator {operator:?} applied to {} arguments",
             args.len()
         ))),
+    }
+}
+
+/// `Reduce` of `DyadicRationals` as TLC's override computes it: the fields
+/// `num` and `den` divided by their greatest common divisor, the record itself
+/// when that is 1, and an error when both are 0 or when the divisor does not fit
+/// in TLC's 32-bit integers (`gcd(-2^31, 0)`).
+fn reduce(rational: &Value) -> Result<Value> {
+    let not_rational = || argument_error("first", "Half", "a record", rational);
+    let Value::Record(fields) = rational else {
+        return Err(not_rational());
+    };
+    let (Some(Value::Int(num)), Some(Value::Int(den))) = (fields.get("num"), fields.get("den"))
+    else {
+        return Err(not_rational());
+    };
+    let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let divisor = i32::try_from(a).map(i64::from).map_err(|_| {
+        EvalError::domain_error(format!(
+            "the greatest common divisor of {num} and {den} overflows"
+        ))
+    })?;
+    match divisor {
+        0 => Err(EvalError::domain_error(format!(
+            "Reduce of {}: division by zero",
+            format_value(rational)
+        ))),
+        1 => Ok(rational.clone()),
+        _ => Ok(Value::record(BTreeMap::from([
+            (Arc::from("num"), Value::Int(num / divisor)),
+            (Arc::from("den"), Value::Int(den / divisor)),
+        ]))),
     }
 }
 
