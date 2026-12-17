@@ -1366,12 +1366,17 @@ impl Parser {
             self.expect(Token::RParen)?;
         }
         let instance = match expr {
-            Expr::QualifiedCall(outer, nested, nested_args) if nested_args.is_empty() => {
-                match *outer {
-                    Expr::Var(outer) => Expr::Var(format!("{outer}!{nested}").into()),
-                    other => Expr::QualifiedCall(Box::new(other), nested, nested_args),
+            Expr::QualifiedCall(outer, nested, nested_args) => match *outer {
+                Expr::Var(outer) if nested_args.is_empty() => {
+                    Expr::Var(format!("{outer}!{nested}").into())
                 }
-            }
+                Expr::Var(outer) => Expr::FnCall(format!("{outer}!{nested}").into(), nested_args),
+                Expr::FnCall(outer, outer_args) => Expr::FnCall(
+                    format!("{outer}!{nested}").into(),
+                    outer_args.into_iter().chain(nested_args).collect(),
+                ),
+                other => Expr::QualifiedCall(Box::new(other), nested, nested_args),
+            },
             other => other,
         };
         Ok(Expr::QualifiedCall(Box::new(instance), op_name, args))

@@ -666,9 +666,7 @@ pub fn resolve_spec_instances(
             spec_path,
             quiet,
         )?;
-        if let Some(module) = registry.get(&inst.module_name)
-            && inst.params.is_empty()
-        {
+        if let Some(module) = registry.get(&inst.module_name) {
             let within: Vec<Arc<str>> = enclosing
                 .iter()
                 .cloned()
