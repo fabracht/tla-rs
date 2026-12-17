@@ -686,6 +686,21 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
+/// Whether `body` reads `name` inside an `ENABLED`, directly or through a `LET`
+/// name bound to an expression of it. `ENABLED` binds the primed variables of its
+/// action, so an argument or `LET` binding that primes a variable is read there
+/// by substitution, not by its value in the step: `Op(x')` with
+/// `Op(a) == ENABLED (a = 1 /\ x' = 0)` is never enabled, as in TLC.
+pub(crate) fn enabled_reads(body: &Expr, name: &Arc<str>) -> bool {
+    refers_through_definitions(body, &Definitions::new(), &|node| match node {
+        Expr::EnabledOp(action) => expr_references(action, name),
+        Expr::Let(bound, binding, let_body) => {
+            expr_references(binding, name) && enabled_reads(let_body, bound)
+        }
+        _ => false,
+    })
+}
+
 /// Whether the definition `name` with body `body` calls itself, directly or
 /// through the definitions it calls, before any operator argument is substituted.
 pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> bool {

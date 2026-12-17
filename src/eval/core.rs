@@ -171,6 +171,14 @@ fn split_unchanged(
 /// `body` evaluated with `params` replaced by `args` as expressions rather than
 /// bound to their values: for an argument that is an operator, or that refers to a
 /// primed variable without a value yet.
+/// Whether `name`, bound to `binding`, must be substituted into `body`:
+/// `binding` primes a variable and `body` reads `name` inside an `ENABLED`, which
+/// binds that variable ([`super::ast_utils::enabled_reads`]).
+fn primed_binding_read_by_enabled(name: &Arc<str>, binding: &Expr, body: &Expr) -> bool {
+    super::ast_utils::contains_free_prime_ref(binding, &Definitions::new())
+        && super::ast_utils::enabled_reads(body, name)
+}
+
 fn eval_substituted(
     body: &Expr,
     params: &[Arc<str>],
@@ -885,8 +893,16 @@ fn equiv_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<
     Ok(Value::Bool(lv == rv))
 }
 
+/// `l = r`. A primed variable `l` without a next-state value is an assignment TLC
+/// evaluates `r` for first, so an error in `r` is reported ahead of it.
 fn eq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let lv = eval(l, env, defs)?;
+    let lv = match (eval(l, env, defs), l) {
+        (Ok(value), _) => value,
+        (Err(error), Expr::Prime(_)) => {
+            return Err(eval(r, env, defs).err().unwrap_or(error));
+        }
+        (Err(error), _) => return Err(error),
+    };
     let rv = eval(r, env, defs)?;
     Ok(Value::Bool(operands_equal(&lv, &rv)?))
 }
@@ -1511,6 +1527,10 @@ fn fn_call_value(
             .iter()
             .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
             || super::ast_utils::operator_primes_parameter(params, body, defs)
+            || params
+                .iter()
+                .zip(args)
+                .any(|(param, arg)| primed_binding_read_by_enabled(param, arg, body))
         {
             return eval_substituted(body, params, args, env, defs);
         }
@@ -2375,7 +2395,9 @@ fn let_value(
     } else {
         let bound = std::slice::from_ref(var);
         let binding_arg = std::slice::from_ref(binding);
-        if super::ast_utils::is_operator_reference(binding, env, defs) {
+        if super::ast_utils::is_operator_reference(binding, env, defs)
+            || primed_binding_read_by_enabled(var, binding, body)
+        {
             return eval_substituted(body, bound, binding_arg, env, defs);
         }
         let val = match eval(binding, env, defs) {

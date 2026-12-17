@@ -164,7 +164,8 @@ fn apply_update(base: &Value, keys: &[Value], new_val: Value) -> Option<Value> {
     }
 }
 
-/// The candidates of every primed variable in `next`. With `strict`, an
+/// The candidates of every primed variable in `next`, none for one it does not
+/// assign. With `strict`, an
 /// evaluation error that TLC would raise while generating the successors of the
 /// current state is returned (see [`collect_candidates_impl`]); without it,
 /// every error only means a subexpression gives no candidate.
@@ -192,14 +193,10 @@ pub(crate) fn infer_all_candidates(
     }
 
     for (i, var) in vars.iter().enumerate() {
-        if !all_candidates[i].is_empty() {
-            continue;
-        }
-        if let Some(source) = not_enumerable[i].take() {
+        if all_candidates[i].is_empty()
+            && let Some(source) = not_enumerable[i].take()
+        {
             return Err(EvalError::not_enumerable(var.clone(), source));
-        }
-        if let Some(current) = env.get(var) {
-            all_candidates[i].insert(current.clone());
         }
     }
 
@@ -404,9 +401,9 @@ fn collect_in_call<T: CandidateTarget>(
 /// `expr` is *reached* when TLC evaluates it while generating the successors of
 /// the current state: every conjunct before it on its path is unprimed and
 /// holds, every `IF`/`CASE` guard and `=>` antecedent above it is unprimed and
-/// selects it, and every operator parameter it may read is bound. An evaluation
-/// error in the unprimed value of a reached `x' = value` is the spec's own error
-/// and is kept pending in `target`. Anywhere else an error only means the
+/// selects it, and every operator parameter or `LET` name it may read is bound.
+/// An evaluation error in the unprimed value of a reached `x' = value` is the
+/// spec's own error and is kept pending in `target`. Anywhere else an error only means the
 /// expression gives no candidate, since the primed variables it reads are not
 /// bound yet or are bound to candidates of other branches. With `reached`, the
 /// guards below are taken to hold until an error says otherwise (see
@@ -524,13 +521,14 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::Let(bound, binding, body) => {
-            if let Ok(val) = eval(binding, env, defs) {
-                let prev = env.insert(bound.clone(), val);
-                let collected =
-                    collect_candidates_impl(body, env, defs, target, expanding, reached);
-                restore_env(env, vec![(bound.clone(), prev)]);
-                collected?;
-            }
+            let (prev, body_reached) = match eval(binding, env, defs) {
+                Ok(val) => (env.insert(bound.clone(), val), reached),
+                Err(_) => (env.remove(bound), false),
+            };
+            let collected =
+                collect_candidates_impl(body, env, defs, target, expanding, body_reached);
+            restore_env(env, vec![(bound.clone(), prev)]);
+            collected?;
         }
 
         Expr::Unchanged(vars) => {
