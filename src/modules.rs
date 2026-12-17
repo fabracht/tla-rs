@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{DefinitionMap, Expr, InstanceDecl, Spec, UnparsedDefinition, instance_key};
+use crate::ast::{
+    DefinitionMap, Expr, InstanceDecl, SlashUses, Spec, UnparsedDefinition, instance_key,
+};
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
 use crate::substitution::{apply_substitutions, substitute_expr};
@@ -409,20 +411,46 @@ fn reparse_with_infix_symbols(
     Ok(reparsed)
 }
 
-/// The error for a `/` that `spec` or a module it loaded parsed as integer
-/// division, where one of them defines `/`: no definition reaches that use, as
-/// SANY reports it.
+/// The modules `spec` reaches through `EXTENDS` and every `INSTANCE` (named,
+/// parameterized, `LOCAL` or unnamed), transitively, as loaded by `resolver`.
+fn module_closure(spec: &Spec, resolver: &mut InstanceResolver) -> Vec<(Arc<str>, SlashUses)> {
+    let referenced = |module: &Spec| -> Vec<Arc<str>> {
+        module
+            .extends
+            .iter()
+            .chain(module.instances.iter().map(|inst| &inst.module_name))
+            .cloned()
+            .collect()
+    };
+    let mut pending = referenced(spec);
+    let mut closure: Vec<(Arc<str>, SlashUses)> = Vec::new();
+    while let Some(name) = pending.pop() {
+        if crate::stdlib::is_stdlib_module(&name) || closure.iter().any(|(seen, _)| *seen == name) {
+            continue;
+        }
+        let spec_path = resolver.spec_path.clone();
+        let Ok(module) = resolver.registry.load(&name, &spec_path) else {
+            continue;
+        };
+        let slash_uses = module.slash_uses;
+        pending.extend(referenced(module));
+        closure.push((name, slash_uses));
+    }
+    closure
+}
+
+/// The error for a `/` that `spec` or a module in its [`module_closure`] parsed
+/// as integer division, where one of them defines `/` (Reals among them): no
+/// definition reaches that use, as SANY reports it. A module whose use the
+/// definitions it extends will resolve, when it is parsed again knowing them,
+/// is not one.
 fn reject_slash_out_of_scope(
     spec: &Spec,
     source_path: &Path,
-    registry: &ModuleRegistry,
+    resolver: &mut InstanceResolver,
 ) -> Result<(), String> {
-    let defined = spec.slash_uses.defined
-        || registry
-            .modules
-            .values()
-            .any(|module| module.slash_uses.defined);
-    if !defined {
+    let closure = module_closure(spec, resolver);
+    if !spec.slash_uses.defined && !closure.iter().any(|(_, uses)| uses.defined) {
         return Ok(());
     }
     let located = |path: &Path, span: crate::span::Span| {
@@ -440,13 +468,22 @@ fn reject_slash_out_of_scope(
     if let Some(span) = spec.slash_uses.integer_division {
         return Err(located(source_path, span));
     }
-    for (name, module) in &registry.modules {
-        if let Some(span) = module.slash_uses.integer_division {
-            let path = registry
-                .find_module(name, source_path)
-                .map_err(|error| error.describe(name))?;
-            return Err(ModuleError::ParseError(located(&path, span)).describe(name));
+    for (name, uses) in &closure {
+        let Some(span) = uses.integer_division else {
+            continue;
+        };
+        let imported = match resolver.registry.get(name) {
+            Some(module) => imported_modules(&module.extends, &module.instances),
+            None => continue,
+        };
+        if extended_infix_symbols(&imported, resolver, &mut Vec::new()).contains("/") {
+            continue;
         }
+        let path = resolver
+            .registry
+            .find_module(name, source_path)
+            .map_err(|error| error.describe(name))?;
+        return Err(ModuleError::ParseError(located(&path, span)).describe(name));
     }
     Ok(())
 }
@@ -486,7 +523,7 @@ fn merge_module_declarations(
         )?;
         return merge_module_declarations(spec, spec_path, source_path);
     }
-    reject_slash_out_of_scope(spec, source_path, &resolver.registry)?;
+    reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
 
     let imported = imported_definitions(&imports, imports.links.iter(), &spec.definitions);
     for inst in spec
