@@ -404,42 +404,44 @@ fn reads_in_next_state(expr: &Expr, names: &[Arc<str>]) -> bool {
     })
 }
 
-/// `UNCHANGED vars` with `subs` applied: a name replaced by a name or a tuple of
-/// names stays in the `UNCHANGED` as those names, and one replaced by any other
-/// expression `e` becomes `e' = e`.
+/// `UNCHANGED vars` with `subs` applied, split per component in order as TLC
+/// splits it: a name replaced by a tuple contributes each of its components,
+/// nested tuples flattened; a component that is a name stays in the
+/// `UNCHANGED`, and any other expression `e` (a record or function included)
+/// becomes `e' = e`.
 fn substitute_unchanged(vars: &[Arc<str>], subs: &[(Arc<str>, Expr)]) -> Expr {
-    let mut names = Vec::new();
-    let mut equations = Vec::new();
+    let mut conjuncts = Vec::new();
     for name in vars {
         match subs.iter().find(|(param, _)| param == name) {
-            Some((_, replacement)) => match unchanged_names(replacement) {
-                Some(replaced) => names.extend(replaced),
-                None => equations.push(Expr::Eq(
-                    Box::new(prime_distribute(replacement, &[])),
-                    Box::new(replacement.clone()),
-                )),
-            },
-            None => names.push(name.clone()),
+            Some((_, replacement)) => push_unchanged_component(replacement, &mut conjuncts),
+            None => push_unchanged_name(name.clone(), &mut conjuncts),
         }
     }
-    let unchanged = (!names.is_empty()).then_some(Expr::Unchanged(names));
-    unchanged
+    conjuncts
         .into_iter()
-        .chain(equations)
         .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)))
         .unwrap_or_else(|| Expr::Unchanged(Vec::new()))
 }
 
-/// The names `expr` is made of when it is a name or a tuple of them, nested or
-/// not, as `UNCHANGED` lists them.
-fn unchanged_names(expr: &Expr) -> Option<Vec<Arc<str>>> {
+fn push_unchanged_component(expr: &Expr, conjuncts: &mut Vec<Expr>) {
     match expr {
-        Expr::Var(name) => Some(vec![name.clone()]),
-        Expr::TupleLit(elements) => elements.iter().try_fold(Vec::new(), |mut names, element| {
-            names.extend(unchanged_names(element)?);
-            Some(names)
-        }),
-        _ => None,
+        Expr::Var(name) => push_unchanged_name(name.clone(), conjuncts),
+        Expr::TupleLit(elements) => {
+            for element in elements {
+                push_unchanged_component(element, conjuncts);
+            }
+        }
+        other => conjuncts.push(Expr::Eq(
+            Box::new(prime_distribute(other, &[])),
+            Box::new(other.clone()),
+        )),
+    }
+}
+
+fn push_unchanged_name(name: Arc<str>, conjuncts: &mut Vec<Expr>) {
+    match conjuncts.last_mut() {
+        Some(Expr::Unchanged(names)) => names.push(name),
+        _ => conjuncts.push(Expr::Unchanged(vec![name])),
     }
 }
 

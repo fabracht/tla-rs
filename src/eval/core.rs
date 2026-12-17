@@ -81,9 +81,6 @@ fn floor_mod(a: i64, b: i64) -> i64 {
     }
 }
 
-/// Past this many definition unfoldings, [`unchanged_parts`] stops splitting a name.
-const MAX_UNCHANGED_UNFOLDINGS: usize = 64;
-
 /// A conjunct of `UNCHANGED <<n1, n2, ...>>` once split as TLC splits it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum UnchangedPart {
@@ -115,11 +112,12 @@ impl UnchangedPart {
 /// `vars == <<x, y>>`, or an instance's `vars == <<y, z>>` with `y` substituted by
 /// `f[1] + f[2]`); a name that is no definition is a variable, listed once, and
 /// any other component (a record- or function-valued definition, an expression a
-/// variable was substituted by) is compared whole.
+/// variable was substituted by, a definition met again inside its own unfolding)
+/// is compared whole.
 pub(crate) fn unchanged_parts(names: &[Arc<str>], defs: &Definitions) -> Vec<UnchangedPart> {
     let mut parts = Vec::new();
     for name in names {
-        split_unchanged(&Expr::Var(name.clone()), defs, 0, &mut parts);
+        split_unchanged(&Expr::Var(name.clone()), defs, &mut Vec::new(), &mut parts);
     }
     parts
 }
@@ -138,17 +136,19 @@ pub(crate) fn expand_unchanged_vars(vars: &[Arc<str>], defs: &Definitions) -> Ve
 fn split_unchanged(
     expr: &Expr,
     defs: &Definitions,
-    unfoldings: usize,
+    unfolding: &mut Vec<Arc<str>>,
     parts: &mut Vec<UnchangedPart>,
 ) {
     match expr {
         Expr::Var(name) => match defs.get(name) {
             Some((params, body))
                 if params.is_empty()
-                    && unfoldings < MAX_UNCHANGED_UNFOLDINGS
+                    && !unfolding.contains(name)
                     && matches!(body.as_ref(), Expr::Var(_) | Expr::TupleLit(_)) =>
             {
-                split_unchanged(body, defs, unfoldings + 1, parts)
+                unfolding.push(name.clone());
+                split_unchanged(body, defs, unfolding, parts);
+                unfolding.pop();
             }
             Some(_) => parts.push(UnchangedPart::Expression(expr.clone())),
             None => {
@@ -160,7 +160,7 @@ fn split_unchanged(
         },
         Expr::TupleLit(items) => {
             for item in items {
-                split_unchanged(item, defs, unfoldings, parts);
+                split_unchanged(item, defs, unfolding, parts);
             }
         }
         other => parts.push(UnchangedPart::Expression(other.clone())),

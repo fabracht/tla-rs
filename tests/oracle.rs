@@ -7864,7 +7864,9 @@ fn test_should_pass_unchanged_cardinality() {
 /// `<<f'[1] + f'[2], c'>> = <<f[1] + f[2], c>>` split per component, so it
 /// assigns `c'` (#253): also when `vars` is reached through another definition
 /// or a nested tuple, from a parameterized instance or through an instance of an
-/// instance. A record-valued definition stays compared whole once `c'` is
+/// instance. A tuple a `LET` name or a `WITH` substitution stands for
+/// (`UNCHANGED v` with `v == <<f, s, c, [k |-> c]>>`, `a <- <<f, f[1], <<c>>,
+/// [k |-> c]>>`) splits the same way. A record stays compared whole once `c'` is
 /// assigned. TLC: no error, 6 distinct states each.
 #[test]
 fn test_should_pass_unchanged_instanced_definition() {
@@ -7875,6 +7877,8 @@ fn test_should_pass_unchanged_instanced_definition() {
         "unchanged_instanced_definition_parameterized",
         "unchanged_instanced_definition_nested_instance",
         "unchanged_instanced_definition_record",
+        "unchanged_let_tuple",
+        "unchanged_substituted_tuple",
     ] {
         let path = format!("test_cases/should_pass/unchanged_instanced_definition/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
