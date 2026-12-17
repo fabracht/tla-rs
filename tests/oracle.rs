@@ -3140,7 +3140,7 @@ fn test_should_pass_instance_with_substitution() {
 
 /// An unnamed `INSTANCE` of a module that cannot be found is skipped with a
 /// warning, as on the root's `INSTANCE` before: TLC finds modules it bundles
-/// (`Json`, ...) that tla-rs does not, so it is not an error.
+/// (`Reals`, ...) that tla-rs does not, so it is not an error.
 #[test]
 fn test_should_pass_instance_module_missing() {
     let path =
@@ -4706,6 +4706,34 @@ fn test_should_error_lazy_primed_argument() {
             assert!(e.to_string().contains("division by zero"), "got: {e}")
         }
         other => panic!("6 \\div x' is 6 \\div 0, got: {other:?}"),
+    }
+}
+
+/// `EXTENDS Randomization, Json, Toolbox` loads TLC's standard modules without
+/// a file, and an operator tla-rs does not implement fails naming itself
+/// (#227).
+#[test]
+fn test_randomization_json_toolbox_standard_modules() {
+    match check_spec_file(Path::new(
+        "test_cases/should_pass/standard_modules/standard_modules_extended.tla",
+    )) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("standard_modules_extended.tla should pass, got: {other:?}"),
+    }
+    for (name, expected) in [
+        (
+            "random_subset_unsupported",
+            "Randomization!RandomSubset is not supported",
+        ),
+        ("to_json_unsupported", "Json!ToJson is not supported"),
+    ] {
+        let path = format!("test_cases/should_error/standard_modules/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantError(e, ..) => {
+                assert!(e.to_string().contains(expected), "{name}: got: {e}")
+            }
+            other => panic!("{name} should fail with {expected}, got: {other:?}"),
+        }
     }
 }
 

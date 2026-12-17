@@ -227,6 +227,9 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 | `TLC` | ✓ 13 of the 14 operators of TLC.tla (`Print`, `PrintT`, `Assert`, `TLCGet`, `TLCSet`, `:>`, `@@`, `Permutations`, `SortSeq`, `RandomElement`, `Any`, `ToString`, `TLCEval`); `JavaTime` is not supported, and `TLCGet` supports only the keys above |
 | `Bags` | ✓ All 13 operators |
 | `TLCExt` | Partial: `AssertEq`, `TLCNoOp` and `TLCCache`, as in TLC (the TLA+ definitions of TLC's `TLCExt.tla`, shipped with tla-rs); the other operators (`Trace`, `TLCGetOrDefault`, `TLCGetAndSet`, `TLCModelValue`, `TLCDefer`, `PickSuccessor`, `TLCFP`, `AssertError`, `CounterExample`, `ToTrace`, `TLCEvalDefinition`) fail with `TLCExt!<name> is not supported by tla-rs` when evaluated. A `TLCExt.tla` next to the spec takes precedence |
+| `Randomization` | Loads; `TestRandomSetOfSubsets` keeps TLC's TLA+ definition, and `RandomSubset` and `RandomSetOfSubsets`, which TLC computes at random, fail with `Randomization!<name> is not supported by tla-rs` when evaluated |
+| `Json` | Loads; every operator (`ToJson`, `ToJsonArray`, `ToJsonObject`, `JsonSerialize`, `JsonDeserialize`, `ndJsonSerialize`, `ndJsonDeserialize`) fails with `Json!<name> is not supported by tla-rs` when evaluated |
+| `Toolbox` | ✓ `_TETrace`, `_TEPosition` (TLC's TLA+ definitions, meant for the Toolbox's trace explorer; outside it both fail, as in TLC) |
 | `Bits` | ✓ All 6 operators: BitAnd, BitOr, BitXor, BitNot, ShiftLeft, ShiftRight (built-ins, not module exports) |
 
 ---
