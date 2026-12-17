@@ -186,6 +186,10 @@ impl PrimeDistribution<'_> {
                 *operator,
                 args.iter().map(|arg| self.distribute(arg, bound)).collect(),
             ),
+            Community(operator, args) => Community(
+                *operator,
+                args.iter().map(|arg| self.distribute(arg, bound)).collect(),
+            ),
             TLCEval(e) => TLCEval(un(e, bound)),
             IsABag(e) => IsABag(un(e, bound)),
             BagToSet(e) => BagToSet(un(e, bound)),
@@ -892,6 +896,10 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         ),
         Expr::TLCEval(e) => Expr::TLCEval(Box::new(substitute_expr(e, subs))),
         Expr::TLCExt(operator, args) => Expr::TLCExt(
+            *operator,
+            args.iter().map(|arg| substitute_expr(arg, subs)).collect(),
+        ),
+        Expr::Community(operator, args) => Expr::Community(
             *operator,
             args.iter().map(|arg| substitute_expr(arg, subs)).collect(),
         ),

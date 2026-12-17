@@ -193,6 +193,60 @@ impl TlcExtOperator {
     }
 }
 
+/// Whether a CommunityModules graph has ordered edges `<<a, b>>` (module `Graphs`)
+/// or unordered edges `{a, b}` (module `UndirectedGraphs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphKind {
+    Directed,
+    Undirected,
+}
+
+/// An operator of a CommunityModules module that TLC evaluates through a Java
+/// override in `modules.jar` (`tlc2.overrides.Graphs`, `UndirectedGraphs`,
+/// `IOUtils`) because its TLA+ definition cannot be enumerated; the parser gives
+/// it the body of the definition of that name in the module of that name.
+///
+/// A graph is a record with a set field `node` and a set field `edge`; edges that
+/// are not a pair of nodes (`<<a, b>>` directed, `{a, b}` or `{a}` undirected) are
+/// ignored, as the overrides ignore them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommunityOperator {
+    /// `SimplePath(G)`: every non-empty sequence of distinct nodes along edges.
+    SimplePath(GraphKind),
+    /// `AreConnectedIn(m, n, G)`: `m` and `n` are nodes and `n` is reachable from
+    /// `m`.
+    AreConnectedIn(GraphKind),
+    /// `IsStronglyConnected(G)` of `Graphs`: every node reaches every node.
+    IsStronglyConnected,
+    /// `ConnectedComponents(G)` of `UndirectedGraphs`: the set of the node sets of
+    /// the connected components.
+    ConnectedComponents,
+    /// `IOEnv` of `IOUtils`: the record of the process environment variables,
+    /// names to string values.
+    IoEnv,
+    /// `atoi(str)` of `IOUtils`: the 32-bit integer the string denotes.
+    Atoi,
+}
+
+impl CommunityOperator {
+    /// The operator that the definition `name` with `arity` parameters of the
+    /// module `module` is.
+    pub fn of_definition(module: &str, name: &str, arity: usize) -> Option<Self> {
+        use GraphKind::{Directed, Undirected};
+        match (module, name, arity) {
+            ("Graphs", "SimplePath", 1) => Some(Self::SimplePath(Directed)),
+            ("Graphs", "AreConnectedIn", 3) => Some(Self::AreConnectedIn(Directed)),
+            ("Graphs", "IsStronglyConnected", 1) => Some(Self::IsStronglyConnected),
+            ("UndirectedGraphs", "SimplePath", 1) => Some(Self::SimplePath(Undirected)),
+            ("UndirectedGraphs", "AreConnectedIn", 3) => Some(Self::AreConnectedIn(Undirected)),
+            ("UndirectedGraphs", "ConnectedComponents", 1) => Some(Self::ConnectedComponents),
+            ("IOUtils", "IOEnv", 0) => Some(Self::IoEnv),
+            ("IOUtils", "atoi", 1) => Some(Self::Atoi),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Lit(Value),
@@ -288,6 +342,7 @@ pub enum Expr {
     Any,
     TLCEval(Box<Expr>),
     TLCExt(TlcExtOperator, Vec<Expr>),
+    Community(CommunityOperator, Vec<Expr>),
 
     IsABag(Box<Expr>),
     BagToSet(Box<Expr>),

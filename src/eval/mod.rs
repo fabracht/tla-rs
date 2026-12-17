@@ -2,6 +2,7 @@ mod ast_utils;
 mod bounded_integers;
 mod candidates;
 mod combinatorics;
+mod community;
 mod compare;
 mod context;
 mod core;
