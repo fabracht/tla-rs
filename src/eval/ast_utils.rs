@@ -424,12 +424,25 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
 
 /// Whether `body` primes one of `params`: it applies `'` or `UNCHANGED` to one,
 /// uses one in the subscript of `[A]_v` or `<<A>>_v` (which primes `v`),
-/// evaluates a call that mentions one in the next state (`Op(p)'`), or passes one
-/// to an operator that primes the corresponding parameter. Priming a parameter
+/// evaluates a call that mentions one in the next state (`Op(p)'`), passes one
+/// to an operator that primes the corresponding parameter, or passes one to an
+/// instance (`P(p)!Step`, `I!Inc(p)`), whose definitions are not known here and
+/// may prime what it is substituted for. Priming a parameter
 /// primes its argument expression, so such an operator is called by substitution:
 /// a value bound to the parameter has lost the expression to prime.
 pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    primes_any(body, params, defs, &RefCell::new(BTreeSet::new()))
+    primes_any(body, params, defs, true, &RefCell::new(BTreeSet::new()))
+}
+
+/// [`primes_parameter`] without passing one of `params` to an instance: what
+/// primes an argument that reads no state variable, which an instance cannot
+/// prime.
+pub(crate) fn primes_parameter_outside_instances(
+    body: &Expr,
+    params: &[Arc<str>],
+    defs: &Definitions,
+) -> bool {
+    primes_any(body, params, defs, false, &RefCell::new(BTreeSet::new()))
 }
 
 /// Per operator body (by address): the body, the parameters it was checked for,
@@ -476,6 +489,7 @@ fn primes_any(
     body: &Expr,
     params: &[Arc<str>],
     defs: &Definitions,
+    through_instances: bool,
     callees: &RefCell<BTreeSet<Arc<str>>>,
 ) -> bool {
     let no_defs = Definitions::new();
@@ -509,13 +523,26 @@ fn primes_any(
                 }
                 let primed = args.iter().zip(callee_params).any(|(arg, param)| {
                     mentions(arg)
-                        && primes_any(callee_body, std::slice::from_ref(param), defs, callees)
+                        && primes_any(
+                            callee_body,
+                            std::slice::from_ref(param),
+                            defs,
+                            through_instances,
+                            callees,
+                        )
                 });
                 callees.borrow_mut().remove(callee);
                 primed
             }
             _ => false,
         },
+        Expr::QualifiedCall(instance, _, args) if through_instances => {
+            let instance_args = match instance.as_ref() {
+                Expr::FnCall(_, instance_args) => instance_args.as_slice(),
+                _ => &[],
+            };
+            instance_args.iter().chain(args).any(mentions)
+        }
         _ => false,
     };
     refers_through_defs(body, &no_defs, &mut Visits::default(), &primes, opaque)
@@ -794,6 +821,29 @@ fn refers_through_operator(
     }
 }
 
+/// An operator's parameters and body.
+type Definition = (Vec<Arc<str>>, Arc<Expr>);
+
+/// The definition `name` of `defs`, or one that `defs` lacks under the
+/// [`instance_key`](crate::ast::instance_key) of a resolved instance: the body
+/// of an instance's operator refers to the instance's other definitions by
+/// those keys.
+fn definition<'a>(defs: &'a Definitions, name: &Arc<str>) -> Option<Cow<'a, Definition>> {
+    if let Some(found) = defs.get(name) {
+        return Some(Cow::Borrowed(found));
+    }
+    name.match_indices('.')
+        .find_map(|(dot, _)| {
+            super::global_state::RESOLVED_INSTANCES.with(|instances| {
+                instances
+                    .borrow()
+                    .get(&name[..dot])
+                    .and_then(|instance_defs| instance_defs.get(name).cloned())
+            })
+        })
+        .map(Cow::Owned)
+}
+
 /// Whether some subexpression satisfies `leaf`, following zero-argument and
 /// parameterized definitions (each name with the same operator arguments at most
 /// once per path), and with
@@ -813,7 +863,7 @@ fn refers_through_defs(
         Expr::Prime(_) | Expr::Unchanged(_) => false,
         Expr::EnabledOp(_) if scope.skips_enabled => false,
         Expr::Var(name) if scope.skips_deferred && is_deferred_definition(name) => false,
-        Expr::Var(name) => match defs.get(name) {
+        Expr::Var(name) => match definition(defs, name).as_deref() {
             Some((params, body)) if params.is_empty() => {
                 if !visited.insert(name.clone()) {
                     return false;
@@ -982,7 +1032,7 @@ fn refers_through_defs(
             {
                 return true;
             }
-            match defs.get(name) {
+            match definition(defs, name).as_deref() {
                 Some((params, body)) => {
                     let operators: Vec<(Arc<str>, Expr)> =
                         if scope.substitutes_operators && params.len() == args.len() {

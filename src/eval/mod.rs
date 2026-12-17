@@ -70,8 +70,8 @@ pub use self::state::{
 pub(crate) use self::ast_utils::{
     calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref, defines_temporal,
     evaluation_is_observable, expr_contains, expr_references, parameterized_let_op,
-    primes_parameter, reaches_temporal, references_state, refers_through_definitions,
-    uses_run_dependent_builtin,
+    primes_parameter, primes_parameter_outside_instances, reaches_temporal, references_state,
+    refers_through_definitions, uses_run_dependent_builtin,
 };
 pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};

@@ -477,7 +477,13 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::Eq(l, r) => {
-            let lv = eval(l, env, defs)?;
+            let lv = match (eval(l, env, defs), l.as_ref()) {
+                (Ok(value), _) => value,
+                (Err(error), Expr::Prime(_)) => {
+                    return Err(eval(r, env, defs).err().unwrap_or(error));
+                }
+                (Err(error), _) => return Err(error),
+            };
             let rv = eval(r, env, defs)?;
             Ok(Value::Bool(operands_equal(&lv, &rv)?))
         }

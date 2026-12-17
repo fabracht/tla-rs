@@ -8744,3 +8744,64 @@ fn test_should_violate_instance_infix_substitution_value() {
         );
     }
 }
+
+/// A state variable reaching an instance through an operator parameter or a
+/// `LET` name is substituted, not bound by value, so the instance primes it:
+/// `Act(w) == P(w)!Step` called as `Act(x)`, `LET c == x IN P(c)!Step`,
+/// `P(w)!Q(w)!Step`, `I!Inc(w)`, `P(w)!Keep` as `UNCHANGED`, `ENABLED Act(x)`
+/// and `WF(Act(x))` explore TLC's states and satisfy TLC's property (#266).
+#[test]
+fn test_should_pass_instance_through_parameter() {
+    let dir = "test_cases/should_pass/instance_through_parameter";
+    for (spec, states) in [
+        ("parameter_argument", 4),
+        ("let_argument", 4),
+        ("nested_parameter_argument", 4),
+        ("operator_argument", 4),
+        ("unchanged_parameter_argument", 12),
+        ("enabled_parameter_argument", 4),
+        ("fair_parameter_argument", 8),
+    ] {
+        for (inference, result) in check_on_both_engines(&format!("{dir}/{spec}.tla")) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{spec}, inference engine: {inference}: TLC finds {states} states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `Act(x + 0)` primes `x + 0`, which reads the unassigned `x'`: TLC fails on
+/// the first step (#266).
+#[test]
+fn test_should_error_instance_expression_argument() {
+    let path = "test_cases/should_error/instance_through_parameter/expression_argument.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::NextError(error, ..) if error.to_string().contains("x'")),
+            "inference engine: {inference}: TLC reports x' undefined, got: {result:?}"
+        );
+    }
+}
+
+/// A named instance of a module that instances another without a name
+/// (`INSTANCE MN WITH n <- o`), through one or two such levels or a named
+/// instance inside, assigns the variable its substitution primes, also under
+/// `ENABLED` and `WF`, as in TLC (#267).
+#[test]
+fn test_should_pass_instance_of_unnamed_instance() {
+    let dir = "test_cases/should_pass/instance_of_unnamed_instance";
+    for (spec, states) in [
+        ("named_of_unnamed", 12),
+        ("two_unnamed_levels", 4),
+        ("named_in_named", 12),
+        ("fair_named_of_unnamed", 8),
+    ] {
+        for (inference, result) in check_on_both_engines(&format!("{dir}/{spec}.tla")) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{spec}, inference engine: {inference}: TLC finds {states} states, got: {result:?}"
+            );
+        }
+    }
+}
