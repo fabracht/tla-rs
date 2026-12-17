@@ -9,8 +9,9 @@ use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
-    CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, effects_silenced,
-    note_effect, note_register_read, note_stats_read,
+    CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, current_trace,
+    effects_silenced, is_named_register, note_effect, note_register_read, note_stats_read,
+    tlc_get_or_default,
 };
 use super::helpers::{
     Sequence, apply_fn_value, cartesian_product_records, eval_bool, eval_fn, eval_int, eval_record,
@@ -21,7 +22,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{Env, Expr, Quantifier, Value};
+use crate::ast::{Env, Expr, Quantifier, TlcExtOperator, Value};
 use crate::checker::format_value;
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -194,6 +195,9 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
     body_defs: &Definitions,
     in_instance: bool,
 ) -> Result<Value> {
+    if let Expr::TLCExt(TlcExtOperator::Defer, _) = body {
+        return Ok(Value::Bool(true));
+    }
     let mut arg_vals = Vec::with_capacity(params.len());
     let mut deferred = Vec::new();
     for (param, arg) in params.iter().zip(args) {
@@ -349,6 +353,7 @@ fn in_next_state(
         .chain(&primed)
         .map(|key| (key.clone(), env.get(key).cloned()))
         .collect();
+    super::global_state::enter_next_state(env);
     let mut unassigned = Vec::new();
     for (var, primed_var) in vars.iter().zip(&primed) {
         match env.remove(primed_var) {
@@ -362,6 +367,7 @@ fn in_next_state(
         }
     }
     let result = evaluate(env);
+    super::global_state::leave_next_state();
     for (key, value) in saved {
         match value {
             Some(value) => {
@@ -1568,10 +1574,16 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             match key {
                 Value::Int(idx) => TLC_STATE.with(|state| {
                     note_register_read();
-                    state.borrow().get(&idx).cloned().ok_or_else(|| {
+                    state.borrow().get(&key).cloned().ok_or_else(|| {
                         EvalError::domain_error(format!(
                             "TLCGet({idx}): no value was set at index {idx} with TLCSet"
                         ))
+                    })
+                }),
+                Value::Str(ref name) if is_named_register(name) => TLC_STATE.with(|state| {
+                    note_register_read();
+                    state.borrow().get(&key).cloned().ok_or_else(|| {
+                        EvalError::domain_error(format!("TLCGet({name}) was undefined."))
                     })
                 }),
                 Value::Str(s) => CHECKER_STATS.with(|stats| {
@@ -1603,8 +1615,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             note_effect();
             let index = eval(idx_expr, env, defs)?;
             let val = eval(val_expr, env, defs)?;
-            let idx = match index {
-                Value::Int(idx) if idx >= 0 => idx,
+            let register = match index {
+                Value::Int(idx) if idx >= 0 => index,
+                Value::Str(ref name) if is_named_register(name) => index,
                 other => {
                     return Err(EvalError::domain_error(format!(
                         "The first argument of TLCSet should be a nonnegative integer, but instead it is: {}",
@@ -1613,7 +1626,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 }
             };
             TLC_STATE.with(|state| {
-                state.borrow_mut().insert(idx, val);
+                state.borrow_mut().insert(register, val);
             });
             Ok(Value::Bool(true))
         }
@@ -1623,6 +1636,27 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         )),
 
         Expr::TLCEval(val) => eval(val, env, defs),
+
+        Expr::TLCExt(operator, args) => match (operator, args.as_slice()) {
+            (TlcExtOperator::Trace, []) => current_trace(env),
+            (TlcExtOperator::GetOrDefault, [key, default]) => {
+                let key = eval(key, env, defs)?;
+                let default = eval(default, env, defs)?;
+                tlc_get_or_default(&key, default)
+            }
+            (TlcExtOperator::Defer, _) => Ok(Value::Bool(true)),
+            (TlcExtOperator::ModelValue, [name]) => match eval(name, env, defs)? {
+                Value::Str(name) => Ok(Value::Model(name)),
+                other => Err(EvalError::domain_error(format!(
+                    "The argument of ModelValue should be a string, but instead it is: {}",
+                    format_value(&other)
+                ))),
+            },
+            _ => Err(EvalError::domain_error(format!(
+                "TLCExt operator {operator:?} applied to {} arguments",
+                args.len()
+            ))),
+        },
 
         Expr::IsABag(bag_expr) => {
             let v = eval(bag_expr, env, defs)?;

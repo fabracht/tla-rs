@@ -213,9 +213,11 @@ impl Collector<'_> {
     }
 
     /// Whether `expr` reads none of the variables not yet assigned, so that its
-    /// value, or its error, does not depend on them.
+    /// value, or its error, does not depend on them. `Trace` reads them all, but
+    /// fails while one is unassigned as it does in TLC, so it does not count, nor
+    /// do the other built-ins whose value depends on the run.
     fn settled(&self, expr: &Expr, defs: &Definitions) -> bool {
-        !super::ast_utils::references_state(expr, self.unassigned, defs)
+        !super::ast_utils::reads_variables(expr, self.unassigned, defs)
     }
 
     /// The value `var` takes from `var = value_side`: an error is kept pending

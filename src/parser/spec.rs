@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Spec, UnparsedDefinition,
+    Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Spec, TlcExtOperator,
+    UnparsedDefinition,
 };
 use crate::lexer::Token;
 use crate::span::Span;
@@ -210,7 +211,7 @@ impl Parser {
                                     ),
                                     None => Expr::Var(target),
                                 },
-                                None => body,
+                                None => self.native_body(&name, params.as_deref(), body),
                             };
                             let is_zero_arg = params.is_none();
                             if is_zero_arg && name.ends_with("Spec") {
@@ -386,6 +387,19 @@ impl Parser {
         self.override_here(name)
             .filter(|replaced| replaced.home.is_some() && replaced.home == self.module_name)
             .map(|replaced| replaced.target.clone())
+    }
+
+    /// The body of the operator `name` with `params`: the native implementation
+    /// when it is one TLC overrides in Java in a module named `TLCExt`, `body`
+    /// otherwise.
+    fn native_body(&self, name: &str, params: Option<&[Arc<str>]>, body: Expr) -> Expr {
+        let params = params.unwrap_or_default();
+        match TlcExtOperator::of_definition(name, params.len()) {
+            Some(operator) if self.module_name.as_deref() == Some("TLCExt") => {
+                Expr::TLCExt(operator, params.iter().cloned().map(Expr::Var).collect())
+            }
+            _ => body,
+        }
     }
 
     fn parse_definition(&mut self, name: &Arc<str>, column: u32) -> Result<Definition> {
@@ -878,6 +892,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::BoxAction(..)
         | Expr::DiamondAction(..) => 2,
         Expr::SubSeq(..) | Expr::If(..) => 3,
+        Expr::TLCExt(_, args) => args.len(),
         Expr::SetEnum(items) | Expr::TupleLit(items) | Expr::Cartesian(items) => items.len(),
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => fields.len(),
         Expr::Case(arms) => arms.len(),

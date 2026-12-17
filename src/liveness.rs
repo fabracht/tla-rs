@@ -169,13 +169,15 @@ impl FairnessTable {
             let sub_action = next.is_some_and(|next| is_sub_action(action, next, constants, defs));
             let mut bindings = Bindings::new(vars, constants, defs);
             let mut subscript_values = Vec::with_capacity(graph.state_count());
-            for state in graph.states.iter() {
+            for (state_idx, state) in graph.states.iter().enumerate() {
+                crate::eval::evaluate_trace_at(state_idx);
                 bindings.bind(state);
                 subscript_values.push(bindings.value(subscript)?);
             }
             let mut enabled = Vec::with_capacity(graph.state_count());
             let mut taken = Vec::with_capacity(graph.state_count());
             for (state_idx, state) in graph.states.iter().enumerate() {
+                crate::eval::evaluate_trace_at(state_idx);
                 bindings.bind(state);
                 let edges = graph.successors(state_idx);
                 let mut row = vec![false; edges.len()];

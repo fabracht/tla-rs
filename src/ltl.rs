@@ -219,8 +219,9 @@ impl Builder<'_, '_> {
     fn reject_run_dependent(&self, expr: &Expr) -> Result<(), String> {
         if crate::eval::uses_run_dependent_builtin(expr, self.defs) {
             return Err(
-                "TLCGet, RandomElement and the time built-ins are not supported in a temporal \
-                 formula: their value depends on the run, not on the state"
+                "TLCGet, RandomElement, the time built-ins and TLCExt's Trace and \
+                 TLCGetOrDefault are not supported in a temporal formula: their value depends \
+                 on the run, not on the state"
                     .to_string(),
             );
         }
