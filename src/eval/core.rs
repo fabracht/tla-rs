@@ -1933,7 +1933,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             } else {
                 let bound = std::slice::from_ref(var);
                 let binding_arg = std::slice::from_ref(binding.as_ref());
-                if super::ast_utils::is_operator_reference(binding, env, defs) {
+                if super::ast_utils::is_operator_reference(binding, env, defs)
+                    || super::ast_utils::let_reaches_primed(var, binding, body, defs)
+                {
                     return eval_substituted(body, bound, binding_arg, env, defs);
                 }
                 let val = match eval(binding, env, defs) {

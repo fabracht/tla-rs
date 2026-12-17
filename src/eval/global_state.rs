@@ -202,6 +202,17 @@ pub(crate) fn with_state_vars<T>(vars: &[Arc<str>], body: impl FnOnce() -> T) ->
 }
 
 /// The state variables `ENABLED` reads, inside [`with_state_vars`].
+/// `read` of the state variables in scope, without copying them.
+pub(crate) fn with_state_vars_in_scope<T>(read: impl FnOnce(Option<&[Arc<str>]>) -> T) -> T {
+    STATE_VARS.with(|cell| read(cell.borrow().as_deref()))
+}
+
+/// Whether the run has an instance, static or parameterized.
+pub(crate) fn instances_loaded() -> bool {
+    RESOLVED_INSTANCES.with(|instances| !instances.borrow().is_empty())
+        || PARAMETERIZED_INSTANCES.with(|instances| !instances.borrow().is_empty())
+}
+
 pub(crate) fn state_vars_in_scope() -> Option<Vec<Arc<str>>> {
     STATE_VARS.with(|cell| cell.borrow().clone())
 }

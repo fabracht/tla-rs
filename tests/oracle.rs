@@ -728,32 +728,19 @@ fn test_should_pass_unchanged_bound_name_on_both_engines() {
     }
 }
 
+/// `UNCHANGED` of an operator parameter or `LET` name bound to `t`, also through
+/// an instance operator, contradicts `t' = t + 1`: every action is disabled, so
+/// TLC finds 1 state, where `TLA_ENGINE=inference` failed with "undefined
+/// variable".
 #[test]
-fn test_should_error_unchanged_of_value_bound_name_under_inference() {
-    let path = Path::new(
-        "test_cases/should_error/unchanged_value_bound_name/unchanged_value_bound_name.tla",
-    );
-    let walker = check_loaded(path, CheckerConfig::default());
-    assert!(
-        matches!(&walker, CheckResult::Ok(stats)
-            if stats.states_explored == 1 && stats.transitions == 0),
-        "unchanged_value_bound_name.tla (default engine): expected 1 state, got: {walker:?}"
-    );
-    let inference = check_loaded(
-        path,
-        CheckerConfig {
-            use_inference_engine: true,
-            ..Default::default()
-        },
-    );
-    match inference {
-        CheckResult::NextError(e, ..) => {
-            assert!(e.to_string().contains("undefined variable"), "got: {e}")
-        }
-        other => panic!(
-            "unchanged_value_bound_name.tla (inference engine): expected an undefined variable \
-             error, got: {other:?}"
-        ),
+fn test_should_pass_unchanged_of_value_bound_name_on_both_engines() {
+    let path = "test_cases/should_pass/unchanged_value_bound_name/unchanged_value_bound_name.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats)
+                if stats.states_explored == 1 && stats.transitions == 0),
+            "inference engine: {inference}: TLC finds 1 state, got: {result:?}"
+        );
     }
 }
 
@@ -8745,11 +8732,15 @@ fn test_should_violate_instance_infix_substitution_value() {
     }
 }
 
-/// A state variable reaching an instance through an operator parameter or a
-/// `LET` name is substituted, not bound by value, so the instance primes it:
-/// `Act(w) == P(w)!Step` called as `Act(x)`, `LET c == x IN P(c)!Step`,
-/// `P(w)!Q(w)!Step`, `P(w)!Keep` as `UNCHANGED`, `ENABLED Act(x)` and
-/// `WF(Act(x))` explore TLC's states and satisfy TLC's property (#266).
+/// A state variable reaching what an instance primes through operator
+/// parameters and `LET` names is substituted, not bound by value, so the
+/// instance primes it: `Act(w) == P(w)!Step` called as `Act(x)`,
+/// `LET c == x IN P(c)!Step`, `P(w)!Q(w)!Step`, `P(w)!Keep` as `UNCHANGED`,
+/// `ENABLED Act(x)`, an implicit `WITH` (`P(s) == INSTANCE M1`), an instance
+/// operator that primes its parameter (`N!Go(w)` with `Go(w) == P(w)!Step`,
+/// `I!Inc(w)` with `Inc(a) == a' = a + 1`, #613), a chain of operators
+/// (`A(w) == B(w)`, `B(v) == P(v)!Step`) and of `LET` names, and `WF` of such
+/// actions explore TLC's states and satisfy TLC's property (#266).
 #[test]
 fn test_should_pass_instance_through_parameter() {
     let dir = "test_cases/should_pass/instance_through_parameter";
@@ -8760,6 +8751,19 @@ fn test_should_pass_instance_through_parameter() {
         ("unchanged_parameter_argument", 12),
         ("enabled_parameter_argument", 4),
         ("fair_parameter_argument", 8),
+        ("implicit_substitution", 4),
+        ("named_instance_operator", 4),
+        ("named_instance_operator_parameter", 4),
+        ("static_instance_operator", 4),
+        ("two_level_parameter", 4),
+        ("let_chain_argument", 4),
+        ("nested_let_argument", 4),
+        ("let_parameter_argument", 4),
+        ("nested_let_parameter_argument", 4),
+        ("fair_implicit_substitution", 8),
+        ("fair_named_instance_operator", 8),
+        ("fair_two_level_parameter", 8),
+        ("fair_let_parameter_argument", 8),
     ] {
         for (inference, result) in check_on_both_engines(&format!("{dir}/{spec}.tla")) {
             assert!(

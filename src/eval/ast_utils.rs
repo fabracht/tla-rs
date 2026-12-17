@@ -429,7 +429,37 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
 /// primes its argument expression, so such an operator is called by substitution:
 /// a value bound to the parameter has lost the expression to prime.
 pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    primes_any(body, params, defs, &RefCell::new(BTreeSet::new()))
+    primes_any(body, params, defs, false, &RefCell::new(BTreeSet::new()))
+}
+
+/// [`primes_parameter`] with the instances of the run known: one of `params`
+/// also reaches what a step may prime when `body` passes it to a parameterized
+/// instance (`P(p)!Step`, whose parameters its substitutions and definitions
+/// may prime), to a parameter of an instance operator that reaches it
+/// (`I!Inc(p)` with `Inc(a) == a' = a + 1`), or binds a `LET` name to an
+/// expression of it that reaches it. Such a parameter is substituted by its
+/// argument; one that reaches nothing primed is bound to the argument's value
+/// (`I!Has(Cardinality(a), i)` with `Has(n, i) == i <= n`).
+pub(crate) fn reaches_primed(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
+    primes_any(body, params, defs, true, &RefCell::new(BTreeSet::new()))
+}
+
+/// Whether a `LET` binding `name` to `binding` in `body` must be substituted
+/// rather than bound to the value of `binding`: the run has instances, `binding`
+/// may read a state variable and `body` lets `name` reach what a step may prime
+/// ([`reaches_primed`]).
+pub(crate) fn let_reaches_primed(
+    name: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    defs: &Definitions,
+) -> bool {
+    super::global_state::instances_loaded()
+        && super::global_state::with_state_vars_in_scope(|vars| match vars {
+            Some(vars) => references_state(binding, vars, defs),
+            None => true,
+        })
+        && reaches_primed(body, std::slice::from_ref(name), defs)
 }
 
 /// Per operator body (by address): the body, the parameters it was checked for,
@@ -442,7 +472,7 @@ thread_local! {
 
 const PRIMED_PARAMETERS_CAPACITY: usize = 4096;
 
-/// [`primes_parameter`] for an operator called by the evaluator, remembered per
+/// [`reaches_primed`] for an operator called by the evaluator, remembered per
 /// body: the entry holds the body, so its address names it until the entry is
 /// dropped, and the table is emptied when it reaches its capacity.
 pub(crate) fn operator_primes_parameter(
@@ -461,7 +491,7 @@ pub(crate) fn operator_primes_parameter(
     if let Some(primed) = known {
         return primed;
     }
-    let primed = primes_parameter(body, params, defs);
+    let primed = reaches_primed(body, params, defs);
     PRIMED_PARAMETERS.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= PRIMED_PARAMETERS_CAPACITY {
@@ -476,6 +506,7 @@ fn primes_any(
     body: &Expr,
     params: &[Arc<str>],
     defs: &Definitions,
+    through_instances: bool,
     callees: &RefCell<BTreeSet<Arc<str>>>,
 ) -> bool {
     let no_defs = Definitions::new();
@@ -497,28 +528,79 @@ fn primes_any(
             opaque,
         )
     };
+    let passes_to_reaching =
+        |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
+            if !callees.borrow_mut().insert(callee.clone()) {
+                return false;
+            }
+            let primed = args.iter().zip(callee_params).any(|(arg, param)| {
+                mentions(arg)
+                    && primes_any(
+                        callee_body,
+                        std::slice::from_ref(param),
+                        defs,
+                        through_instances,
+                        callees,
+                    )
+            });
+            callees.borrow_mut().remove(callee);
+            primed
+        };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
         Expr::Unchanged(names) => names.iter().any(is_param),
-        Expr::Let(name, binding, _) => name.as_ref() == "$primed" && mentions(binding),
+        Expr::Let(name, binding, _) if name.as_ref() == "$primed" => mentions(binding),
         Expr::DiamondAction(_, subscript) | Expr::BoxAction(_, subscript) => mentions(subscript),
-        Expr::FnCall(callee, args) => match defs.get(callee) {
+        Expr::FnCall(callee, args) => match definition(defs, callee).as_deref() {
             Some((callee_params, callee_body)) if callee_params.len() == args.len() => {
-                if !callees.borrow_mut().insert(callee.clone()) {
-                    return false;
-                }
-                let primed = args.iter().zip(callee_params).any(|(arg, param)| {
-                    mentions(arg)
-                        && primes_any(callee_body, std::slice::from_ref(param), defs, callees)
-                });
-                callees.borrow_mut().remove(callee);
-                primed
+                passes_to_reaching(callee, callee_params, callee_body, args)
             }
             _ => false,
         },
+        Expr::Let(name, binding, let_body) if through_instances => {
+            mentions(binding)
+                && primes_any(
+                    let_body,
+                    std::slice::from_ref(name),
+                    defs,
+                    through_instances,
+                    callees,
+                )
+        }
+        Expr::QualifiedCall(instance, op, args) if through_instances => {
+            let instance_args = match instance.as_ref() {
+                Expr::FnCall(_, instance_args) => instance_args.as_slice(),
+                _ => &[],
+            };
+            instance_args.iter().any(mentions)
+                || match instance_operator(instance, op) {
+                    Some((key, (op_params, op_body))) if op_params.len() == args.len() => {
+                        passes_to_reaching(&key, &op_params, &op_body, args)
+                    }
+                    _ => false,
+                }
+        }
         _ => false,
     };
     refers_through_defs(body, &no_defs, &mut Visits::default(), &primes, opaque)
+}
+
+/// The operator `op` of the instance `I` or `P(args)`, under the key the
+/// instance's definitions know it by, as written in the instanced module.
+fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<str>, Definition)> {
+    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    match instance {
+        Expr::Var(name) => RESOLVED_INSTANCES.with(|instances| {
+            let definition = instances.borrow().get(name)?.get(op)?.clone();
+            Some((crate::ast::instance_key(name, op), definition))
+        }),
+        Expr::FnCall(name, _) => PARAMETERIZED_INSTANCES.with(|instances| {
+            let key = crate::ast::instance_key(name, op);
+            let definition = instances.borrow().get(name)?.module_defs.get(&key)?.clone();
+            Some((key, definition))
+        }),
+        _ => None,
+    }
 }
 
 /// Whether `expr` can take different values in different states: it refers to a

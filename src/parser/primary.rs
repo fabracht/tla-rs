@@ -354,13 +354,16 @@ impl Parser {
     /// `body` with `params` bound to `args`, as a call of the operator they belong
     /// to. An operator argument is substituted where its parameter is called; a
     /// value argument is bound by a `LET`, so it is evaluated once, unless the body
-    /// primes its parameter (see [`Self::primes_argument`]): priming a parameter
-    /// primes the argument expression, which a bound value has lost, so that
-    /// argument is substituted too. A value
+    /// primes its parameter: priming a parameter primes the argument expression,
+    /// which a bound value has lost, so that argument is substituted too. A value
     /// parameter whose name occurs in another argument is renamed first, so its
     /// `LET` cannot capture that occurrence (`Pair(a, b) == <<a, b>>` called as
     /// `Pair(b, 1)`); otherwise the call keeps the shape that names its action.
     fn inline_call(&self, params: &[Arc<str>], body: &Expr, args: Vec<Expr>) -> Expr {
+        let no_defs = crate::eval::Definitions::new();
+        let primes = |param: &Arc<str>| {
+            crate::eval::primes_parameter(body, std::slice::from_ref(param), &no_defs)
+        };
         let mut substitutions: Vec<(Arc<str>, Expr)> = Vec::new();
         let mut bindings: Vec<(Arc<str>, Expr)> = Vec::new();
         for (index, (param, arg)) in params.iter().zip(&args).enumerate() {
@@ -370,9 +373,7 @@ impl Parser {
                 .any(|(other, a)| other != index && crate::eval::expr_references(a, param));
             match self.operator_argument(arg, body) {
                 Some(operator) => substitutions.push((param.clone(), operator)),
-                None if self.primes_argument(body, param, arg) => {
-                    substitutions.push((param.clone(), arg.clone()))
-                }
+                None if primes(param) => substitutions.push((param.clone(), arg.clone())),
                 None if captured => {
                     let fresh = crate::substitution::fresh_name(param, |candidate| {
                         crate::eval::expr_references(body, candidate)
@@ -394,77 +395,6 @@ impl Parser {
         };
         bindings.into_iter().fold(inlined, |result, (name, arg)| {
             Expr::Let(name, Box::new(arg), Box::new(result))
-        })
-    }
-
-    /// Whether `body` primes `param`, bound to `arg`
-    /// ([`crate::eval::primes_parameter`]), or passes it to a parameterized
-    /// instance as an argument that a `WITH` substitution uses, when `arg` may read
-    /// a state variable (it names a variable or a definition, or calls an
-    /// instance): the instance may prime that substitution, and so the argument.
-    fn primes_argument(&self, body: &Expr, param: &Arc<str>, arg: &Expr) -> bool {
-        let no_defs = crate::eval::Definitions::new();
-        crate::eval::primes_parameter(body, std::slice::from_ref(param), &no_defs)
-            || (self.may_read_state(arg) && self.passes_to_substitution(body, param))
-    }
-
-    /// Whether `body` passes `param`, directly or through a `LET` name bound to an
-    /// expression of it, as an argument of a parameterized instance `P(args)` whose
-    /// parameter at that position a `WITH` substitution of `P` uses. An instance
-    /// this module does not declare (`P!Q`, declared in an instanced module)
-    /// counts.
-    fn passes_to_substitution(&self, body: &Expr, param: &Arc<str>) -> bool {
-        crate::eval::refers_through_definitions(body, &crate::eval::Definitions::new(), &|node| {
-            match node {
-                Expr::QualifiedCall(instance, _, _) => match instance.as_ref() {
-                    Expr::FnCall(name, instance_args) => {
-                        instance_args
-                            .iter()
-                            .enumerate()
-                            .any(|(index, instance_arg)| {
-                                crate::eval::expr_references(instance_arg, param)
-                                    && self.instance_parameter_substituted(name, index)
-                            })
-                    }
-                    _ => false,
-                },
-                Expr::Let(bound, binding, let_body) => {
-                    crate::eval::expr_references(binding, param)
-                        && self.passes_to_substitution(let_body, bound)
-                }
-                _ => false,
-            }
-        })
-    }
-
-    /// Whether a `WITH` substitution of the parameterized instance `name` uses its
-    /// parameter at `index`; for an instance not declared here, whether it may.
-    fn instance_parameter_substituted(&self, name: &Arc<str>, index: usize) -> bool {
-        match self
-            .instances
-            .iter()
-            .find(|declared| declared.alias.as_ref() == Some(name))
-        {
-            Some(declared) => declared.params.get(index).is_some_and(|instance_param| {
-                declared.substitutions.iter().any(|(_, substituted)| {
-                    crate::eval::expr_references(substituted, instance_param)
-                })
-            }),
-            None => true,
-        }
-    }
-
-    fn may_read_state(&self, arg: &Expr) -> bool {
-        crate::eval::refers_through_definitions(arg, &crate::eval::Definitions::new(), &|node| {
-            match node {
-                Expr::Var(name) | Expr::Prime(name) => {
-                    self.variables.contains(name)
-                        || self.definitions.contains_key(name)
-                        || self.fn_definitions.contains_key(name)
-                }
-                Expr::QualifiedCall(..) => true,
-                _ => false,
-            }
         })
     }
 
@@ -1159,10 +1089,13 @@ impl Parser {
             body = crate::substitution::substitute_expr(&body, &renaming);
         }
 
+        let no_defs = crate::eval::Definitions::new();
         for (var, binding) in bindings.into_iter().rev() {
             let value = !matches!(binding, Expr::FnDef(..))
                 && crate::eval::parameterized_let_op(&binding).is_none();
-            body = if value && self.primes_argument(&body, &var, &binding) {
+            body = if value
+                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
+            {
                 crate::substitution::substitute_expr(&body, &[(var, binding)])
             } else {
                 Expr::Let(var, Box::new(binding), Box::new(body))
