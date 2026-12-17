@@ -311,6 +311,76 @@ pub(crate) fn is_operator_reference(
     }
 }
 
+/// Whether an argument of a qualified call `I!Op(args)` is an operator, which
+/// the callee applies and which is put in place of its parameter: a `LAMBDA`, the
+/// name of an operator with parameters that no value in `env` shadows, or an
+/// instance's operator with parameters (`I!Inc`, `I!J!Inc`). An instance's
+/// operator without parameters (`K!Big`) is a value, evaluated once. An argument
+/// [`rejected_operator_argument`] rejects is an error.
+pub(crate) fn instance_call_passes_operator(
+    args: &[Expr],
+    env: &crate::ast::Env,
+    defs: &Definitions,
+) -> super::error::Result<bool> {
+    if let Some(error) = rejected_operator_argument(args) {
+        return Err(error);
+    }
+    Ok(args.iter().any(|arg| match arg {
+        Expr::QualifiedCall(instance, op, instance_args) if instance_args.is_empty() => {
+            instance_operator_takes_parameters(instance, op)
+        }
+        other => is_operator_reference(other, env, defs),
+    }))
+}
+
+/// The error for an argument that is an operator with parameters of a
+/// parameterized instance (`P(3)!Inc`, `P(3)!J!Inc`): SANY rejects it, as the
+/// instance an operator argument is selected from takes no arguments.
+pub(crate) fn rejected_operator_argument(args: &[Expr]) -> Option<super::error::EvalError> {
+    args.iter().find_map(|arg| match arg {
+        Expr::QualifiedCall(instance, op, instance_args) if instance_args.is_empty() => {
+            match instance.as_ref() {
+                Expr::FnCall(name, _) if instance_operator_takes_parameters(instance, op) => {
+                    let alias = crate::ast::instance_display(name);
+                    Some(super::error::EvalError::domain_error(format!(
+                        "the operator {alias}(...)!{op} of a parameterized instance cannot be \
+                         passed as an operator argument: SANY allows no arguments on `{alias}` \
+                         here"
+                    )))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Whether the operator `op` of the instance `I` or `P(args)` takes parameters.
+fn instance_operator_takes_parameters(instance: &Expr, op: &Arc<str>) -> bool {
+    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    match instance {
+        Expr::Var(name) => RESOLVED_INSTANCES.with(|instances| {
+            instances
+                .borrow()
+                .get(name)
+                .and_then(|instance_defs| instance_defs.get(op))
+                .is_some_and(|(params, _)| !params.is_empty())
+        }),
+        Expr::FnCall(name, _) => PARAMETERIZED_INSTANCES.with(|instances| {
+            instances
+                .borrow()
+                .get(name)
+                .and_then(|parameterized| {
+                    parameterized
+                        .module_defs
+                        .get(&crate::ast::instance_key(name, op))
+                })
+                .is_some_and(|(params, _)| !params.is_empty())
+        }),
+        _ => false,
+    }
+}
+
 /// Whether `expr` holds an `ENABLED`, as written: priming it must then evaluate
 /// the whole expression in the next state rather than prime its parts, since an
 /// `ENABLED` reads the state it is evaluated in.

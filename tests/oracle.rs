@@ -7947,6 +7947,51 @@ fn test_should_pass_instance_operator_argument() {
     }
 }
 
+/// A value argument of a qualified call is evaluated once, as in TLC, not put in
+/// place of its parameter: `I!Thrice(K!Bump)` and `P(1)!Thrice(K!Bump)`, where the
+/// instance operator without parameters `K!Bump` counts its evaluations with
+/// `TLCSet`, count one each (#252). TLC: no error, 3 distinct states.
+#[test]
+fn test_should_pass_instance_value_argument_once() {
+    let path = "test_cases/should_pass/instance_operator_argument/instance_value_argument_once.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+/// An operator with parameters of a parameterized instance passed as an operator
+/// argument, `I!Twice(P(3)!Add1, 0)` in an invariant and `I!Act(P(3)!Step)` in
+/// `Next`, is an error, as SANY rejects it ("Selector `P' should not have
+/// argument(s)"), on both engines (#252).
+#[test]
+fn test_should_error_instance_parameterized_operator_argument() {
+    for name in [
+        "instance_parameterized_operator_argument",
+        "instance_parameterized_operator_argument_action",
+    ] {
+        let path =
+            format!("test_cases/should_error/instance_parameterized_operator_argument/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            let error = match &result {
+                CheckResult::InvariantError(error, ..) | CheckResult::NextError(error, ..) => {
+                    error.to_string()
+                }
+                other => panic!(
+                    "{name}, inference engine: {inference}: expected an error, got: {other:?}"
+                ),
+            };
+            assert!(
+                error.contains("P(...)!")
+                    && error.contains("cannot be passed as an operator argument"),
+                "{name}, inference engine: {inference}: got: {error}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_should_pass_unchanged_sum_action_property() {
     for (inference, result) in

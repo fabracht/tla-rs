@@ -372,9 +372,7 @@ fn collect_in_call<T: CandidateTarget>(
     expanding: &mut Vec<Arc<str>>,
     reached: bool,
 ) -> Result<()> {
-    if args
-        .iter()
-        .any(|arg| super::ast_utils::is_operator_reference(arg, env, caller_defs))
+    if super::ast_utils::instance_call_passes_operator(args, env, caller_defs)?
         || super::ast_utils::operator_primes_parameter(params, body, defs)
     {
         let bindings: Vec<(Arc<str>, Expr)> =
@@ -599,9 +597,9 @@ fn collect_candidates_impl<T: CandidateTarget>(
                             && let Some((params, body)) = instance_defs.get(op)
                             && params.len() == args.len()
                             && (contains_prime_ref(body, defs)
-                                || args.iter().any(|arg| {
-                                    super::ast_utils::is_operator_reference(arg, env, defs)
-                                }))
+                                || super::ast_utils::instance_call_passes_operator(
+                                    args, env, defs,
+                                )?)
                         {
                             let merged_defs = super::with_instance_definitions(
                                 defs,

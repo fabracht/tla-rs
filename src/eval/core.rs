@@ -181,15 +181,6 @@ fn eval_substituted(
     eval(&substitute_expr(body, &subs), env, defs)
 }
 
-/// Whether an argument of a call is an operator (`Inc`, `LAMBDA a : a + 1`,
-/// `I!Inc`), which the callee applies: it is put in place of its parameter, and
-/// keeps naming the caller's operator inside an instance's body, whose own
-/// definitions are under the instance's prefix.
-fn passes_operator(args: &[Expr], env: &Env, defs: &Definitions) -> bool {
-    args.iter()
-        .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
-}
-
 /// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
 /// environment. An argument that fails to evaluate is put in place of its
 /// parameter ([`deferred_argument`]), so its error is raised only where the body
@@ -1086,7 +1077,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                         args.len()
                     )));
                 }
-                if passes_operator(args, env, defs)
+                if args
+                    .iter()
+                    .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
                     || super::ast_utils::operator_primes_parameter(params, body, defs)
                 {
                     return eval_substituted(body, params, args, env, defs);
@@ -2041,7 +2034,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 let merged_defs =
                     super::with_instance_definitions(defs, instance_name, instance_defs);
 
-                if passes_operator(args, env, defs)
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
                     || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
                 {
                     return eval_substituted(body, params, args, env, &merged_defs);
@@ -2097,7 +2090,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     let merged_defs =
                         super::with_instance_definitions(defs, instance_name, &instance_defs);
 
-                    if passes_operator(args, env, defs)
+                    if super::ast_utils::instance_call_passes_operator(args, env, defs)?
                         || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
                     {
                         return eval_substituted(body, params, args, env, &merged_defs);

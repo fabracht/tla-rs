@@ -47,9 +47,7 @@ pub fn eval_with_instances(
             }
 
             let merged_defs = super::with_instance_definitions(defs, instance_name, instance_defs);
-            if args
-                .iter()
-                .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
+            if super::ast_utils::instance_call_passes_operator(args, env, defs)?
                 || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
             {
                 let subs: Vec<(Arc<str>, Expr)> =
@@ -106,30 +104,53 @@ mod tests {
         Expr::FnCall(name(operator), vec![arg])
     }
 
-    #[test]
-    fn an_operator_argument_names_the_callers_operator() {
-        let inc = |offset| {
-            (
-                vec![name("a")],
-                Arc::new(Expr::Add(
-                    Box::new(Expr::Var(name("a"))),
-                    Box::new(Expr::Lit(Value::Int(offset))),
-                )),
-            )
-        };
+    fn inc(offset: i64) -> (Vec<Arc<str>>, Arc<Expr>) {
+        (
+            vec![name("a")],
+            Arc::new(Expr::Add(
+                Box::new(Expr::Var(name("a"))),
+                Box::new(Expr::Lit(Value::Int(offset))),
+            )),
+        )
+    }
+
+    /// The instance `I` as resolution leaves it: each definition under its name
+    /// and under `I.name`, with the references between them renamed to `I.name`.
+    fn instance() -> Definitions {
         let twice = (
             vec![name("F"), name("a")],
             Arc::new(apply("F", apply("F", Expr::Var(name("a"))))),
         );
-        let instance_defs = Definitions::from([(name("Inc"), inc(1)), (name("Twice"), twice)]);
-        let instances = ResolvedInstances::from([(name("I"), instance_defs)]);
+        let both = (
+            vec![name("F"), name("a")],
+            Arc::new(apply("F", apply("I.Inc", Expr::Var(name("a"))))),
+        );
+        Definitions::from([
+            (name("Inc"), inc(1)),
+            (name("I.Inc"), inc(1)),
+            (name("Twice"), twice.clone()),
+            (name("I.Twice"), twice),
+            (name("Both"), both.clone()),
+            (name("I.Both"), both),
+        ])
+    }
+
+    fn call_with_callers_inc(op: &str) -> Result<Value> {
+        let instances = ResolvedInstances::from([(name("I"), instance())]);
         let defs = Definitions::from([(name("Inc"), inc(100))]);
         let call = Expr::QualifiedCall(
             Box::new(Expr::Var(name("I"))),
-            name("Twice"),
+            name(op),
             vec![Expr::Var(name("Inc")), Expr::Lit(Value::Int(0))],
         );
-        let value = eval_with_instances(&call, &mut Env::new(), &defs, &instances);
-        assert!(matches!(value, Ok(Value::Int(200))), "{value:?}");
+        eval_with_instances(&call, &mut Env::new(), &defs, &instances)
+    }
+
+    #[test]
+    fn an_operator_argument_names_the_callers_operator() {
+        let twice = call_with_callers_inc("Twice");
+        assert!(matches!(twice, Ok(Value::Int(200))), "{twice:?}");
+        let both = call_with_callers_inc("Both");
+        assert!(matches!(both, Ok(Value::Int(101))), "{both:?}");
     }
 }
