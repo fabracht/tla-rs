@@ -409,6 +409,48 @@ fn reparse_with_infix_symbols(
     Ok(reparsed)
 }
 
+/// The error for a `/` that `spec` or a module it loaded parsed as integer
+/// division, where one of them defines `/`: no definition reaches that use, as
+/// SANY reports it.
+fn reject_slash_out_of_scope(
+    spec: &Spec,
+    source_path: &Path,
+    registry: &ModuleRegistry,
+) -> Result<(), String> {
+    let defined = spec.slash_uses.defined
+        || registry
+            .modules
+            .values()
+            .any(|module| module.slash_uses.defined);
+    if !defined {
+        return Ok(());
+    }
+    let located = |path: &Path, span: crate::span::Span| {
+        let file = path.display().to_string();
+        let location = match read_module_source(path) {
+            Ok(content) => {
+                let (line, column) = crate::source::Source::new(file.as_str(), content.as_str())
+                    .line_char_col(span.start);
+                format!("{file}:{line}:{column}")
+            }
+            Err(_) => file,
+        };
+        format!("{location}: {}", parser::SLASH_OUT_OF_SCOPE)
+    };
+    if let Some(span) = spec.slash_uses.integer_division {
+        return Err(located(source_path, span));
+    }
+    for (name, module) in &registry.modules {
+        if let Some(span) = module.slash_uses.integer_division {
+            let path = registry
+                .find_module(name, source_path)
+                .map_err(|error| error.describe(name))?;
+            return Err(ModuleError::ParseError(located(&path, span)).describe(name));
+        }
+    }
+    Ok(())
+}
+
 fn merge_module_declarations(
     spec: &mut Spec,
     spec_path: &Path,
@@ -444,6 +486,7 @@ fn merge_module_declarations(
         )?;
         return merge_module_declarations(spec, spec_path, source_path);
     }
+    reject_slash_out_of_scope(spec, source_path, &resolver.registry)?;
 
     let imported = imported_definitions(&imports, imports.links.iter(), &spec.definitions);
     for inst in spec
@@ -2115,6 +2158,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let mut registry = ModuleRegistry::new();
@@ -2158,6 +2202,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();

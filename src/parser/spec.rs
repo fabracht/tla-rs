@@ -299,11 +299,7 @@ impl Parser {
         if self.slash_defined
             && let Some(use_span) = self.integer_slash
         {
-            return Err(ParseError::new(
-                "could not find a definition of `/` where it is used: the spec defines `/` \
-                 only where this use cannot see it",
-            )
-            .with_span(use_span));
+            return Err(ParseError::new(super::SLASH_OUT_OF_SCOPE).with_span(use_span));
         }
 
         if !self.operator_overrides.is_empty() {
@@ -410,6 +406,10 @@ impl Parser {
             local_infix_symbols: self.local_infix_ops.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
+            slash_uses: crate::ast::SlashUses {
+                integer_division: self.integer_slash,
+                defined: self.slash_defined,
+            },
         })
     }
 

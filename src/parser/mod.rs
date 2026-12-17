@@ -126,6 +126,11 @@ pub const SLASH_DIVISION_WARNING: &str = "`/` is treated as integer division (li
      division from the Reals module, which TLC cannot evaluate and tla-rs \
      does not support — use `\\div` for integer division to silence this";
 
+/// The error for a `/` that no definition reaches in a spec that defines `/`
+/// somewhere: SANY finds no definition for it, and it is not integer division.
+pub const SLASH_OUT_OF_SCOPE: &str = "could not find a definition of `/` where it is used: the spec \
+     defines `/` only where this use cannot see it";
+
 /// Infix symbols a module can define although they are built in. A module that
 /// extends one defining them must be parsed knowing it, since a use of a built-in
 /// symbol parses to the built-in operator.

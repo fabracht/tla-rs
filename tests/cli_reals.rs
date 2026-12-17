@@ -45,7 +45,8 @@ fn reals_and_realtime_specs_check_as_in_tlc() {
 /// RealTime's `now` must be assigned, `RTnow` adds a second next-state
 /// relation and `RTBound` needs `\EE`. A `/` where no definition of it is in
 /// scope, in a spec that defines `/` elsewhere (later in the module or in a
-/// `LET`, or in a nested module), refers to no definition, as SANY reports,
+/// `LET`, in a nested module, or in the module extending the one using it),
+/// refers to no definition, as SANY reports,
 /// rather than being integer division (#227).
 #[test]
 fn reals_and_realtime_fail_where_tlc_fails() {
@@ -80,6 +81,11 @@ fn reals_and_realtime_fail_where_tlc_fails() {
             "slash_defined_in_nested_module.tla",
             150,
             "could not find a definition of `/` where it is used",
+        ),
+        (
+            "slash_used_in_extended_module.tla",
+            150,
+            "slash_integer_division_module.tla:3:11: could not find a definition of `/`",
         ),
     ] {
         let output = run("test_cases/should_error/reals", spec);

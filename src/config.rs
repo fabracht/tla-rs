@@ -2673,6 +2673,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
         spec.definitions.insert(
             Arc::from("Perms"),
@@ -2733,6 +2734,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let inner = Expr::Eq(
@@ -2793,6 +2795,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let p = Box::new(Expr::Eq(
@@ -2855,6 +2858,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let init_expr = Expr::Var(Arc::from("MyInit"));
@@ -2919,6 +2923,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         let init_part_1 = Expr::In(
@@ -3029,6 +3034,7 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            slash_uses: Default::default(),
         };
 
         spec.definitions.insert(
