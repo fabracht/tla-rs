@@ -58,6 +58,10 @@ pub struct Parser {
     /// Where the nested modules open and close, from the lexer, and how many of
     /// those bounds the parser has passed.
     pub(super) nested_module_bounds: Vec<crate::lexer::NestedModuleBound>,
+    /// The modules nested in the outermost one: their definitions are read with
+    /// the text around them, so an `INSTANCE` or `EXTENDS` of one names no
+    /// module file, nor a module tla-rs ships.
+    pub(super) nested_module_names: BTreeSet<Arc<str>>,
     pub(super) passed_module_bounds: usize,
     /// For each nested module being parsed, whether `/` was in scope in the
     /// module around it, restored when it closes, so its own `/` does not leak.
@@ -154,6 +158,7 @@ impl Parser {
             integer_slash: None,
             slash_defined: false,
             nested_module_bounds: lexer.nested_module_bounds().to_vec(),
+            nested_module_names: lexer.nested_module_names().clone(),
             passed_module_bounds: 0,
             enclosing_slash_scopes: Vec::new(),
             user_infix_ops: BTreeSet::new(),

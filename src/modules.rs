@@ -125,35 +125,6 @@ fn standard_module_source(path: &Path) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
-/// Whether the module file at `path` declares a nested module `name`, which
-/// shadows a shipped module of that name as a file next to the spec does. The
-/// lexer finds the nested module headers, so a header inside a comment or a
-/// string does not count.
-fn declares_nested_module(path: &Path, name: &str) -> bool {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let mut lexer = crate::lexer::Lexer::new(&content);
-    if lexer.tokenize().is_err() {
-        return false;
-    }
-    lexer
-        .nested_module_bounds()
-        .iter()
-        .any(|bound| match bound {
-            crate::lexer::NestedModuleBound::Open(offset) => content
-                .get(..*offset as usize)
-                .and_then(|before| before.lines().next_back())
-                .and_then(|header| {
-                    let mut words = header.split(|c: char| c == '-' || c.is_whitespace());
-                    words.find(|word| *word == "MODULE")?;
-                    words.find(|word| !word.is_empty())
-                })
-                .is_some_and(|declared| declared == name),
-            crate::lexer::NestedModuleBound::Close(_) => false,
-        })
-}
-
 /// The text of the module at `path`: a file, or a standard module that
 /// [`ModuleRegistry::find_module`] resolved to its source.
 fn read_module_source(path: &Path) -> std::io::Result<String> {
@@ -282,7 +253,7 @@ impl ModuleRegistry {
         }
 
         let standard = Path::new(STANDARD_MODULE_DIR).join(&filename);
-        if standard_module_source(&standard).is_some() && !declares_nested_module(base_path, name) {
+        if standard_module_source(&standard).is_some() {
             return Ok(standard);
         }
 

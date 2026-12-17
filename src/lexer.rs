@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::span::{Span, Spanned};
@@ -469,6 +470,7 @@ pub struct Lexer<'a> {
     closed_modules: usize,
     module_ended: bool,
     nested_module_bounds: Vec<NestedModuleBound>,
+    nested_module_names: BTreeSet<Arc<str>>,
 }
 
 /// The offset of the first line that opens a module (`----` dashes, then
@@ -526,6 +528,7 @@ impl<'a> Lexer<'a> {
             closed_modules: 0,
             module_ended: false,
             nested_module_bounds: Vec::new(),
+            nested_module_names: BTreeSet::new(),
         }
     }
 
@@ -643,6 +646,13 @@ impl<'a> Lexer<'a> {
                 if let Some(line_end) = module_line_end {
                     self.open_modules += 1;
                     self.header_modules += 1;
+                    let declared = self.input[self.pos..line_end]
+                        .split(|c: char| c == '-' || c.is_whitespace())
+                        .filter(|word| !word.is_empty())
+                        .nth(1);
+                    if let Some(declared) = declared.filter(|_| self.open_modules > 1) {
+                        self.nested_module_names.insert(declared.into());
+                    }
                     self.pos = header_end(&self.input[self.pos..line_end])
                         .map_or(line_end, |end| self.pos + end);
                     if self.open_modules > 1 {
@@ -793,6 +803,11 @@ impl<'a> Lexer<'a> {
     /// order of the text.
     pub fn nested_module_bounds(&self) -> &[NestedModuleBound] {
         &self.nested_module_bounds
+    }
+
+    /// The names of the modules nested in the outermost one.
+    pub fn nested_module_names(&self) -> &BTreeSet<Arc<str>> {
+        &self.nested_module_names
     }
 
     /// The error for an input that ended inside a module, before its `====` line,

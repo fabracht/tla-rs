@@ -4873,7 +4873,10 @@ fn test_community_modules_shipped() {
 /// the spec does: an unnamed `INSTANCE` of it reads the nested definitions (TLC:
 /// 1 distinct state), and a named one is not resolved to the shipped copy
 /// (named instances of nested modules are not supported yet, #323: the
-/// inference engine finds no initial state) (#221).
+/// inference engine finds no initial state) (#221). The shadowing holds in the
+/// module that nests it, not only in the root: a spec extending a module whose
+/// `INSTANCE SequencesExt` names its nested module does not see the shipped
+/// `Front` (TLC: "Unknown operator: `Front'").
 #[test]
 fn test_community_module_shadowed_by_nested_module() {
     let unnamed = "test_cases/should_pass/community_modules/community_nested_unnamed.tla";
@@ -4894,6 +4897,17 @@ fn test_community_module_shadowed_by_nested_module() {
             ),
             CheckResult::NoInitialStates if inference => {}
             other => panic!("{named} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+    let extended = "test_cases/should_error/community_modules/nested_in_extended/community_nested_extended.tla";
+    for (inference, result) in check_on_both_engines(extended) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string().contains("Front"),
+                "inference={inference}, got: {e}"
+            ),
+            CheckResult::NoInitialStates if inference => {}
+            other => panic!("{extended} should fail, inference={inference}, got: {other:?}"),
         }
     }
 }
