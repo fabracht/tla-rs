@@ -1,0 +1,5 @@
+---- MODULE IOAMid ----
+CONSTANT c
+VARIABLE x
+INSTANCE IOAHM
+====

@@ -1175,6 +1175,9 @@ fn walk_qualified_call(
 ) -> Result<()> {
     use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
 
+    if let Some(error) = super::ast_utils::rejected_operator_argument(args) {
+        return Err(error);
+    }
     let resolved: Option<(Definitions, Vec<Arc<str>>, Arc<Expr>)> = match instance_expr {
         Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|r| {
             let instances = r.borrow();

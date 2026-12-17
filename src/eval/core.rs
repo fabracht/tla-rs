@@ -2034,7 +2034,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 let merged_defs =
                     super::with_instance_definitions(defs, instance_name, instance_defs);
 
-                if super::ast_utils::operator_primes_parameter(params, body, &merged_defs) {
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                    || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
+                {
                     return eval_substituted(body, params, args, env, &merged_defs);
                 }
                 if params.is_empty()
@@ -2088,7 +2090,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     let merged_defs =
                         super::with_instance_definitions(defs, instance_name, &instance_defs);
 
-                    if super::ast_utils::operator_primes_parameter(params, body, &merged_defs) {
+                    if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                        || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
+                    {
                         return eval_substituted(body, params, args, env, &merged_defs);
                     }
 

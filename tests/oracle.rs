@@ -7920,6 +7920,78 @@ fn test_should_pass_parameterized_nested_instance() {
     }
 }
 
+/// An operator argument of a qualified call names the caller's operator, as
+/// for an unqualified call (#252): `I!Twice(Inc, 0)` with the caller's `Inc`
+/// beside the instance's own, through `P(k)!`, `I!J!`, `P(k)!J!` and a named
+/// instance of a module with an unnamed `INSTANCE`; a `LAMBDA`, a caller `LET`
+/// operator, an operator parameter passed on, an operator of two parameters, an
+/// instance's operator (`I!Twice(K!Inc, 0)`), one reading a state variable, a
+/// `LAMBDA` reading a bound name the body binds too, an action applied by the
+/// instance (`I!Act(Step)` with `Step(a) == v' = a % 3`), and one in `Init`,
+/// under `ENABLED` and in a `WF` that `<>(v = 12)` needs. TLC: no error, 3, 7
+/// and 3 distinct states.
+#[test]
+fn test_should_pass_instance_operator_argument() {
+    for (name, states) in [
+        ("instance_operator_argument", 3),
+        ("instance_operator_argument_action", 7),
+        ("instance_operator_argument_liveness", 3),
+    ] {
+        let path = format!("test_cases/should_pass/instance_operator_argument/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{name}, inference engine: {inference}: TLC finds {states} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A value argument of a qualified call is evaluated once, as in TLC, not put in
+/// place of its parameter: `I!Thrice(K!Bump)` and `P(1)!Thrice(K!Bump)`, where the
+/// instance operator without parameters `K!Bump` counts its evaluations with
+/// `TLCSet`, count one each (#252). TLC: no error, 3 distinct states.
+#[test]
+fn test_should_pass_instance_value_argument_once() {
+    let path = "test_cases/should_pass/instance_operator_argument/instance_value_argument_once.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
+}
+
+/// An operator with parameters of a parameterized instance passed as an operator
+/// argument, `I!Twice(P(3)!Add1, 0)` in an invariant and `I!Act(P(3)!Step)` in
+/// `Next`, is an error, as SANY rejects it ("Selector `P' should not have
+/// argument(s)"), on both engines (#252).
+#[test]
+fn test_should_error_instance_parameterized_operator_argument() {
+    for name in [
+        "instance_parameterized_operator_argument",
+        "instance_parameterized_operator_argument_action",
+    ] {
+        let path =
+            format!("test_cases/should_error/instance_parameterized_operator_argument/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            let error = match &result {
+                CheckResult::InvariantError(error, ..) | CheckResult::NextError(error, ..) => {
+                    error.to_string()
+                }
+                other => panic!(
+                    "{name}, inference engine: {inference}: expected an error, got: {other:?}"
+                ),
+            };
+            assert!(
+                error.contains("P(...)!")
+                    && error.contains("cannot be passed as an operator argument"),
+                "{name}, inference engine: {inference}: got: {error}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_should_pass_unchanged_sum_action_property() {
     for (inference, result) in

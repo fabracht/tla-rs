@@ -36,7 +36,7 @@ Init ==
 
 `tla test_cases/should_pass/pingpong.tla -c NumberOfClients=2 -c NumberOfPings=2 --allow-deadlock` explores 17 states.
 
-Both static (`Alias == INSTANCE M WITH ...`) and parameterized (`Alias(p) == INSTANCE M WITH ...`) instances are supported, declared in the spec, in a module it extends, or in an instanced module (`Alias!J!Op`, `Alias(v)!J!Op`, `Alias(v)!Q(w)!Op`), each with the `WITH` and parameters of the instances around it applied. `Alias!Op` reaches every definition of `M`, including those `M` gets through `EXTENDS`. Library modules without Init/Next work as expected. The module file must be in the same directory as the spec.
+Both static (`Alias == INSTANCE M WITH ...`) and parameterized (`Alias(p) == INSTANCE M WITH ...`) instances are supported, declared in the spec, in a module it extends, or in an instanced module (`Alias!J!Op`, `Alias(v)!J!Op`, `Alias(v)!Q(w)!Op`), each with the `WITH` and parameters of the instances around it applied. `Alias!Op` reaches every definition of `M`, including those `M` gets through `EXTENDS`. An operator passed as an argument to an instance operator, `Alias!Twice(Inc, 0)`, is the caller's `Inc` (or a `LAMBDA`, `LET` operator, operator parameter or `Alias!Inc`), applied inside `M` with the instance's substitutions unchanged. Library modules without Init/Next work as expected. The module file must be in the same directory as the spec.
 
 ## Spec Structure
 
