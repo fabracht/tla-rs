@@ -8866,3 +8866,33 @@ fn test_should_violate_instance_infix_substitution_value() {
         );
     }
 }
+
+/// Disjunctions of `<>P` or of `[]<>P` formulas, also under `\A` and as the negation
+/// of a conjunction, hold under both liveness engines, as TLC reports; the legacy
+/// engine used to check each disjunct as its own obligation (#259).
+#[test]
+fn test_should_pass_liveness_disjunction() {
+    let path = "test_cases/should_pass/legacy_liveness_disjunction/LivenessDisjunction.tla";
+    for engine in BOTH_LIVENESS_ENGINES {
+        let result = check_with_engine(path, engine);
+        assert!(
+            matches!(result, CheckResult::Ok(_)),
+            "{engine:?}: TLC finds no error, got: {result:?}"
+        );
+    }
+}
+
+/// `\A x \in {4, 5} : <>(p = 7) \/ <>(p = x)` fails for `x = 5`, as TLC reports,
+/// under both liveness engines (#259).
+#[test]
+fn test_should_violate_liveness_disjunction() {
+    let path =
+        "test_cases/should_violate/legacy_liveness_disjunction/LivenessDisjunctionViolated.tla";
+    for engine in BOTH_LIVENESS_ENGINES {
+        let result = check_with_engine(path, engine);
+        assert!(
+            matches!(&result, CheckResult::LivenessViolation(v, _) if v.property == "QuantifiedOr"),
+            "{engine:?}: TLC reports QuantifiedOr violated, got: {result:?}"
+        );
+    }
+}

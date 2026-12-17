@@ -597,7 +597,7 @@ fn continue_json_reports_property_violations_when_no_invariant_failed() {
 }
 
 #[test]
-fn disjunction_with_a_non_liveness_disjunct_is_a_config_error() {
+fn legacy_engine_checks_only_the_disjunctions_it_can_express() {
     let spec_src = "---- MODULE M ----\n\
         EXTENDS Naturals\n\
         VARIABLE x\n\
@@ -606,6 +606,7 @@ fn disjunction_with_a_non_liveness_disjunct_is_a_config_error() {
         Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
         StateOrLive == x = 1 \\/ <>(x = 1)\n\
         LiveOrLive == <>(x = 1) \\/ <>(x = 7)\n\
+        MixedOr == []<>(x = 7) \\/ <>[](x >= 0)\n\
         ====\n";
     let mut spec = parse(spec_src).expect("spec parses");
     let err = apply_config(
@@ -625,8 +626,27 @@ fn disjunction_with_a_non_liveness_disjunct_is_a_config_error() {
     let (spec, _) = apply(spec_src, "SPECIFICATION Spec\nPROPERTY LiveOrLive\n");
     assert_eq!(
         spec.liveness_properties.len(),
-        2,
-        "a disjunction of liveness properties keeps the documented over-approximation"
+        1,
+        "<>P \\/ <>Q is checked whole, as <>(P \\/ Q)"
+    );
+    assert!(matches!(
+        spec.liveness_properties[0].formula,
+        Expr::Eventually(ref inner) if matches!(**inner, Expr::Or(_, _))
+    ));
+    let mut spec = parse(spec_src).expect("spec parses");
+    let err = apply_config(
+        &parse_cfg("SPECIFICATION Spec\nPROPERTY MixedOr\n").unwrap(),
+        &mut spec,
+        &mut Env::new(),
+        &mut legacy_config(),
+        &[],
+        &[],
+        false,
+    )
+    .expect_err("checking each disjunct of []<>P \\/ <>[]Q reports a violation TLC does not");
+    assert!(
+        err.contains("MixedOr") && err.contains("disjunction") && err.contains("tableau"),
+        "got {err}"
     );
 }
 
