@@ -283,6 +283,20 @@ fn in_single_member_union(
     }
 }
 
+/// Whether TLC keeps `S` in `{x \in S : P}` symbolic, testing membership in
+/// the filter without building it. TLC reduces `A \cap B` to an enumerable set
+/// when either side is enumerable, and `A \ B` when `A` is, then builds the
+/// filter over it.
+fn is_lazy_filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    match domain {
+        Expr::Intersect(left, right) => {
+            Ok(is_lazy_filter_domain(left, env, defs)? && is_lazy_filter_domain(right, env, defs)?)
+        }
+        Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs),
+        _ => is_symbolic_set_expr(domain, env, defs),
+    }
+}
+
 /// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it can
 /// enumerate, evaluating `P` on every element; for a set it keeps symbolic
 /// (`Nat`, `SUBSET T`, `[D -> R]`, `Seq(T)`, a record set) it tests `val \in S`,
@@ -296,7 +310,7 @@ fn in_set_filter(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    if !operand(is_symbolic_set_expr(domain, env, defs))? {
+    if !operand(is_lazy_filter_domain(domain, env, defs))? {
         return in_evaluated_set(val, filter, env, defs);
     }
     if !in_set_symbolic(val, domain, env, defs)? {
