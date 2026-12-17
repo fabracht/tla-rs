@@ -381,6 +381,20 @@ fn primed_operand(expr: &Expr) -> Option<&Expr> {
     }
 }
 
+/// The call a [`primed_application`] evaluates whole in the next state, when
+/// `expr` is one: `I!Op` for `I!Op'`.
+pub(crate) fn primed_call(expr: &Expr) -> Option<&Expr> {
+    match primed_operand(expr)? {
+        Expr::Let(params, arguments, call)
+            if params.as_ref() == "_params"
+                && matches!(arguments.as_ref(), Expr::TupleLit(elements) if elements.is_empty()) =>
+        {
+            Some(call)
+        }
+        _ => None,
+    }
+}
+
 /// Whether a part of `expr` that a [`primed_application`] evaluates whole in the
 /// next state reads one of `names`.
 fn reads_in_next_state(expr: &Expr, names: &[Arc<str>]) -> bool {
