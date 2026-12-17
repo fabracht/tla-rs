@@ -13,6 +13,9 @@ use std::time::Instant;
 
 trait CandidateTarget {
     fn match_var(&self, name: &Arc<str>) -> Option<usize>;
+    /// The index of the state variable `expr` assigns when it is primed
+    /// ([`super::walk::primed_variable`]).
+    fn primed_var(&self, expr: &Expr, defs: &Definitions) -> Option<usize>;
     fn insert(&mut self, idx: usize, val: Value);
     fn var_at(&self, idx: usize) -> &Arc<str>;
     fn note_not_enumerable(&mut self, idx: usize, source: String);
@@ -33,6 +36,10 @@ impl CandidateTarget for AllVarsTarget<'_> {
         self.vars.iter().position(|v| v == name)
     }
 
+    fn primed_var(&self, expr: &Expr, defs: &Definitions) -> Option<usize> {
+        super::walk::primed_variable(expr, self.vars, defs).and_then(|name| self.match_var(&name))
+    }
+
     fn insert(&mut self, idx: usize, val: Value) {
         self.all_candidates[idx].insert(val);
     }
@@ -50,25 +57,28 @@ impl CandidateTarget for AllVarsTarget<'_> {
     }
 }
 
-fn extract_indexed_prime(expr: &Expr) -> Option<(Arc<str>, Vec<Expr>)> {
+fn extract_indexed_prime<T: CandidateTarget>(
+    expr: &Expr,
+    defs: &Definitions,
+    target: &T,
+) -> Option<(usize, Vec<Expr>)> {
     match expr {
-        Expr::Prime(name) => Some((name.clone(), vec![])),
         Expr::FnApp(f, idx) => {
-            let (name, mut path) = extract_indexed_prime(f)?;
+            let (name, mut path) = extract_indexed_prime(f, defs, target)?;
             path.push(idx.as_ref().clone());
             Some((name, path))
         }
         Expr::RecordAccess(r, field) => {
-            let (name, mut path) = extract_indexed_prime(r)?;
+            let (name, mut path) = extract_indexed_prime(r, defs, target)?;
             path.push(Expr::Lit(Value::Str(field.clone())));
             Some((name, path))
         }
         Expr::TupleAccess(t, idx) => {
-            let (name, mut path) = extract_indexed_prime(t)?;
+            let (name, mut path) = extract_indexed_prime(t, defs, target)?;
             path.push(Expr::Lit(Value::Int(*idx as i64 + 1)));
             Some((name, path))
         }
-        _ => None,
+        other => target.primed_var(other, defs).map(|idx| (idx, Vec::new())),
     }
 }
 
@@ -79,9 +89,8 @@ fn try_indexed_prime_candidate<T: CandidateTarget>(
     defs: &Definitions,
     target: &mut T,
 ) {
-    if let Some((name, path)) = extract_indexed_prime(prime_side)
+    if let Some((idx, path)) = extract_indexed_prime(prime_side, defs, target)
         && !path.is_empty()
-        && let Some(idx) = target.match_var(&name)
     {
         let key_vals: Option<Vec<Value>> = path.iter().map(|p| eval(p, env, defs).ok()).collect();
         if let Some(keys) = key_vals
@@ -412,14 +421,12 @@ fn collect_candidates_impl<T: CandidateTarget>(
 ) -> Result<()> {
     match expr {
         Expr::Eq(l, r) => {
-            if let Expr::Prime(name) = l.as_ref()
-                && let Some(idx) = target.match_var(name)
+            if let Some(idx) = target.primed_var(l, defs)
                 && let Some(val) = assigned_value(r, env, defs, reached, target)
             {
                 target.insert(idx, val);
             }
-            if let Expr::Prime(name) = r.as_ref()
-                && let Some(idx) = target.match_var(name)
+            if let Some(idx) = target.primed_var(r, defs)
                 && let Some(val) = assigned_value(l, env, defs, reached, target)
             {
                 target.insert(idx, val);
@@ -429,9 +436,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::In(elem, set) => {
-            if let Expr::Prime(name) = elem.as_ref()
-                && let Some(idx) = target.match_var(name)
-            {
+            if let Some(idx) = target.primed_var(elem, defs) {
                 match eval_set(set, env, defs) {
                     Ok(s) => {
                         for val in s {
@@ -439,7 +444,8 @@ fn collect_candidates_impl<T: CandidateTarget>(
                         }
                     }
                     Err(e) => {
-                        let source = format!("{}' \\in <set>: {}", name, e.short_description());
+                        let name = target.var_at(idx);
+                        let source = format!("{name}' \\in <set>: {}", e.short_description());
                         target.note_not_enumerable(idx, source);
                     }
                 }

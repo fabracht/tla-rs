@@ -8740,20 +8740,18 @@ fn test_should_pass_primed_let_instance_call() {
 /// instance argument `P(I!Ident)!Step`, as a membership target with an
 /// `UNCHANGED I!Ident` beside it, through a nested instance, through a `LET`
 /// body (`LetIdent == LET a == r IN a`), and as a definition an unnamed
-/// `INSTANCE` brings in (`Ident' = e`) (#268). Each name is resolved where it
+/// `INSTANCE` brings in (`Ident' = e`), also with an `EXCEPT` of the primed
+/// call's own value (#268). Each name is resolved where it
 /// is read: a nested `LET` name is the `LET`'s, not a definition of the same
 /// name; an instance operator reads the instance's definitions, an extended
 /// module's included, not the root's; and `y' = 2` in `G(z) == y' = 2` is the
 /// definition `y == x` primed, also when `G` is called under a quantifier
 /// binding `y` in another operator (`Apply(F(_)) == \E y \in {7} : F(1)`). TLC:
 /// no error, 4 distinct states each (15 for the membership, 2 for the operator
-/// arguments). Default engine only: the inference engine finds no successor
-/// through the primed call.
+/// arguments). Both engines: the inference engine takes the primed call as a
+/// candidate source of the variable it stands for, as the walker assigns it.
 #[test]
 fn test_should_pass_primed_instance_call() {
-    if inference_engine_selected() {
-        return;
-    }
     let cases = [
         ("primed_instance_call", 4),
         ("primed_instance_call_substitution", 4),
@@ -8767,14 +8765,22 @@ fn test_should_pass_primed_instance_call() {
         ("primed_instance_call_extended", 4),
         ("primed_instance_call_operator_argument", 2),
         ("primed_instance_call_operator_argument_assign", 2),
+        ("primed_instance_call_except", 4),
     ];
     for (name, states) in cases {
         let path = format!("test_cases/should_pass/primed_instance_call/{name}.tla");
-        let result = check_spec_file(Path::new(&path));
-        assert!(
-            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
-            "{name}: TLC finds {states} states, got: {result:?}"
-        );
+        for use_inference_engine in [false, true] {
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{name} (inference engine: {use_inference_engine}): TLC finds {states} states, \
+                 got: {result:?}"
+            );
+        }
     }
 }
 
@@ -8782,7 +8788,7 @@ fn test_should_pass_primed_instance_call() {
 /// behind a definition `y == x`, so `x' = 3 - y` decides `x'` and `Inv`
 /// (`x # 2`) is never violated. TLC: no error, 4 distinct states; tla-rs
 /// evaluates `y'` as the definition primed and stops with an error before `x'`
-/// is assigned, a known difference (#268). Default engine only: the inference
+/// is assigned, a known difference (#588). Default engine only: the inference
 /// engine reports the violation.
 #[test]
 fn test_primed_bound_name_is_no_definition() {

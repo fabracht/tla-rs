@@ -1342,16 +1342,29 @@ fn prime_target(
     defs: &Definitions,
     journal: &[(Arc<str>, Option<Value>)],
 ) -> Option<(Arc<str>, Vec<Expr>)> {
-    let resolver = DefinedVariable { vars, defs };
     key_path_target(expr, &|e| match e {
+        Expr::Prime(name) if !vars.contains(name) && lexically_bound(journal, name) => None,
+        _ => primed_variable(e, vars, defs),
+    })
+}
+
+/// The state variable `expr` assigns when it is primed: `x'` for a state
+/// variable `x`, or a primed definition without parameters (`Op'`, `I!Op'`,
+/// `I!K!Op'`) whose body stands for one ([`DefinedVariable::follow`]).
+pub(crate) fn primed_variable(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> Option<Arc<str>> {
+    let resolver = DefinedVariable { vars, defs };
+    match expr {
         Expr::Prime(name) if vars.contains(name) => Some(name.clone()),
-        Expr::Prime(name) if lexically_bound(journal, name) => None,
         Expr::Prime(name) => {
             resolver.follow(&Expr::Var(name.clone()), &Scope::Root, &[], &mut Vec::new())
         }
         other => crate::substitution::primed_call(other)
             .and_then(|call| resolver.follow(call, &Scope::Root, &[], &mut Vec::new())),
-    })
+    }
 }
 
 /// The definitions a name read in a followed definition body refers to: those
