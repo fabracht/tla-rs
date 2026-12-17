@@ -1321,7 +1321,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 parent.push(None);
                 parent_action.push(None);
                 if let (Some(trace), Some(stored)) = (&trace, states.get_index(idx)) {
-                    trace.record(stored, None);
+                    trace.record(stored, None, symmetry.renaming_to_canonical(&state));
                 }
                 if collect_edges {
                     all_edges.push(Vec::new());
@@ -1878,7 +1878,11 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     parent.push(Some(current_idx));
                     parent_action.push(transition.action.clone());
                     if let (Some(trace), Some(stored)) = (&trace, states.get_index(succ_idx)) {
-                        trace.record(stored, Some(current_idx));
+                        trace.record(
+                            stored,
+                            Some(current_idx),
+                            symmetry.renaming_to_canonical(&transition.state),
+                        );
                     }
                     if collect_edges {
                         all_edges.push(Vec::new());

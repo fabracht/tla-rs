@@ -4855,6 +4855,22 @@ fn test_tlcext_trace_in_fairness() {
     }
 }
 
+/// Under `SYMMETRY`, `Trace` is a behavior of the spec ending in the state
+/// evaluated, not the sequence of stored representatives: `x` alternates on every
+/// step (TLC: 4 distinct states) (#220).
+#[test]
+fn test_tlcext_trace_under_symmetry() {
+    let path = "test_cases/should_pass/tlcext/tlcext_trace_symmetry.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::Ok(stats) => {
+                assert_eq!(stats.distinct_states, 4, "inference={inference}")
+            }
+            other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
 /// `Trace` in a disjunct of `Init` reached before every variable is assigned
 /// fails as in TLC, under both engines, instead of dropping the disjunct (#220).
 #[test]
