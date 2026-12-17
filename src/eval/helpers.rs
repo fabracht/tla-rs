@@ -660,9 +660,9 @@ pub(crate) fn eval_record(
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
-) -> Result<BTreeMap<Arc<str>, Value>> {
+) -> Result<Arc<BTreeMap<Arc<str>, Value>>> {
     match eval(expr, env, defs)? {
-        Value::Record(r) => Ok(Arc::unwrap_or_clone(r)),
+        Value::Record(r) => Ok(r),
         other => Err(EvalError::TypeMismatch {
             expected: "Record",
             got: other,

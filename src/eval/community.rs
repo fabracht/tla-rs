@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
-use super::compare::{lenient_membership, set_contains};
+use super::Definitions;
+use super::compare::{lenient_membership, set_contains, values_equal};
+use super::core::{eval, operator_call};
 use super::error::{EvalError, Result};
-use crate::ast::{CommunityOperator, GraphKind, Value};
+use super::helpers::eval_set;
+use crate::ast::{CommunityOperator, Env, Expr, GraphKind, Value};
 use crate::checker::format_value;
 
 type Adjacency = BTreeMap<Value, Vec<Value>>;
@@ -51,10 +54,181 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
         }
         (CommunityOperator::IoEnv, []) => Ok(process_environment().clone()),
         (CommunityOperator::Atoi, [text]) => atoi(text),
+        (CommunityOperator::SetToSeq, [set]) => match set {
+            Value::Set(elements) => {
+                for pair in elements.iter().collect::<Vec<_>>().windows(2) {
+                    values_equal(pair[0], pair[1])?;
+                }
+                Ok(Value::tuple(elements.iter().cloned().collect()))
+            }
+            other => Err(argument_error("first", "SetToSeq", "a finite set", other)),
+        },
+        (CommunityOperator::Contains, [sequence, element]) => match sequence {
+            Value::Tuple(elements) => Ok(Value::Bool(elements.contains(element))),
+            other => Err(argument_error("first", "Contains", "a sequence", other)),
+        },
+        (CommunityOperator::Reduce, [rational]) => reduce(rational),
         _ => Err(EvalError::domain_error(format!(
             "CommunityModules operator {operator:?} applied to {} arguments",
             args.len()
         ))),
+    }
+}
+
+/// `Reduce` of `DyadicRationals` as TLC's override computes it: the fields
+/// `num` and `den` divided by their greatest common divisor, the record itself
+/// when that is 1, and an error when both are 0 or when the divisor does not fit
+/// in TLC's 32-bit integers (`gcd(-2^31, 0)`).
+fn reduce(rational: &Value) -> Result<Value> {
+    let not_rational = || {
+        argument_error(
+            "first",
+            "Reduce",
+            "a record with integer fields num and den",
+            rational,
+        )
+    };
+    let Value::Record(fields) = rational else {
+        return Err(not_rational());
+    };
+    let (Some(Value::Int(num)), Some(Value::Int(den))) = (fields.get("num"), fields.get("den"))
+    else {
+        return Err(not_rational());
+    };
+    let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let divisor = i32::try_from(a).map(i64::from).map_err(|_| {
+        EvalError::domain_error(format!(
+            "the greatest common divisor of {num} and {den} overflows"
+        ))
+    })?;
+    match divisor {
+        0 => Err(EvalError::domain_error(format!(
+            "Reduce of {}: division by zero",
+            format_value(rational)
+        ))),
+        1 => Ok(rational.clone()),
+        _ => Ok(Value::record(BTreeMap::from([
+            (Arc::from("num"), Value::Int(num / divisor)),
+            (Arc::from("den"), Value::Int(den / divisor)),
+        ]))),
+    }
+}
+
+fn argument_error(position: &str, operator: &str, expected: &str, got: &Value) -> EvalError {
+    EvalError::domain_error(format!(
+        "The {position} argument of {operator} should be {expected}, but instead it is: {}",
+        format_value(got)
+    ))
+}
+
+/// The value of the fold `operator` applied to `args`, whose first is the
+/// operator folded, in the order TLC's Java overrides fold: the elements of a
+/// set, or of the domain of a function, in order, `op(x, acc)` (`op(acc, x)` once
+/// per copy for `FoldBag`).
+pub(crate) fn fold(
+    operator: CommunityOperator,
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let [op, base, rest @ ..] = args else {
+        return Err(EvalError::domain_error(format!(
+            "CommunityModules operator {operator:?} applied to {} arguments",
+            args.len()
+        )));
+    };
+    let base = eval(base, env, defs)?;
+    let mut local = env.clone();
+    let mut combine = |left: Value, right: Value| apply_binary(op, left, right, &mut local, defs);
+    match (operator, rest) {
+        (CommunityOperator::FoldSet, [set]) => eval_set(set, env, defs)?
+            .into_iter()
+            .try_fold(base, |acc, element| combine(element, acc)),
+        (CommunityOperator::FoldFunction | CommunityOperator::FoldSeq, [function]) => {
+            let function = eval(function, env, defs)?;
+            let images = function_map("third", "FoldFunction", &function)?;
+            images
+                .into_values()
+                .try_fold(base, |acc, image| combine(image, acc))
+        }
+        (CommunityOperator::FoldFunctionOnSet, [function, indices]) => {
+            let function = eval(function, env, defs)?;
+            let images = function_map("third", "FoldFunctionOnSet", &function)?;
+            eval_set(indices, env, defs)?
+                .into_iter()
+                .try_fold(base, |acc, index| match images.get(&index) {
+                    Some(image) => combine(image.clone(), acc),
+                    None => Err(EvalError::domain_error(format!(
+                        "Attempted to apply function:\n{}\nto argument {}, which is not in the domain of the function.",
+                        format_value(&function),
+                        format_value(&index)
+                    ))),
+                })
+        }
+        (CommunityOperator::FoldBag, [bag]) => {
+            let bag = eval(bag, env, defs)?;
+            let copies = function_map("third", "FoldBag", &bag)?;
+            copies.into_iter().try_fold(base, |acc, (element, count)| {
+                let count = match count {
+                    Value::Int(count) if count > 0 => count,
+                    other => {
+                        return Err(EvalError::domain_error(format!(
+                            "The third argument of FoldBag should be a bag, but the count of {} is {}, not an element of Nat",
+                            format_value(&element),
+                            format_value(&other)
+                        )));
+                    }
+                };
+                (0..count).try_fold(acc, |acc, _| combine(acc, element.clone()))
+            })
+        }
+        _ => Err(EvalError::domain_error(format!(
+            "CommunityModules operator {operator:?} applied to {} arguments",
+            args.len()
+        ))),
+    }
+}
+
+fn function_map(
+    position: &str,
+    operator: &str,
+    function: &Value,
+) -> Result<BTreeMap<Value, Value>> {
+    function
+        .as_function_map()
+        .ok_or_else(|| argument_error(position, operator, "a function", function))
+}
+
+/// `op(left, right)` for the operator argument `op` of a fold: a two-parameter
+/// `LAMBDA` or the name of a two-parameter operator.
+fn apply_binary(
+    op: &Expr,
+    left: Value,
+    right: Value,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    match op {
+        Expr::Lambda(params, body) => match params.as_slice() {
+            [first, second] => {
+                env.insert(first.clone(), left);
+                env.insert(second.clone(), right);
+                eval(body, env, defs)
+            }
+            _ => Err(EvalError::domain_error(format!(
+                "the operator argument of a fold takes 2 arguments, not {}",
+                params.len()
+            ))),
+        },
+        _ => match operator_call(op, vec![Expr::Lit(left), Expr::Lit(right)]) {
+            Some(call) => eval(&call, env, defs),
+            None => Err(EvalError::domain_error(
+                "the operator argument of a fold must be an operator name or a LAMBDA expression",
+            )),
+        },
     }
 }
 

@@ -383,13 +383,26 @@ impl Parser {
             all_defs.insert(name.clone(), (vec![], std::sync::Arc::new(expr.clone())));
         }
 
+        let extends = self
+            .extends
+            .iter()
+            .filter(|module| !self.nested_module_names.contains(*module))
+            .cloned()
+            .collect();
+        let instances = self
+            .instances
+            .iter()
+            .filter(|instance| !self.nested_module_names.contains(&instance.module_name))
+            .cloned()
+            .collect();
+
         Ok(Spec {
             vars: self.variables.clone(),
             constants: self.constants.clone(),
-            extends: self.extends.clone(),
+            extends,
             definitions: all_defs,
             assumes: self.assumes.clone(),
-            instances: self.instances.clone(),
+            instances,
             init,
             next,
             invariants,
