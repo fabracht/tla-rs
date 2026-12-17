@@ -4658,6 +4658,35 @@ fn test_should_error_lazy_primed_argument() {
     }
 }
 
+/// `EXTENDS TLCExt` loads TLC's standard module without a file: `AssertEq`,
+/// `TLCNoOp` and `TLCCache` have TLC's meaning, and an operator TLC implements
+/// in Java, such as `Trace`, fails naming itself (#220).
+#[test]
+fn test_tlcext_standard_module() {
+    match check_spec_file(Path::new(
+        "test_cases/should_pass/tlcext/tlcext_operators.tla",
+    )) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
+        other => panic!("tlcext_operators.tla should pass, got: {other:?}"),
+    }
+    match check_spec_file(Path::new(
+        "test_cases/should_violate/tlcext/tlcext_assert_eq.tla",
+    )) {
+        CheckResult::InvariantViolation(cex, _) => {
+            let x = cex.trace.last().and_then(|s| s.values.first());
+            assert_eq!(x, Some(&Value::Int(2)));
+        }
+        other => panic!("AssertEq(x, x % 2) fails at x = 2, got: {other:?}"),
+    }
+    match check_spec_file(Path::new("test_cases/should_error/tlcext/tlcext_trace.tla")) {
+        CheckResult::InvariantError(e, ..) => assert!(
+            e.to_string().contains("TLCExt!Trace is not supported"),
+            "got: {e}"
+        ),
+        other => panic!("Trace should fail naming itself, got: {other:?}"),
+    }
+}
+
 /// An undefined name in an unused argument is still an error (#296), as SANY
 /// rejects it wherever it is.
 #[test]
