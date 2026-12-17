@@ -76,11 +76,12 @@ pub fn prepare(
             .and_then(|s| (!s.is_empty()).then(|| SourceSpan::from_span(s, &source)));
         StructuredError::parse(err.message.clone(), span)
     })?;
-    let mut warnings: Vec<ParseWarning> = parser_warnings
+    let merged = crate::modules::merge_extended_declarations(&mut spec, &path);
+    let mut warnings: Vec<ParseWarning> = crate::modules::merged_warnings(&spec, parser_warnings)
         .iter()
         .map(|w| ParseWarning::from_spanned(w, &source))
         .collect();
-    if let Err(message) = crate::modules::merge_extended_declarations(&mut spec, &path) {
+    if let Err(message) = merged {
         return Err(FailedLoad {
             error: StructuredError::parse(message, None),
             warnings,

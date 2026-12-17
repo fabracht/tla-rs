@@ -872,17 +872,8 @@ fn main() -> ExitCode {
     let source = Source::new(spec_path.as_str(), input.as_str());
     let colors = ColorConfig::detect();
 
-    let mut spec = match parse_with_warnings(&input) {
-        Ok((s, warnings)) => {
-            for warning in &warnings {
-                eprintln!("  Warning: {}", warning.value);
-                if warning.span != tla_checker::span::Span::default() {
-                    let (line, column) = source.line_char_col(warning.span.start);
-                    eprintln!("    --> {spec_path}:{line}:{column}");
-                }
-            }
-            s
-        }
+    let (mut spec, parse_warnings) = match parse_with_warnings(&input) {
+        Ok(parsed) => parsed,
         Err(e) => {
             let mut diag = Diagnostic::error(&e.message);
             if let Some(span) = e.span {
@@ -901,9 +892,16 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Err(message) =
-        tla_checker::modules::merge_extended_declarations(&mut spec, Path::new(&spec_path))
-    {
+    let merged =
+        tla_checker::modules::merge_extended_declarations(&mut spec, Path::new(&spec_path));
+    for warning in &tla_checker::modules::merged_warnings(&spec, parse_warnings) {
+        eprintln!("  Warning: {}", warning.value);
+        if warning.span != tla_checker::span::Span::default() {
+            let (line, column) = source.line_char_col(warning.span.start);
+            eprintln!("    --> {spec_path}:{line}:{column}");
+        }
+    }
+    if let Err(message) = merged {
         eprintln!(
             "{}",
             Diagnostic::error(message).render_colored(&source, &colors)

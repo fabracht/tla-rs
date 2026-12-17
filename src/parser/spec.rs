@@ -33,6 +33,7 @@ impl Parser {
             Token::Concat => Some(Arc::from("o")),
             Token::ColonGt => Some(Arc::from(":>")),
             Token::AtAt => Some(Arc::from("@@")),
+            Token::Slash => Some(Arc::from("/")),
             _ => None,
         }
     }

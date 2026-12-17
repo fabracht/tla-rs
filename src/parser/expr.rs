@@ -29,7 +29,7 @@ impl InfixLevel {
             "..." => Self::Range,
             "++" | "oplus" => Self::Sum,
             "--" | "ominus" => Self::Difference,
-            "**" | "//" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
+            "**" | "/" | "//" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
             "^^" => Self::Power,
             _ => Self::Additive,
         }
@@ -847,10 +847,7 @@ impl Parser {
                     self.warned_slash = true;
                     let span = self.current_span();
                     self.warnings.push(crate::span::Spanned::new(
-                        "`/` is treated as integer division (like `\\div`); in TLA+ `/` is real \
-                         division from the Reals module, which TLC cannot evaluate and tla-rs \
-                         does not support — use `\\div` for integer division to silence this"
-                            .to_string(),
+                        super::SLASH_DIVISION_WARNING.to_string(),
                         span,
                     ));
                     self.advance_operator(Fixity::Infix)?;

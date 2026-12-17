@@ -10,7 +10,7 @@ use crate::substitution::{apply_substitutions, substitute_expr};
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
 /// tla-rs does not implement fails with an assertion naming it.
-const STANDARD_MODULE_SOURCES: [(&str, &str); 4] = [
+const STANDARD_MODULE_SOURCES: [(&str, &str); 6] = [
     ("TLCExt", include_str!("standard_modules/TLCExt.tla")),
     (
         "Randomization",
@@ -18,6 +18,8 @@ const STANDARD_MODULE_SOURCES: [(&str, &str); 4] = [
     ),
     ("Json", include_str!("standard_modules/Json.tla")),
     ("Toolbox", include_str!("standard_modules/Toolbox.tla")),
+    ("Reals", include_str!("standard_modules/Reals.tla")),
+    ("RealTime", include_str!("standard_modules/RealTime.tla")),
 ];
 
 const STANDARD_MODULE_DIR: &str = "<standard module>";
@@ -358,6 +360,20 @@ impl Default for ModuleRegistry {
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
     merge_module_declarations(spec, spec_path, spec_path)
+}
+
+/// The `warnings` of the root's parse that still hold for `spec` once
+/// [`merge_extended_declarations`] completed it: a `/` is not integer division
+/// where `spec` extends a definition of `/`, such as the Reals module's.
+pub fn merged_warnings(
+    spec: &Spec,
+    warnings: Vec<crate::span::Spanned<String>>,
+) -> Vec<crate::span::Spanned<String>> {
+    let slash_defined = spec.infix_symbols.contains("/");
+    warnings
+        .into_iter()
+        .filter(|warning| !(slash_defined && warning.value == parser::SLASH_DIVISION_WARNING))
+        .collect()
 }
 
 fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
