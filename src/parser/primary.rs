@@ -1173,6 +1173,7 @@ impl Parser {
                     crate::ast::infix_key(&symbol),
                     Expr::Let("_params".into(), Box::new(params), Box::new(body)),
                 ));
+                self.slash_defined |= symbol.as_ref() == "/";
                 self.user_infix_ops.insert(symbol);
             } else if *self.peek() == Token::LBracket {
                 self.advance();

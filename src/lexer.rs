@@ -453,6 +453,14 @@ const UNICODE_OPERATORS: [(&str, &str); 35] = [
     ("‥", ".."),
 ];
 
+/// The offset just past the header line of a nested module, or just past the
+/// `====` line that closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NestedModuleBound {
+    Open(u32),
+    Close(u32),
+}
+
 pub struct Lexer<'a> {
     input: &'a str,
     pos: usize,
@@ -460,6 +468,7 @@ pub struct Lexer<'a> {
     header_modules: usize,
     closed_modules: usize,
     module_ended: bool,
+    nested_module_bounds: Vec<NestedModuleBound>,
 }
 
 /// The offset of the first line that opens a module (`----` dashes, then
@@ -516,6 +525,7 @@ impl<'a> Lexer<'a> {
             header_modules: 0,
             closed_modules: 0,
             module_ended: false,
+            nested_module_bounds: Vec::new(),
         }
     }
 
@@ -635,6 +645,10 @@ impl<'a> Lexer<'a> {
                     self.header_modules += 1;
                     self.pos = header_end(&self.input[self.pos..line_end])
                         .map_or(line_end, |end| self.pos + end);
+                    if self.open_modules > 1 {
+                        self.nested_module_bounds
+                            .push(NestedModuleBound::Open(self.pos as u32));
+                    }
                 }
             } else if (self.at_line_start() && self.peek_char() == Some('='))
                 || self.starts_with("====")
@@ -651,6 +665,8 @@ impl<'a> Lexer<'a> {
                             self.module_ended = true;
                             return Ok(());
                         }
+                        self.nested_module_bounds
+                            .push(NestedModuleBound::Close(self.pos as u32));
                     }
                     while self.peek_char().is_some_and(|c| c != '\n') {
                         self.advance();
@@ -771,6 +787,12 @@ impl<'a> Lexer<'a> {
             tokens.push(tok);
         }
         Ok(tokens)
+    }
+
+    /// Where each module nested in the outermost one opens and closes, in the
+    /// order of the text.
+    pub fn nested_module_bounds(&self) -> &[NestedModuleBound] {
+        &self.nested_module_bounds
     }
 
     /// The error for an input that ended inside a module, before its `====` line,

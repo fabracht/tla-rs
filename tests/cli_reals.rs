@@ -10,7 +10,9 @@ fn run(dir: &str, spec: &str) -> Output {
 
 /// TLC's Reals and RealTime are served without a file: a spec that extends
 /// them keeps the integer operators, `Real` is the string `"Reals"` and the
-/// module's `now` is a variable, with TLC's distinct-state counts (#227).
+/// module's `now` is a variable, with TLC's distinct-state counts. A nested
+/// module that extends Reals has the Reals `/` in its own scope, beside a
+/// root that defines `/` (#227).
 #[test]
 fn reals_and_realtime_specs_check_as_in_tlc() {
     for (spec, distinct) in [
@@ -19,6 +21,7 @@ fn reals_and_realtime_specs_check_as_in_tlc() {
         ("reals_slash_defined.tla", 1),
         ("realtime_now.tla", 3),
         ("realtime_now_redeclared.tla", 1),
+        ("reals_nested_module.tla", 1),
     ] {
         let output = run("test_cases/should_pass/reals", spec);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -40,9 +43,10 @@ fn reals_and_realtime_specs_check_as_in_tlc() {
 /// module's `CHOOSE m \in Real : m * b = a`, never integer division, so it
 /// fails on `"Reals"` like `x \in Real`; `Infinity` is an unbounded `CHOOSE`;
 /// RealTime's `now` must be assigned, `RTnow` adds a second next-state
-/// relation and `RTBound` needs `\EE`. A `/` used before the module defines
-/// it refers to no definition, as SANY reports, rather than being integer
-/// division (#227).
+/// relation and `RTBound` needs `\EE`. A `/` where no definition of it is in
+/// scope, in a spec that defines `/` elsewhere (later in the module or in a
+/// `LET`, or in a nested module), refers to no definition, as SANY reports,
+/// rather than being integer division (#227).
 #[test]
 fn reals_and_realtime_fail_where_tlc_fails() {
     for (spec, exit, expected) in [
@@ -64,6 +68,16 @@ fn reals_and_realtime_fail_where_tlc_fails() {
         ("realtime_rtbound.tla", 151, "temporal quantifier \\EE"),
         (
             "slash_used_before_definition.tla",
+            150,
+            "could not find a definition of `/` where it is used",
+        ),
+        (
+            "slash_used_before_let_definition.tla",
+            150,
+            "could not find a definition of `/` where it is used",
+        ),
+        (
+            "slash_defined_in_nested_module.tla",
             150,
             "could not find a definition of `/` where it is used",
         ),

@@ -4,7 +4,7 @@ use crate::ast::{
     Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Spec, TlcExtOperator,
     UnparsedDefinition,
 };
-use crate::lexer::Token;
+use crate::lexer::{NestedModuleBound, Token};
 use crate::span::Span;
 
 use super::error::{ParseError, Result};
@@ -38,6 +38,34 @@ impl Parser {
         }
     }
 
+    /// Enters and leaves the nested modules whose bounds the parser has passed:
+    /// entering one records whether `/` is in scope around it, leaving it puts
+    /// that back, so a definition of `/` in it does not reach the module after it.
+    fn pass_module_bounds(&mut self) {
+        let at = self.current_span().start;
+        while let Some(&bound) = self.nested_module_bounds.get(self.passed_module_bounds) {
+            match bound {
+                NestedModuleBound::Open(offset) if at >= offset => {
+                    self.enclosing_slash_scopes
+                        .push(self.user_infix_ops.contains("/"));
+                }
+                NestedModuleBound::Close(offset) if at >= offset => {
+                    match self.enclosing_slash_scopes.pop() {
+                        Some(true) => {
+                            self.user_infix_ops.insert("/".into());
+                        }
+                        Some(false) => {
+                            self.user_infix_ops.remove("/");
+                        }
+                        None => {}
+                    }
+                }
+                _ => return,
+            }
+            self.passed_module_bounds += 1;
+        }
+    }
+
     pub fn parse_spec(&mut self) -> Result<Spec> {
         let mut init = None;
         let mut next = None;
@@ -50,6 +78,7 @@ impl Parser {
             self.let_scope.clear();
             self.let_instances.clear();
             self.let_arities.clear();
+            self.pass_module_bounds();
             match self.peek() {
                 Token::Module => {
                     self.advance();
@@ -59,6 +88,12 @@ impl Parser {
                 Token::Extends => {
                     self.advance();
                     let modules = self.parse_var_list()?;
+                    if modules
+                        .iter()
+                        .any(|module| matches!(module.as_ref(), "Reals" | "RealTime"))
+                    {
+                        self.user_infix_ops.insert("/".into());
+                    }
                     self.extends.extend(modules);
                 }
                 Token::Variables => {
@@ -191,15 +226,9 @@ impl Parser {
                     if self.theorem_names.remove(&name) {
                         self.definitions.remove(&name);
                     }
-                    if let Definition::Infix { symbol, .. } = &definition
-                        && symbol.as_ref() == "/"
-                        && let Some(use_span) = self.integer_slash
+                    if matches!(&definition, Definition::Infix { symbol, .. } if symbol.as_ref() == "/")
                     {
-                        return Err(ParseError::new(
-                            "could not find a definition of `/` where it is used: the module \
-                             defines `/` only after this use",
-                        )
-                        .with_span(use_span));
+                        self.slash_defined = true;
                     }
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {
@@ -265,6 +294,16 @@ impl Parser {
                     return Err(err);
                 }
             }
+        }
+
+        if self.slash_defined
+            && let Some(use_span) = self.integer_slash
+        {
+            return Err(ParseError::new(
+                "could not find a definition of `/` where it is used: the spec defines `/` \
+                 only where this use cannot see it",
+            )
+            .with_span(use_span));
         }
 
         if !self.operator_overrides.is_empty() {
