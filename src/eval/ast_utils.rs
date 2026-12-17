@@ -1059,7 +1059,7 @@ fn refers_through_defs(
                 _ => scope.unknown_calls_match,
             }
         }
-        Expr::TLCExt(_, args) => args
+        Expr::TLCExt(_, args) | Expr::Community(_, args) => args
             .iter()
             .any(|a| refers_through_defs(a, defs, visited, leaf, scope)),
         Expr::Lambda(_, body) => refers_through_defs(body, defs, visited, leaf, scope),
@@ -1220,7 +1220,7 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
                     path.iter().any(|p| expr_references(p, name)) || expr_references(val, name)
                 })
         }
-        Expr::FnCall(_, args) | Expr::TLCExt(_, args) => {
+        Expr::FnCall(_, args) | Expr::TLCExt(_, args) | Expr::Community(_, args) => {
             args.iter().any(|a| expr_references(a, name))
         }
         Expr::QualifiedCall(instance, _, args) => {
@@ -1353,9 +1353,10 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
                     path.iter().any(|p| expr_contains(p, needle)) || expr_contains(val, needle)
                 })
         }
-        Expr::FnCall(_, args) | Expr::QualifiedCall(_, _, args) | Expr::TLCExt(_, args) => {
-            args.iter().any(|a| expr_contains(a, needle))
-        }
+        Expr::FnCall(_, args)
+        | Expr::QualifiedCall(_, _, args)
+        | Expr::TLCExt(_, args)
+        | Expr::Community(_, args) => args.iter().any(|a| expr_contains(a, needle)),
         Expr::Lambda(_, body) => expr_contains(body, needle),
         Expr::Let(_, binding, body) => {
             expr_contains(binding, needle) || expr_contains(body, needle)
