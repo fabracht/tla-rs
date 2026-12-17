@@ -224,79 +224,51 @@ fn membership_in_both(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<(Result<bool>, Result<bool>)> {
-    let left = membership_in_part(val, left, env, defs)?;
-    let right = membership_in_part(val, right, env, defs)?;
+    let mut side = |set: &Expr| {
+        let before = super::compare::operand_errors();
+        let result = in_set_symbolic(val, set, env, defs);
+        match result {
+            Err(error)
+                if super::compare::operand_errors() != before
+                    || !matches!(error, EvalError::Incomparable { .. }) =>
+            {
+                Err(error)
+            }
+            kept => Ok(kept),
+        }
+    };
+    let left = side(left)?;
+    let right = side(right)?;
     Ok((left, right))
 }
 
-fn membership_in_part(
+/// `val \in UNION sets` when `sets` has a single member set, written as `{S}` or
+/// as `{e : x \in D}` over a one-element `D`: TLC tests `val` in that member
+/// without building it, so a member such as `[0..3 -> Int]` is tested
+/// symbolically. TLC sorts a set of two or more sets, which builds every member,
+/// so `None` then, and the union is evaluated whole.
+fn in_single_member_union(
     val: &Value,
-    set: &Expr,
+    sets: &Expr,
     env: &mut Env,
     defs: &Definitions,
-) -> Result<Result<bool>> {
-    let before = super::compare::operand_errors();
-    match in_set_symbolic(val, set, env, defs) {
-        Err(error)
-            if super::compare::operand_errors() != before
-                || !matches!(error, EvalError::Incomparable { .. }) =>
-        {
-            Err(error)
-        }
-        kept => Ok(kept),
-    }
-}
-
-/// Combines `val`'s membership in the parts of a union as `\cup` does: a part
-/// holding `val` decides, then a part that does not, then the first part that
-/// cannot compare `val` with its members.
-#[derive(Default)]
-struct UnionMembership {
-    found: bool,
-    excluded: bool,
-    incomparable: Option<EvalError>,
-}
-
-impl UnionMembership {
-    fn add(&mut self, part: Result<bool>) {
-        match part {
-            Ok(true) => self.found = true,
-            Ok(false) => self.excluded = true,
-            Err(error) => {
-                self.incomparable.get_or_insert(error);
-            }
-        }
-    }
-
-    fn finish(self) -> Result<bool> {
-        match self.incomparable {
-            Some(error) if !self.found && !self.excluded => Err(error),
-            _ => Ok(self.found),
-        }
-    }
-}
-
-/// `val \in UNION sets` without building the union. Every member set of `sets`
-/// is evaluated, as TLC evaluates the whole set of sets, so an error in any of
-/// them is reported; when `sets` is written out as an enumeration or as
-/// `{e : x \in D}`, each member is tested symbolically, so a member such as
-/// `[0..3 -> Int]` is not built.
-fn in_big_union(val: &Value, sets: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    let mut membership = UnionMembership::default();
+) -> Option<Result<bool>> {
     match sets {
-        Expr::SetEnum(parts) => {
-            for part in parts {
-                membership.add(membership_in_part(val, part, env, defs)?);
-            }
-        }
+        Expr::SetEnum(parts) => match parts.as_slice() {
+            [part] => Some(in_set_symbolic(val, part, env, defs)),
+            _ => None,
+        },
         Expr::SetMap(var, domain, part) => {
-            let bindings = eval_set(domain, env, defs)?;
-            let prev = env.remove(var);
-            let tested = bindings.into_iter().try_for_each(|binding| {
-                env.insert(var.clone(), binding);
-                membership.add(membership_in_part(val, part, env, defs)?);
-                Ok(())
-            });
+            let bindings = match eval_set(domain, env, defs) {
+                Ok(bindings) => bindings,
+                Err(error) => return Some(Err(error)),
+            };
+            if bindings.len() != 1 {
+                return None;
+            }
+            let binding = bindings.into_iter().next()?;
+            let prev = env.insert(var.clone(), binding);
+            let membership = in_set_symbolic(val, part, env, defs);
             match prev {
                 Some(old) => {
                     env.insert(var.clone(), old);
@@ -305,26 +277,10 @@ fn in_big_union(val: &Value, sets: &Expr, env: &mut Env, defs: &Definitions) -> 
                     env.remove(var);
                 }
             }
-            tested?;
+            Some(membership)
         }
-        _ => {
-            for member in eval_set(sets, env, defs)? {
-                match member {
-                    Value::Set(s) => membership.add(set_contains(&s, val)),
-                    Value::IntSet(d) => membership.add(infinite_set_contains(d, val)),
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            expected: "Set",
-                            got: other,
-                            context: Some("UNION element"),
-                            span: None,
-                        });
-                    }
-                }
-            }
-        }
+        _ => None,
     }
-    membership.finish()
 }
 
 /// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it can
@@ -450,7 +406,10 @@ pub(crate) fn in_set_symbolic(
             ),
             _ => Ok(false),
         },
-        Expr::BigUnion(sets) => in_big_union(val, sets, env, defs),
+        Expr::BigUnion(sets) => match in_single_member_union(val, sets, env, defs) {
+            Some(membership) => membership,
+            None => in_evaluated_set(val, set_expr, env, defs),
+        },
         Expr::SetFilter(var, domain, predicate) => {
             in_set_filter(val, set_expr, var, domain, predicate, env, defs)
         }

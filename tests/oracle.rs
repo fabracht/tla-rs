@@ -4160,14 +4160,16 @@ fn test_lazy_set_membership_does_not_build_the_set() {
     assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
-/// Every member set of a `UNION` is evaluated, and a filter over a set TLC
-/// enumerates evaluates its predicate on every element, so their errors are
-/// reported as in TLC even when the value is found first (#233).
+/// A `UNION` of two or more sets is built, as TLC builds every member when it
+/// sorts them, and a filter over a set TLC enumerates evaluates its predicate on
+/// every element, so their errors are reported as in TLC (#233).
 #[test]
 fn test_lazy_set_membership_reports_errors_tlc_reports() {
     for (name, expected) in [
         ("union_member_error", "sequence index 5 out of bounds"),
         ("filter_predicate_error", "division by zero"),
+        ("union_incomparable_member", "string \"a\" with non-string"),
+        ("union_member_filter_error", "division by zero"),
     ] {
         let path = format!("test_cases/should_error/lazy_set_membership/{name}.tla");
         match check_spec_file(Path::new(&path)) {
