@@ -4826,21 +4826,31 @@ fn test_tlcext_trace_through_instance() {
 
 /// A fairness action that reads `Trace` is evaluated during liveness checking
 /// with the path to the state it is evaluated at, as in the state search: `Climb`
-/// stays enabled and the property holds (TLC: 4 distinct states) (#220).
+/// stays enabled and the property holds (TLC: 4 distinct states), also when only
+/// a fairness constraint reads `Trace` (TLC: 3 distinct states) (#220).
 #[test]
 fn test_tlcext_trace_in_fairness() {
-    let path = Path::new("test_cases/should_pass/tlcext/tlcext_trace_fairness.tla");
-    for engine in [
-        tla_checker::checker::LivenessEngine::Tableau,
-        tla_checker::checker::LivenessEngine::Legacy,
+    for (path, distinct) in [
+        ("test_cases/should_pass/tlcext/tlcext_trace_fairness.tla", 4),
+        (
+            "test_cases/should_pass/tlcext/tlcext_trace_fairness_only.tla",
+            3,
+        ),
     ] {
-        let config = CheckerConfig {
-            liveness_engine: engine,
-            ..Default::default()
-        };
-        match check_spec_file_with_config(path, config) {
-            CheckResult::Ok(stats) => assert_eq!(stats.distinct_states, 4, "{engine:?}"),
-            other => panic!("{engine:?}: the fair Climb reaches 3, got: {other:?}"),
+        for engine in [
+            tla_checker::checker::LivenessEngine::Tableau,
+            tla_checker::checker::LivenessEngine::Legacy,
+        ] {
+            let config = CheckerConfig {
+                liveness_engine: engine,
+                ..Default::default()
+            };
+            match check_spec_file_with_config(Path::new(path), config) {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.distinct_states, distinct, "{path} {engine:?}")
+                }
+                other => panic!("{path} {engine:?}: should pass, got: {other:?}"),
+            }
         }
     }
 }

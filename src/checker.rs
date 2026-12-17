@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{Env, Expr, FairnessConstraint, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, TraceTracking,
     contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
@@ -967,6 +967,25 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         .chain(&config.view)
         .chain(safety_parts)
         .chain(count_bodies)
+        .chain(
+            spec.fairness
+                .iter()
+                .flat_map(|constraint| match constraint {
+                    FairnessConstraint::Weak(subscript, action)
+                    | FairnessConstraint::Strong(subscript, action) => [subscript, action],
+                }),
+        )
+        .chain(
+            spec.quantified_fairness
+                .iter()
+                .flat_map(|(_, domain, body)| [domain, body]),
+        )
+        .chain(
+            spec.liveness_properties
+                .iter()
+                .map(|property| &property.formula),
+        )
+        .chain(&spec.temporal_assumptions)
         .any(|expr| reads_trace(expr, &defs))
         .then(|| track_trace(&spec.vars));
 
