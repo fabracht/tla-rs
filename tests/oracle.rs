@@ -4773,6 +4773,68 @@ fn test_tlcext_standard_module() {
     }
 }
 
+/// The operators TLC evaluates through CommunityModules' Java overrides, which
+/// enumerate `Seq(S)`, `[STRING -> STRING]` or `Int` in their TLA+ definitions,
+/// are evaluated natively when they are defined in modules named `Graphs`,
+/// `UndirectedGraphs` and `IOUtils`, and agree with finite reference definitions;
+/// a module of another name keeps its own `AreConnectedIn` (TLC with
+/// `modules.jar`: 64, 48 and 4 distinct states). `atoi` reads the decimal digits
+/// of any script `Integer.parseInt` reads (TLC: 5 distinct states). The checks
+/// an override makes before it reads the edges come first, so an edge it cannot
+/// compare does not matter to them (TLC: 1 distinct state) (#221).
+#[test]
+fn test_community_module_overrides() {
+    for (path, distinct) in [
+        (
+            "test_cases/should_pass/community_overrides/community_graphs.tla",
+            64,
+        ),
+        (
+            "test_cases/should_pass/community_overrides/community_undirected_graphs.tla",
+            48,
+        ),
+        (
+            "test_cases/should_pass/community_overrides/community_ioutils.tla",
+            4,
+        ),
+        (
+            "test_cases/should_pass/community_overrides/community_atoi_digits.tla",
+            5,
+        ),
+        (
+            "test_cases/should_pass/community_overrides/community_graphs_checks_first.tla",
+            1,
+        ),
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, distinct,
+                    "{path} inference={inference}"
+                ),
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A node the overrides cannot compare with the graph's nodes is TLC's error, as
+/// `SetEnumValue.member` raises it, not FALSE (#221).
+#[test]
+fn test_community_module_override_incomparable_node() {
+    let path = "test_cases/should_error/community_overrides/community_graphs_incomparable.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(e, ..) => assert!(
+                e.to_string()
+                    .contains("Attempted to check equality of integer 1 with non-integer"),
+                "inference={inference}, got: {e}"
+            ),
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
 /// `TLCExt!Trace` is the path from an initial state to the state evaluated: in
 /// the next-state relation the state expanded, in an invariant the successor
 /// checked, also when invariants are checked as successors are generated. `h`

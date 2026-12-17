@@ -1658,6 +1658,14 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             ))),
         },
 
+        Expr::Community(operator, args) => {
+            let args = args
+                .iter()
+                .map(|arg| eval(arg, env, defs))
+                .collect::<Result<Vec<_>>>()?;
+            super::community::apply(*operator, &args)
+        }
+
         Expr::IsABag(bag_expr) => {
             let v = eval(bag_expr, env, defs)?;
             if let Some(f) = v.as_function_map() {
