@@ -410,44 +410,82 @@ pub fn report_profiling_stats() {
     eprintln!("=======================");
 }
 
-/// The path from an initial state that the search reached the state being
-/// evaluated by, which `TLCExt!Trace` reads: `states[..before_current]` precede
-/// the current state, whose values the environment holds.
+/// The states the search stored so far, each with the state it was first reached
+/// from, from which `TLCExt!Trace` builds the path to the state being evaluated
+/// only when it is read. `Trace` is the path to `current` when `at_successor`
+/// (the environment holds a successor of `current`), and the path to the state
+/// `current` was reached from otherwise (the environment holds `current`), followed
+/// by the state the environment holds.
 struct TracePath {
     vars: Vec<Arc<str>>,
     states: Vec<State>,
-    before_current: usize,
+    parents: Vec<Option<usize>>,
+    current: Option<usize>,
+    at_successor: bool,
+}
+
+impl TracePath {
+    fn last_before_current(&self) -> Option<usize> {
+        match self.at_successor {
+            true => self.current,
+            false => self
+                .current
+                .and_then(|current| self.parents.get(current).copied().flatten()),
+        }
+    }
+
+    fn path_to(&self, last: Option<usize>) -> Vec<&State> {
+        let mut path: Vec<&State> =
+            std::iter::successors(last, |&index| self.parents.get(index).copied().flatten())
+                .filter_map(|index| self.states.get(index))
+                .collect();
+        path.reverse();
+        path
+    }
 }
 
 thread_local! {
     static TRACE_PATH: RefCell<Option<TracePath>> = const { RefCell::new(None) };
 }
 
-/// Keeps the path `Trace` reads known to the evaluator until it is dropped.
+fn update_trace_path(update: impl FnOnce(&mut TracePath)) {
+    TRACE_PATH.with(|cell| {
+        if let Some(trace) = cell.borrow_mut().as_mut() {
+            update(trace);
+        }
+    });
+}
+
+/// Keeps the states `Trace` reads known to the evaluator until it is dropped.
 pub(crate) struct TraceTracking(());
 
 impl TraceTracking {
-    /// Sets the path to `path`, from an initial state to the state being
-    /// expanded, and evaluates `Trace` at that state.
-    pub(crate) fn set_path(&self, path: Vec<State>) {
-        TRACE_PATH.with(|cell| {
-            if let Some(trace) = cell.borrow_mut().as_mut() {
-                trace.before_current = path.len().saturating_sub(1);
-                trace.states = path;
-            }
+    /// Stores `state`, the next state by index, first reached from `parent`.
+    pub(crate) fn record(&self, state: &State, parent: Option<usize>) {
+        update_trace_path(|trace| {
+            trace.states.push(state.clone());
+            trace.parents.push(parent);
         });
     }
 
-    /// Evaluates `Trace` at a successor of the last state of the path when
-    /// `at_successor`, at that state itself otherwise.
+    /// Evaluates `Trace` at the stored state `index`.
+    pub(crate) fn at_state(&self, index: usize) {
+        evaluate_trace_at(index);
+    }
+
+    /// Evaluates `Trace` at a successor of the current state when
+    /// `at_successor`, at the current state itself otherwise.
     pub(crate) fn at_successor(&self, at_successor: bool) {
-        TRACE_PATH.with(|cell| {
-            if let Some(trace) = cell.borrow_mut().as_mut() {
-                trace.before_current = match at_successor {
-                    true => trace.states.len(),
-                    false => trace.states.len().saturating_sub(1),
-                };
-            }
+        update_trace_path(|trace| trace.at_successor = at_successor);
+    }
+
+    /// Replaces the stored states by `states`, each first reached from
+    /// `parents[i]`, the graph liveness checking evaluates.
+    pub(crate) fn replace_states(&self, states: Vec<State>, parents: Vec<Option<usize>>) {
+        update_trace_path(|trace| {
+            trace.states = states;
+            trace.parents = parents;
+            trace.current = None;
         });
     }
 }
@@ -458,14 +496,24 @@ impl Drop for TraceTracking {
     }
 }
 
-/// Starts tracking the path `Trace` reads for a spec with variables `vars`, with
+/// Evaluates `Trace` at the stored state `index`, when `Trace` is tracked.
+pub(crate) fn evaluate_trace_at(index: usize) {
+    update_trace_path(|trace| {
+        trace.current = Some(index);
+        trace.at_successor = false;
+    });
+}
+
+/// Starts tracking the states `Trace` reads for a spec with variables `vars`, with
 /// no state before the current one, as when evaluating an initial state.
 pub(crate) fn track_trace(vars: &[Arc<str>]) -> TraceTracking {
     TRACE_PATH.with(|cell| {
         *cell.borrow_mut() = Some(TracePath {
             vars: vars.to_vec(),
             states: Vec::new(),
-            before_current: 0,
+            parents: Vec::new(),
+            current: None,
+            at_successor: false,
         })
     });
     TraceTracking(())
@@ -504,9 +552,8 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
             .filter_map(|var| env.get(var).cloned())
             .collect();
         let records = trace
-            .states
-            .iter()
-            .take(trace.before_current)
+            .path_to(trace.last_before_current())
+            .into_iter()
             .map(|state| state_record(&trace.vars, &state.values))
             .chain(std::iter::once(state_record(&trace.vars, &current)))
             .collect();
@@ -516,15 +563,20 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
 
 /// `TLCExt!TLCGetOrDefault(key, default)`: the value `TLCSet` stored in the
 /// register `key`, or `default` when there is none or `key` names no register.
-pub(crate) fn tlc_get_or_default(key: &Value, default: Value) -> Value {
+pub(crate) fn tlc_get_or_default(key: &Value, default: Value) -> Result<Value, EvalError> {
     match key {
+        Value::Int(index) if *index < 0 => {
+            return Err(EvalError::domain_error(format!(
+                "TLCGetOrDefault: Index {index} out of bounds"
+            )));
+        }
         Value::Int(_) => {}
         Value::Str(name) if is_named_register(name) => {}
-        _ => return default,
+        _ => return Ok(default),
     }
     TLC_STATE.with(|registers| {
         note_register_read();
-        registers.borrow().get(key).cloned().unwrap_or(default)
+        Ok(registers.borrow().get(key).cloned().unwrap_or(default))
     })
 }
 

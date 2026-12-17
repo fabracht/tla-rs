@@ -78,8 +78,8 @@ tie tla-rs to TLC's evaluation order. They stay listed and are not raid work.
 
 The case in the group "TLC computes TLCExt!Trace wrong in a CONSTRAINT" passes in TLC
 because, in a `CONSTRAINT`, TLC 2026.10 gives `Trace` a path of two or three states past
-the second step (TLC also leaves states out in some invariant checks). tla-rs gives the
-whole path from an initial state.
+the second step (TLC also leaves states out in the invariants of a state outside the
+`CONSTRAINT`). tla-rs gives the whole path from an initial state.
 
 Cases in the group "runs without INIT or NEXT in the cfg" are errors in TLC because the
 cfg names no initial predicate or next-state relation; tla-rs takes the definitions named

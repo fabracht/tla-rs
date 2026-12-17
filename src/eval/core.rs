@@ -1640,7 +1640,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             (TlcExtOperator::GetOrDefault, [key, default]) => {
                 let key = eval(key, env, defs)?;
                 let default = eval(default, env, defs)?;
-                Ok(tlc_get_or_default(&key, default))
+                tlc_get_or_default(&key, default)
             }
             (TlcExtOperator::Defer, _) => Ok(Value::Bool(true)),
             (TlcExtOperator::ModelValue, [name]) => match eval(name, env, defs)? {

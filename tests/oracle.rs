@@ -4809,6 +4809,81 @@ fn test_tlcext_trace_in_init_before_assignment() {
     }
 }
 
+/// `Trace` read through an operator of a static instance is the path of the
+/// root spec's states, records of its variables (TLC: 4 distinct states) (#220).
+#[test]
+fn test_tlcext_trace_through_instance() {
+    let path = "test_cases/should_pass/tlcext/tlcext_trace_instance.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::Ok(stats) => {
+                assert_eq!(stats.distinct_states, 4, "inference={inference}")
+            }
+            other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
+/// A fairness action that reads `Trace` is evaluated during liveness checking
+/// with the path to the state it is evaluated at, as in the state search: `Climb`
+/// stays enabled and the property holds (TLC: 4 distinct states) (#220).
+#[test]
+fn test_tlcext_trace_in_fairness() {
+    let path = Path::new("test_cases/should_pass/tlcext/tlcext_trace_fairness.tla");
+    for engine in [
+        tla_checker::checker::LivenessEngine::Tableau,
+        tla_checker::checker::LivenessEngine::Legacy,
+    ] {
+        let config = CheckerConfig {
+            liveness_engine: engine,
+            ..Default::default()
+        };
+        match check_spec_file_with_config(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.distinct_states, 4, "{engine:?}"),
+            other => panic!("{engine:?}: the fair Climb reaches 3, got: {other:?}"),
+        }
+    }
+}
+
+/// `Trace` in a disjunct of `Init` reached before every variable is assigned
+/// fails as in TLC, under both engines, instead of dropping the disjunct (#220).
+#[test]
+fn test_tlcext_trace_in_init_disjunct() {
+    for path in [
+        "test_cases/should_error/tlcext/tlcext_trace_init_disjunct.tla",
+        "test_cases/should_error/tlcext/tlcext_trace.tla",
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::InitError(e) => assert!(
+                    e.to_string().contains(
+                        "the state is not completely specified yet (variable h undefined)"
+                    ),
+                    "{path} inference={inference}, got: {e}"
+                ),
+                other => panic!(
+                    "{path} inference={inference}: Trace reads the unassigned h, got: {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// `TLCGetOrDefault` of a negative register fails as TLC's array access does.
+#[test]
+fn test_tlcext_get_or_default_negative_register() {
+    let path = "test_cases/should_error/tlcext/tlcext_get_or_default_negative.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string().contains("Index -1 out of bounds"),
+                "inference={inference}, got: {e}"
+            ),
+            other => panic!("inference={inference}: register -1 does not exist, got: {other:?}"),
+        }
+    }
+}
+
 /// `TLCGetOrDefault` reads a register or falls back to its default,
 /// `TLCGetAndSet` returns the old value and stores `Op(old, val)`, and
 /// `TLCDefer` never evaluates its argument when model checking (TLC: 8

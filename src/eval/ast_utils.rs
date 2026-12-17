@@ -527,16 +527,34 @@ fn primes_any(
 /// `TLCGetOrDefault`), directly or through the definitions it calls. A call to an
 /// unknown operator counts as a reference.
 pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    refers_to_state(expr, vars, defs, true)
+}
+
+/// Whether `expr` reads one of `vars` (or primes a variable, or uses `ENABLED`),
+/// directly or through the definitions it calls, the way [`references_state`]
+/// walks it, but without counting the built-ins whose value depends on the run:
+/// those read no variable, and `Trace` evaluated before every variable is
+/// assigned fails as in TLC.
+pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    refers_to_state(expr, vars, defs, false)
+}
+
+fn refers_to_state(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+    counts_run_dependent: bool,
+) -> bool {
     let mut visited = Visits::default();
     let is_state = |e: &Expr| match e {
-        Expr::Prime(_)
-        | Expr::Unchanged(_)
-        | Expr::EnabledOp(_)
-        | Expr::TLCGet(_)
+        Expr::Prime(_) | Expr::Unchanged(_) | Expr::EnabledOp(_) => true,
+        Expr::TLCGet(_)
         | Expr::RandomElement(_)
         | Expr::JavaTime
         | Expr::SystemTime
-        | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _) => true,
+        | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _) => {
+            counts_run_dependent
+        }
         Expr::Var(name) => vars.contains(name),
         _ => false,
     };
@@ -1051,7 +1069,13 @@ fn refers_through_defs(
                             if !visited.insert(marker.clone()) {
                                 return false;
                             }
-                            let result = refers_through_defs(body, defs, visited, leaf, scope);
+                            let merged = super::with_instance_definitions(
+                                defs,
+                                instance_name,
+                                instance_defs,
+                            );
+                            let result = refers_through_defs(body, &merged, visited, leaf, scope);
+                            visited.leave_scope(&merged);
                             visited.remove(&marker);
                             return result;
                         }

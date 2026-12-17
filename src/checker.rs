@@ -15,10 +15,10 @@ use indexmap::IndexSet;
 use crate::ast::InstanceDecl;
 use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
-    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
-    eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
-    generate_initial_states, generate_next_states, make_primed_names, observed_next_states,
-    reads_trace, set_checker_level, track_trace, update_checker_stats,
+    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, TraceTracking,
+    contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
+    expr_references, generate_initial_states, generate_next_states, make_primed_names,
+    observed_next_states, reads_trace, set_checker_level, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -1301,6 +1301,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             if is_new {
                 parent.push(None);
                 parent_action.push(None);
+                if let (Some(trace), Some(stored)) = (&trace, states.get_index(idx)) {
+                    trace.record(stored, None);
+                }
                 if collect_edges {
                     all_edges.push(Vec::new());
                 }
@@ -1529,7 +1532,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             }
         }
         if let Some(trace) = &trace {
-            trace.set_path(reconstruct_trace(current_idx, &states, &parent, &parent_action).0);
+            trace.at_state(current_idx);
         }
 
         let ctx = EvalContext {
@@ -1855,6 +1858,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     stats.distinct_states = states.len();
                     parent.push(Some(current_idx));
                     parent_action.push(transition.action.clone());
+                    if let (Some(trace), Some(stored)) = (&trace, states.get_index(succ_idx)) {
+                        trace.record(stored, Some(current_idx));
+                    }
                     if collect_edges {
                         all_edges.push(Vec::new());
                     }
@@ -2068,7 +2074,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         stats.states_generated = generated_before + successors.generated;
     }
 
-    drop(trace);
     stats.elapsed_secs = elapsed_secs();
     stats.dot_graph = do_export(&states, &parent, None, &all_edges);
 
@@ -2094,6 +2099,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             renamed_successors: &renamed_successors,
             tableau_properties: &tableau_properties,
             symmetry: &symmetry,
+            trace: trace.as_ref(),
         };
         match check_liveness_properties(ctx, &states, &parent, &all_edges, &elapsed_secs) {
             Ok(LivenessCheckOutcome::Ok) => {}
@@ -3112,6 +3118,7 @@ struct LivenessContext<'a> {
     renamed_successors: &'a HashMap<(usize, usize), State>,
     tableau_properties: &'a [TableauProperty],
     symmetry: &'a SymmetryConfig,
+    trace: Option<&'a TraceTracking>,
 }
 
 /// The graph a symmetry-reduced search explored: representative states, their
@@ -3333,6 +3340,7 @@ fn check_liveness_properties(
         renamed_successors,
         tableau_properties,
         symmetry,
+        trace,
     } = ctx;
     if let Some((name, message)) = spec
         .liveness_properties
@@ -3420,6 +3428,9 @@ fn check_liveness_properties(
 
     for (idx, state) in states.iter().enumerate() {
         graph.add_state(state.clone(), parent[idx]);
+    }
+    if let (Some(trace), Some(_)) = (trace, &expansion) {
+        trace.replace_states(states.iter().cloned().collect(), parent.to_vec());
     }
 
     if !config.quiet {
