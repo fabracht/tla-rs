@@ -8179,7 +8179,8 @@ fn test_should_pass_instance_infix_substitution() {
 /// A primed `LET` whose name or operator parameter an instance operator call
 /// reads, `(LET z == x IN I!Eq(z))'`, is evaluated whole in the next state, so
 /// the call reads `x'` once, not a second time, also with an `ENABLED` in the
-/// instanced operator, a nested `LET` and a `LET` operator (#279). TLC: no
+/// instanced operator, a nested `LET`, a `LET` operator and a parameterized
+/// instance given the `LET` name as its argument (#279). TLC: no
 /// error, 2 distinct states each.
 #[test]
 fn test_should_pass_primed_let_instance_call() {
@@ -8188,6 +8189,7 @@ fn test_should_pass_primed_let_instance_call() {
         "primed_let_instance_enabled",
         "primed_let_instance_nested",
         "primed_let_instance_parameter",
+        "primed_let_instance_argument",
     ];
     for name in cases {
         let path = format!("test_cases/should_pass/primed_let_instance/{name}.tla");
