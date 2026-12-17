@@ -1194,8 +1194,6 @@ fn init_target(expr: &Expr, vars: &[Arc<str>]) -> Option<(Arc<str>, Vec<Expr>)> 
     })
 }
 
-/// If `expr` is a prime, or an indexed access rooted at a prime, return the base
-/// variable name and the key path (outermost first).
 /// Unwind an (indexed) assignment target — `base`, `base[k]`, `base.f`,
 /// `base[i]` — into its root name and key path. `base_name` recognises the root
 /// for the phase (a prime for `Next`, a bare state variable for `Init`).
@@ -1223,11 +1221,51 @@ fn key_path_target(
     }
 }
 
+/// If `expr` is a prime, or an indexed access rooted at a prime, return the base
+/// variable name and the key path (outermost first). A primed instance operator
+/// `I!Op'` is the prime of the state variable its definition stands for, as
+/// TLC's `getPrimedVar` follows it.
 fn prime_target(expr: &Expr, vars: &[Arc<str>]) -> Option<(Arc<str>, Vec<Expr>)> {
     key_path_target(expr, &|e| match e {
         Expr::Prime(name) if vars.contains(name) => Some(name.clone()),
-        _ => None,
+        other => crate::substitution::primed_call(other)
+            .and_then(|call| instance_variable(call, vars, &mut Vec::new())),
     })
+}
+
+/// The state variable `call` stands for when it is an instance operator without
+/// parameters (`I!Op`, `I!J!Op`) whose definition is that variable or another
+/// such operator, with the instance's substitutions applied: `Ident == r` in an
+/// `INSTANCE M WITH r <- x` stands for `x`. A parameterized instance `P(a)!Op`
+/// stands for no variable, as in TLC.
+fn instance_variable(
+    call: &Expr,
+    vars: &[Arc<str>],
+    followed: &mut Vec<(Arc<str>, Arc<str>)>,
+) -> Option<Arc<str>> {
+    let Expr::QualifiedCall(instance, op, args) = call else {
+        return None;
+    };
+    let (Expr::Var(alias), true) = (instance.as_ref(), args.is_empty()) else {
+        return None;
+    };
+    if followed.iter().any(|(a, o)| a == alias && o == op) {
+        return None;
+    }
+    let body = super::global_state::RESOLVED_INSTANCES.with(|instances| {
+        match instances.borrow().get(alias)?.get(op)? {
+            (params, body) if params.is_empty() => Some(body.clone()),
+            _ => None,
+        }
+    })?;
+    match body.as_ref() {
+        Expr::Var(name) if vars.contains(name) => Some(name.clone()),
+        nested @ Expr::QualifiedCall(..) => {
+            followed.push((alias.clone(), op.clone()));
+            instance_variable(nested, vars, followed)
+        }
+        _ => None,
+    }
 }
 
 fn restore(env: &mut Env, key: &Arc<str>, prev: Option<Value>) {

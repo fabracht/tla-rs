@@ -8202,6 +8202,35 @@ fn test_should_pass_primed_let_instance_call() {
     }
 }
 
+/// A primed instance operator whose definition is a state variable,
+/// `I!Ident'` with `Ident == r` and `r <- x`, is `x'` and assigns it: written in
+/// the spec, through an instance substitution `s <- I!Ident` or a parameterized
+/// instance argument `P(I!Ident)!Step`, as a membership target with an
+/// `UNCHANGED I!Ident` beside it, and through a nested instance (#268). TLC: no
+/// error, 4 distinct states each (15 for the membership). Default engine only:
+/// the inference engine finds no successor through the primed call.
+#[test]
+fn test_should_pass_primed_instance_call() {
+    if inference_engine_selected() {
+        return;
+    }
+    let cases = [
+        ("primed_instance_call", 4),
+        ("primed_instance_call_substitution", 4),
+        ("primed_instance_call_parameter", 4),
+        ("primed_instance_call_membership", 15),
+        ("primed_instance_call_nested", 4),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/primed_instance_call/{name}.tla");
+        let result = check_spec_file(Path::new(&path));
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+            "{name}: TLC finds {states} states, got: {result:?}"
+        );
+    }
+}
+
 /// A refinement mapping `y <- MapSeq(x, LAMBDA m : m + 1)`, whose operator
 /// defines a recursive function in a `LET`, is primed once in the instanced
 /// `y'`, so the refinement `I!MSpec` holds (TLC: no error, 3 distinct states) and
