@@ -168,9 +168,6 @@ fn split_unchanged(
     }
 }
 
-/// `body` evaluated with `params` replaced by `args` as expressions rather than
-/// bound to their values: for an argument that is an operator, or that refers to a
-/// primed variable without a value yet.
 /// Whether `name`, bound to `binding`, must be substituted into `body`:
 /// `binding` primes a variable and `body` reads `name` inside an `ENABLED`, which
 /// binds that variable ([`super::ast_utils::enabled_reads`]).
@@ -179,6 +176,9 @@ fn primed_binding_read_by_enabled(name: &Arc<str>, binding: &Expr, body: &Expr) 
         && super::ast_utils::enabled_reads(body, name)
 }
 
+/// `body` evaluated with `params` replaced by `args` as expressions rather than
+/// bound to their values: for an argument that is an operator, or that refers to a
+/// primed variable without a value yet.
 fn eval_substituted(
     body: &Expr,
     params: &[Arc<str>],
