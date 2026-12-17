@@ -170,10 +170,31 @@ fn split_unchanged(
 
 /// Whether `name`, bound to `binding`, must be substituted into `body`:
 /// `binding` primes a variable and `body` reads `name` inside an `ENABLED`, which
-/// binds that variable ([`super::ast_utils::enabled_reads`]).
-fn primed_binding_read_by_enabled(name: &Arc<str>, binding: &Expr, body: &Expr) -> bool {
+/// binds that variable ([`super::ast_utils::enabled_reads`]), in `body` or in an
+/// operator of `defs` it passes `name` to.
+fn primed_binding_read_by_enabled(
+    name: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    defs: &Definitions,
+) -> bool {
     super::ast_utils::contains_free_prime_ref(binding, &Definitions::new())
-        && super::ast_utils::enabled_reads(body, name)
+        && super::ast_utils::enabled_reads(body, name, defs)
+}
+
+/// Whether an argument of a call of `body` must be substituted for its parameter
+/// because the argument primes a variable an `ENABLED` of `body` binds
+/// ([`primed_binding_read_by_enabled`]).
+fn primed_argument_read_by_enabled(
+    params: &[Arc<str>],
+    args: &[Expr],
+    body: &Expr,
+    defs: &Definitions,
+) -> bool {
+    params
+        .iter()
+        .zip(args)
+        .any(|(param, arg)| primed_binding_read_by_enabled(param, arg, body, defs))
 }
 
 /// `body` evaluated with `params` replaced by `args` as expressions rather than
@@ -740,6 +761,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
                 if super::ast_utils::instance_call_passes_operator(args, env, defs)?
                     || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
+                    || primed_argument_read_by_enabled(params, args, body, &merged_defs)
                 {
                     return eval_substituted(body, params, args, env, &merged_defs);
                 }
@@ -796,6 +818,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
                     if super::ast_utils::instance_call_passes_operator(args, env, defs)?
                         || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
+                        || primed_argument_read_by_enabled(params, args, body, &merged_defs)
                     {
                         return eval_substituted(body, params, args, env, &merged_defs);
                     }
@@ -1527,10 +1550,7 @@ fn fn_call_value(
             .iter()
             .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
             || super::ast_utils::operator_primes_parameter(params, body, defs)
-            || params
-                .iter()
-                .zip(args)
-                .any(|(param, arg)| primed_binding_read_by_enabled(param, arg, body))
+            || primed_argument_read_by_enabled(params, args, body, defs)
         {
             return eval_substituted(body, params, args, env, defs);
         }
@@ -2396,7 +2416,7 @@ fn let_value(
         let bound = std::slice::from_ref(var);
         let binding_arg = std::slice::from_ref(binding);
         if super::ast_utils::is_operator_reference(binding, env, defs)
-            || primed_binding_read_by_enabled(var, binding, body)
+            || primed_binding_read_by_enabled(var, binding, body, defs)
             || super::ast_utils::let_reaches_primed(var, binding, body, defs)
         {
             return eval_substituted(body, bound, binding_arg, env, defs);

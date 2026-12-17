@@ -8986,13 +8986,20 @@ fn test_should_error_primed_tuple_is_not_an_assignment() {
 /// variables it holds are those `ENABLED` binds: `Op(x')` with
 /// `Op(a) == ENABLED (a = 1 /\ x' = 0)` is never enabled (TLC: 1 distinct state),
 /// also through another operator, and with `ENABLED (x' = 0 /\ a = 0)` always is
-/// (TLC: 4 distinct states) (#276).
+/// (TLC: 4 distinct states) (#276). The same holds for an instance operator,
+/// `I!En(x')`, and for an operator passed as an argument, `Apply(G, x')` with
+/// `Apply(F(_), v) == F(v)`, in `Next` (TLC: 1 distinct state) and in a property
+/// that negates such a call inside `ENABLED` (TLC: no violation, 4 distinct states).
 #[test]
 fn test_should_pass_enabled_primed_argument() {
     for (spec, states) in [
         ("enabled_primed_argument", 1),
         ("enabled_primed_argument_nested", 1),
         ("enabled_primed_argument_after_assignment", 4),
+        ("enabled_primed_argument_instance", 1),
+        ("enabled_primed_argument_operator_argument", 1),
+        ("enabled_primed_argument_instance_property", 4),
+        ("enabled_primed_argument_operator_argument_property", 4),
     ] {
         let path = format!("test_cases/should_pass/enabled_primed_argument/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {

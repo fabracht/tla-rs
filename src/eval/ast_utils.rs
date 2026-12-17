@@ -768,17 +768,52 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
-/// Whether `body` reads `name` inside an `ENABLED`, directly or through a `LET`
-/// name bound to an expression of it. `ENABLED` binds the primed variables of its
-/// action, so an argument or `LET` binding that primes a variable is read there
-/// by substitution, not by its value in the step: `Op(x')` with
-/// `Op(a) == ENABLED (a = 1 /\ x' = 0)` is never enabled, as in TLC.
-pub(crate) fn enabled_reads(body: &Expr, name: &Arc<str>) -> bool {
+/// Whether `body` reads `name` inside an `ENABLED`, directly, through a `LET`
+/// name bound to an expression of it, or through the parameter of an operator of
+/// `defs` or of an instance it is passed to (`Apply(G, x')` with
+/// `Apply(F(_), v) == F(v)` and `G(b) == ENABLED ...`, or `I!En(x')`). `ENABLED`
+/// binds the primed variables of its action, so an argument or `LET` binding that
+/// primes a variable is read there by substitution, not by its value in the step:
+/// `Op(x')` with `Op(a) == ENABLED (a = 1 /\ x' = 0)` is never enabled, as in TLC.
+pub(crate) fn enabled_reads(body: &Expr, name: &Arc<str>, defs: &Definitions) -> bool {
+    enabled_reads_through(body, name, defs, &RefCell::new(BTreeSet::new()))
+}
+
+fn enabled_reads_through(
+    body: &Expr,
+    name: &Arc<str>,
+    defs: &Definitions,
+    callees: &RefCell<BTreeSet<Arc<str>>>,
+) -> bool {
+    let passes_to_reading =
+        |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
+            if !callees.borrow_mut().insert(callee.clone()) {
+                return false;
+            }
+            let read = args.iter().zip(callee_params).any(|(arg, param)| {
+                expr_references(arg, name)
+                    && enabled_reads_through(callee_body, param, defs, callees)
+            });
+            callees.borrow_mut().remove(callee);
+            read
+        };
     refers_through_definitions(body, &Definitions::new(), &|node| match node {
         Expr::EnabledOp(action) => expr_references(action, name),
         Expr::Let(bound, binding, let_body) => {
-            expr_references(binding, name) && enabled_reads(let_body, bound)
+            expr_references(binding, name) && enabled_reads_through(let_body, bound, defs, callees)
         }
+        Expr::FnCall(callee, args) => match definition(defs, callee).as_deref() {
+            Some((callee_params, callee_body)) if callee_params.len() == args.len() => {
+                passes_to_reading(callee, callee_params, callee_body, args)
+            }
+            _ => false,
+        },
+        Expr::QualifiedCall(instance, op, args) => match instance_operator(instance, op) {
+            Some((key, (op_params, op_body))) if op_params.len() == args.len() => {
+                passes_to_reading(&key, &op_params, &op_body, args)
+            }
+            _ => false,
+        },
         _ => false,
     })
 }
