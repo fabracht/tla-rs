@@ -48,7 +48,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `config.rs` | TLC `.cfg` parser (`parse_cfg`) and `apply_config`, constant value parser (`parse_constant_value`) |
 | `load.rs` | `prepare_from_path`: read + parse + EXTENDS merge + cfg discovery/application, used by the demo tooling, the presenter and integration tests |
 | `modules.rs` | `ModuleRegistry` (loads `<Name>.tla` next to the spec, with cycle detection, else a standard module shipped as TLA+ text in `src/standard_modules/`: `TLCExt`, `Randomization`, `Json`, `Toolbox`), `resolve_instance_list`, `declared_instances`, `merge_extended_declarations` |
-| `substitution.rs` | `substitute_expr` (capture-avoiding, renames bound variables via `fresh_name`) and `apply_substitutions` for `INSTANCE ... WITH` |
+| `substitution.rs` | `substitute_expr` (capture-avoiding, renames bound variables via `fresh_name`) `apply_substitutions` for `INSTANCE ... WITH`, and `prime_distribute`, which pushes a prime into an expression for the parser and for a primed instance substitution |
 | `stdlib.rs` | Built-in modules: `BOOLEAN`, `STRING`, `Nat`, `Int`; recognizes `Naturals`, `Integers`, `Sequences`, `FiniteSets`, `TLC`, `Bags`, `Bits` as standard modules (their operators are `Expr` variants handled by the parser and evaluator) |
 | `level.rs` | `LevelAnalysis`: constant/state/action/temporal level of an expression, as SANY (`exact`) and as TLC's coarser bound (`bound`) |
 | `liveness.rs` | `FairnessTable` (WF/SF enabledness and occurrence, Emerson–Lei `fair_components`, `witness_cycle`) and the legacy property-shape checks (`find_violation`) |
