@@ -1,6 +1,6 @@
 # Supported TLA+ Subset
 
-tla-rs implements the Naturals, Integers, Sequences, FiniteSets, TLC and Bags standard modules, and a Bits module. See [`SYNTAX_STATUS.md`](SYNTAX_STATUS.md) for the full operator-by-operator coverage table.
+tla-rs implements the Naturals, Integers, Sequences, FiniteSets, TLC and Bags standard modules, a Bits module, and part of TLCExt (`AssertEq`, `TLCNoOp`, `TLCCache`). See [`SYNTAX_STATUS.md`](SYNTAX_STATUS.md) for the full operator-by-operator coverage table.
 
 The supported operator categories: logic (`/\`, `\/`, `~`, `=>`), comparison, arithmetic, sets (`\in`, `\union`, `\intersect`, `SUBSET`, `UNION`), functions (`[x \in S |-> e]`, `[x \in S, y \in T |-> e]`, `f[x \in S] == e`, `f[a, b]`, `DOMAIN`, `EXCEPT`, `@@`), quantifiers (`\E`, `\A`, `CHOOSE`), records, tuples/sequences, `IF-THEN-ELSE`, `CASE`, `LET-IN`, primed variables, `UNCHANGED`, transitive closure, module instances (`INSTANCE` with qualified calls), and Unicode equivalents for the logical, comparison, set, quantifier, function and temporal operators (`⟨ ⟩`, `÷` and `≜` are not supported). Where tla-rs and TLC disagree on the same input, see [Known Differences from TLC](SYNTAX_STATUS.md#known-differences-from-tlc).
 
