@@ -506,9 +506,10 @@
  {
   "id": "LzBigRandomSubset",
   "tlc": "pass 3",
-  "observed": "error",
-  "group": "module Randomization is not shipped",
-  "reason": "module Randomization is not shipped: instance_error: module Randomization not found (no file Randomization.tla in spec directory)"
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: RandomSubset is not supported, and its argument (1..4000) \\X (1..4000) \\X (1..4000) is built before the call fails, as tla-rs evaluates operator arguments eagerly where TLC defers them",
+  "issue": 309
  },
  {
   "id": "LzRecCycleInit",
@@ -545,8 +546,8 @@
   "id": "LzSetAlgebra",
   "tlc": "pass 2",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "SUBSET of a large set is not enumerated",
+  "reason": "SUBSET of a large set is not enumerated: SUBSET of set with 40 elements is too large (max 20)"
  },
  {
   "id": "M2",
@@ -607,8 +608,8 @@
   "id": "PH1",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module Json is not shipped",
-  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"Json!ToJson is not supported by tla-rs\""
  },
  {
   "id": "PH2",
@@ -657,8 +658,8 @@
   "id": "RN2",
   "tlc": "pass 6",
   "observed": "error",
-  "group": "module Randomization is not shipped",
-  "reason": "module Randomization is not shipped: instance_error: module Randomization not found (no file Randomization.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"Randomization!RandomSubset is not supported by tla-rs\""
  },
  {
   "id": "RS3",
@@ -755,8 +756,8 @@
   "id": "SJ2",
   "tlc": "pass 4",
   "observed": "error",
-  "group": "module Json is not shipped",
-  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+  "group": "module IOUtils is not shipped",
+  "reason": "module IOUtils is not shipped: instance_error: module IOUtils not found (no file IOUtils.tla in spec directory)"
  },
  {
   "id": "SJ3",
@@ -806,8 +807,8 @@
   "id": "SN11",
   "tlc": "pass 15",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!TLCGetOrDefault is not supported by tla-rs\""
  },
  {
   "id": "SN12",
@@ -1084,8 +1085,8 @@
   "id": "TSXErrTexts",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!AssertError is not supported by tla-rs\""
  },
  {
   "id": "TSXLetTarget",
@@ -1112,43 +1113,43 @@
   "id": "TSXTLCCache",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "TLCCache does not cache",
+  "reason": "TLCCache does not cache: TLCExt!TLCCache evaluates its expression at every reference, where TLC caches a constant-level expression per value of the closure and a state-level one per state and value of the closure, and the spec counts evaluations: Assertion failed: <<\"count was\", 21>>"
  },
  {
   "id": "TVShape",
   "tlc": "pass 37",
   "observed": "error",
-  "group": "module Json is not shipped",
-  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+  "group": "module VectorClocks is not shipped",
+  "reason": "module VectorClocks is not shipped: instance_error: module VectorClocks not found (no file VectorClocks.tla in spec directory)"
  },
  {
   "id": "TVShapeBad",
   "tlc": "violation assumption",
   "observed": "error",
-  "group": "module Json is not shipped",
-  "reason": "module Json is not shipped: instance_error: module Json not found (no file Json.tla in spec directory)"
+  "group": "module VectorClocks is not shipped",
+  "reason": "module VectorClocks is not shipped: instance_error: module VectorClocks not found (no file VectorClocks.tla in spec directory)"
  },
  {
   "id": "TraceConstr",
   "tlc": "pass 27",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
  },
  {
   "id": "TraceOp",
   "tlc": "pass 27",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
  },
  {
   "id": "TraceOpView",
   "tlc": "pass 8",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
  },
  {
   "id": "US1",
@@ -1229,8 +1230,8 @@
   "id": "ViewTracePath",
   "tlc": "violation property",
   "observed": "error",
-  "group": "module TLCExt is not shipped",
-  "reason": "module TLCExt is not shipped: instance_error: module TLCExt not found (no file TLCExt.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
  },
  {
   "id": "Y1",

@@ -226,7 +226,10 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 | `FiniteSets` | ✓ Cardinality, IsFiniteSet (see the `IsFiniteSet` row above) |
 | `TLC` | ✓ 13 of the 14 operators of TLC.tla (`Print`, `PrintT`, `Assert`, `TLCGet`, `TLCSet`, `:>`, `@@`, `Permutations`, `SortSeq`, `RandomElement`, `Any`, `ToString`, `TLCEval`); `JavaTime` is not supported, and `TLCGet` supports only the keys above |
 | `Bags` | ✓ All 13 operators |
-| `TLCExt` | Partial: `AssertEq`, `TLCNoOp` and `TLCCache`, as in TLC (the TLA+ definitions of TLC's `TLCExt.tla`, shipped with tla-rs); the other operators (`Trace`, `TLCGetOrDefault`, `TLCGetAndSet`, `TLCModelValue`, `TLCDefer`, `PickSuccessor`, `TLCFP`, `AssertError`, `CounterExample`, `ToTrace`, `TLCEvalDefinition`) fail with `TLCExt!<name> is not supported by tla-rs` when evaluated. A `TLCExt.tla` next to the spec takes precedence |
+| `TLCExt` | Partial: `AssertEq`, `TLCNoOp` and `TLCCache`, with the TLA+ definitions of TLC's `TLCExt.tla` (shipped with tla-rs), so they have TLC's values; `TLCCache(e, c)` evaluates its expression at every reference, where TLC caches a constant-level expression per value of the closure and a state-level one per state and value of the closure, which shows only through side effects such as `TLCSet`; the other operators (`Trace`, `TLCGetOrDefault`, `TLCGetAndSet`, `TLCModelValue`, `TLCDefer`, `PickSuccessor`, `TLCFP`, `AssertError`, `CounterExample`, `ToTrace`, `TLCEvalDefinition`) fail with `TLCExt!<name> is not supported by tla-rs` when evaluated. A `TLCExt.tla` next to the spec takes precedence |
+| `Randomization` | Loads; `RandomSubset` and `RandomSetOfSubsets`, which TLC computes at random, fail with `Randomization!<name> is not supported by tla-rs` when evaluated, and so does `TestRandomSetOfSubsets`, which keeps TLC's TLA+ definition in terms of `RandomSetOfSubsets` |
+| `Json` | Loads; every operator (`ToJson`, `ToJsonArray`, `ToJsonObject`, `JsonSerialize`, `JsonDeserialize`, `ndJsonSerialize`, `ndJsonDeserialize`) fails with `Json!<name> is not supported by tla-rs` when evaluated |
+| `Toolbox` | ✓ `_TETrace`, `_TEPosition` (TLC's TLA+ definitions, meant for the Toolbox's trace explorer; outside it both fail, as in TLC) |
 | `Bits` | ✓ All 6 operators: BitAnd, BitOr, BitXor, BitNot, ShiftLeft, ShiftRight (built-ins, not module exports) |
 
 ---

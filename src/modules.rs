@@ -10,8 +10,15 @@ use crate::substitution::{apply_substitutions, substitute_expr};
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
 /// tla-rs does not implement fails with an assertion naming it.
-const STANDARD_MODULE_SOURCES: [(&str, &str); 1] =
-    [("TLCExt", include_str!("standard_modules/TLCExt.tla"))];
+const STANDARD_MODULE_SOURCES: [(&str, &str); 4] = [
+    ("TLCExt", include_str!("standard_modules/TLCExt.tla")),
+    (
+        "Randomization",
+        include_str!("standard_modules/Randomization.tla"),
+    ),
+    ("Json", include_str!("standard_modules/Json.tla")),
+    ("Toolbox", include_str!("standard_modules/Toolbox.tla")),
+];
 
 const STANDARD_MODULE_DIR: &str = "<standard module>";
 
