@@ -47,7 +47,11 @@ pub fn eval_with_instances(
             }
 
             let merged_defs = super::with_instance_definitions(defs, instance_name, instance_defs);
-            if super::ast_utils::operator_primes_parameter(params, body, &merged_defs) {
+            if args
+                .iter()
+                .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
+                || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
+            {
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
                 let applied = crate::substitution::substitute_expr(body, &subs);
@@ -88,4 +92,44 @@ pub fn eval_with_context(
     ctx: &EvalContext,
 ) -> Result<Value> {
     with_state_vars(&ctx.state_vars, || eval(expr, env, defs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(text: &str) -> Arc<str> {
+        Arc::from(text)
+    }
+
+    fn apply(operator: &str, arg: Expr) -> Expr {
+        Expr::FnCall(name(operator), vec![arg])
+    }
+
+    #[test]
+    fn an_operator_argument_names_the_callers_operator() {
+        let inc = |offset| {
+            (
+                vec![name("a")],
+                Arc::new(Expr::Add(
+                    Box::new(Expr::Var(name("a"))),
+                    Box::new(Expr::Lit(Value::Int(offset))),
+                )),
+            )
+        };
+        let twice = (
+            vec![name("F"), name("a")],
+            Arc::new(apply("F", apply("F", Expr::Var(name("a"))))),
+        );
+        let instance_defs = Definitions::from([(name("Inc"), inc(1)), (name("Twice"), twice)]);
+        let instances = ResolvedInstances::from([(name("I"), instance_defs)]);
+        let defs = Definitions::from([(name("Inc"), inc(100))]);
+        let call = Expr::QualifiedCall(
+            Box::new(Expr::Var(name("I"))),
+            name("Twice"),
+            vec![Expr::Var(name("Inc")), Expr::Lit(Value::Int(0))],
+        );
+        let value = eval_with_instances(&call, &mut Env::new(), &defs, &instances);
+        assert!(matches!(value, Ok(Value::Int(200))), "{value:?}");
+    }
 }

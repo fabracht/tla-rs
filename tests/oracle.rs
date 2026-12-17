@@ -7920,6 +7920,33 @@ fn test_should_pass_parameterized_nested_instance() {
     }
 }
 
+/// An operator argument of a qualified call names the caller's operator, as
+/// for an unqualified call (#252): `I!Twice(Inc, 0)` with the caller's `Inc`
+/// beside the instance's own, through `P(k)!`, `I!J!`, `P(k)!J!` and a named
+/// instance of a module with an unnamed `INSTANCE`; a `LAMBDA`, a caller `LET`
+/// operator, an operator parameter passed on, an operator of two parameters, an
+/// instance's operator (`I!Twice(K!Inc, 0)`), one reading a state variable, a
+/// `LAMBDA` reading a bound name the body binds too, an action applied by the
+/// instance (`I!Act(Step)` with `Step(a) == v' = a % 3`), and one in `Init`,
+/// under `ENABLED` and in a `WF` that `<>(v = 12)` needs. TLC: no error, 3, 7
+/// and 3 distinct states.
+#[test]
+fn test_should_pass_instance_operator_argument() {
+    for (name, states) in [
+        ("instance_operator_argument", 3),
+        ("instance_operator_argument_action", 7),
+        ("instance_operator_argument_liveness", 3),
+    ] {
+        let path = format!("test_cases/should_pass/instance_operator_argument/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{name}, inference engine: {inference}: TLC finds {states} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_should_pass_unchanged_sum_action_property() {
     for (inference, result) in

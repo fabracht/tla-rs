@@ -361,7 +361,8 @@ struct InstanceCall<'a> {
 
 /// The candidates of a call of an instance operator: `body` with `params` bound to
 /// the values of `args` (evaluated with the caller's definitions), or with `args`
-/// substituted when `body` primes a parameter. `defs` holds the caller's
+/// substituted when `body` primes a parameter or an argument is an operator the
+/// body applies (`I!Act(Step)`). `defs` holds the caller's
 /// definitions and those the body is read with.
 fn collect_in_call<T: CandidateTarget>(
     InstanceCall { params, args, body }: InstanceCall<'_>,
@@ -371,7 +372,11 @@ fn collect_in_call<T: CandidateTarget>(
     expanding: &mut Vec<Arc<str>>,
     reached: bool,
 ) -> Result<()> {
-    if super::ast_utils::operator_primes_parameter(params, body, defs) {
+    if args
+        .iter()
+        .any(|arg| super::ast_utils::is_operator_reference(arg, env, caller_defs))
+        || super::ast_utils::operator_primes_parameter(params, body, defs)
+    {
         let bindings: Vec<(Arc<str>, Expr)> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
         let applied = crate::substitution::substitute_expr(body, &bindings);
@@ -593,7 +598,10 @@ fn collect_candidates_impl<T: CandidateTarget>(
                         if let Some(instance_defs) = instances.get(instance_name)
                             && let Some((params, body)) = instance_defs.get(op)
                             && params.len() == args.len()
-                            && contains_prime_ref(body, defs)
+                            && (contains_prime_ref(body, defs)
+                                || args.iter().any(|arg| {
+                                    super::ast_utils::is_operator_reference(arg, env, defs)
+                                }))
                         {
                             let merged_defs = super::with_instance_definitions(
                                 defs,
