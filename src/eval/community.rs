@@ -14,19 +14,40 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
     match (operator, args) {
         (CommunityOperator::SimplePath(kind), [graph]) => {
             let graph = Graph::of("SimplePath", "first", kind, graph)?;
-            Ok(Value::set(graph.simple_paths()))
+            Ok(Value::set(graph.adjacency()?.simple_paths(&graph.nodes)))
         }
         (CommunityOperator::AreConnectedIn(kind), [from, to, graph]) => {
             let graph = Graph::of("AreConnectedIn", "third", kind, graph)?;
-            Ok(Value::Bool(graph.connects(from, to)?))
+            if !(is_member(&graph.nodes, from)? && is_member(&graph.nodes, to)?) {
+                return Ok(Value::Bool(false));
+            }
+            if from == to {
+                return Ok(Value::Bool(true));
+            }
+            let arcs = graph.adjacency()?;
+            Ok(Value::Bool(reachable(from, &arcs.successors).contains(to)))
         }
         (CommunityOperator::IsStronglyConnected, [graph]) => {
             let graph = Graph::of("IsStronglyConnected", "first", GraphKind::Directed, graph)?;
-            Ok(Value::Bool(graph.is_strongly_connected()))
+            let Some(start) = graph.nodes.first() else {
+                return Ok(Value::Bool(true));
+            };
+            let arcs = graph.adjacency()?;
+            Ok(Value::Bool(
+                reachable(start, &arcs.successors).len() == graph.nodes.len()
+                    && reachable(start, &arcs.predecessors).len() == graph.nodes.len(),
+            ))
         }
         (CommunityOperator::ConnectedComponents, [graph]) => {
             let graph = Graph::of("ConnectedComponents", "first", GraphKind::Undirected, graph)?;
-            Ok(Value::set(graph.connected_components()))
+            let arcs = graph.adjacency()?;
+            Ok(Value::set(
+                graph
+                    .nodes
+                    .iter()
+                    .map(|node| Value::set(reachable(node, &arcs.successors)))
+                    .collect(),
+            ))
         }
         (CommunityOperator::IoEnv, []) => Ok(process_environment().clone()),
         (CommunityOperator::Atoi, [text]) => atoi(text),
@@ -98,21 +119,26 @@ fn parse_int(text: &str) -> Option<i64> {
 
 fn atoi(text: &Value) -> Result<Value> {
     match text {
-        Value::Str(digits) => parse_int(digits).map(Value::Int).ok_or_else(|| {
-            EvalError::domain_error(format!(
-                "The argument of atoi should be a string denoting a 32-bit integer, but instead it is: {}",
-                format_value(text)
-            ))
-        }),
-        other => Err(EvalError::domain_error(format!(
-            "The argument of atoi should be a string, but instead it is: {}",
-            format_value(other)
-        ))),
+        Value::Str(digits) => parse_int(digits).map(Value::Int),
+        _ => None,
     }
+    .ok_or_else(|| {
+        EvalError::domain_error(format!(
+            "The argument of atoi should be a string, but instead it is: {}",
+            format_value(text)
+        ))
+    })
 }
 
+/// A graph argument, checked as the overrides' `toGraph` checks it; its arcs are
+/// built only where the override builds them, after the checks it makes first.
 struct Graph {
+    kind: GraphKind,
     nodes: Arc<BTreeSet<Value>>,
+    edges: Arc<BTreeSet<Value>>,
+}
+
+struct Arcs {
     successors: Adjacency,
     predecessors: Adjacency,
 }
@@ -138,13 +164,27 @@ impl Graph {
         let Some(Value::Set(edges)) = fields.get("edge") else {
             return Err(error("record whose edge field is a set"));
         };
+        Ok(Self {
+            kind,
+            nodes: nodes.clone(),
+            edges: edges.clone(),
+        })
+    }
+
+    /// The arcs between nodes: an edge whose endpoint cannot be compared with
+    /// the nodes is TLC's error, one whose endpoint is not a node is ignored.
+    fn adjacency(&self) -> Result<Arcs> {
         let mut successors = Adjacency::new();
         let mut predecessors = Adjacency::new();
-        for (from, to) in edges.iter().filter_map(|edge| endpoints(kind, edge)) {
-            if !(is_member(nodes, &from)? && is_member(nodes, &to)?) {
+        for (from, to) in self
+            .edges
+            .iter()
+            .filter_map(|edge| endpoints(self.kind, edge))
+        {
+            if !(is_member(&self.nodes, &from)? && is_member(&self.nodes, &to)?) {
                 continue;
             }
-            if kind == GraphKind::Undirected && from != to {
+            if self.kind == GraphKind::Undirected && from != to {
                 successors.entry(to.clone()).or_default().push(from.clone());
                 predecessors
                     .entry(from.clone())
@@ -154,35 +194,16 @@ impl Graph {
             successors.entry(from.clone()).or_default().push(to.clone());
             predecessors.entry(to).or_default().push(from);
         }
-        Ok(Self {
-            nodes: nodes.clone(),
+        Ok(Arcs {
             successors,
             predecessors,
         })
     }
+}
 
-    fn connects(&self, from: &Value, to: &Value) -> Result<bool> {
-        Ok(is_member(&self.nodes, from)?
-            && is_member(&self.nodes, to)?
-            && (from == to || reachable(from, &self.successors).contains(to)))
-    }
-
-    fn is_strongly_connected(&self) -> bool {
-        self.nodes.iter().next().is_none_or(|start| {
-            reachable(start, &self.successors).len() == self.nodes.len()
-                && reachable(start, &self.predecessors).len() == self.nodes.len()
-        })
-    }
-
-    fn connected_components(&self) -> BTreeSet<Value> {
-        self.nodes
-            .iter()
-            .map(|node| Value::set(reachable(node, &self.successors)))
-            .collect()
-    }
-
-    fn simple_paths(&self) -> BTreeSet<Value> {
-        self.nodes
+impl Arcs {
+    fn simple_paths(&self, nodes: &BTreeSet<Value>) -> BTreeSet<Value> {
+        nodes
             .iter()
             .flat_map(|start| self.simple_paths_extending(vec![start.clone()]))
             .collect()

@@ -4779,7 +4779,9 @@ fn test_tlcext_standard_module() {
 /// `UndirectedGraphs` and `IOUtils`, and agree with finite reference definitions;
 /// a module of another name keeps its own `AreConnectedIn` (TLC with
 /// `modules.jar`: 64, 48 and 4 distinct states). `atoi` reads the decimal digits
-/// of any script `Integer.parseInt` reads (TLC: 5 distinct states) (#221).
+/// of any script `Integer.parseInt` reads (TLC: 5 distinct states). The checks
+/// an override makes before it reads the edges come first, so an edge it cannot
+/// compare does not matter to them (TLC: 1 distinct state) (#221).
 #[test]
 fn test_community_module_overrides() {
     for (path, distinct) in [
@@ -4798,6 +4800,10 @@ fn test_community_module_overrides() {
         (
             "test_cases/should_pass/community_overrides/community_atoi_digits.tla",
             5,
+        ),
+        (
+            "test_cases/should_pass/community_overrides/community_graphs_checks_first.tla",
+            1,
         ),
     ] {
         for (inference, result) in check_on_both_engines(path) {
