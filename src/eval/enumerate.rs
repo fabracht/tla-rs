@@ -361,7 +361,7 @@ fn enumerate_next_with_refinement(
     if action_needs_refinement(next, ctx.defs) {
         let mut iterations = 0;
         let mut changed = true;
-        while changed && iterations < 3 {
+        while changed && iterations < ctx.vars.len() {
             iterations += 1;
             let refined = refined_candidates(next, env, ctx, &all_candidates)?;
             changed = refined != all_candidates;

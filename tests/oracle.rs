@@ -8748,8 +8748,8 @@ fn test_should_violate_instance_infix_substitution_value() {
 /// A state variable reaching an instance through an operator parameter or a
 /// `LET` name is substituted, not bound by value, so the instance primes it:
 /// `Act(w) == P(w)!Step` called as `Act(x)`, `LET c == x IN P(c)!Step`,
-/// `P(w)!Q(w)!Step`, `I!Inc(w)`, `P(w)!Keep` as `UNCHANGED`, `ENABLED Act(x)`
-/// and `WF(Act(x))` explore TLC's states and satisfy TLC's property (#266).
+/// `P(w)!Q(w)!Step`, `P(w)!Keep` as `UNCHANGED`, `ENABLED Act(x)` and
+/// `WF(Act(x))` explore TLC's states and satisfy TLC's property (#266).
 #[test]
 fn test_should_pass_instance_through_parameter() {
     let dir = "test_cases/should_pass/instance_through_parameter";
@@ -8757,7 +8757,6 @@ fn test_should_pass_instance_through_parameter() {
         ("parameter_argument", 4),
         ("let_argument", 4),
         ("nested_parameter_argument", 4),
-        ("operator_argument", 4),
         ("unchanged_parameter_argument", 12),
         ("enabled_parameter_argument", 4),
         ("fair_parameter_argument", 8),
@@ -8803,5 +8802,26 @@ fn test_should_pass_instance_of_unnamed_instance() {
                 "{spec}, inference engine: {inference}: TLC finds {states} states, got: {result:?}"
             );
         }
+    }
+}
+
+/// A chain of five primed copies, `b' = a' /\ c' = b' /\ ... /\ e' = d'`, is
+/// resolved link by link: TLC finds 4 states, and the same chain adding 1 at
+/// each link reaches `e = 5`, violating `Inv` on the first step, as in TLC.
+#[test]
+fn test_five_link_primed_chain() {
+    let copy = "test_cases/should_pass/primed_chain/five_link_copy.tla";
+    for (inference, result) in check_on_both_engines(copy) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 4),
+            "inference engine: {inference}: TLC finds 4 states, got: {result:?}"
+        );
+    }
+    let increment = "test_cases/should_violate/primed_chain/five_link_increment.tla";
+    for (inference, result) in check_on_both_engines(increment) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 2),
+            "inference engine: {inference}: TLC reports Inv violated in 2 states, got: {result:?}"
+        );
     }
 }

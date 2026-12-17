@@ -398,14 +398,60 @@ impl Parser {
     }
 
     /// Whether `body` primes `param`, bound to `arg`
-    /// ([`crate::eval::primes_parameter`]): passing it to an instance counts only
-    /// when `arg` may read a state variable (it names a variable or a definition,
-    /// or calls an instance), as an instance can prime nothing else.
+    /// ([`crate::eval::primes_parameter`]), or passes it to a parameterized
+    /// instance as an argument that a `WITH` substitution uses, when `arg` may read
+    /// a state variable (it names a variable or a definition, or calls an
+    /// instance): the instance may prime that substitution, and so the argument.
     fn primes_argument(&self, body: &Expr, param: &Arc<str>, arg: &Expr) -> bool {
         let no_defs = crate::eval::Definitions::new();
-        let params = std::slice::from_ref(param);
-        crate::eval::primes_parameter_outside_instances(body, params, &no_defs)
-            || (self.may_read_state(arg) && crate::eval::primes_parameter(body, params, &no_defs))
+        crate::eval::primes_parameter(body, std::slice::from_ref(param), &no_defs)
+            || (self.may_read_state(arg) && self.passes_to_substitution(body, param))
+    }
+
+    /// Whether `body` passes `param`, directly or through a `LET` name bound to an
+    /// expression of it, as an argument of a parameterized instance `P(args)` whose
+    /// parameter at that position a `WITH` substitution of `P` uses. An instance
+    /// this module does not declare (`P!Q`, declared in an instanced module)
+    /// counts.
+    fn passes_to_substitution(&self, body: &Expr, param: &Arc<str>) -> bool {
+        crate::eval::refers_through_definitions(body, &crate::eval::Definitions::new(), &|node| {
+            match node {
+                Expr::QualifiedCall(instance, _, _) => match instance.as_ref() {
+                    Expr::FnCall(name, instance_args) => {
+                        instance_args
+                            .iter()
+                            .enumerate()
+                            .any(|(index, instance_arg)| {
+                                crate::eval::expr_references(instance_arg, param)
+                                    && self.instance_parameter_substituted(name, index)
+                            })
+                    }
+                    _ => false,
+                },
+                Expr::Let(bound, binding, let_body) => {
+                    crate::eval::expr_references(binding, param)
+                        && self.passes_to_substitution(let_body, bound)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Whether a `WITH` substitution of the parameterized instance `name` uses its
+    /// parameter at `index`; for an instance not declared here, whether it may.
+    fn instance_parameter_substituted(&self, name: &Arc<str>, index: usize) -> bool {
+        match self
+            .instances
+            .iter()
+            .find(|declared| declared.alias.as_ref() == Some(name))
+        {
+            Some(declared) => declared.params.get(index).is_some_and(|instance_param| {
+                declared.substitutions.iter().any(|(_, substituted)| {
+                    crate::eval::expr_references(substituted, instance_param)
+                })
+            }),
+            None => true,
+        }
     }
 
     fn may_read_state(&self, arg: &Expr) -> bool {
