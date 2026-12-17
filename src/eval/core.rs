@@ -390,6 +390,11 @@ fn in_next_state(
     })
 }
 
+/// Evaluates one node by handing it to the function for its kind. Each kind
+/// has its own function so that the frame of this recursive function stays
+/// small: an unoptimized build reserves a stack slot for every local of every
+/// arm of a `match`, which made each nested evaluation take about 100 KiB of
+/// stack when the arms were written inline.
 fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| s.borrow_mut().eval_calls += 1);
@@ -397,436 +402,87 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     match expr {
         Expr::Lit(v) => Ok(v.clone()),
 
-        Expr::Var(name) => {
-            if let Some(val) = env.get(name) {
-                return Ok(val.clone());
-            }
-            if let Some((params, body)) = defs.get(name)
-                && params.is_empty()
-            {
-                return match FunctionDefinition::of(body) {
-                    Some(definition) => function_value(Some(name), &definition, env, defs),
-                    None => eval(body, env, defs),
-                };
-            }
-            Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
-        }
+        Expr::Var(name) => var_value(name, env, defs),
 
-        Expr::Prime(name) => {
-            let primed = crate::intern::primed_name(name);
-            if let Some(val) = env.get(&primed) {
-                return Ok(val.clone());
-            }
-            if let Some((params, body)) = defs.get(name)
-                && params.is_empty()
-            {
-                if let Some(definition) = FunctionDefinition::of(body) {
-                    if is_rigid_function(&definition, defs) {
-                        return function_value(Some(name), &definition, env, defs);
-                    }
-                    return in_next_state(name, env, |env| {
-                        function_value_anew(Some(name), &definition, env, defs)
-                    });
-                }
-                return in_next_state(name, env, |env| eval(body, env, defs));
-            }
-            if let Some(value) = env.get(name)
-                && super::global_state::is_rigid_name(name)
-            {
-                return Ok(value.clone());
-            }
-            Err(EvalError::undefined_var_with_env(primed, env, defs))
-        }
+        Expr::Prime(name) => prime_value(name, env, defs),
 
-        Expr::And(l, r) => {
-            let lv = eval_bool(l, env, defs)?;
-            if !lv {
-                return Ok(Value::Bool(false));
-            }
-            let rv = eval_bool(r, env, defs)?;
-            Ok(Value::Bool(rv))
-        }
+        Expr::And(l, r) => and_value(l, r, env, defs),
 
-        Expr::Or(l, r) => {
-            let lv = eval_bool(l, env, defs)?;
-            if lv {
-                return Ok(Value::Bool(true));
-            }
-            let rv = eval_bool(r, env, defs)?;
-            Ok(Value::Bool(rv))
-        }
+        Expr::Or(l, r) => or_value(l, r, env, defs),
 
-        Expr::Not(e) => {
-            let v = eval_bool(e, env, defs)?;
-            Ok(Value::Bool(!v))
-        }
+        Expr::Not(e) => not_value(e, env, defs),
 
-        Expr::Implies(l, r) => {
-            let lv = eval_bool(l, env, defs)?;
-            if !lv {
-                return Ok(Value::Bool(true));
-            }
-            let rv = eval_bool(r, env, defs)?;
-            Ok(Value::Bool(rv))
-        }
+        Expr::Implies(l, r) => implies_value(l, r, env, defs),
 
-        Expr::Equiv(l, r) => {
-            let lv = eval_bool(l, env, defs)?;
-            let rv = eval_bool(r, env, defs)?;
-            Ok(Value::Bool(lv == rv))
-        }
+        Expr::Equiv(l, r) => equiv_value(l, r, env, defs),
 
-        Expr::Eq(l, r) => {
-            let lv = eval(l, env, defs)?;
-            let rv = eval(r, env, defs)?;
-            Ok(Value::Bool(operands_equal(&lv, &rv)?))
-        }
+        Expr::Eq(l, r) => eq_value(l, r, env, defs),
 
-        Expr::Neq(l, r) => {
-            let lv = eval(l, env, defs)?;
-            let rv = eval(r, env, defs)?;
-            Ok(Value::Bool(!operands_equal(&lv, &rv)?))
-        }
+        Expr::Neq(l, r) => neq_value(l, r, env, defs),
 
-        Expr::In(elem, set) => {
-            let ev = eval(elem, env, defs)?;
-            let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
-            Ok(Value::Bool(member))
-        }
+        Expr::In(elem, set) => in_value(elem, set, env, defs),
 
-        Expr::NotIn(elem, set) => {
-            let ev = eval(elem, env, defs)?;
-            let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
-            Ok(Value::Bool(!member))
-        }
+        Expr::NotIn(elem, set) => not_in_value(elem, set, env, defs),
 
-        Expr::Add(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            lv.checked_add(rv)
-                .map(Value::Int)
-                .ok_or_else(|| EvalError::domain_error("integer overflow in addition"))
-        }
+        Expr::Add(l, r) => add_value(l, r, env, defs),
 
-        Expr::Sub(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            lv.checked_sub(rv)
-                .map(Value::Int)
-                .ok_or_else(|| EvalError::domain_error("integer overflow in subtraction"))
-        }
+        Expr::Sub(l, r) => sub_value(l, r, env, defs),
 
-        Expr::Mul(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            lv.checked_mul(rv)
-                .map(Value::Int)
-                .ok_or_else(|| EvalError::domain_error("integer overflow in multiplication"))
-        }
+        Expr::Mul(l, r) => mul_value(l, r, env, defs),
 
-        Expr::Div(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            if rv == 0 {
-                return Err(EvalError::division_by_zero());
-            }
-            floor_div(lv, rv)
-                .map(Value::Int)
-                .ok_or_else(|| EvalError::domain_error("integer overflow in division"))
-        }
+        Expr::Div(l, r) => div_value(l, r, env, defs),
 
-        Expr::Mod(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            if rv <= 0 {
-                return Err(EvalError::domain_error(format!(
-                    "The second argument of % should be a positive number, but instead it is: {rv}"
-                )));
-            }
-            Ok(Value::Int(floor_mod(lv, rv)))
-        }
+        Expr::Mod(l, r) => mod_value(l, r, env, defs),
 
-        Expr::BitwiseAnd(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            Ok(Value::Int(lv & rv))
-        }
+        Expr::BitwiseAnd(l, r) => bitwise_and_value(l, r, env, defs),
 
-        Expr::TransitiveClosure(rel_expr) => {
-            let rel = eval_set(rel_expr, env, defs)?;
-            let mut result = rel.clone();
-            let mut changed = true;
-            while changed {
-                changed = false;
-                let pairs: Vec<_> = result.iter().cloned().collect();
-                for p1 in &pairs {
-                    for p2 in &pairs {
-                        if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
-                            && t1.len() == 2
-                            && t2.len() == 2
-                            && t1[1] == t2[0]
-                        {
-                            let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
-                            if !result.contains(&new_pair) {
-                                result.insert(new_pair);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(Value::set(result))
-        }
+        Expr::TransitiveClosure(rel_expr) => transitive_closure_value(rel_expr, env, defs),
 
         Expr::ReflexiveTransitiveClosure(rel_expr) => {
-            let rel = eval_set(rel_expr, env, defs)?;
-            let mut result = rel.clone();
-            let mut changed = true;
-            while changed {
-                changed = false;
-                let pairs: Vec<_> = result.iter().cloned().collect();
-                for p1 in &pairs {
-                    for p2 in &pairs {
-                        if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
-                            && t1.len() == 2
-                            && t2.len() == 2
-                            && t1[1] == t2[0]
-                        {
-                            let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
-                            if !result.contains(&new_pair) {
-                                result.insert(new_pair);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-            for pair in result.clone() {
-                if let Value::Tuple(t) = pair
-                    && t.len() == 2
-                {
-                    result.insert(Value::tuple(vec![t[0].clone(), t[0].clone()]));
-                    result.insert(Value::tuple(vec![t[1].clone(), t[1].clone()]));
-                }
-            }
-            Ok(Value::set(result))
+            reflexive_transitive_closure_value(rel_expr, env, defs)
         }
 
         Expr::ActionCompose(_, _) => Err(EvalError::domain_error(
             "action composition (\\cdot) cannot be evaluated in explicit-state model checking",
         )),
 
-        Expr::Exp(base, exp) => {
-            let b = eval_int(base, env, defs)?;
-            let e = eval_int(exp, env, defs)?;
-            if e < 0 {
-                return Err(EvalError::domain_error("negative exponent"));
-            }
-            let exponent = u32::try_from(e)
-                .map_err(|_| EvalError::domain_error("integer overflow in exponentiation"))?;
-            b.checked_pow(exponent)
-                .map(Value::Int)
-                .ok_or_else(|| EvalError::domain_error("integer overflow in exponentiation"))
-        }
+        Expr::Exp(base, exp) => exp_value(base, exp, env, defs),
 
-        Expr::Neg(e) => {
-            let v = eval_int(e, env, defs)?;
-            v.checked_neg()
-                .map(Value::Int)
-                .ok_or_else(|| EvalError::domain_error("integer overflow in negation"))
-        }
+        Expr::Neg(e) => neg_value(e, env, defs),
 
-        Expr::Lt(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            Ok(Value::Bool(lv < rv))
-        }
+        Expr::Lt(l, r) => lt_value(l, r, env, defs),
 
-        Expr::Le(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            Ok(Value::Bool(lv <= rv))
-        }
+        Expr::Le(l, r) => le_value(l, r, env, defs),
 
-        Expr::Gt(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            Ok(Value::Bool(lv > rv))
-        }
+        Expr::Gt(l, r) => gt_value(l, r, env, defs),
 
-        Expr::Ge(l, r) => {
-            let lv = eval_int(l, env, defs)?;
-            let rv = eval_int(r, env, defs)?;
-            Ok(Value::Bool(lv >= rv))
-        }
+        Expr::Ge(l, r) => ge_value(l, r, env, defs),
 
-        Expr::SetEnum(elems) => {
-            let mut set = BTreeSet::new();
-            for e in elems {
-                set.insert(eval(e, env, defs)?);
-            }
-            Ok(Value::set(set))
-        }
+        Expr::SetEnum(elems) => set_enum_value(elems, env, defs),
 
-        Expr::SetRange(lo, hi) => {
-            let l = eval_int(lo, env, defs)?;
-            let h = eval_int(hi, env, defs)?;
-            let set: BTreeSet<Value> = (l..=h).map(Value::Int).collect();
-            Ok(Value::set(set))
-        }
+        Expr::SetRange(lo, hi) => set_range_value(lo, hi, env, defs),
 
         Expr::SetFilter(var, domain, predicate) => {
-            if let Expr::Powerset(inner) = domain.as_ref()
-                && let Some(constraint) = detect_cardinality_constraint(predicate, var, env, defs)
-            {
-                let base_set = eval_set(inner, env, defs)?;
-                let elements: Vec<_> = base_set.into_iter().collect();
-                return Ok(Value::set(generate_subsets_with_constraint(
-                    &elements, constraint,
-                )));
-            }
-
-            let domain_vals = eval_set(domain, env, defs)?;
-            let mut result = BTreeSet::new();
-            let prev = env.remove(var);
-            for val in domain_vals {
-                env.insert(var.clone(), val.clone());
-                if eval_bool(predicate, env, defs)? {
-                    result.insert(val);
-                }
-            }
-            match prev {
-                Some(old) => {
-                    env.insert(var.clone(), old);
-                }
-                None => {
-                    env.remove(var);
-                }
-            }
-            Ok(Value::set(result))
+            set_filter_value(var, domain, predicate, env, defs)
         }
 
-        Expr::SetMap(var, domain, body) => {
-            let domain_vals = eval_set(domain, env, defs)?;
-            let mut result = BTreeSet::new();
-            let prev = env.remove(var);
-            for val in domain_vals {
-                env.insert(var.clone(), val);
-                result.insert(eval(body, env, defs)?);
-            }
-            match prev {
-                Some(old) => {
-                    env.insert(var.clone(), old);
-                }
-                None => {
-                    env.remove(var);
-                }
-            }
-            Ok(Value::set(result))
-        }
+        Expr::SetMap(var, domain, body) => set_map_value(var, domain, body, env, defs),
 
-        Expr::Union(l, r) => {
-            let ls = eval_set(l, env, defs)?;
-            let rs = eval_set(r, env, defs)?;
-            Ok(Value::set(ls.union(&rs).cloned().collect()))
-        }
+        Expr::Union(l, r) => union_value(l, r, env, defs),
 
-        Expr::Intersect(l, r) => {
-            let ls = eval_set(l, env, defs)?;
-            let rs = eval_set(r, env, defs)?;
-            Ok(Value::set(ls.intersection(&rs).cloned().collect()))
-        }
+        Expr::Intersect(l, r) => intersect_value(l, r, env, defs),
 
-        Expr::SetMinus(l, r) => {
-            let ls = eval_set(l, env, defs)?;
-            let rs = eval_set(r, env, defs)?;
-            Ok(Value::set(ls.difference(&rs).cloned().collect()))
-        }
+        Expr::SetMinus(l, r) => set_minus_value(l, r, env, defs),
 
-        Expr::Cartesian(operands) => {
-            let sets: Vec<BTreeSet<Value>> = operands
-                .iter()
-                .map(|op| eval_set(op, env, defs))
-                .collect::<Result<_>>()?;
-            let mut acc: Vec<Vec<Value>> = vec![Vec::new()];
-            for s in &sets {
-                let mut next = Vec::with_capacity(acc.len() * s.len());
-                for prefix in &acc {
-                    for v in s {
-                        let mut t = prefix.clone();
-                        t.push(v.clone());
-                        next.push(t);
-                    }
-                }
-                acc = next;
-            }
-            Ok(Value::set(acc.into_iter().map(Value::tuple).collect()))
-        }
+        Expr::Cartesian(operands) => cartesian_value(operands, env, defs),
 
-        Expr::Subset(l, r) => {
-            if is_symbolic_set_expr(r, env, defs)? {
-                let ls = eval_set(l, env, defs)?;
-                for elem in &ls {
-                    if !in_set_symbolic(elem, r, env, defs)? {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                return Ok(Value::Bool(true));
-            }
-            let ls = eval_set(l, env, defs)?;
-            match eval(r, env, defs)? {
-                Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs))),
-                Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
-                other => Err(EvalError::type_mismatch("Set", other)),
-            }
-        }
+        Expr::Subset(l, r) => subset_value(l, r, env, defs),
 
-        Expr::ProperSubset(l, r) => {
-            if is_symbolic_set_expr(r, env, defs)? {
-                let ls = eval_set(l, env, defs)?;
-                for elem in &ls {
-                    if !in_set_symbolic(elem, r, env, defs)? {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                return Ok(Value::Bool(true));
-            }
-            let ls = eval_set(l, env, defs)?;
-            match eval(r, env, defs)? {
-                Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs) && *rs != ls)),
-                Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
-                other => Err(EvalError::type_mismatch("Set", other)),
-            }
-        }
+        Expr::ProperSubset(l, r) => proper_subset_value(l, r, env, defs),
 
-        Expr::Powerset(e) => {
-            let s = eval_set(e, env, defs)?;
-            let elements: Vec<_> = s.into_iter().collect();
-            let n = elements.len();
-            let max = crate::eval::enum_caps().powerset;
-            if n > max {
-                return Err(EvalError::domain_error(format!(
-                    "SUBSET of set with {} elements is too large (max {})",
-                    n, max
-                )));
-            }
-            let mut result = BTreeSet::new();
-            for mask in 0..(1u64 << n) {
-                let mut subset = BTreeSet::new();
-                for (i, elem) in elements.iter().enumerate() {
-                    if mask & (1 << i) != 0 {
-                        subset.insert(elem.clone());
-                    }
-                }
-                result.insert(Value::set(subset));
-            }
-            Ok(Value::set(result))
-        }
+        Expr::Powerset(e) => powerset_value(e, env, defs),
 
-        Expr::Cardinality(e) => {
-            let s = eval_set(e, env, defs)?;
-            Ok(Value::Int(s.len() as i64))
-        }
+        Expr::Cardinality(e) => cardinality_value(e, env, defs),
 
         Expr::IsFiniteSet(e) => match eval(e, env, defs)? {
             Value::IntSet(_) => Ok(Value::Bool(false)),
@@ -834,104 +490,13 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             other => Err(EvalError::type_mismatch("Set", other)),
         },
 
-        Expr::BigUnion(e) => {
-            let outer = eval_set(e, env, defs)?;
-            let mut result = BTreeSet::new();
-            for val in outer {
-                match val {
-                    Value::Set(inner) => {
-                        for v in Arc::unwrap_or_clone(inner) {
-                            result.insert(v);
-                        }
-                    }
-                    Value::IntSet(d) => {
-                        return Err(EvalError::domain_error(format!(
-                            "cannot enumerate the infinite set {}",
-                            d.name()
-                        )));
-                    }
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            expected: "Set",
-                            got: other,
-                            context: Some("UNION element"),
-                            span: None,
-                        });
-                    }
-                }
-            }
-            Ok(Value::set(result))
-        }
+        Expr::BigUnion(e) => big_union_value(e, env, defs),
 
-        Expr::Exists(var, domain, body) => {
-            let dom = eval_set(domain, env, defs)?;
-            let prev = env.remove(var);
-            let mut found = false;
-            for val in dom {
-                env.insert(var.clone(), val);
-                let b = eval_bool(body, env, defs)?;
-                if b {
-                    found = true;
-                    break;
-                }
-            }
-            match prev {
-                Some(old) => {
-                    env.insert(var.clone(), old);
-                }
-                None => {
-                    env.remove(var);
-                }
-            }
-            Ok(Value::Bool(found))
-        }
+        Expr::Exists(var, domain, body) => exists_value(var, domain, body, env, defs),
 
-        Expr::Forall(var, domain, body) => {
-            let dom = eval_set(domain, env, defs)?;
-            let prev = env.remove(var);
-            let mut holds = true;
-            for val in dom {
-                env.insert(var.clone(), val);
-                if !eval_bool(body, env, defs)? {
-                    holds = false;
-                    break;
-                }
-            }
-            match prev {
-                Some(old) => {
-                    env.insert(var.clone(), old);
-                }
-                None => {
-                    env.remove(var);
-                }
-            }
-            Ok(Value::Bool(holds))
-        }
+        Expr::Forall(var, domain, body) => forall_value(var, domain, body, env, defs),
 
-        Expr::Choose(var, domain, body) => {
-            let dom = eval_set(domain, env, defs)?;
-            let prev = env.remove(var);
-            let mut chosen = None;
-            for val in &dom {
-                env.insert(var.clone(), val.clone());
-                if eval_bool(body, env, defs)? {
-                    chosen = Some(val.clone());
-                    break;
-                }
-            }
-            match prev {
-                Some(old) => {
-                    env.insert(var.clone(), old);
-                }
-                None => {
-                    env.remove(var);
-                }
-            }
-            if let Some(v) = chosen {
-                return Ok(v);
-            }
-            Err(EvalError::empty_choose())
-        }
+        Expr::Choose(var, domain, body) => choose_value(var, domain, body, env, defs),
 
         Expr::Unbounded(quantifier @ (Quantifier::Forall | Quantifier::Exists), var) => {
             Err(EvalError::domain_error(format!(
@@ -949,687 +514,85 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
              bound it (CHOOSE {var} \\in S : ...) or override its definition with a model value in the cfg"
         ))),
 
-        Expr::FnApp(f, arg) => {
-            if let Expr::Lambda(params, body) = f.as_ref() {
-                if params.len() != 1 {
-                    return Err(EvalError::domain_error(format!(
-                        "lambda expects {} args for [], got 1",
-                        params.len()
-                    )));
-                }
-                let av = eval(arg, env, defs)?;
-                let prev = env.insert(params[0].clone(), av);
-                let result = eval(body, env, defs);
-                match prev {
-                    Some(old) => {
-                        env.insert(params[0].clone(), old);
-                    }
-                    None => {
-                        env.remove(&params[0]);
-                    }
-                }
-                return result;
-            }
-            if let Some(result) = apply_function_definition_at(f, Argument::Expr(arg), env, defs) {
-                return result;
-            }
-            let fval = eval(f, env, defs)?;
-            let av = eval(arg, env, defs)?;
-            apply_fn_value(fval, av)
-        }
+        Expr::FnApp(f, arg) => fn_app_value(f, arg, env, defs),
 
         Expr::Lambda(_params, _body) => Err(EvalError::domain_error(
             "lambda expression cannot be evaluated directly; must be applied",
         )),
 
-        Expr::FnDef(param, domain, body) => {
-            let definition = FunctionDefinition {
-                param,
-                domain,
-                body,
-            };
-            function_value(None, &definition, env, defs)
-        }
+        Expr::FnDef(param, domain, body) => fn_def_value(param, domain, body, env, defs),
 
-        Expr::FnCall(name, args) => {
-            match name.as_ref() {
-                "BitAnd" => {
-                    if args.len() != 2 {
-                        return Err(EvalError::domain_error(format!(
-                            "BitAnd expects 2 args, got {}",
-                            args.len()
-                        )));
-                    }
-                    let a = eval_int(&args[0], env, defs)?;
-                    let b = eval_int(&args[1], env, defs)?;
-                    return Ok(Value::Int(a & b));
-                }
-                "BitOr" => {
-                    if args.len() != 2 {
-                        return Err(EvalError::domain_error(format!(
-                            "BitOr expects 2 args, got {}",
-                            args.len()
-                        )));
-                    }
-                    let a = eval_int(&args[0], env, defs)?;
-                    let b = eval_int(&args[1], env, defs)?;
-                    return Ok(Value::Int(a | b));
-                }
-                "BitXor" => {
-                    if args.len() != 2 {
-                        return Err(EvalError::domain_error(format!(
-                            "BitXor expects 2 args, got {}",
-                            args.len()
-                        )));
-                    }
-                    let a = eval_int(&args[0], env, defs)?;
-                    let b = eval_int(&args[1], env, defs)?;
-                    return Ok(Value::Int(a ^ b));
-                }
-                "BitNot" => {
-                    if args.len() != 1 {
-                        return Err(EvalError::domain_error(format!(
-                            "BitNot expects 1 arg, got {}",
-                            args.len()
-                        )));
-                    }
-                    let a = eval_int(&args[0], env, defs)?;
-                    return Ok(Value::Int(!a));
-                }
-                "ShiftLeft" | "LeftShift" => {
-                    if args.len() != 2 {
-                        return Err(EvalError::domain_error(format!(
-                            "{} expects 2 args, got {}",
-                            name,
-                            args.len()
-                        )));
-                    }
-                    let a = eval_int(&args[0], env, defs)?;
-                    let b = eval_int(&args[1], env, defs)?;
-                    if !(0..=63).contains(&b) {
-                        return Err(EvalError::domain_error(format!(
-                            "shift amount {} out of range (0-63)",
-                            b
-                        )));
-                    }
-                    return Ok(Value::Int(a << b));
-                }
-                "ShiftRight" | "RightShift" => {
-                    if args.len() != 2 {
-                        return Err(EvalError::domain_error(format!(
-                            "{} expects 2 args, got {}",
-                            name,
-                            args.len()
-                        )));
-                    }
-                    let a = eval_int(&args[0], env, defs)?;
-                    let b = eval_int(&args[1], env, defs)?;
-                    if !(0..=63).contains(&b) {
-                        return Err(EvalError::domain_error(format!(
-                            "shift amount {} out of range (0-63)",
-                            b
-                        )));
-                    }
-                    return Ok(Value::Int(a >> b));
-                }
-                _ => {}
-            }
-            if let Some((params, body)) = defs.get(name) {
-                if args.len() != params.len() {
-                    return Err(EvalError::domain_error(format!(
-                        "function {} expects {} args, got {}",
-                        name,
-                        params.len(),
-                        args.len()
-                    )));
-                }
-                if args
-                    .iter()
-                    .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
-                    || super::ast_utils::operator_primes_parameter(params, body, defs)
-                {
-                    return eval_substituted(body, params, args, env, defs);
-                }
-                eval_call(body, params, args, env, defs, defs, false)
-            } else {
-                Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
-            }
-        }
+        Expr::FnCall(name, args) => fn_call_value(name, args, env, defs),
 
-        Expr::FnMerge(left, right) => {
-            let lv = eval(left, env, defs)?;
-            let rv = eval(right, env, defs)?;
-            match (lv.as_function_map(), rv.as_function_map()) {
-                (Some(mut lf), Some(rf)) => {
-                    for (k, v) in rf {
-                        lf.entry(k).or_insert(v);
-                    }
-                    Ok(Value::func(lf))
-                }
-                _ => Err(EvalError::TypeMismatch {
-                    expected: "Fn @@ Fn",
-                    got: Value::tuple(vec![lv, rv]),
-                    context: Some("function merge"),
-                    span: None,
-                }),
-            }
-        }
+        Expr::FnMerge(left, right) => fn_merge_value(left, right, env, defs),
 
-        Expr::SingleFn(key, val) => {
-            let k = eval(key, env, defs)?;
-            let v = eval(val, env, defs)?;
-            let mut f = BTreeMap::new();
-            f.insert(k, v);
-            Ok(Value::func(f))
-        }
+        Expr::SingleFn(key, val) => single_fn_value(key, val, env, defs),
 
-        Expr::CustomOp(name, left, right) => {
-            if let Some((params, body)) = defs.get(name) {
-                if params.len() != 2 {
-                    return Err(EvalError::domain_error(format!(
-                        "infix operator {} is defined with {} parameters, expected 2",
-                        crate::ast::infix_display(name),
-                        params.len()
-                    )));
-                }
-                if super::ast_utils::operator_primes_parameter(params, body, defs) {
-                    let args = [(**left).clone(), (**right).clone()];
-                    return eval_substituted(body, params, &args, env, defs);
-                }
-                eval_call(
-                    body,
-                    params,
-                    &[left.as_ref(), right.as_ref()],
-                    env,
-                    defs,
-                    defs,
-                    false,
-                )
-            } else {
-                Err(EvalError::domain_error(format!(
-                    "undefined custom operator: {}",
-                    crate::ast::infix_display(name)
-                )))
-            }
-        }
+        Expr::CustomOp(name, left, right) => custom_op_value(name, left, right, env, defs),
 
-        Expr::Except(f, updates) => {
-            let base = eval(f, env, defs)?;
-            let mut result = base.clone();
-
-            for (keys, val) in updates {
-                let mut key_vals = Vec::new();
-                for k in keys {
-                    key_vals.push(eval(k, env, defs)?);
-                }
-
-                let old_val = get_nested(&result, &key_vals)?;
-                let at_key: Arc<str> = "@".into();
-                let prev_at = env.insert(at_key.clone(), old_val);
-                let v = eval(val, env, defs)?;
-                match prev_at {
-                    Some(old) => {
-                        env.insert(at_key, old);
-                    }
-                    None => {
-                        env.remove(&at_key);
-                    }
-                }
-
-                if !result.is_function() {
-                    return Err(EvalError::domain_error(
-                        "EXCEPT requires a record, function or sequence",
-                    ));
-                }
-                result = update_nested_value(&result, &key_vals, v)?;
-            }
-            Ok(result)
-        }
+        Expr::Except(f, updates) => except_value(f, updates, env, defs),
 
         Expr::Unparsed(unparsed) => Err(EvalError::unparsed(unparsed)),
 
-        Expr::OldValue => {
-            let at_key: Arc<str> = "@".into();
-            env.get(&at_key)
-                .cloned()
-                .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
-        }
+        Expr::OldValue => old_value_value(env),
 
-        Expr::Domain(f) => {
-            let definition = match f.as_ref() {
-                Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs),
-                Expr::FnDef(..) => FunctionDefinition::of(f),
-                _ => None,
-            };
-            if let Some(definition) = definition {
-                return eval(definition.domain, env, defs);
-            }
-            let fv = eval(f, env, defs)?;
-            match fv {
-                Value::Fn(fmap) => {
-                    let dom: BTreeSet<Value> = fmap.keys().cloned().collect();
-                    Ok(Value::set(dom))
-                }
-                Value::Tuple(seq) => {
-                    let dom: BTreeSet<Value> =
-                        (1..=seq.len()).map(|i| Value::Int(i as i64)).collect();
-                    Ok(Value::set(dom))
-                }
-                Value::Record(rec) => {
-                    let dom: BTreeSet<Value> = rec.keys().map(|f| Value::Str(f.clone())).collect();
-                    Ok(Value::set(dom))
-                }
-                other => Err(EvalError::type_mismatch_ctx(
-                    "Fn, Sequence or Record",
-                    other,
-                    "DOMAIN",
-                )),
-            }
-        }
+        Expr::Domain(f) => domain_value(f, env, defs),
 
-        Expr::FunctionSet(domain, codomain) => {
-            let dom = eval_set(domain, env, defs)?;
-            let cod = eval_set(codomain, env, defs)?;
+        Expr::FunctionSet(domain, codomain) => function_set_value(domain, codomain, env, defs),
 
-            fn enumerate_functions(
-                keys: &[Value],
-                codomain: &BTreeSet<Value>,
-            ) -> Vec<BTreeMap<Value, Value>> {
-                if keys.is_empty() {
-                    return vec![BTreeMap::new()];
-                }
-                let key = &keys[0];
-                let rest = &keys[1..];
-                let sub_fns = enumerate_functions(rest, codomain);
-                let mut result = Vec::new();
-                for val in codomain {
-                    for sub_fn in &sub_fns {
-                        let mut f = sub_fn.clone();
-                        f.insert(key.clone(), val.clone());
-                        result.push(f);
-                    }
-                }
-                result
-            }
+        Expr::RecordLit(fields) => record_lit_value(fields, env, defs),
 
-            let keys: Vec<Value> = dom.into_iter().collect();
-            let functions = enumerate_functions(&keys, &cod);
-            let set: BTreeSet<Value> = functions
-                .into_iter()
-                .map(|f| fn_as_tuple(&f).map(Value::tuple).unwrap_or(Value::func(f)))
-                .collect();
-            Ok(Value::set(set))
-        }
+        Expr::RecordSet(fields) => record_set_value(fields, env, defs),
 
-        Expr::RecordLit(fields) => {
-            let mut rec = BTreeMap::new();
-            for (name, expr) in fields {
-                rec.insert(name.clone(), eval(expr, env, defs)?);
-            }
-            Ok(Value::record(rec))
-        }
+        Expr::RecordAccess(rec, field) => record_access_value(rec, field, env, defs),
 
-        Expr::RecordSet(fields) => {
-            let mut field_domains: Vec<(Arc<str>, Vec<Value>)> = Vec::new();
-            for (name, domain_expr) in fields {
-                let domain = eval_set(domain_expr, env, defs)?;
-                field_domains.push((name.clone(), domain.into_iter().collect()));
-            }
-            let result = cartesian_product_records(&field_domains);
-            Ok(Value::set(result.into_iter().map(Value::record).collect()))
-        }
+        Expr::TupleLit(elems) => tuple_lit_value(elems, env, defs),
 
-        Expr::RecordAccess(rec, field) => {
-            let rv = eval_record(rec, env, defs)?;
-            rv.get(field)
-                .cloned()
-                .ok_or_else(|| EvalError::domain_error(format!("field '{}' not in record", field)))
-        }
-
-        Expr::TupleLit(elems) => {
-            let mut tup = Vec::new();
-            for e in elems {
-                tup.push(eval(e, env, defs)?);
-            }
-            Ok(Value::tuple(tup))
-        }
-
-        Expr::TupleAccess(tup, idx) => {
-            let position = Argument::Value(Value::Int((*idx + 1) as i64));
-            if let Some(result) = apply_function_definition_at(tup, position, env, defs) {
-                return result;
-            }
-            let v = eval(tup, env, defs)?;
-            match v {
-                Value::Tuple(tv) => tv.get(*idx).cloned().ok_or_else(|| {
-                    EvalError::domain_error(format!(
-                        "sequence index {} out of bounds (sequence has {} elements)",
-                        idx + 1,
-                        tv.len()
-                    ))
-                }),
-                Value::Fn(fv) => {
-                    let key = Value::Int((*idx + 1) as i64);
-                    fv.get(&key).cloned().ok_or_else(|| {
-                        EvalError::domain_error(format!("key {} not in function domain", idx + 1))
-                    })
-                }
-                other => Err(EvalError::TypeMismatch {
-                    expected: "Tuple or Fn",
-                    got: other,
-                    context: Some("tuple access"),
-                    span: None,
-                }),
-            }
-        }
+        Expr::TupleAccess(tup, idx) => tuple_access_value(tup, *idx, env, defs),
 
         Expr::Len(seq) => Ok(Value::Int(
             Sequence::from_value(eval(seq, env, defs)?)?.len() as i64,
         )),
 
-        Expr::Head(seq) => {
-            let tv = eval_tuple(seq, env, defs)?;
-            tv.first()
-                .cloned()
-                .ok_or_else(|| EvalError::domain_error("Head of empty sequence"))
-        }
+        Expr::Head(seq) => head_value(seq, env, defs),
 
-        Expr::Tail(seq) => {
-            let sequence = Sequence::from_value(eval(seq, env, defs)?)?;
-            match sequence.len() {
-                0 => Err(EvalError::domain_error("Tail of empty sequence")),
-                len => Ok(sequence.slice(1..len)),
-            }
-        }
+        Expr::Tail(seq) => tail_value(seq, env, defs),
 
-        Expr::Append(seq, elem) => {
-            let mut tv = eval_tuple(seq, env, defs)?;
-            let ev = eval(elem, env, defs)?;
-            tv.push(ev);
-            Ok(Value::tuple(tv))
-        }
+        Expr::Append(seq, elem) => append_value(seq, elem, env, defs),
 
-        Expr::Concat(seq1, seq2) => {
-            let first = Sequence::from_value(eval(seq1, env, defs)?)?;
-            let second = Sequence::from_value(eval(seq2, env, defs)?)?;
-            match (first, second) {
-                (Sequence::Str(a), Sequence::Str(b)) => {
-                    Ok(Value::Str(Arc::from(format!("{a}{b}"))))
-                }
-                (Sequence::Tuple(a), Sequence::Tuple(b)) => {
-                    Ok(Value::tuple([a.as_slice(), b.as_slice()].concat()))
-                }
-                (Sequence::Str(_), Sequence::Tuple(b)) => Err(EvalError::TypeMismatch {
-                    expected: "Str",
-                    got: Value::Tuple(b),
-                    context: Some("\\o with a string operand"),
-                    span: None,
-                }),
-                (Sequence::Tuple(_), Sequence::Str(b)) => Err(EvalError::TypeMismatch {
-                    expected: "Tuple",
-                    got: Value::Str(b),
-                    context: Some("\\o with a sequence operand"),
-                    span: None,
-                }),
-            }
-        }
+        Expr::Concat(seq1, seq2) => concat_value(seq1, seq2, env, defs),
 
-        Expr::SubSeq(seq, start, end) => {
-            let sequence = Sequence::from_value(eval(seq, env, defs)?)?;
-            let first = eval_int(start, env, defs)?;
-            let last = eval_int(end, env, defs)?;
-            Ok(sequence.slice(subseq_range(first, last, sequence.len())?))
-        }
+        Expr::SubSeq(seq, start, end) => sub_seq_value(seq, start, end, env, defs),
 
-        Expr::SelectSeq(seq, test) => {
-            let arity = match test.as_ref() {
-                Expr::Lambda(params, _) => Some(params.len()),
-                Expr::Var(name) => defs.get(name).map(|(params, _)| params.len()),
-                _ => None,
-            };
-            if let Some(arity) = arity.filter(|&arity| arity != 1) {
-                return Err(EvalError::domain_error(format!(
-                    "SelectSeq test expects 1 parameter, got {arity}"
-                )));
-            }
-            let tv = eval_tuple(seq, env, defs)?;
-            let mut result = Vec::new();
-            for elem in tv {
-                let keep = if let Expr::Lambda(params, body) = test.as_ref() {
-                    let prev = env.insert(params[0].clone(), elem.clone());
-                    let b = eval_bool(body, env, defs)?;
-                    match prev {
-                        Some(old) => {
-                            env.insert(params[0].clone(), old);
-                        }
-                        None => {
-                            env.remove(&params[0]);
-                        }
-                    }
-                    b
-                } else {
-                    let call =
-                        operator_call(test, vec![Expr::Lit(elem.clone())]).ok_or_else(|| {
-                            EvalError::domain_error(
-                                "SelectSeq test must be an operator name or a LAMBDA expression",
-                            )
-                        })?;
-                    eval_bool(&call, env, defs)?
-                };
-                if keep {
-                    result.push(elem);
-                }
-            }
-            Ok(Value::tuple(result))
-        }
+        Expr::SelectSeq(seq, test) => select_seq_value(seq, test, env, defs),
 
         Expr::SeqSet(_) => Err(EvalError::domain_error(
             "Seq(S) cannot be enumerated (infinite set); use for membership tests only",
         )),
 
-        Expr::Print(val, result) => {
-            note_effect();
-            let v = eval(val, env, defs)?;
-            if !effects_silenced() {
-                eprintln!("[Print] {}", format_value(&v));
-            }
-            eval(result, env, defs)
-        }
+        Expr::Print(val, result) => print_value(val, result, env, defs),
 
-        Expr::Assert(cond, msg) => {
-            let c = eval_bool(cond, env, defs)?;
-            if c {
-                Ok(Value::Bool(true))
-            } else {
-                let m = eval(msg, env, defs)?;
-                Err(EvalError::AssertionFailed {
-                    message: format_value(&m),
-                    span: None,
-                })
-            }
-        }
+        Expr::Assert(cond, msg) => assert_value(cond, msg, env, defs),
 
         Expr::JavaTime => Err(EvalError::domain_error(
             "JavaTime is dumb, use SystemTime instead",
         )),
 
-        Expr::SystemTime => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                use std::time::{SystemTime, UNIX_EPOCH};
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                Ok(Value::Int(now))
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                Ok(Value::Int(0))
-            }
-        }
+        Expr::SystemTime => system_time_value(),
 
-        Expr::Permutations(set_expr) => {
-            let set = eval_set(set_expr, env, defs)?;
-            let elements: Vec<Value> = set.into_iter().collect();
-            let n = elements.len();
-            let max = crate::eval::enum_caps().permutations;
-            if n > max {
-                return Err(EvalError::domain_error(format!(
-                    "Permutations of set with {} elements is too large (max {})",
-                    n, max
-                )));
-            }
-            let is_sequence_domain = elements
-                .iter()
-                .zip(1i64..)
-                .all(|(element, index)| *element == Value::Int(index));
-            let is_record_domain = elements.iter().all(|e| matches!(e, Value::Str(_)));
-            let result: BTreeSet<Value> = permutations(&elements)
-                .into_iter()
-                .map(|images| match (is_sequence_domain, is_record_domain) {
-                    (true, _) => Value::tuple(images),
-                    (false, true) => Value::func(elements.iter().cloned().zip(images).collect()),
-                    (false, false) => {
-                        Value::Fn(Arc::new(elements.iter().cloned().zip(images).collect()))
-                    }
-                })
-                .collect();
-            Ok(Value::set(result))
-        }
+        Expr::Permutations(set_expr) => permutations_value(set_expr, env, defs),
 
-        Expr::SortSeq(seq_expr, cmp_expr) => {
-            match cmp_expr.as_ref() {
-                Expr::Lambda(params, _) if params.len() != 2 => {
-                    return Err(EvalError::domain_error(
-                        "SortSeq comparator must take exactly 2 arguments",
-                    ));
-                }
-                Expr::Lambda(..) => {}
-                Expr::Var(name) if defs.get(name).is_some_and(|(params, _)| params.len() != 2) => {
-                    return Err(EvalError::domain_error(
-                        "SortSeq comparator must take exactly 2 arguments",
-                    ));
-                }
-                other if operator_call(other, Vec::new()).is_none() => {
-                    return Err(EvalError::domain_error(
-                        "SortSeq comparator must be an operator name or a LAMBDA expression",
-                    ));
-                }
-                _ => {}
-            }
-            let elements = eval_tuple(seq_expr, env, defs)?;
-            let mut local = env.clone();
-            let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
-                match cmp_expr.as_ref() {
-                    Expr::Lambda(params, body) => {
-                        local.insert(params[0].clone(), a.clone());
-                        local.insert(params[1].clone(), b.clone());
-                        eval_bool(body, &mut local, defs)
-                    }
-                    _ => match operator_call(
-                        cmp_expr,
-                        vec![Expr::Lit(a.clone()), Expr::Lit(b.clone())],
-                    ) {
-                        Some(call) => eval_bool(&call, &mut local, defs),
-                        None => Err(EvalError::domain_error(
-                            "SortSeq comparator must be an operator name or a LAMBDA expression",
-                        )),
-                    },
-                }
-            };
-            Ok(Value::tuple(insertion_sort(elements, &mut precedes)?))
-        }
+        Expr::SortSeq(seq_expr, cmp_expr) => sort_seq_value(seq_expr, cmp_expr, env, defs),
 
-        Expr::PrintT(val) => {
-            note_effect();
-            let v = eval(val, env, defs)?;
-            if !effects_silenced() {
-                eprintln!("[Print] {}", format_value(&v));
-            }
-            Ok(Value::Bool(true))
-        }
+        Expr::PrintT(val) => print_t_value(val, env, defs),
 
-        Expr::TLCToString(val) => {
-            let v = eval(val, env, defs)?;
-            Ok(Value::Str(format_value(&v).into()))
-        }
+        Expr::TLCToString(val) => t_l_c_to_string_value(val, env, defs),
 
-        Expr::RandomElement(set_expr) => {
-            note_effect();
-            let set = eval_set(set_expr, env, defs)?;
-            if set.is_empty() {
-                return Err(EvalError::domain_error("RandomElement of empty set"));
-            }
-            let elements: Vec<_> = set.into_iter().collect();
-            let idx = RNG.with(|rng| rng.borrow_mut().usize(..elements.len()));
-            elements
-                .into_iter()
-                .nth(idx)
-                .ok_or_else(|| EvalError::domain_error("random element index out of bounds"))
-        }
+        Expr::RandomElement(set_expr) => random_element_value(set_expr, env, defs),
 
-        Expr::TLCGet(idx_expr) => {
-            let key = eval(idx_expr, env, defs)?;
-            match key {
-                Value::Int(idx) => TLC_STATE.with(|state| {
-                    note_register_read();
-                    state.borrow().get(&key).cloned().ok_or_else(|| {
-                        EvalError::domain_error(format!(
-                            "TLCGet({idx}): no value was set at index {idx} with TLCSet"
-                        ))
-                    })
-                }),
-                Value::Str(ref name) if is_named_register(name) => TLC_STATE.with(|state| {
-                    note_register_read();
-                    state.borrow().get(&key).cloned().ok_or_else(|| {
-                        EvalError::domain_error(format!("TLCGet({name}) was undefined."))
-                    })
-                }),
-                Value::Str(s) => CHECKER_STATS.with(|stats| {
-                    note_stats_read();
-                    let stats = stats.borrow();
-                    match s.as_ref() {
-                        "distinct" => Ok(Value::Int(stats.distinct)),
-                        "level" => Ok(Value::Int(stats.level)),
-                        "diameter" => Ok(Value::Int(stats.diameter)),
-                        "queue" => Ok(Value::Int(stats.queue)),
-                        "duration" => Ok(Value::Int(stats.duration)),
-                        "generated" => Ok(Value::Int(stats.generated)),
-                        other => Err(EvalError::domain_error(format!(
-                            "TLCGet: unknown key \"{}\"",
-                            other
-                        ))),
-                    }
-                }),
-                other => Err(EvalError::TypeMismatch {
-                    expected: "Int or Str",
-                    got: other,
-                    context: Some("TLCGet key"),
-                    span: None,
-                }),
-            }
-        }
+        Expr::TLCGet(idx_expr) => t_l_c_get_value(idx_expr, env, defs),
 
-        Expr::TLCSet(idx_expr, val_expr) => {
-            note_effect();
-            let index = eval(idx_expr, env, defs)?;
-            let val = eval(val_expr, env, defs)?;
-            let register = match index {
-                Value::Int(idx) if idx >= 0 => index,
-                Value::Str(ref name) if is_named_register(name) => index,
-                other => {
-                    return Err(EvalError::domain_error(format!(
-                        "The first argument of TLCSet should be a nonnegative integer, but instead it is: {}",
-                        crate::checker::format_value(&other)
-                    )));
-                }
-            };
-            TLC_STATE.with(|state| {
-                state.borrow_mut().insert(register, val);
-            });
-            Ok(Value::Bool(true))
-        }
+        Expr::TLCSet(idx_expr, val_expr) => t_l_c_set_value(idx_expr, val_expr, env, defs),
 
         Expr::Any => Err(EvalError::domain_error(
             "Any cannot be evaluated directly, only used in membership tests",
@@ -1674,343 +637,41 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             args,
         ) => super::community::fold(*operator, args, env, defs),
 
-        Expr::Community(operator, args) => {
-            let args = args
-                .iter()
-                .map(|arg| eval(arg, env, defs))
-                .collect::<Result<Vec<_>>>()?;
-            super::community::apply(*operator, &args)
-        }
+        Expr::Community(operator, args) => community_value(operator, args, env, defs),
 
-        Expr::IsABag(bag_expr) => {
-            let v = eval(bag_expr, env, defs)?;
-            if let Some(f) = v.as_function_map() {
-                for count in f.values() {
-                    if let Value::Int(n) = count {
-                        if *n < 1 {
-                            return Ok(Value::Bool(false));
-                        }
-                    } else {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                Ok(Value::Bool(true))
-            } else {
-                Ok(Value::Bool(false))
-            }
-        }
+        Expr::IsABag(bag_expr) => is_a_bag_value(bag_expr, env, defs),
 
-        Expr::BagToSet(bag_expr) => {
-            let f = eval_fn(bag_expr, env, defs)?;
-            let dom: BTreeSet<Value> = f.keys().cloned().collect();
-            Ok(Value::set(dom))
-        }
+        Expr::BagToSet(bag_expr) => bag_to_set_value(bag_expr, env, defs),
 
-        Expr::SetToBag(set_expr) => {
-            let s = eval_set(set_expr, env, defs)?;
-            let mut bag = BTreeMap::new();
-            for elem in s {
-                bag.insert(elem, Value::Int(1));
-            }
-            Ok(Value::func(bag))
-        }
+        Expr::SetToBag(set_expr) => set_to_bag_value(set_expr, env, defs),
 
-        Expr::BagIn(elem_expr, bag_expr) => {
-            let elem = eval(elem_expr, env, defs)?;
-            let bag = eval_fn(bag_expr, env, defs)?;
-            if let Some(Value::Int(count)) = bag.get(&elem) {
-                Ok(Value::Bool(*count >= 1))
-            } else {
-                Ok(Value::Bool(false))
-            }
-        }
+        Expr::BagIn(elem_expr, bag_expr) => bag_in_value(elem_expr, bag_expr, env, defs),
 
         Expr::EmptyBag => Ok(Value::func(BTreeMap::new())),
 
-        Expr::BagAdd(left, right) => {
-            let b1 = eval_fn(left, env, defs)?;
-            let b2 = eval_fn(right, env, defs)?;
-            let mut result = b1.clone();
-            for (elem, count) in b2 {
-                let c2 = if let Value::Int(n) = count { n } else { 0 };
-                let c1 = result
-                    .get(&elem)
-                    .and_then(|v| {
-                        if let Value::Int(n) = v {
-                            Some(*n)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(0);
-                result.insert(elem, Value::Int(c1 + c2));
-            }
-            Ok(Value::func(result))
-        }
+        Expr::BagAdd(left, right) => bag_add_value(left, right, env, defs),
 
-        Expr::BagSub(left, right) => {
-            let b1 = eval_fn(left, env, defs)?;
-            let b2 = eval_fn(right, env, defs)?;
-            let mut result = BTreeMap::new();
-            for (elem, count) in &b1 {
-                let c1 = if let Value::Int(n) = count { *n } else { 0 };
-                let c2 = b2
-                    .get(elem)
-                    .and_then(|v| {
-                        if let Value::Int(n) = v {
-                            Some(*n)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(0);
-                let diff = c1 - c2;
-                if diff > 0 {
-                    result.insert(elem.clone(), Value::Int(diff));
-                }
-            }
-            Ok(Value::func(result))
-        }
+        Expr::BagSub(left, right) => bag_sub_value(left, right, env, defs),
 
-        Expr::BagUnion(bags_expr) => {
-            let bags_set = eval_set(bags_expr, env, defs)?;
-            let mut result: BTreeMap<Value, Value> = BTreeMap::new();
-            for bag_val in bags_set {
-                if let Some(bag) = bag_val.as_function_map() {
-                    for (elem, count) in bag {
-                        let c_new = if let Value::Int(n) = count { n } else { 0 };
-                        let c_old = result
-                            .get(&elem)
-                            .and_then(|v| {
-                                if let Value::Int(n) = v {
-                                    Some(*n)
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or(0);
-                        result.insert(elem, Value::Int(c_old + c_new));
-                    }
-                } else {
-                    return Err(EvalError::TypeMismatch {
-                        expected: "Bag (Fn)",
-                        got: bag_val,
-                        context: Some("BagUnion element"),
-                        span: None,
-                    });
-                }
-            }
-            Ok(Value::func(result))
-        }
+        Expr::BagUnion(bags_expr) => bag_union_value(bags_expr, env, defs),
 
-        Expr::SqSubseteq(left, right) => {
-            let b1 = eval_fn(left, env, defs)?;
-            let b2 = eval_fn(right, env, defs)?;
-            for (elem, count) in &b1 {
-                let c1 = if let Value::Int(n) = count { *n } else { 0 };
-                let c2 = b2
-                    .get(elem)
-                    .and_then(|v| {
-                        if let Value::Int(n) = v {
-                            Some(*n)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(0);
-                if c1 > c2 {
-                    return Ok(Value::Bool(false));
-                }
-            }
-            Ok(Value::Bool(true))
-        }
+        Expr::SqSubseteq(left, right) => sq_subseteq_value(left, right, env, defs),
 
-        Expr::SubBag(bag_expr) => {
-            let bag = eval_fn(bag_expr, env, defs)?;
-            let elements: Vec<(Value, i64)> = bag
-                .iter()
-                .filter_map(|(elem, count)| {
-                    if let Value::Int(n) = count {
-                        Some((elem.clone(), *n))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let max = crate::eval::enum_caps().subbag;
-            if elements.iter().map(|(_, c)| *c).sum::<i64>() > max as i64 {
-                return Err(EvalError::domain_error(format!(
-                    "SubBag of bag with more than {} total copies is too large",
-                    max
-                )));
-            }
-            let mut result_set = BTreeSet::new();
-            enumerate_subbags(&elements, 0, BTreeMap::new(), &mut result_set);
-            Ok(Value::set(result_set))
-        }
+        Expr::SubBag(bag_expr) => sub_bag_value(bag_expr, env, defs),
 
-        Expr::BagOfAll(expr, bag_expr) => {
-            let bag = eval_fn(bag_expr, env, defs)?;
-            let mut result: BTreeMap<Value, Value> = BTreeMap::new();
-            if let Expr::Lambda(params, body) = expr.as_ref() {
-                if params.len() != 1 {
-                    return Err(EvalError::domain_error(
-                        "BagOfAll expects a single-argument lambda",
-                    ));
-                }
-                let prev = env.remove(&params[0]);
-                for (elem, count) in bag {
-                    let c = if let Value::Int(n) = count { n } else { 0 };
-                    env.insert(params[0].clone(), elem);
-                    let mapped = eval(body, env, defs)?;
-                    let prev_count = result
-                        .get(&mapped)
-                        .and_then(|v| {
-                            if let Value::Int(n) = v {
-                                Some(*n)
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(0);
-                    result.insert(mapped, Value::Int(prev_count + c));
-                }
-                match prev {
-                    Some(old) => {
-                        env.insert(params[0].clone(), old);
-                    }
-                    None => {
-                        env.remove(&params[0]);
-                    }
-                }
-            } else {
-                return Err(EvalError::domain_error(
-                    "BagOfAll requires a LAMBDA expression",
-                ));
-            }
-            Ok(Value::func(result))
-        }
+        Expr::BagOfAll(expr, bag_expr) => bag_of_all_value(expr, bag_expr, env, defs),
 
-        Expr::BagCardinality(bag_expr) => {
-            let bag = eval_fn(bag_expr, env, defs)?;
-            let mut total = 0i64;
-            for count in bag.values() {
-                if let Value::Int(n) = count {
-                    total += n;
-                }
-            }
-            Ok(Value::Int(total))
-        }
+        Expr::BagCardinality(bag_expr) => bag_cardinality_value(bag_expr, env, defs),
 
-        Expr::CopiesIn(elem_expr, bag_expr) => {
-            let elem = eval(elem_expr, env, defs)?;
-            let bag = eval_fn(bag_expr, env, defs)?;
-            if let Some(Value::Int(count)) = bag.get(&elem) {
-                Ok(Value::Int(*count))
-            } else {
-                Ok(Value::Int(0))
-            }
-        }
+        Expr::CopiesIn(elem_expr, bag_expr) => copies_in_value(elem_expr, bag_expr, env, defs),
 
-        Expr::If(cond, then_br, else_br) => {
-            if eval_bool(cond, env, defs)? {
-                eval(then_br, env, defs)
-            } else {
-                eval(else_br, env, defs)
-            }
-        }
+        Expr::If(cond, then_br, else_br) => if_value(cond, then_br, else_br, env, defs),
 
-        Expr::Let(var, binding, body) => {
-            if let Some((params, op_body)) = super::ast_utils::parameterized_let_op(binding) {
-                let mut local_defs = defs.clone();
-                local_defs.insert(var.clone(), (params, Arc::new(op_body.clone())));
-                return eval(body, env, &local_defs);
-            }
-            if let Expr::FnDef(..) = binding.as_ref() {
-                let mut local_defs = defs.clone();
-                local_defs.insert(var.clone(), (vec![], Arc::new((**binding).clone())));
-                let prev = env.remove(var);
-                let result = with_function(var, &local_defs, || eval(body, env, &local_defs));
-                match prev {
-                    Some(old) => {
-                        env.insert(var.clone(), old);
-                    }
-                    None => {
-                        env.remove(var);
-                    }
-                }
-                result
-            } else {
-                let bound = std::slice::from_ref(var);
-                let binding_arg = std::slice::from_ref(binding.as_ref());
-                if super::ast_utils::is_operator_reference(binding, env, defs) {
-                    return eval_substituted(body, bound, binding_arg, env, defs);
-                }
-                let val = match eval(binding, env, defs) {
-                    Ok(value) => value,
-                    Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
-                        return eval_substituted(body, bound, binding_arg, env, defs);
-                    }
-                    Err(e) => match deferred_argument(&e, binding, env, defs) {
-                        Some(lazy) => {
-                            let (renamed, extended) = with_deferred_definitions(
-                                body,
-                                vec![(var.clone(), lazy)],
-                                env,
-                                defs,
-                            );
-                            return eval(&renamed, env, extended.as_ref().unwrap_or(defs));
-                        }
-                        None => return Err(e),
-                    },
-                };
-                let prev = env.insert(var.clone(), val);
-                let result =
-                    super::global_state::with_value_bound_name(var, || eval(body, env, defs));
-                match prev {
-                    Some(old) => {
-                        env.insert(var.clone(), old);
-                    }
-                    None => {
-                        env.remove(var);
-                    }
-                }
-                result
-            }
-        }
+        Expr::Let(var, binding, body) => let_value(var, binding, body, env, defs),
 
-        Expr::Case(branches) => {
-            for (cond, result) in branches {
-                if eval_bool(cond, env, defs)? {
-                    return eval(result, env, defs);
-                }
-            }
-            Err(EvalError::domain_error("no case matched"))
-        }
+        Expr::Case(branches) => case_value(branches, env, defs),
 
-        Expr::Unchanged(vars) => {
-            for part in unchanged_parts(vars, defs) {
-                let unchanged = match &part {
-                    UnchangedPart::Variable(var) => {
-                        let current = eval(&Expr::Var(var.clone()), env, defs)?;
-                        let primed = crate::intern::primed_name(var);
-                        let next = match env.get(&primed) {
-                            Some(next) => next.clone(),
-                            None if super::global_state::is_value_bound_name(var) => {
-                                return Err(EvalError::undefined_var_with_env(primed, env, defs));
-                            }
-                            None => eval(&Expr::Prime(var.clone()), env, defs)?,
-                        };
-                        current == next
-                    }
-                    UnchangedPart::Expression(_) => eval_bool(&part.equation(), env, defs)?,
-                };
-                if !unchanged {
-                    return Ok(Value::Bool(false));
-                }
-            }
-            Ok(Value::Bool(true))
-        }
+        Expr::Unchanged(vars) => unchanged_value(vars, env, defs),
 
         Expr::Always(_) => Err(EvalError::domain_error(
             "temporal operator [] (always) reached eval — it should be part of a spec body resolved via cfg SPECIFICATION, not evaluated as a state expression. Use INVARIANT for state-only safety properties.",
@@ -2037,33 +698,10 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         )),
 
         Expr::DiamondAction(action, subscript) => {
-            eval(&angle_action_step(action, subscript), env, defs)
+            diamond_action_value(action, subscript, env, defs)
         }
 
-        Expr::EnabledOp(action) => {
-            let Some(vars) = super::global_state::state_vars_in_scope() else {
-                return Err(EvalError::domain_error(
-                    "ENABLED can be evaluated only in an invariant, a PROPERTY, or a liveness \
-                     check, not while generating states",
-                ));
-            };
-            let mut values = Vec::with_capacity(vars.len());
-            for var in &vars {
-                values.push(
-                    env.get(var)
-                        .cloned()
-                        .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))?,
-                );
-            }
-            let current = crate::ast::State { values };
-            let enabled = match action.as_ref() {
-                Expr::DiamondAction(action, subscript) => super::state::is_angle_action_enabled(
-                    action, subscript, &current, &vars, env, defs,
-                )?,
-                _ => super::state::is_action_enabled(action, &current, &vars, env, defs)?,
-            };
-            Ok(Value::Bool(enabled))
-        }
+        Expr::EnabledOp(action) => enabled_op_value(action, env, defs),
 
         Expr::QualifiedCall(instance_expr, op, args) => match instance_expr.as_ref() {
             Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|inst_ref| {
@@ -2166,6 +804,1673 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
         Expr::LabeledAction(_label, action) => eval(action, env, defs),
     }
+}
+
+fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Some(val) = env.get(name) {
+        return Ok(val.clone());
+    }
+    if let Some((params, body)) = defs.get(name)
+        && params.is_empty()
+    {
+        return match FunctionDefinition::of(body) {
+            Some(definition) => function_value(Some(name), &definition, env, defs),
+            None => eval(body, env, defs),
+        };
+    }
+    Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
+}
+
+fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let primed = crate::intern::primed_name(name);
+    if let Some(val) = env.get(&primed) {
+        return Ok(val.clone());
+    }
+    if let Some((params, body)) = defs.get(name)
+        && params.is_empty()
+    {
+        if let Some(definition) = FunctionDefinition::of(body) {
+            if is_rigid_function(&definition, defs) {
+                return function_value(Some(name), &definition, env, defs);
+            }
+            return in_next_state(name, env, |env| {
+                function_value_anew(Some(name), &definition, env, defs)
+            });
+        }
+        return in_next_state(name, env, |env| eval(body, env, defs));
+    }
+    if let Some(value) = env.get(name)
+        && super::global_state::is_rigid_name(name)
+    {
+        return Ok(value.clone());
+    }
+    Err(EvalError::undefined_var_with_env(primed, env, defs))
+}
+
+fn and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_bool(l, env, defs)?;
+    if !lv {
+        return Ok(Value::Bool(false));
+    }
+    let rv = eval_bool(r, env, defs)?;
+    Ok(Value::Bool(rv))
+}
+
+fn or_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_bool(l, env, defs)?;
+    if lv {
+        return Ok(Value::Bool(true));
+    }
+    let rv = eval_bool(r, env, defs)?;
+    Ok(Value::Bool(rv))
+}
+
+fn not_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let v = eval_bool(e, env, defs)?;
+    Ok(Value::Bool(!v))
+}
+
+fn implies_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_bool(l, env, defs)?;
+    if !lv {
+        return Ok(Value::Bool(true));
+    }
+    let rv = eval_bool(r, env, defs)?;
+    Ok(Value::Bool(rv))
+}
+
+fn equiv_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_bool(l, env, defs)?;
+    let rv = eval_bool(r, env, defs)?;
+    Ok(Value::Bool(lv == rv))
+}
+
+fn eq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval(l, env, defs)?;
+    let rv = eval(r, env, defs)?;
+    Ok(Value::Bool(operands_equal(&lv, &rv)?))
+}
+
+fn neq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval(l, env, defs)?;
+    let rv = eval(r, env, defs)?;
+    Ok(Value::Bool(!operands_equal(&lv, &rv)?))
+}
+
+fn in_value(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let ev = eval(elem, env, defs)?;
+    let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
+    Ok(Value::Bool(member))
+}
+
+fn not_in_value(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let ev = eval(elem, env, defs)?;
+    let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
+    Ok(Value::Bool(!member))
+}
+
+fn add_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    lv.checked_add(rv)
+        .map(Value::Int)
+        .ok_or_else(|| EvalError::domain_error("integer overflow in addition"))
+}
+
+fn sub_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    lv.checked_sub(rv)
+        .map(Value::Int)
+        .ok_or_else(|| EvalError::domain_error("integer overflow in subtraction"))
+}
+
+fn mul_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    lv.checked_mul(rv)
+        .map(Value::Int)
+        .ok_or_else(|| EvalError::domain_error("integer overflow in multiplication"))
+}
+
+fn div_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    if rv == 0 {
+        return Err(EvalError::division_by_zero());
+    }
+    floor_div(lv, rv)
+        .map(Value::Int)
+        .ok_or_else(|| EvalError::domain_error("integer overflow in division"))
+}
+
+fn mod_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    if rv <= 0 {
+        return Err(EvalError::domain_error(format!(
+            "The second argument of % should be a positive number, but instead it is: {rv}"
+        )));
+    }
+    Ok(Value::Int(floor_mod(lv, rv)))
+}
+
+fn bitwise_and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    Ok(Value::Int(lv & rv))
+}
+
+fn transitive_closure_value(rel_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let rel = eval_set(rel_expr, env, defs)?;
+    let mut result = rel.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let pairs: Vec<_> = result.iter().cloned().collect();
+        for p1 in &pairs {
+            for p2 in &pairs {
+                if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
+                    && t1.len() == 2
+                    && t2.len() == 2
+                    && t1[1] == t2[0]
+                {
+                    let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
+                    if !result.contains(&new_pair) {
+                        result.insert(new_pair);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Value::set(result))
+}
+
+fn reflexive_transitive_closure_value(
+    rel_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let rel = eval_set(rel_expr, env, defs)?;
+    let mut result = rel.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let pairs: Vec<_> = result.iter().cloned().collect();
+        for p1 in &pairs {
+            for p2 in &pairs {
+                if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
+                    && t1.len() == 2
+                    && t2.len() == 2
+                    && t1[1] == t2[0]
+                {
+                    let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
+                    if !result.contains(&new_pair) {
+                        result.insert(new_pair);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    for pair in result.clone() {
+        if let Value::Tuple(t) = pair
+            && t.len() == 2
+        {
+            result.insert(Value::tuple(vec![t[0].clone(), t[0].clone()]));
+            result.insert(Value::tuple(vec![t[1].clone(), t[1].clone()]));
+        }
+    }
+    Ok(Value::set(result))
+}
+
+fn exp_value(base: &Expr, exp: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let b = eval_int(base, env, defs)?;
+    let e = eval_int(exp, env, defs)?;
+    if e < 0 {
+        return Err(EvalError::domain_error("negative exponent"));
+    }
+    let exponent = u32::try_from(e)
+        .map_err(|_| EvalError::domain_error("integer overflow in exponentiation"))?;
+    b.checked_pow(exponent)
+        .map(Value::Int)
+        .ok_or_else(|| EvalError::domain_error("integer overflow in exponentiation"))
+}
+
+fn neg_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let v = eval_int(e, env, defs)?;
+    v.checked_neg()
+        .map(Value::Int)
+        .ok_or_else(|| EvalError::domain_error("integer overflow in negation"))
+}
+
+fn lt_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    Ok(Value::Bool(lv < rv))
+}
+
+fn le_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    Ok(Value::Bool(lv <= rv))
+}
+
+fn gt_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    Ok(Value::Bool(lv > rv))
+}
+
+fn ge_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval_int(l, env, defs)?;
+    let rv = eval_int(r, env, defs)?;
+    Ok(Value::Bool(lv >= rv))
+}
+
+fn set_enum_value(elems: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let mut set = BTreeSet::new();
+    for e in elems {
+        set.insert(eval(e, env, defs)?);
+    }
+    Ok(Value::set(set))
+}
+
+fn set_range_value(lo: &Expr, hi: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let l = eval_int(lo, env, defs)?;
+    let h = eval_int(hi, env, defs)?;
+    let set: BTreeSet<Value> = (l..=h).map(Value::Int).collect();
+    Ok(Value::set(set))
+}
+
+fn set_filter_value(
+    var: &Arc<str>,
+    domain: &Expr,
+    predicate: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    if let Expr::Powerset(inner) = domain
+        && let Some(constraint) = detect_cardinality_constraint(predicate, var, env, defs)
+    {
+        let base_set = eval_set(inner, env, defs)?;
+        let elements: Vec<_> = base_set.into_iter().collect();
+        return Ok(Value::set(generate_subsets_with_constraint(
+            &elements, constraint,
+        )));
+    }
+
+    let domain_vals = eval_set(domain, env, defs)?;
+    let mut result = BTreeSet::new();
+    let prev = env.remove(var);
+    for val in domain_vals {
+        env.insert(var.clone(), val.clone());
+        if eval_bool(predicate, env, defs)? {
+            result.insert(val);
+        }
+    }
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Ok(Value::set(result))
+}
+
+fn set_map_value(
+    var: &Arc<str>,
+    domain: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let domain_vals = eval_set(domain, env, defs)?;
+    let mut result = BTreeSet::new();
+    let prev = env.remove(var);
+    for val in domain_vals {
+        env.insert(var.clone(), val);
+        result.insert(eval(body, env, defs)?);
+    }
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Ok(Value::set(result))
+}
+
+fn union_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let ls = eval_set(l, env, defs)?;
+    let rs = eval_set(r, env, defs)?;
+    Ok(Value::set(ls.union(&rs).cloned().collect()))
+}
+
+fn intersect_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let ls = eval_set(l, env, defs)?;
+    let rs = eval_set(r, env, defs)?;
+    Ok(Value::set(ls.intersection(&rs).cloned().collect()))
+}
+
+fn set_minus_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let ls = eval_set(l, env, defs)?;
+    let rs = eval_set(r, env, defs)?;
+    Ok(Value::set(ls.difference(&rs).cloned().collect()))
+}
+
+fn cartesian_value(operands: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let sets: Vec<BTreeSet<Value>> = operands
+        .iter()
+        .map(|op| eval_set(op, env, defs))
+        .collect::<Result<_>>()?;
+    let mut acc: Vec<Vec<Value>> = vec![Vec::new()];
+    for s in &sets {
+        let mut next = Vec::with_capacity(acc.len() * s.len());
+        for prefix in &acc {
+            for v in s {
+                let mut t = prefix.clone();
+                t.push(v.clone());
+                next.push(t);
+            }
+        }
+        acc = next;
+    }
+    Ok(Value::set(acc.into_iter().map(Value::tuple).collect()))
+}
+
+fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if is_symbolic_set_expr(r, env, defs)? {
+        let ls = eval_set(l, env, defs)?;
+        for elem in &ls {
+            if !in_set_symbolic(elem, r, env, defs)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+        return Ok(Value::Bool(true));
+    }
+    let ls = eval_set(l, env, defs)?;
+    match eval(r, env, defs)? {
+        Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs))),
+        Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
+        other => Err(EvalError::type_mismatch("Set", other)),
+    }
+}
+
+fn proper_subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if is_symbolic_set_expr(r, env, defs)? {
+        let ls = eval_set(l, env, defs)?;
+        for elem in &ls {
+            if !in_set_symbolic(elem, r, env, defs)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+        return Ok(Value::Bool(true));
+    }
+    let ls = eval_set(l, env, defs)?;
+    match eval(r, env, defs)? {
+        Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs) && *rs != ls)),
+        Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
+        other => Err(EvalError::type_mismatch("Set", other)),
+    }
+}
+
+fn powerset_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let s = eval_set(e, env, defs)?;
+    let elements: Vec<_> = s.into_iter().collect();
+    let n = elements.len();
+    let max = crate::eval::enum_caps().powerset;
+    if n > max {
+        return Err(EvalError::domain_error(format!(
+            "SUBSET of set with {} elements is too large (max {})",
+            n, max
+        )));
+    }
+    let mut result = BTreeSet::new();
+    for mask in 0..(1u64 << n) {
+        let mut subset = BTreeSet::new();
+        for (i, elem) in elements.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                subset.insert(elem.clone());
+            }
+        }
+        result.insert(Value::set(subset));
+    }
+    Ok(Value::set(result))
+}
+
+fn cardinality_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let s = eval_set(e, env, defs)?;
+    Ok(Value::Int(s.len() as i64))
+}
+
+fn big_union_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let outer = eval_set(e, env, defs)?;
+    let mut result = BTreeSet::new();
+    for val in outer {
+        match val {
+            Value::Set(inner) => {
+                for v in Arc::unwrap_or_clone(inner) {
+                    result.insert(v);
+                }
+            }
+            Value::IntSet(d) => {
+                return Err(EvalError::domain_error(format!(
+                    "cannot enumerate the infinite set {}",
+                    d.name()
+                )));
+            }
+            other => {
+                return Err(EvalError::TypeMismatch {
+                    expected: "Set",
+                    got: other,
+                    context: Some("UNION element"),
+                    span: None,
+                });
+            }
+        }
+    }
+    Ok(Value::set(result))
+}
+
+fn exists_value(
+    var: &Arc<str>,
+    domain: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let dom = eval_set(domain, env, defs)?;
+    let prev = env.remove(var);
+    let mut found = false;
+    for val in dom {
+        env.insert(var.clone(), val);
+        let b = eval_bool(body, env, defs)?;
+        if b {
+            found = true;
+            break;
+        }
+    }
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Ok(Value::Bool(found))
+}
+
+fn forall_value(
+    var: &Arc<str>,
+    domain: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let dom = eval_set(domain, env, defs)?;
+    let prev = env.remove(var);
+    let mut holds = true;
+    for val in dom {
+        env.insert(var.clone(), val);
+        if !eval_bool(body, env, defs)? {
+            holds = false;
+            break;
+        }
+    }
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Ok(Value::Bool(holds))
+}
+
+fn choose_value(
+    var: &Arc<str>,
+    domain: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let dom = eval_set(domain, env, defs)?;
+    let prev = env.remove(var);
+    let mut chosen = None;
+    for val in &dom {
+        env.insert(var.clone(), val.clone());
+        if eval_bool(body, env, defs)? {
+            chosen = Some(val.clone());
+            break;
+        }
+    }
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    if let Some(v) = chosen {
+        return Ok(v);
+    }
+    Err(EvalError::empty_choose())
+}
+
+fn fn_app_value(f: &Expr, arg: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Expr::Lambda(params, body) = f {
+        if params.len() != 1 {
+            return Err(EvalError::domain_error(format!(
+                "lambda expects {} args for [], got 1",
+                params.len()
+            )));
+        }
+        let av = eval(arg, env, defs)?;
+        let prev = env.insert(params[0].clone(), av);
+        let result = eval(body, env, defs);
+        match prev {
+            Some(old) => {
+                env.insert(params[0].clone(), old);
+            }
+            None => {
+                env.remove(&params[0]);
+            }
+        }
+        return result;
+    }
+    if let Some(result) = apply_function_definition_at(f, Argument::Expr(arg), env, defs) {
+        return result;
+    }
+    let fval = eval(f, env, defs)?;
+    let av = eval(arg, env, defs)?;
+    apply_fn_value(fval, av)
+}
+
+fn fn_def_value(
+    param: &Arc<str>,
+    domain: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let definition = FunctionDefinition {
+        param,
+        domain,
+        body,
+    };
+    function_value(None, &definition, env, defs)
+}
+
+fn fn_call_value(
+    name: &Arc<str>,
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    match name.as_ref() {
+        "BitAnd" => {
+            if args.len() != 2 {
+                return Err(EvalError::domain_error(format!(
+                    "BitAnd expects 2 args, got {}",
+                    args.len()
+                )));
+            }
+            let a = eval_int(&args[0], env, defs)?;
+            let b = eval_int(&args[1], env, defs)?;
+            return Ok(Value::Int(a & b));
+        }
+        "BitOr" => {
+            if args.len() != 2 {
+                return Err(EvalError::domain_error(format!(
+                    "BitOr expects 2 args, got {}",
+                    args.len()
+                )));
+            }
+            let a = eval_int(&args[0], env, defs)?;
+            let b = eval_int(&args[1], env, defs)?;
+            return Ok(Value::Int(a | b));
+        }
+        "BitXor" => {
+            if args.len() != 2 {
+                return Err(EvalError::domain_error(format!(
+                    "BitXor expects 2 args, got {}",
+                    args.len()
+                )));
+            }
+            let a = eval_int(&args[0], env, defs)?;
+            let b = eval_int(&args[1], env, defs)?;
+            return Ok(Value::Int(a ^ b));
+        }
+        "BitNot" => {
+            if args.len() != 1 {
+                return Err(EvalError::domain_error(format!(
+                    "BitNot expects 1 arg, got {}",
+                    args.len()
+                )));
+            }
+            let a = eval_int(&args[0], env, defs)?;
+            return Ok(Value::Int(!a));
+        }
+        "ShiftLeft" | "LeftShift" => {
+            if args.len() != 2 {
+                return Err(EvalError::domain_error(format!(
+                    "{} expects 2 args, got {}",
+                    name,
+                    args.len()
+                )));
+            }
+            let a = eval_int(&args[0], env, defs)?;
+            let b = eval_int(&args[1], env, defs)?;
+            if !(0..=63).contains(&b) {
+                return Err(EvalError::domain_error(format!(
+                    "shift amount {} out of range (0-63)",
+                    b
+                )));
+            }
+            return Ok(Value::Int(a << b));
+        }
+        "ShiftRight" | "RightShift" => {
+            if args.len() != 2 {
+                return Err(EvalError::domain_error(format!(
+                    "{} expects 2 args, got {}",
+                    name,
+                    args.len()
+                )));
+            }
+            let a = eval_int(&args[0], env, defs)?;
+            let b = eval_int(&args[1], env, defs)?;
+            if !(0..=63).contains(&b) {
+                return Err(EvalError::domain_error(format!(
+                    "shift amount {} out of range (0-63)",
+                    b
+                )));
+            }
+            return Ok(Value::Int(a >> b));
+        }
+        _ => {}
+    }
+    if let Some((params, body)) = defs.get(name) {
+        if args.len() != params.len() {
+            return Err(EvalError::domain_error(format!(
+                "function {} expects {} args, got {}",
+                name,
+                params.len(),
+                args.len()
+            )));
+        }
+        if args
+            .iter()
+            .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
+            || super::ast_utils::operator_primes_parameter(params, body, defs)
+        {
+            return eval_substituted(body, params, args, env, defs);
+        }
+        eval_call(body, params, args, env, defs, defs, false)
+    } else {
+        Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
+    }
+}
+
+fn fn_merge_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let lv = eval(left, env, defs)?;
+    let rv = eval(right, env, defs)?;
+    match (lv.as_function_map(), rv.as_function_map()) {
+        (Some(mut lf), Some(rf)) => {
+            for (k, v) in rf {
+                lf.entry(k).or_insert(v);
+            }
+            Ok(Value::func(lf))
+        }
+        _ => Err(EvalError::TypeMismatch {
+            expected: "Fn @@ Fn",
+            got: Value::tuple(vec![lv, rv]),
+            context: Some("function merge"),
+            span: None,
+        }),
+    }
+}
+
+fn single_fn_value(key: &Expr, val: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let k = eval(key, env, defs)?;
+    let v = eval(val, env, defs)?;
+    let mut f = BTreeMap::new();
+    f.insert(k, v);
+    Ok(Value::func(f))
+}
+
+fn custom_op_value(
+    name: &Arc<str>,
+    left: &Expr,
+    right: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    if let Some((params, body)) = defs.get(name) {
+        if params.len() != 2 {
+            return Err(EvalError::domain_error(format!(
+                "infix operator {} is defined with {} parameters, expected 2",
+                crate::ast::infix_display(name),
+                params.len()
+            )));
+        }
+        if super::ast_utils::operator_primes_parameter(params, body, defs) {
+            let args = [(*left).clone(), (*right).clone()];
+            return eval_substituted(body, params, &args, env, defs);
+        }
+        eval_call(body, params, &[left, right], env, defs, defs, false)
+    } else {
+        Err(EvalError::domain_error(format!(
+            "undefined custom operator: {}",
+            crate::ast::infix_display(name)
+        )))
+    }
+}
+
+fn except_value(
+    f: &Expr,
+    updates: &[(Vec<Expr>, Expr)],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let base = eval(f, env, defs)?;
+    let mut result = base.clone();
+
+    for (keys, val) in updates {
+        let mut key_vals = Vec::new();
+        for k in keys {
+            key_vals.push(eval(k, env, defs)?);
+        }
+
+        let old_val = get_nested(&result, &key_vals)?;
+        let at_key: Arc<str> = "@".into();
+        let prev_at = env.insert(at_key.clone(), old_val);
+        let v = eval(val, env, defs)?;
+        match prev_at {
+            Some(old) => {
+                env.insert(at_key, old);
+            }
+            None => {
+                env.remove(&at_key);
+            }
+        }
+
+        if !result.is_function() {
+            return Err(EvalError::domain_error(
+                "EXCEPT requires a record, function or sequence",
+            ));
+        }
+        result = update_nested_value(&result, &key_vals, v)?;
+    }
+    Ok(result)
+}
+
+fn old_value_value(env: &mut Env) -> Result<Value> {
+    let at_key: Arc<str> = "@".into();
+    env.get(&at_key)
+        .cloned()
+        .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
+}
+
+fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let definition = match f {
+        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs),
+        Expr::FnDef(..) => FunctionDefinition::of(f),
+        _ => None,
+    };
+    if let Some(definition) = definition {
+        return eval(definition.domain, env, defs);
+    }
+    let fv = eval(f, env, defs)?;
+    match fv {
+        Value::Fn(fmap) => {
+            let dom: BTreeSet<Value> = fmap.keys().cloned().collect();
+            Ok(Value::set(dom))
+        }
+        Value::Tuple(seq) => {
+            let dom: BTreeSet<Value> = (1..=seq.len()).map(|i| Value::Int(i as i64)).collect();
+            Ok(Value::set(dom))
+        }
+        Value::Record(rec) => {
+            let dom: BTreeSet<Value> = rec.keys().map(|f| Value::Str(f.clone())).collect();
+            Ok(Value::set(dom))
+        }
+        other => Err(EvalError::type_mismatch_ctx(
+            "Fn, Sequence or Record",
+            other,
+            "DOMAIN",
+        )),
+    }
+}
+
+fn function_set_value(
+    domain: &Expr,
+    codomain: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let dom = eval_set(domain, env, defs)?;
+    let cod = eval_set(codomain, env, defs)?;
+
+    fn enumerate_functions(
+        keys: &[Value],
+        codomain: &BTreeSet<Value>,
+    ) -> Vec<BTreeMap<Value, Value>> {
+        if keys.is_empty() {
+            return vec![BTreeMap::new()];
+        }
+        let key = &keys[0];
+        let rest = &keys[1..];
+        let sub_fns = enumerate_functions(rest, codomain);
+        let mut result = Vec::new();
+        for val in codomain {
+            for sub_fn in &sub_fns {
+                let mut f = sub_fn.clone();
+                f.insert(key.clone(), val.clone());
+                result.push(f);
+            }
+        }
+        result
+    }
+
+    let keys: Vec<Value> = dom.into_iter().collect();
+    let functions = enumerate_functions(&keys, &cod);
+    let set: BTreeSet<Value> = functions
+        .into_iter()
+        .map(|f| fn_as_tuple(&f).map(Value::tuple).unwrap_or(Value::func(f)))
+        .collect();
+    Ok(Value::set(set))
+}
+
+fn record_lit_value(
+    fields: &[(Arc<str>, Expr)],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let mut rec = BTreeMap::new();
+    for (name, expr) in fields {
+        rec.insert(name.clone(), eval(expr, env, defs)?);
+    }
+    Ok(Value::record(rec))
+}
+
+fn record_set_value(
+    fields: &[(Arc<str>, Expr)],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let mut field_domains: Vec<(Arc<str>, Vec<Value>)> = Vec::new();
+    for (name, domain_expr) in fields {
+        let domain = eval_set(domain_expr, env, defs)?;
+        field_domains.push((name.clone(), domain.into_iter().collect()));
+    }
+    let result = cartesian_product_records(&field_domains);
+    Ok(Value::set(result.into_iter().map(Value::record).collect()))
+}
+
+fn record_access_value(
+    rec: &Expr,
+    field: &Arc<str>,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let rv = eval_record(rec, env, defs)?;
+    rv.get(field)
+        .cloned()
+        .ok_or_else(|| EvalError::domain_error(format!("field '{}' not in record", field)))
+}
+
+fn tuple_lit_value(elems: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let mut tup = Vec::new();
+    for e in elems {
+        tup.push(eval(e, env, defs)?);
+    }
+    Ok(Value::tuple(tup))
+}
+
+fn tuple_access_value(tup: &Expr, idx: usize, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let position = Argument::Value(Value::Int((idx + 1) as i64));
+    if let Some(result) = apply_function_definition_at(tup, position, env, defs) {
+        return result;
+    }
+    let v = eval(tup, env, defs)?;
+    match v {
+        Value::Tuple(tv) => tv.get(idx).cloned().ok_or_else(|| {
+            EvalError::domain_error(format!(
+                "sequence index {} out of bounds (sequence has {} elements)",
+                idx + 1,
+                tv.len()
+            ))
+        }),
+        Value::Fn(fv) => {
+            let key = Value::Int((idx + 1) as i64);
+            fv.get(&key).cloned().ok_or_else(|| {
+                EvalError::domain_error(format!("key {} not in function domain", idx + 1))
+            })
+        }
+        other => Err(EvalError::TypeMismatch {
+            expected: "Tuple or Fn",
+            got: other,
+            context: Some("tuple access"),
+            span: None,
+        }),
+    }
+}
+
+fn head_value(seq: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let tv = eval_tuple(seq, env, defs)?;
+    tv.first()
+        .cloned()
+        .ok_or_else(|| EvalError::domain_error("Head of empty sequence"))
+}
+
+fn tail_value(seq: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let sequence = Sequence::from_value(eval(seq, env, defs)?)?;
+    match sequence.len() {
+        0 => Err(EvalError::domain_error("Tail of empty sequence")),
+        len => Ok(sequence.slice(1..len)),
+    }
+}
+
+fn append_value(seq: &Expr, elem: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let mut tv = eval_tuple(seq, env, defs)?;
+    let ev = eval(elem, env, defs)?;
+    tv.push(ev);
+    Ok(Value::tuple(tv))
+}
+
+fn concat_value(seq1: &Expr, seq2: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let first = Sequence::from_value(eval(seq1, env, defs)?)?;
+    let second = Sequence::from_value(eval(seq2, env, defs)?)?;
+    match (first, second) {
+        (Sequence::Str(a), Sequence::Str(b)) => Ok(Value::Str(Arc::from(format!("{a}{b}")))),
+        (Sequence::Tuple(a), Sequence::Tuple(b)) => {
+            Ok(Value::tuple([a.as_slice(), b.as_slice()].concat()))
+        }
+        (Sequence::Str(_), Sequence::Tuple(b)) => Err(EvalError::TypeMismatch {
+            expected: "Str",
+            got: Value::Tuple(b),
+            context: Some("\\o with a string operand"),
+            span: None,
+        }),
+        (Sequence::Tuple(_), Sequence::Str(b)) => Err(EvalError::TypeMismatch {
+            expected: "Tuple",
+            got: Value::Str(b),
+            context: Some("\\o with a sequence operand"),
+            span: None,
+        }),
+    }
+}
+
+fn sub_seq_value(
+    seq: &Expr,
+    start: &Expr,
+    end: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let sequence = Sequence::from_value(eval(seq, env, defs)?)?;
+    let first = eval_int(start, env, defs)?;
+    let last = eval_int(end, env, defs)?;
+    Ok(sequence.slice(subseq_range(first, last, sequence.len())?))
+}
+
+fn select_seq_value(seq: &Expr, test: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let arity = match test {
+        Expr::Lambda(params, _) => Some(params.len()),
+        Expr::Var(name) => defs.get(name).map(|(params, _)| params.len()),
+        _ => None,
+    };
+    if let Some(arity) = arity.filter(|&arity| arity != 1) {
+        return Err(EvalError::domain_error(format!(
+            "SelectSeq test expects 1 parameter, got {arity}"
+        )));
+    }
+    let tv = eval_tuple(seq, env, defs)?;
+    let mut result = Vec::new();
+    for elem in tv {
+        let keep = if let Expr::Lambda(params, body) = test {
+            let prev = env.insert(params[0].clone(), elem.clone());
+            let b = eval_bool(body, env, defs)?;
+            match prev {
+                Some(old) => {
+                    env.insert(params[0].clone(), old);
+                }
+                None => {
+                    env.remove(&params[0]);
+                }
+            }
+            b
+        } else {
+            let call = operator_call(test, vec![Expr::Lit(elem.clone())]).ok_or_else(|| {
+                EvalError::domain_error(
+                    "SelectSeq test must be an operator name or a LAMBDA expression",
+                )
+            })?;
+            eval_bool(&call, env, defs)?
+        };
+        if keep {
+            result.push(elem);
+        }
+    }
+    Ok(Value::tuple(result))
+}
+
+fn print_value(val: &Expr, result: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    note_effect();
+    let v = eval(val, env, defs)?;
+    if !effects_silenced() {
+        eprintln!("[Print] {}", format_value(&v));
+    }
+    eval(result, env, defs)
+}
+
+fn assert_value(cond: &Expr, msg: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let c = eval_bool(cond, env, defs)?;
+    if c {
+        Ok(Value::Bool(true))
+    } else {
+        let m = eval(msg, env, defs)?;
+        Err(EvalError::AssertionFailed {
+            message: format_value(&m),
+            span: None,
+        })
+    }
+}
+
+fn system_time_value() -> Result<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Ok(Value::Int(now))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(Value::Int(0))
+    }
+}
+
+fn permutations_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let set = eval_set(set_expr, env, defs)?;
+    let elements: Vec<Value> = set.into_iter().collect();
+    let n = elements.len();
+    let max = crate::eval::enum_caps().permutations;
+    if n > max {
+        return Err(EvalError::domain_error(format!(
+            "Permutations of set with {} elements is too large (max {})",
+            n, max
+        )));
+    }
+    let is_sequence_domain = elements
+        .iter()
+        .zip(1i64..)
+        .all(|(element, index)| *element == Value::Int(index));
+    let is_record_domain = elements.iter().all(|e| matches!(e, Value::Str(_)));
+    let result: BTreeSet<Value> = permutations(&elements)
+        .into_iter()
+        .map(|images| match (is_sequence_domain, is_record_domain) {
+            (true, _) => Value::tuple(images),
+            (false, true) => Value::func(elements.iter().cloned().zip(images).collect()),
+            (false, false) => Value::Fn(Arc::new(elements.iter().cloned().zip(images).collect())),
+        })
+        .collect();
+    Ok(Value::set(result))
+}
+
+fn sort_seq_value(
+    seq_expr: &Expr,
+    cmp_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    match cmp_expr {
+        Expr::Lambda(params, _) if params.len() != 2 => {
+            return Err(EvalError::domain_error(
+                "SortSeq comparator must take exactly 2 arguments",
+            ));
+        }
+        Expr::Lambda(..) => {}
+        Expr::Var(name) if defs.get(name).is_some_and(|(params, _)| params.len() != 2) => {
+            return Err(EvalError::domain_error(
+                "SortSeq comparator must take exactly 2 arguments",
+            ));
+        }
+        other if operator_call(other, Vec::new()).is_none() => {
+            return Err(EvalError::domain_error(
+                "SortSeq comparator must be an operator name or a LAMBDA expression",
+            ));
+        }
+        _ => {}
+    }
+    let elements = eval_tuple(seq_expr, env, defs)?;
+    let mut local = env.clone();
+    let mut precedes = |a: &Value, b: &Value| -> Result<bool> {
+        match cmp_expr {
+            Expr::Lambda(params, body) => {
+                local.insert(params[0].clone(), a.clone());
+                local.insert(params[1].clone(), b.clone());
+                eval_bool(body, &mut local, defs)
+            }
+            _ => match operator_call(cmp_expr, vec![Expr::Lit(a.clone()), Expr::Lit(b.clone())]) {
+                Some(call) => eval_bool(&call, &mut local, defs),
+                None => Err(EvalError::domain_error(
+                    "SortSeq comparator must be an operator name or a LAMBDA expression",
+                )),
+            },
+        }
+    };
+    Ok(Value::tuple(insertion_sort(elements, &mut precedes)?))
+}
+
+fn print_t_value(val: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    note_effect();
+    let v = eval(val, env, defs)?;
+    if !effects_silenced() {
+        eprintln!("[Print] {}", format_value(&v));
+    }
+    Ok(Value::Bool(true))
+}
+
+fn t_l_c_to_string_value(val: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let v = eval(val, env, defs)?;
+    Ok(Value::Str(format_value(&v).into()))
+}
+
+fn random_element_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    note_effect();
+    let set = eval_set(set_expr, env, defs)?;
+    if set.is_empty() {
+        return Err(EvalError::domain_error("RandomElement of empty set"));
+    }
+    let elements: Vec<_> = set.into_iter().collect();
+    let idx = RNG.with(|rng| rng.borrow_mut().usize(..elements.len()));
+    elements
+        .into_iter()
+        .nth(idx)
+        .ok_or_else(|| EvalError::domain_error("random element index out of bounds"))
+}
+
+fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let key = eval(idx_expr, env, defs)?;
+    match key {
+        Value::Int(idx) => TLC_STATE.with(|state| {
+            note_register_read();
+            state.borrow().get(&key).cloned().ok_or_else(|| {
+                EvalError::domain_error(format!(
+                    "TLCGet({idx}): no value was set at index {idx} with TLCSet"
+                ))
+            })
+        }),
+        Value::Str(ref name) if is_named_register(name) => {
+            TLC_STATE.with(|state| {
+                note_register_read();
+                state.borrow().get(&key).cloned().ok_or_else(|| {
+                    EvalError::domain_error(format!("TLCGet({name}) was undefined."))
+                })
+            })
+        }
+        Value::Str(s) => CHECKER_STATS.with(|stats| {
+            note_stats_read();
+            let stats = stats.borrow();
+            match s.as_ref() {
+                "distinct" => Ok(Value::Int(stats.distinct)),
+                "level" => Ok(Value::Int(stats.level)),
+                "diameter" => Ok(Value::Int(stats.diameter)),
+                "queue" => Ok(Value::Int(stats.queue)),
+                "duration" => Ok(Value::Int(stats.duration)),
+                "generated" => Ok(Value::Int(stats.generated)),
+                other => Err(EvalError::domain_error(format!(
+                    "TLCGet: unknown key \"{}\"",
+                    other
+                ))),
+            }
+        }),
+        other => Err(EvalError::TypeMismatch {
+            expected: "Int or Str",
+            got: other,
+            context: Some("TLCGet key"),
+            span: None,
+        }),
+    }
+}
+
+fn t_l_c_set_value(
+    idx_expr: &Expr,
+    val_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    note_effect();
+    let index = eval(idx_expr, env, defs)?;
+    let val = eval(val_expr, env, defs)?;
+    let register = match index {
+        Value::Int(idx) if idx >= 0 => index,
+        Value::Str(ref name) if is_named_register(name) => index,
+        other => {
+            return Err(EvalError::domain_error(format!(
+                "The first argument of TLCSet should be a nonnegative integer, but instead it is: {}",
+                crate::checker::format_value(&other)
+            )));
+        }
+    };
+    TLC_STATE.with(|state| {
+        state.borrow_mut().insert(register, val);
+    });
+    Ok(Value::Bool(true))
+}
+
+fn community_value(
+    operator: &CommunityOperator,
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let args = args
+        .iter()
+        .map(|arg| eval(arg, env, defs))
+        .collect::<Result<Vec<_>>>()?;
+    super::community::apply(*operator, &args)
+}
+
+fn is_a_bag_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let v = eval(bag_expr, env, defs)?;
+    if let Some(f) = v.as_function_map() {
+        for count in f.values() {
+            if let Value::Int(n) = count {
+                if *n < 1 {
+                    return Ok(Value::Bool(false));
+                }
+            } else {
+                return Ok(Value::Bool(false));
+            }
+        }
+        Ok(Value::Bool(true))
+    } else {
+        Ok(Value::Bool(false))
+    }
+}
+
+fn bag_to_set_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let f = eval_fn(bag_expr, env, defs)?;
+    let dom: BTreeSet<Value> = f.keys().cloned().collect();
+    Ok(Value::set(dom))
+}
+
+fn set_to_bag_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let s = eval_set(set_expr, env, defs)?;
+    let mut bag = BTreeMap::new();
+    for elem in s {
+        bag.insert(elem, Value::Int(1));
+    }
+    Ok(Value::func(bag))
+}
+
+fn bag_in_value(
+    elem_expr: &Expr,
+    bag_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let elem = eval(elem_expr, env, defs)?;
+    let bag = eval_fn(bag_expr, env, defs)?;
+    if let Some(Value::Int(count)) = bag.get(&elem) {
+        Ok(Value::Bool(*count >= 1))
+    } else {
+        Ok(Value::Bool(false))
+    }
+}
+
+fn bag_add_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let b1 = eval_fn(left, env, defs)?;
+    let b2 = eval_fn(right, env, defs)?;
+    let mut result = b1.clone();
+    for (elem, count) in b2 {
+        let c2 = if let Value::Int(n) = count { n } else { 0 };
+        let c1 = result
+            .get(&elem)
+            .and_then(|v| {
+                if let Value::Int(n) = v {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        result.insert(elem, Value::Int(c1 + c2));
+    }
+    Ok(Value::func(result))
+}
+
+fn bag_sub_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let b1 = eval_fn(left, env, defs)?;
+    let b2 = eval_fn(right, env, defs)?;
+    let mut result = BTreeMap::new();
+    for (elem, count) in &b1 {
+        let c1 = if let Value::Int(n) = count { *n } else { 0 };
+        let c2 = b2
+            .get(elem)
+            .and_then(|v| {
+                if let Value::Int(n) = v {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let diff = c1 - c2;
+        if diff > 0 {
+            result.insert(elem.clone(), Value::Int(diff));
+        }
+    }
+    Ok(Value::func(result))
+}
+
+fn bag_union_value(bags_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let bags_set = eval_set(bags_expr, env, defs)?;
+    let mut result: BTreeMap<Value, Value> = BTreeMap::new();
+    for bag_val in bags_set {
+        if let Some(bag) = bag_val.as_function_map() {
+            for (elem, count) in bag {
+                let c_new = if let Value::Int(n) = count { n } else { 0 };
+                let c_old = result
+                    .get(&elem)
+                    .and_then(|v| {
+                        if let Value::Int(n) = v {
+                            Some(*n)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                result.insert(elem, Value::Int(c_old + c_new));
+            }
+        } else {
+            return Err(EvalError::TypeMismatch {
+                expected: "Bag (Fn)",
+                got: bag_val,
+                context: Some("BagUnion element"),
+                span: None,
+            });
+        }
+    }
+    Ok(Value::func(result))
+}
+
+fn sq_subseteq_value(
+    left: &Expr,
+    right: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let b1 = eval_fn(left, env, defs)?;
+    let b2 = eval_fn(right, env, defs)?;
+    for (elem, count) in &b1 {
+        let c1 = if let Value::Int(n) = count { *n } else { 0 };
+        let c2 = b2
+            .get(elem)
+            .and_then(|v| {
+                if let Value::Int(n) = v {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        if c1 > c2 {
+            return Ok(Value::Bool(false));
+        }
+    }
+    Ok(Value::Bool(true))
+}
+
+fn sub_bag_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let bag = eval_fn(bag_expr, env, defs)?;
+    let elements: Vec<(Value, i64)> = bag
+        .iter()
+        .filter_map(|(elem, count)| {
+            if let Value::Int(n) = count {
+                Some((elem.clone(), *n))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let max = crate::eval::enum_caps().subbag;
+    if elements.iter().map(|(_, c)| *c).sum::<i64>() > max as i64 {
+        return Err(EvalError::domain_error(format!(
+            "SubBag of bag with more than {} total copies is too large",
+            max
+        )));
+    }
+    let mut result_set = BTreeSet::new();
+    enumerate_subbags(&elements, 0, BTreeMap::new(), &mut result_set);
+    Ok(Value::set(result_set))
+}
+
+fn bag_of_all_value(
+    expr: &Expr,
+    bag_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let bag = eval_fn(bag_expr, env, defs)?;
+    let mut result: BTreeMap<Value, Value> = BTreeMap::new();
+    if let Expr::Lambda(params, body) = expr {
+        if params.len() != 1 {
+            return Err(EvalError::domain_error(
+                "BagOfAll expects a single-argument lambda",
+            ));
+        }
+        let prev = env.remove(&params[0]);
+        for (elem, count) in bag {
+            let c = if let Value::Int(n) = count { n } else { 0 };
+            env.insert(params[0].clone(), elem);
+            let mapped = eval(body, env, defs)?;
+            let prev_count = result
+                .get(&mapped)
+                .and_then(|v| {
+                    if let Value::Int(n) = v {
+                        Some(*n)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            result.insert(mapped, Value::Int(prev_count + c));
+        }
+        match prev {
+            Some(old) => {
+                env.insert(params[0].clone(), old);
+            }
+            None => {
+                env.remove(&params[0]);
+            }
+        }
+    } else {
+        return Err(EvalError::domain_error(
+            "BagOfAll requires a LAMBDA expression",
+        ));
+    }
+    Ok(Value::func(result))
+}
+
+fn bag_cardinality_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let bag = eval_fn(bag_expr, env, defs)?;
+    let mut total = 0i64;
+    for count in bag.values() {
+        if let Value::Int(n) = count {
+            total += n;
+        }
+    }
+    Ok(Value::Int(total))
+}
+
+fn copies_in_value(
+    elem_expr: &Expr,
+    bag_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let elem = eval(elem_expr, env, defs)?;
+    let bag = eval_fn(bag_expr, env, defs)?;
+    if let Some(Value::Int(count)) = bag.get(&elem) {
+        Ok(Value::Int(*count))
+    } else {
+        Ok(Value::Int(0))
+    }
+}
+
+fn if_value(
+    cond: &Expr,
+    then_br: &Expr,
+    else_br: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    if eval_bool(cond, env, defs)? {
+        eval(then_br, env, defs)
+    } else {
+        eval(else_br, env, defs)
+    }
+}
+
+fn let_value(
+    var: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    if let Some((params, op_body)) = super::ast_utils::parameterized_let_op(binding) {
+        let mut local_defs = defs.clone();
+        local_defs.insert(var.clone(), (params, Arc::new(op_body.clone())));
+        return eval(body, env, &local_defs);
+    }
+    if let Expr::FnDef(..) = binding {
+        let mut local_defs = defs.clone();
+        local_defs.insert(var.clone(), (vec![], Arc::new((*binding).clone())));
+        let prev = env.remove(var);
+        let result = with_function(var, &local_defs, || eval(body, env, &local_defs));
+        match prev {
+            Some(old) => {
+                env.insert(var.clone(), old);
+            }
+            None => {
+                env.remove(var);
+            }
+        }
+        result
+    } else {
+        let bound = std::slice::from_ref(var);
+        let binding_arg = std::slice::from_ref(binding);
+        if super::ast_utils::is_operator_reference(binding, env, defs) {
+            return eval_substituted(body, bound, binding_arg, env, defs);
+        }
+        let val = match eval(binding, env, defs) {
+            Ok(value) => value,
+            Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
+                return eval_substituted(body, bound, binding_arg, env, defs);
+            }
+            Err(e) => match deferred_argument(&e, binding, env, defs) {
+                Some(lazy) => {
+                    let (renamed, extended) =
+                        with_deferred_definitions(body, vec![(var.clone(), lazy)], env, defs);
+                    return eval(&renamed, env, extended.as_ref().unwrap_or(defs));
+                }
+                None => return Err(e),
+            },
+        };
+        let prev = env.insert(var.clone(), val);
+        let result = super::global_state::with_value_bound_name(var, || eval(body, env, defs));
+        match prev {
+            Some(old) => {
+                env.insert(var.clone(), old);
+            }
+            None => {
+                env.remove(var);
+            }
+        }
+        result
+    }
+}
+
+fn case_value(branches: &[(Expr, Expr)], env: &mut Env, defs: &Definitions) -> Result<Value> {
+    for (cond, result) in branches {
+        if eval_bool(cond, env, defs)? {
+            return eval(result, env, defs);
+        }
+    }
+    Err(EvalError::domain_error("no case matched"))
+}
+
+fn unchanged_value(vars: &[Arc<str>], env: &mut Env, defs: &Definitions) -> Result<Value> {
+    for part in unchanged_parts(vars, defs) {
+        let unchanged = match &part {
+            UnchangedPart::Variable(var) => {
+                let current = eval(&Expr::Var(var.clone()), env, defs)?;
+                let primed = crate::intern::primed_name(var);
+                let next = match env.get(&primed) {
+                    Some(next) => next.clone(),
+                    None if super::global_state::is_value_bound_name(var) => {
+                        return Err(EvalError::undefined_var_with_env(primed, env, defs));
+                    }
+                    None => eval(&Expr::Prime(var.clone()), env, defs)?,
+                };
+                current == next
+            }
+            UnchangedPart::Expression(_) => eval_bool(&part.equation(), env, defs)?,
+        };
+        if !unchanged {
+            return Ok(Value::Bool(false));
+        }
+    }
+    Ok(Value::Bool(true))
+}
+
+fn diamond_action_value(
+    action: &Expr,
+    subscript: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    eval(&angle_action_step(action, subscript), env, defs)
+}
+
+fn enabled_op_value(action: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let Some(vars) = super::global_state::state_vars_in_scope() else {
+        return Err(EvalError::domain_error(
+            "ENABLED can be evaluated only in an invariant, a PROPERTY, or a liveness \
+             check, not while generating states",
+        ));
+    };
+    let mut values = Vec::with_capacity(vars.len());
+    for var in &vars {
+        values.push(
+            env.get(var)
+                .cloned()
+                .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))?,
+        );
+    }
+    let current = crate::ast::State { values };
+    let enabled = match action {
+        Expr::DiamondAction(action, subscript) => {
+            super::state::is_angle_action_enabled(action, subscript, &current, &vars, env, defs)?
+        }
+        _ => super::state::is_action_enabled(action, &current, &vars, env, defs)?,
+    };
+    Ok(Value::Bool(enabled))
 }
 
 /// The argument of a function application: an expression to evaluate, or a

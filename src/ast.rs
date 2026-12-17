@@ -481,44 +481,44 @@ impl Env {
         }
     }
 
-    pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
-        let ptr = Arc::as_ptr(key);
-        for (k, v) in &self.entries {
-            if std::ptr::addr_eq(Arc::as_ptr(k), ptr) || **k == **key {
-                return Some(v);
+    /// Where `key` is bound. The keys are distinct, so the search runs from the
+    /// latest binding, which a bound variable or parameter usually is, and
+    /// compares a name's text only when the pointer differs and the length is
+    /// the same.
+    fn position(&self, key: &Arc<str>) -> Option<usize> {
+        let text: &str = key;
+        let mut index = self.entries.len();
+        while index > 0 {
+            index -= 1;
+            let name: &str = &self.entries[index].0;
+            if std::ptr::eq(name, text) || (name.len() == text.len() && name == text) {
+                return Some(index);
             }
         }
         None
+    }
+
+    pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
+        self.position(key).map(|index| &self.entries[index].1)
     }
 
     pub fn insert(&mut self, key: Arc<str>, value: Value) -> Option<Value> {
-        let ptr = Arc::as_ptr(&key);
-        for (k, v) in &mut self.entries {
-            if std::ptr::addr_eq(Arc::as_ptr(k), ptr) || **k == *key {
-                return Some(std::mem::replace(v, value));
+        match self.position(&key) {
+            Some(index) => Some(std::mem::replace(&mut self.entries[index].1, value)),
+            None => {
+                self.entries.push((key, value));
+                None
             }
         }
-        self.entries.push((key, value));
-        None
     }
 
     pub fn remove(&mut self, key: &Arc<str>) -> Option<Value> {
-        let ptr = Arc::as_ptr(key);
-        for i in 0..self.entries.len() {
-            if std::ptr::addr_eq(Arc::as_ptr(&self.entries[i].0), ptr)
-                || *self.entries[i].0 == **key
-            {
-                return Some(self.entries.remove(i).1);
-            }
-        }
-        None
+        let index = self.position(key)?;
+        Some(self.entries.remove(index).1)
     }
 
     pub fn contains_key(&self, key: &Arc<str>) -> bool {
-        let ptr = Arc::as_ptr(key);
-        self.entries
-            .iter()
-            .any(|(k, _)| std::ptr::addr_eq(Arc::as_ptr(k), ptr) || **k == **key)
+        self.position(key).is_some()
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &Arc<str>> {
