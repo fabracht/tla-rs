@@ -4162,9 +4162,8 @@ fn test_lazy_set_membership_does_not_build_the_set() {
 
 /// A `UNION` of two or more sets is built, as TLC builds every member when it
 /// sorts them, and a filter over a set TLC enumerates evaluates its predicate on
-/// every element, so their errors are reported as in TLC (#233). TLC builds a
-/// filter over `A \cap B` with an enumerable side; tla-rs then reports that it
-/// cannot enumerate `STRING` where TLC reports the predicate's error.
+/// every element, so their errors are reported as in TLC (#233), also over
+/// `A \cap STRING`, which TLC reduces to the elements of `A` in `STRING`.
 #[test]
 fn test_lazy_set_membership_reports_errors_tlc_reports() {
     for (name, expected) in [
@@ -4172,10 +4171,7 @@ fn test_lazy_set_membership_reports_errors_tlc_reports() {
         ("filter_predicate_error", "division by zero"),
         ("union_incomparable_member", "string \"a\" with non-string"),
         ("union_member_filter_error", "division by zero"),
-        (
-            "filter_reduced_domain_error",
-            "cannot enumerate the infinite set STRING",
-        ),
+        ("filter_reduced_domain_error", "division by zero"),
     ] {
         let path = format!("test_cases/should_error/lazy_set_membership/{name}.tla");
         match check_spec_file(Path::new(&path)) {

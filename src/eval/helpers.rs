@@ -297,13 +297,73 @@ fn is_lazy_filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Re
     }
 }
 
+/// The elements of a filter domain TLC enumerates, reduced as TLC reduces it:
+/// of `A \cap B` only a side it enumerates is built, each element tested for
+/// membership in the other side, and of `A \ B` the elements of `A` are tested
+/// against `B`, so a symbolic side such as `Nat` or `Seq(S)` is never built.
+fn filter_domain_elements(
+    domain: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<BTreeSet<Value>> {
+    match domain {
+        Expr::Intersect(left, right) => {
+            let left_lazy = operand(is_lazy_filter_domain(left, env, defs))?;
+            let right_lazy = operand(is_lazy_filter_domain(right, env, defs))?;
+            match (left_lazy, right_lazy) {
+                (false, false) => {
+                    let right = filter_domain_elements(right, env, defs)?;
+                    Ok(filter_domain_elements(left, env, defs)?
+                        .into_iter()
+                        .filter(|element| right.contains(element))
+                        .collect())
+                }
+                (false, true) => Ok(partition_by_membership(left, right, env, defs)?.0),
+                (true, _) => Ok(partition_by_membership(right, left, env, defs)?.0),
+            }
+        }
+        Expr::SetMinus(left, right) => {
+            if operand(is_lazy_filter_domain(right, env, defs))? {
+                Ok(partition_by_membership(left, right, env, defs)?.1)
+            } else {
+                let right = filter_domain_elements(right, env, defs)?;
+                Ok(filter_domain_elements(left, env, defs)?
+                    .into_iter()
+                    .filter(|element| !right.contains(element))
+                    .collect())
+            }
+        }
+        _ => eval_set(domain, env, defs),
+    }
+}
+
+/// The elements of the domain `source`, split into those in `other` and those
+/// not, membership tested without building `other`.
+fn partition_by_membership(
+    source: &Expr,
+    other: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<(BTreeSet<Value>, BTreeSet<Value>)> {
+    let mut inside = BTreeSet::new();
+    let mut outside = BTreeSet::new();
+    for element in filter_domain_elements(source, env, defs)? {
+        if in_set_symbolic(&element, other, env, defs)? {
+            inside.insert(element);
+        } else {
+            outside.insert(element);
+        }
+    }
+    Ok((inside, outside))
+}
+
 /// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it can
-/// enumerate, evaluating `P` on every element; for a set it keeps symbolic
-/// (`Nat`, `SUBSET T`, `[D -> R]`, `Seq(T)`, a record set) it tests `val \in S`,
-/// then `P` with `x` bound to `val`, so the set is not built.
+/// enumerate, or reduces to one ([`filter_domain_elements`]), evaluating `P` on
+/// every element; for a set it keeps symbolic (`Nat`, `SUBSET T`, `[D -> R]`,
+/// `Seq(T)`, a record set) it tests `val \in S`, then `P` with `x` bound to
+/// `val`, so the set is not built.
 fn in_set_filter(
     val: &Value,
-    filter: &Expr,
     var: &Arc<str>,
     domain: &Expr,
     predicate: &Expr,
@@ -311,7 +371,26 @@ fn in_set_filter(
     defs: &Definitions,
 ) -> Result<bool> {
     if !operand(is_lazy_filter_domain(domain, env, defs))? {
-        return in_evaluated_set(val, filter, env, defs);
+        let elements = filter_domain_elements(domain, env, defs)?;
+        let prev = env.remove(var);
+        let kept = elements
+            .into_iter()
+            .try_fold(BTreeSet::new(), |mut kept, element| {
+                env.insert(var.clone(), element.clone());
+                if eval_bool(predicate, env, defs)? {
+                    kept.insert(element);
+                }
+                Ok(kept)
+            });
+        match prev {
+            Some(old) => {
+                env.insert(var.clone(), old);
+            }
+            None => {
+                env.remove(var);
+            }
+        }
+        return set_contains(&Arc::new(kept?), val);
     }
     if !in_set_symbolic(val, domain, env, defs)? {
         return Ok(false);
@@ -425,7 +504,7 @@ pub(crate) fn in_set_symbolic(
             None => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::SetFilter(var, domain, predicate) => {
-            in_set_filter(val, set_expr, var, domain, predicate, env, defs)
+            in_set_filter(val, var, domain, predicate, env, defs)
         }
         Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
             Some(membership) => membership,
