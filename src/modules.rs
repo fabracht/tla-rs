@@ -1687,6 +1687,57 @@ fn instance_reference(name: Arc<str>, outer: &[Arc<str>], arity: usize) -> Expr 
     }
 }
 
+/// Substitutions `name <- expr`, in order.
+type Substitutions = Vec<(Arc<str>, Expr)>;
+
+/// The parameters of an instance `P(params) == INSTANCE M WITH substitutions`
+/// and its substitutions, with each parameter named like a constant or
+/// variable `M` declares, or like a name the substitutions replace (a named
+/// instance `M` declares, renamed to its path), renamed apart, so that
+/// substituting an argument for the parameter reaches only the `WITH`
+/// expressions, never `M`'s own name; where the `WITH` leaves a constant or
+/// variable to the implicit substitution, it is substituted by the parameter,
+/// as TLA+ reads `P(k) == INSTANCE M` for `M`'s `k`.
+fn parameters_apart(
+    params: &[Arc<str>],
+    substitutions: &[(Arc<str>, Expr)],
+    declared: &[Arc<str>],
+    module_defs: &Definitions,
+) -> (Vec<Arc<str>>, Substitutions) {
+    let apart = |name: &Arc<str>| {
+        declared.contains(name) || substitutions.iter().any(|(target, _)| target == name)
+    };
+    let clashes = |name: &Arc<str>| {
+        apart(name)
+            || params.contains(name)
+            || substitutions
+                .iter()
+                .any(|(_, expr)| crate::eval::expr_references(expr, name))
+            || module_defs
+                .values()
+                .any(|(_, body)| crate::eval::expr_references(body, name))
+    };
+    let renamed: Vec<Arc<str>> = params
+        .iter()
+        .map(|param| match apart(param) {
+            true => crate::substitution::fresh_name(param, clashes),
+            false => param.clone(),
+        })
+        .collect();
+    let fresh: Vec<(Arc<str>, Expr)> = params
+        .iter()
+        .zip(&renamed)
+        .filter(|(param, renamed)| param != renamed)
+        .map(|(param, renamed)| (param.clone(), Expr::Var(renamed.clone())))
+        .collect();
+    let written = rename_substitutions(substitutions, &fresh);
+    let implicit: Vec<(Arc<str>, Expr)> = fresh
+        .into_iter()
+        .filter(|(param, _)| !written.iter().any(|(target, _)| target == param))
+        .collect();
+    (renamed, written.into_iter().chain(implicit).collect())
+}
+
 /// The substitutions of `substitutions` for names in `declared`.
 fn declared_substitutions(
     substitutions: &[(Arc<str>, Expr)],
@@ -1827,17 +1878,25 @@ pub fn resolve_instance_list(
                 resolved.insert(alias.clone(), substituted);
                 instance_vars.insert(alias, module.vars.clone());
             } else {
-                let module_defs =
+                let module_defs: Definitions =
                     scope_definitions(&alias, &module.definitions, &declared_names(module))
                         .into_iter()
                         .filter(|(name, _)| !module.definitions.contains_key(name))
                         .collect();
+                let substitutions: Vec<(Arc<str>, Expr)> =
+                    inst.substitutions.iter().cloned().chain(renames).collect();
+                let (params, substitutions) = parameters_apart(
+                    &inst.params,
+                    &substitutions,
+                    &declared_names(module),
+                    &module_defs,
+                );
                 parameterized.insert(
                     alias,
                     ParameterizedInstance {
-                        params: inst.params.clone(),
+                        params,
                         module_defs,
-                        substitutions: inst.substitutions.iter().cloned().chain(renames).collect(),
+                        substitutions,
                     },
                 );
             }
