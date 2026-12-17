@@ -728,32 +728,19 @@ fn test_should_pass_unchanged_bound_name_on_both_engines() {
     }
 }
 
+/// `UNCHANGED` of an operator parameter or `LET` name bound to `t`, also through
+/// an instance operator, contradicts `t' = t + 1`: every action is disabled, so
+/// TLC finds 1 state, where `TLA_ENGINE=inference` failed with "undefined
+/// variable".
 #[test]
-fn test_should_error_unchanged_of_value_bound_name_under_inference() {
-    let path = Path::new(
-        "test_cases/should_error/unchanged_value_bound_name/unchanged_value_bound_name.tla",
-    );
-    let walker = check_loaded(path, CheckerConfig::default());
-    assert!(
-        matches!(&walker, CheckResult::Ok(stats)
-            if stats.states_explored == 1 && stats.transitions == 0),
-        "unchanged_value_bound_name.tla (default engine): expected 1 state, got: {walker:?}"
-    );
-    let inference = check_loaded(
-        path,
-        CheckerConfig {
-            use_inference_engine: true,
-            ..Default::default()
-        },
-    );
-    match inference {
-        CheckResult::NextError(e, ..) => {
-            assert!(e.to_string().contains("undefined variable"), "got: {e}")
-        }
-        other => panic!(
-            "unchanged_value_bound_name.tla (inference engine): expected an undefined variable \
-             error, got: {other:?}"
-        ),
+fn test_should_pass_unchanged_of_value_bound_name_on_both_engines() {
+    let path = "test_cases/should_pass/unchanged_value_bound_name/unchanged_value_bound_name.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats)
+                if stats.states_explored == 1 && stats.transitions == 0),
+            "inference engine: {inference}: TLC finds 1 state, got: {result:?}"
+        );
     }
 }
 
@@ -8863,6 +8850,104 @@ fn test_should_violate_instance_infix_substitution_value() {
         assert!(
             matches!(&result, CheckResult::InvariantViolation(..)),
             "inference engine: {inference}: TLC reports Inv violated, got: {result:?}"
+        );
+    }
+}
+
+/// A state variable reaching what an instance primes through operator
+/// parameters and `LET` names is substituted, not bound by value, so the
+/// instance primes it: `Act(w) == P(w)!Step` called as `Act(x)`,
+/// `LET c == x IN P(c)!Step`, `P(w)!Q(w)!Step`, `P(w)!Keep` as `UNCHANGED`,
+/// `ENABLED Act(x)`, an implicit `WITH` (`P(s) == INSTANCE M1`), an instance
+/// operator that primes its parameter (`N!Go(w)` with `Go(w) == P(w)!Step`,
+/// `I!Inc(w)` with `Inc(a) == a' = a + 1`, #613), a chain of operators
+/// (`A(w) == B(w)`, `B(v) == P(v)!Step`) and of `LET` names, and `WF` of such
+/// actions explore TLC's states and satisfy TLC's property (#266).
+#[test]
+fn test_should_pass_instance_through_parameter() {
+    let dir = "test_cases/should_pass/instance_through_parameter";
+    for (spec, states) in [
+        ("parameter_argument", 4),
+        ("let_argument", 4),
+        ("nested_parameter_argument", 4),
+        ("unchanged_parameter_argument", 12),
+        ("enabled_parameter_argument", 4),
+        ("fair_parameter_argument", 8),
+        ("implicit_substitution", 4),
+        ("named_instance_operator", 4),
+        ("named_instance_operator_parameter", 4),
+        ("static_instance_operator", 4),
+        ("two_level_parameter", 4),
+        ("let_chain_argument", 4),
+        ("nested_let_argument", 4),
+        ("let_parameter_argument", 4),
+        ("nested_let_parameter_argument", 4),
+        ("fair_implicit_substitution", 8),
+        ("fair_named_instance_operator", 8),
+        ("fair_two_level_parameter", 8),
+        ("fair_let_parameter_argument", 8),
+    ] {
+        for (inference, result) in check_on_both_engines(&format!("{dir}/{spec}.tla")) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{spec}, inference engine: {inference}: TLC finds {states} states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `Act(x + 0)` primes `x + 0`, which reads the unassigned `x'`: TLC fails on
+/// the first step (#266).
+#[test]
+fn test_should_error_instance_expression_argument() {
+    let path = "test_cases/should_error/instance_through_parameter/expression_argument.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::NextError(error, ..) if error.to_string().contains("x'")),
+            "inference engine: {inference}: TLC reports x' undefined, got: {result:?}"
+        );
+    }
+}
+
+/// A named instance of a module that instances another without a name
+/// (`INSTANCE MN WITH n <- o`), through one or two such levels or a named
+/// instance inside, assigns the variable its substitution primes, also under
+/// `ENABLED` and `WF`, as in TLC (#267).
+#[test]
+fn test_should_pass_instance_of_unnamed_instance() {
+    let dir = "test_cases/should_pass/instance_of_unnamed_instance";
+    for (spec, states) in [
+        ("named_of_unnamed", 12),
+        ("two_unnamed_levels", 4),
+        ("named_in_named", 12),
+        ("fair_named_of_unnamed", 8),
+    ] {
+        for (inference, result) in check_on_both_engines(&format!("{dir}/{spec}.tla")) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{spec}, inference engine: {inference}: TLC finds {states} states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A chain of five primed copies, `b' = a' /\ c' = b' /\ ... /\ e' = d'`, is
+/// resolved link by link: TLC finds 4 states, and the same chain adding 1 at
+/// each link reaches `e = 5`, violating `Inv` on the first step, as in TLC.
+#[test]
+fn test_five_link_primed_chain() {
+    let copy = "test_cases/should_pass/primed_chain/five_link_copy.tla";
+    for (inference, result) in check_on_both_engines(copy) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 4),
+            "inference engine: {inference}: TLC finds 4 states, got: {result:?}"
+        );
+    }
+    let increment = "test_cases/should_violate/primed_chain/five_link_increment.tla";
+    for (inference, result) in check_on_both_engines(increment) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 2),
+            "inference engine: {inference}: TLC reports Inv violated in 2 states, got: {result:?}"
         );
     }
 }

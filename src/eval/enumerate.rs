@@ -11,9 +11,8 @@ use super::error::Result;
 use super::global_state::PROFILING_STATS;
 use super::global_state::{remember_walked_for_effects, walked_for_effects, without_effects};
 use super::helpers::{eval_bool, eval_set};
-use super::state::env_to_next_state;
 use super::walk::StopAt;
-use crate::ast::{Env, Expr, GuardEval, Transition, Value};
+use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
@@ -362,7 +361,7 @@ fn enumerate_next_with_refinement(
     if action_needs_refinement(next, ctx.defs) {
         let mut iterations = 0;
         let mut changed = true;
-        while changed && iterations < 3 {
+        while changed && iterations < ctx.vars.len() {
             iterations += 1;
             let refined = refined_candidates(next, env, ctx, &all_candidates)?;
             changed = refined != all_candidates;
@@ -452,7 +451,7 @@ fn enumerate_combinations(
     if idx >= ctx.vars.len() {
         if eval_with_candidates(next, env, ctx.defs)? {
             results.push(Transition {
-                state: env_to_next_state(env, ctx.vars, ctx.primed_vars),
+                state: next_state_keeping_unassigned(env, ctx),
                 action: action.clone(),
             });
         }
@@ -460,6 +459,10 @@ fn enumerate_combinations(
     }
 
     let primed = &ctx.primed_vars[idx];
+    if all_candidates[idx].is_empty() {
+        env.remove(primed);
+        return enumerate_combinations(next, env, ctx, idx + 1, all_candidates, action, results);
+    }
     for candidate in &all_candidates[idx] {
         env.insert(primed.clone(), candidate.clone());
         enumerate_combinations(next, env, ctx, idx + 1, all_candidates, action, results)?;
@@ -467,6 +470,20 @@ fn enumerate_combinations(
     env.remove(primed);
 
     Ok(())
+}
+
+/// The successor `env` binds, with each variable the action leaves unassigned
+/// (its primed name unbound, so reading it is an error, as in TLC) at its
+/// current value.
+fn next_state_keeping_unassigned(env: &Env, ctx: &EnumCtx<'_>) -> State {
+    State {
+        values: ctx
+            .vars
+            .iter()
+            .zip(ctx.primed_vars)
+            .filter_map(|(var, primed)| env.get(primed).or_else(|| env.get(var)).cloned())
+            .collect(),
+    }
 }
 
 /// `next` with its primed variables bound to candidate successor values, which

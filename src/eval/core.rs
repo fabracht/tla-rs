@@ -886,7 +886,13 @@ fn equiv_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<
 }
 
 fn eq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let lv = eval(l, env, defs)?;
+    let lv = match (eval(l, env, defs), l) {
+        (Ok(value), _) => value,
+        (Err(error), Expr::Prime(_)) => {
+            return Err(eval(r, env, defs).err().unwrap_or(error));
+        }
+        (Err(error), _) => return Err(error),
+    };
     let rv = eval(r, env, defs)?;
     Ok(Value::Bool(operands_equal(&lv, &rv)?))
 }
@@ -2375,7 +2381,9 @@ fn let_value(
     } else {
         let bound = std::slice::from_ref(var);
         let binding_arg = std::slice::from_ref(binding);
-        if super::ast_utils::is_operator_reference(binding, env, defs) {
+        if super::ast_utils::is_operator_reference(binding, env, defs)
+            || super::ast_utils::let_reaches_primed(var, binding, body, defs)
+        {
             return eval_substituted(body, bound, binding_arg, env, defs);
         }
         let val = match eval(binding, env, defs) {
