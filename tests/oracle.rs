@@ -8009,6 +8009,35 @@ fn test_should_pass_next_reads_queue_after_checked_state() {
     }
 }
 
+/// Priming a `LET` that defines an operator with parameters primes the operator's
+/// body, not its parameters, and a call of it primes only its arguments, also when
+/// the body reads an outer `LET` name or calls itself (`RECURSIVE`), and a
+/// recursive function defined in the `LET` reads itself unprimed; a `RECURSIVE`
+/// module operator the `LET` operator calls stays primed next to an inlined call
+/// whose own `LET` has its name, also when the module operator is defined after
+/// the call (#274). TLC: no error, with 2, 3, 4, 4, 4, 4 and 4 distinct states.
+#[test]
+fn test_should_pass_primed_let_operator() {
+    let cases = [
+        ("primed_let_operator", 2),
+        ("primed_let_operator_reads_let_name", 3),
+        ("primed_let_operator_two_parameters", 4),
+        ("primed_let_recursive_operator", 4),
+        ("primed_let_recursive_function", 4),
+        ("primed_let_operator_calls_module_operator", 4),
+        ("primed_let_operator_calls_later_module_operator", 4),
+    ];
+    for (name, distinct) in cases {
+        let path = format!("test_cases/should_pass/primed_let_operator/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == distinct),
+                "{name}, inference engine: {inference}: TLC finds {distinct} states, got: {result:?}"
+            );
+        }
+    }
+}
+
 /// An `INSTANCE ... WITH` substitution for an infix constant, `CONSTANT _\preceq_`,
 /// takes the infix symbol on the left of `<-` and on the right an operator symbol
 /// alone (`\leq`, `<`, a user infix operator), an operator name or a `LAMBDA`,
@@ -8031,6 +8060,33 @@ fn test_should_pass_instance_infix_substitution() {
                 "{name}, inference engine: {inference}: TLC finds 1 state, got: {result:?}"
             );
         }
+    }
+}
+
+/// `(LET f(a) == a + x IN f(y))' = 2 * x + 1` holds only when `y' = x`, so `Inv`
+/// fails on the second step, as in TLC (3-state trace) (#274).
+#[test]
+fn test_should_violate_primed_let_operator_value() {
+    let path = "test_cases/should_violate/primed_let_operator/primed_let_operator_value.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 3),
+            "inference engine: {inference}: TLC reports a 3-state trace, got: {result:?}"
+        );
+    }
+}
+
+/// `Check(v) == Big(v)'` called as `Check(x)` primes `x` inside the inlined
+/// `Big(v)`, whose argument has the name of its parameter: `done' = (x' >= 2)`
+/// makes `Inv == ~done` fail at `x = 2`, as in TLC (#274).
+#[test]
+fn test_should_violate_primed_call_argument_named_like_parameter() {
+    let path = "test_cases/should_violate/primed_let_operator/primed_call_argument_named_like_parameter.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 3),
+            "inference engine: {inference}: TLC reports a 3-state trace, got: {result:?}"
+        );
     }
 }
 
