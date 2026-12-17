@@ -81,53 +81,89 @@ fn floor_mod(a: i64, b: i64) -> i64 {
     }
 }
 
-/// Past this many definition unfoldings, [`unchanged_variables`] gives up on a name.
-const MAX_UNCHANGED_UNFOLDINGS: usize = 64;
-
-/// The variables `UNCHANGED <<n1, n2, ...>>` leaves unchanged: each name that is a
-/// definition without parameters whose body is a variable or a tuple of variables
-/// and such definitions, nested to any depth (`tvars == <<vars, l>>` with
-/// `vars == <<x, y>>`), stands for those variables; any other name stands for itself.
-pub(crate) fn expand_unchanged_vars(vars: &[Arc<str>], defs: &Definitions) -> Vec<Arc<str>> {
-    let mut result: Vec<Arc<str>> = Vec::new();
-    for var in vars {
-        let mut names = Vec::new();
-        let expanded = if unchanged_variables(&Expr::Var(var.clone()), defs, 0, &mut names) {
-            names
-        } else {
-            vec![var.clone()]
-        };
-        for name in expanded {
-            if !result.contains(&name) {
-                result.push(name);
-            }
-        }
-    }
-    result
+/// A conjunct of `UNCHANGED <<n1, n2, ...>>` once split as TLC splits it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum UnchangedPart {
+    /// A name that is not a definition, left unchanged as `v' = v`.
+    Variable(Arc<str>),
+    /// Any other component `e`, left unchanged as `e' = e`.
+    Expression(Expr),
 }
 
-fn unchanged_variables(
+impl UnchangedPart {
+    /// The conjunct as an equation between its next-state and current values.
+    pub(crate) fn equation(&self) -> Expr {
+        match self {
+            UnchangedPart::Variable(name) => Expr::Eq(
+                Box::new(Expr::Prime(name.clone())),
+                Box::new(Expr::Var(name.clone())),
+            ),
+            UnchangedPart::Expression(expr) => Expr::Eq(
+                Box::new(crate::substitution::prime_distribute(expr, &[])),
+                Box::new(expr.clone()),
+            ),
+        }
+    }
+}
+
+/// The conjuncts `UNCHANGED <<n1, n2, ...>>` stands for: a tuple splits into its
+/// components, nested to any depth, and a definition without parameters whose body
+/// is a name or a tuple into its body (`tvars == <<vars, l>>` with
+/// `vars == <<x, y>>`, or an instance's `vars == <<y, z>>` with `y` substituted by
+/// `f[1] + f[2]`); a name that is no definition is a variable, listed once, and
+/// any other component (a record- or function-valued definition, an expression a
+/// variable was substituted by, a definition met again inside its own unfolding)
+/// is compared whole.
+pub(crate) fn unchanged_parts(names: &[Arc<str>], defs: &Definitions) -> Vec<UnchangedPart> {
+    let mut parts = Vec::new();
+    for name in names {
+        split_unchanged(&Expr::Var(name.clone()), defs, &mut Vec::new(), &mut parts);
+    }
+    parts
+}
+
+/// The variables among [`unchanged_parts`].
+pub(crate) fn expand_unchanged_vars(vars: &[Arc<str>], defs: &Definitions) -> Vec<Arc<str>> {
+    unchanged_parts(vars, defs)
+        .into_iter()
+        .filter_map(|part| match part {
+            UnchangedPart::Variable(name) => Some(name),
+            UnchangedPart::Expression(_) => None,
+        })
+        .collect()
+}
+
+fn split_unchanged(
     expr: &Expr,
     defs: &Definitions,
-    unfoldings: usize,
-    out: &mut Vec<Arc<str>>,
-) -> bool {
+    unfolding: &mut Vec<Arc<str>>,
+    parts: &mut Vec<UnchangedPart>,
+) {
     match expr {
         Expr::Var(name) => match defs.get(name) {
-            Some((params, body)) => {
-                params.is_empty()
-                    && unfoldings < MAX_UNCHANGED_UNFOLDINGS
-                    && unchanged_variables(body, defs, unfoldings + 1, out)
+            Some((params, body))
+                if params.is_empty()
+                    && !unfolding.contains(name)
+                    && matches!(body.as_ref(), Expr::Var(_) | Expr::TupleLit(_)) =>
+            {
+                unfolding.push(name.clone());
+                split_unchanged(body, defs, unfolding, parts);
+                unfolding.pop();
             }
+            Some(_) => parts.push(UnchangedPart::Expression(expr.clone())),
             None => {
-                out.push(name.clone());
-                true
+                let part = UnchangedPart::Variable(name.clone());
+                if !parts.contains(&part) {
+                    parts.push(part);
+                }
             }
         },
-        Expr::TupleLit(items) => items
-            .iter()
-            .all(|item| unchanged_variables(item, defs, unfoldings, out)),
-        _ => false,
+        Expr::TupleLit(items) => {
+            for item in items {
+                split_unchanged(item, defs, unfolding, parts);
+            }
+        }
+        other => parts.push(UnchangedPart::Expression(other.clone())),
     }
 }
 
@@ -1895,18 +1931,23 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::Unchanged(vars) => {
-            let expanded = expand_unchanged_vars(vars, defs);
-            for var in &expanded {
-                let current = eval(&Expr::Var(var.clone()), env, defs)?;
-                let primed = crate::intern::primed_name(var);
-                let next = match env.get(&primed) {
-                    Some(next) => next.clone(),
-                    None if super::global_state::is_value_bound_name(var) => {
-                        return Err(EvalError::undefined_var_with_env(primed, env, defs));
+            for part in unchanged_parts(vars, defs) {
+                let unchanged = match &part {
+                    UnchangedPart::Variable(var) => {
+                        let current = eval(&Expr::Var(var.clone()), env, defs)?;
+                        let primed = crate::intern::primed_name(var);
+                        let next = match env.get(&primed) {
+                            Some(next) => next.clone(),
+                            None if super::global_state::is_value_bound_name(var) => {
+                                return Err(EvalError::undefined_var_with_env(primed, env, defs));
+                            }
+                            None => eval(&Expr::Prime(var.clone()), env, defs)?,
+                        };
+                        current == next
                     }
-                    None => eval(&Expr::Prime(var.clone()), env, defs)?,
+                    UnchangedPart::Expression(_) => eval_bool(&part.equation(), env, defs)?,
                 };
-                if current != next {
+                if !unchanged {
                     return Ok(Value::Bool(false));
                 }
             }

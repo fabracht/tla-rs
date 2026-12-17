@@ -7859,6 +7859,37 @@ fn test_should_pass_unchanged_cardinality() {
     }
 }
 
+/// `UNCHANGED vars` in an instanced module with `vars == <<y, z>>` and the
+/// instance substituting `y <- f[1] + f[2], z <- c` is
+/// `<<f'[1] + f'[2], c'>> = <<f[1] + f[2], c>>` split per component, so it
+/// assigns `c'` (#253): also when `vars` is reached through another definition
+/// or a nested tuple, from a parameterized instance or through an instance of an
+/// instance. A tuple a `LET` name or a `WITH` substitution stands for
+/// (`UNCHANGED v` with `v == <<f, s, c, [k |-> c]>>`, `a <- <<f, f[1], <<c>>,
+/// [k |-> c]>>`) splits the same way. A record stays compared whole once `c'` is
+/// assigned. TLC: no error, 6 distinct states each.
+#[test]
+fn test_should_pass_unchanged_instanced_definition() {
+    for name in [
+        "unchanged_instanced_definition",
+        "unchanged_instanced_definition_via",
+        "unchanged_instanced_definition_nested_tuple",
+        "unchanged_instanced_definition_parameterized",
+        "unchanged_instanced_definition_nested_instance",
+        "unchanged_instanced_definition_record",
+        "unchanged_let_tuple",
+        "unchanged_substituted_tuple",
+    ] {
+        let path = format!("test_cases/should_pass/unchanged_instanced_definition/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 6),
+                "{name}, inference engine: {inference}: TLC finds 6 distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_should_pass_unchanged_sum_action_property() {
     for (inference, result) in

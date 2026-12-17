@@ -24,7 +24,7 @@ use super::ast_utils::{
     refers_through_definitions,
 };
 use super::compare::values_equal;
-use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, expand_unchanged_vars};
+use super::core::{STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts};
 use super::error::{EvalError, Result};
 use super::helpers::{
     eval_bool, eval_set, get_nested, is_non_enumerable_set_expr, update_nested_value,
@@ -536,9 +536,9 @@ fn walk_inner(
         }
 
         Expr::Unchanged(vars) => {
-            let items: Vec<Expr> = expand_unchanged_vars(vars, ctx.defs)
-                .into_iter()
-                .map(|v| Expr::Eq(Box::new(Expr::Prime(v.clone())), Box::new(Expr::Var(v))))
+            let items: Vec<Expr> = unchanged_parts(vars, ctx.defs)
+                .iter()
+                .map(UnchangedPart::equation)
                 .collect();
             let mark = run.journal.len();
             advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
