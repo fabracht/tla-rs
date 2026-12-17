@@ -242,6 +242,172 @@ fn membership_in_both(
     Ok((left, right))
 }
 
+/// `val \in UNION sets` when `sets` has a single member set, written as `{S}` or
+/// as `{e : x \in D}` over a one-element `D`: TLC tests `val` in that member
+/// without building it, so a member such as `[0..3 -> Int]` is tested
+/// symbolically. TLC sorts a set of two or more sets, which builds every member,
+/// so `None` then, and the union is evaluated whole.
+fn in_single_member_union(
+    val: &Value,
+    sets: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<Result<bool>> {
+    match sets {
+        Expr::SetEnum(parts) => match parts.as_slice() {
+            [part] => Some(in_set_symbolic(val, part, env, defs)),
+            _ => None,
+        },
+        Expr::SetMap(var, domain, part) => {
+            let bindings = match eval_set(domain, env, defs) {
+                Ok(bindings) => bindings,
+                Err(error) => return Some(Err(error)),
+            };
+            if bindings.len() != 1 {
+                return None;
+            }
+            let binding = bindings.into_iter().next()?;
+            let prev = env.insert(var.clone(), binding);
+            let membership = in_set_symbolic(val, part, env, defs);
+            match prev {
+                Some(old) => {
+                    env.insert(var.clone(), old);
+                }
+                None => {
+                    env.remove(var);
+                }
+            }
+            Some(membership)
+        }
+        _ => None,
+    }
+}
+
+/// Whether TLC keeps `S` in `{x \in S : P}` symbolic, testing membership in
+/// the filter without building it. TLC reduces `A \cap B` to an enumerable set
+/// when either side is enumerable, and `A \ B` when `A` is, then builds the
+/// filter over it.
+fn is_lazy_filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    match domain {
+        Expr::Intersect(left, right) => {
+            Ok(is_lazy_filter_domain(left, env, defs)? && is_lazy_filter_domain(right, env, defs)?)
+        }
+        Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs),
+        _ => is_symbolic_set_expr(domain, env, defs),
+    }
+}
+
+/// The elements of a filter domain TLC enumerates, reduced as TLC reduces it:
+/// of `A \cap B` only a side it enumerates is built, each element tested for
+/// membership in the other side, and of `A \ B` the elements of `A` are tested
+/// against `B`, so a symbolic side such as `Nat` or `Seq(S)` is never built.
+fn filter_domain_elements(
+    domain: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<BTreeSet<Value>> {
+    match domain {
+        Expr::Intersect(left, right) => {
+            let left_lazy = operand(is_lazy_filter_domain(left, env, defs))?;
+            let right_lazy = operand(is_lazy_filter_domain(right, env, defs))?;
+            match (left_lazy, right_lazy) {
+                (false, false) => {
+                    let right = filter_domain_elements(right, env, defs)?;
+                    Ok(filter_domain_elements(left, env, defs)?
+                        .into_iter()
+                        .filter(|element| right.contains(element))
+                        .collect())
+                }
+                (false, true) => Ok(partition_by_membership(left, right, env, defs)?.0),
+                (true, _) => Ok(partition_by_membership(right, left, env, defs)?.0),
+            }
+        }
+        Expr::SetMinus(left, right) => {
+            if operand(is_lazy_filter_domain(right, env, defs))? {
+                Ok(partition_by_membership(left, right, env, defs)?.1)
+            } else {
+                let right = filter_domain_elements(right, env, defs)?;
+                Ok(filter_domain_elements(left, env, defs)?
+                    .into_iter()
+                    .filter(|element| !right.contains(element))
+                    .collect())
+            }
+        }
+        _ => eval_set(domain, env, defs),
+    }
+}
+
+/// The elements of the domain `source`, split into those in `other` and those
+/// not, membership tested without building `other`.
+fn partition_by_membership(
+    source: &Expr,
+    other: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<(BTreeSet<Value>, BTreeSet<Value>)> {
+    let mut inside = BTreeSet::new();
+    let mut outside = BTreeSet::new();
+    for element in filter_domain_elements(source, env, defs)? {
+        if in_set_symbolic(&element, other, env, defs)? {
+            inside.insert(element);
+        } else {
+            outside.insert(element);
+        }
+    }
+    Ok((inside, outside))
+}
+
+/// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it can
+/// enumerate, or reduces to one ([`filter_domain_elements`]), evaluating `P` on
+/// every element; for a set it keeps symbolic (`Nat`, `SUBSET T`, `[D -> R]`,
+/// `Seq(T)`, a record set) it tests `val \in S`, then `P` with `x` bound to
+/// `val`, so the set is not built.
+fn in_set_filter(
+    val: &Value,
+    var: &Arc<str>,
+    domain: &Expr,
+    predicate: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    if !operand(is_lazy_filter_domain(domain, env, defs))? {
+        let elements = filter_domain_elements(domain, env, defs)?;
+        let prev = env.remove(var);
+        let kept = elements
+            .into_iter()
+            .try_fold(BTreeSet::new(), |mut kept, element| {
+                env.insert(var.clone(), element.clone());
+                if eval_bool(predicate, env, defs)? {
+                    kept.insert(element);
+                }
+                Ok(kept)
+            });
+        match prev {
+            Some(old) => {
+                env.insert(var.clone(), old);
+            }
+            None => {
+                env.remove(var);
+            }
+        }
+        return set_contains(&Arc::new(kept?), val);
+    }
+    if !in_set_symbolic(val, domain, env, defs)? {
+        return Ok(false);
+    }
+    let prev = env.insert(var.clone(), val.clone());
+    let holds = eval_bool(predicate, env, defs);
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    holds
+}
+
 pub(crate) fn in_set_symbolic(
     val: &Value,
     set_expr: &Expr,
@@ -333,12 +499,125 @@ pub(crate) fn in_set_symbolic(
             ),
             _ => Ok(false),
         },
-        _ => match operand(eval(set_expr, env, defs))? {
-            Value::Set(s) => set_contains(&s, val),
-            Value::IntSet(d) => infinite_set_contains(d, val),
-            other => Err(EvalError::type_mismatch("Set", other)),
+        Expr::BigUnion(sets) => match in_single_member_union(val, sets, env, defs) {
+            Some(membership) => membership,
+            None => in_evaluated_set(val, set_expr, env, defs),
         },
+        Expr::SetFilter(var, domain, predicate) => {
+            in_set_filter(val, var, domain, predicate, env, defs)
+        }
+        Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
+            Some(membership) => membership,
+            None => in_evaluated_set(val, set_expr, env, defs),
+        },
+        Expr::Let(var, binding, body) => match in_let_set(val, var, binding, body, env, defs) {
+            Some(membership) => membership,
+            None => in_evaluated_set(val, set_expr, env, defs),
+        },
+        _ => in_evaluated_set(val, set_expr, env, defs),
     }
+}
+
+/// `val \in LET var == binding IN body` with `var` bound to the binding's value,
+/// as `eval` binds it, and membership tested in `body`: an inlined call such as
+/// `Bounded(Nat)` is a `LET S == Nat IN UNION {...}`. `None` for an operator or
+/// function definition, an operator or primed binding, or a binding whose
+/// evaluation fails, which `eval` of the whole `LET` handles.
+fn in_let_set(
+    val: &Value,
+    var: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<Result<bool>> {
+    if super::ast_utils::parameterized_let_op(binding).is_some()
+        || matches!(binding, Expr::FnDef(..))
+        || super::ast_utils::is_operator_reference(binding, env, defs)
+    {
+        return None;
+    }
+    let value = eval(binding, env, defs).ok()?;
+    let prev = env.insert(var.clone(), value);
+    let membership =
+        super::global_state::with_value_bound_name(var, || in_set_symbolic(val, body, env, defs));
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Some(membership)
+}
+
+fn in_evaluated_set(
+    val: &Value,
+    set_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    match operand(eval(set_expr, env, defs))? {
+        Value::Set(s) => set_contains(&s, val),
+        Value::IntSet(d) => infinite_set_contains(d, val),
+        other => Err(EvalError::type_mismatch("Set", other)),
+    }
+}
+
+/// `val \in Op(args)` for a definition `Op` whose body builds a set, tested in
+/// the body with the parameters bound to the arguments' values, so the set is not
+/// built: `Seq <- LimitedSeq` with `LimitedSeq(S) == UNION {[1..n -> S] : ...}`.
+/// `None` when the call is evaluated as a whole instead: an operator argument, a
+/// primed parameter, or an argument whose evaluation fails.
+fn in_called_set(
+    val: &Value,
+    name: &str,
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<Result<bool>> {
+    let (params, body) = defs.get(name)?;
+    let builds_set = matches!(
+        body.as_ref(),
+        Expr::BigUnion(_)
+            | Expr::SetFilter(..)
+            | Expr::FunctionSet(..)
+            | Expr::SeqSet(_)
+            | Expr::Powerset(_)
+            | Expr::RecordSet(_)
+    );
+    if !builds_set
+        || params.len() != args.len()
+        || args
+            .iter()
+            .any(|arg| super::ast_utils::is_operator_reference(arg, env, defs))
+        || super::ast_utils::operator_primes_parameter(params, body, defs)
+    {
+        return None;
+    }
+    let values: Vec<Value> = args
+        .iter()
+        .map(|arg| eval(arg, env, defs))
+        .collect::<Result<_>>()
+        .ok()?;
+    let prevs: Vec<(Arc<str>, Option<Value>)> = params
+        .iter()
+        .zip(values)
+        .map(|(param, value)| (param.clone(), env.insert(param.clone(), value)))
+        .collect();
+    let membership = in_set_symbolic(val, body, env, defs);
+    for (param, prev) in prevs.into_iter().rev() {
+        match prev {
+            Some(old) => {
+                env.insert(param, old);
+            }
+            None => {
+                env.remove(&param);
+            }
+        }
+    }
+    Some(membership)
 }
 
 pub(crate) fn eval_set(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<BTreeSet<Value>> {
