@@ -9,7 +9,7 @@ use crate::substitution::{apply_substitutions, substitute_expr};
 
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
-/// TLC implements in Java fails with an assertion naming it.
+/// tla-rs does not implement fails with an assertion naming it.
 const STANDARD_MODULE_SOURCES: [(&str, &str); 1] =
     [("TLCExt", include_str!("standard_modules/TLCExt.tla"))];
 

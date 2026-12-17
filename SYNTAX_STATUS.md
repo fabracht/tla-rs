@@ -226,7 +226,7 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 | `FiniteSets` | ✓ Cardinality, IsFiniteSet (see the `IsFiniteSet` row above) |
 | `TLC` | ✓ 13 of the 14 operators of TLC.tla (`Print`, `PrintT`, `Assert`, `TLCGet`, `TLCSet`, `:>`, `@@`, `Permutations`, `SortSeq`, `RandomElement`, `Any`, `ToString`, `TLCEval`); `JavaTime` is not supported, and `TLCGet` supports only the keys above |
 | `Bags` | ✓ All 13 operators |
-| `TLCExt` | Partial: `AssertEq`, `TLCNoOp` and `TLCCache` (TLC's TLA+ definitions, shipped with tla-rs); the operators TLC implements in Java (`Trace`, `TLCGetOrDefault`, `TLCGetAndSet`, `TLCModelValue`, `TLCDefer`, `PickSuccessor`, `TLCFP`, `AssertError`, `CounterExample`, `ToTrace`, `TLCEvalDefinition`) fail with `TLCExt!<name> is not supported by tla-rs` when evaluated. A `TLCExt.tla` next to the spec takes precedence |
+| `TLCExt` | Partial: `AssertEq`, `TLCNoOp` and `TLCCache`, as in TLC (the TLA+ definitions of TLC's `TLCExt.tla`, shipped with tla-rs); the other operators (`Trace`, `TLCGetOrDefault`, `TLCGetAndSet`, `TLCModelValue`, `TLCDefer`, `PickSuccessor`, `TLCFP`, `AssertError`, `CounterExample`, `ToTrace`, `TLCEvalDefinition`) fail with `TLCExt!<name> is not supported by tla-rs` when evaluated. A `TLCExt.tla` next to the spec takes precedence |
 | `Bits` | ✓ All 6 operators: BitAnd, BitOr, BitXor, BitNot, ShiftLeft, ShiftRight (built-ins, not module exports) |
 
 ---

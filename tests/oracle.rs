@@ -4660,7 +4660,7 @@ fn test_should_error_lazy_primed_argument() {
 
 /// `EXTENDS TLCExt` loads TLC's standard module without a file, also in a
 /// constant module: `AssertEq`, `TLCNoOp` and `TLCCache` have TLC's meaning,
-/// and an operator TLC implements in Java, such as `Trace`, fails naming
+/// and an operator tla-rs does not implement, such as `Trace`, fails naming
 /// itself (#220).
 #[test]
 fn test_tlcext_standard_module() {
