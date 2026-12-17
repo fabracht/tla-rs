@@ -178,9 +178,9 @@ impl WalkCtx<'_> {
     /// If `expr` is an assignment target for this phase — a prime (`Next`) or a
     /// bare state variable (`Init`), possibly indexed — return its base name and
     /// key path.
-    fn assign_target(&self, expr: &Expr) -> Option<(Arc<str>, Vec<Expr>)> {
+    fn assign_target(&self, expr: &Expr, env: &Env) -> Option<(Arc<str>, Vec<Expr>)> {
         match self.phase {
-            Phase::Next => prime_target(expr, self.vars, self.defs),
+            Phase::Next => prime_target(expr, self.vars, self.defs, env),
             Phase::Init => init_target(expr, self.vars),
         }
     }
@@ -905,8 +905,8 @@ fn walk_eq(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
-    let lt = ctx.assign_target(l);
-    let rt = ctx.assign_target(r);
+    let lt = ctx.assign_target(l, env);
+    let rt = ctx.assign_target(r, env);
     let unbound_whole = |t: &Option<(Arc<str>, Vec<Expr>)>| matches!(t, Some((n, k)) if k.is_empty() && env.get(&ctx.key_for(n)).is_none());
     if !unbound_whole(&lt)
         && let Some((name, keys)) = &rt
@@ -930,33 +930,35 @@ fn walk_eq(
 /// a non-enumerable set can be deferred: it can only be deferred if some sibling
 /// will actually bind the variable, otherwise the membership is the sole (and
 /// unusable) source and must error where it stands.
-fn action_assigns_var(expr: &Expr, name: &Arc<str>, ctx: &WalkCtx<'_>) -> bool {
-    let is_target = |e: &Expr| ctx.assign_target(e).is_some_and(|(n, _)| &n == name);
+fn action_assigns_var(expr: &Expr, name: &Arc<str>, ctx: &WalkCtx<'_>, env: &Env) -> bool {
+    let is_target = |e: &Expr| ctx.assign_target(e, env).is_some_and(|(n, _)| &n == name);
     match expr {
         Expr::Eq(l, r) => is_target(l) || is_target(r),
         Expr::In(e, _) => is_target(e),
         Expr::And(l, r) | Expr::Or(l, r) => {
-            action_assigns_var(l, name, ctx) || action_assigns_var(r, name, ctx)
+            action_assigns_var(l, name, ctx, env) || action_assigns_var(r, name, ctx, env)
         }
-        Expr::If(_, t, e) => action_assigns_var(t, name, ctx) || action_assigns_var(e, name, ctx),
+        Expr::If(_, t, e) => {
+            action_assigns_var(t, name, ctx, env) || action_assigns_var(e, name, ctx, env)
+        }
         Expr::Unchanged(names) => ctx.phase == Phase::Next && names.iter().any(|n| n == name),
         _ => false,
     }
 }
 
-fn cont_assigns_var(cont: &Cont<'_>, name: &Arc<str>, ctx: &WalkCtx<'_>) -> bool {
+fn cont_assigns_var(cont: &Cont<'_>, name: &Arc<str>, ctx: &WalkCtx<'_>, env: &Env) -> bool {
     let mut current = cont;
     loop {
         match current {
             Cont::Nil => return false,
             Cont::Cons(head, _, tail) => {
-                if action_assigns_var(head, name, ctx) {
+                if action_assigns_var(head, name, ctx, env) {
                     return true;
                 }
                 current = tail;
             }
             Cont::Slice(items, _, tail) => {
-                if items.iter().any(|e| action_assigns_var(e, name, ctx)) {
+                if items.iter().any(|e| action_assigns_var(e, name, ctx, env)) {
                     return true;
                 }
                 current = tail;
@@ -974,11 +976,11 @@ fn walk_in(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
-    if let Some((name, keys)) = ctx.assign_target(elem) {
+    if let Some((name, keys)) = ctx.assign_target(elem, env) {
         if keys.is_empty() {
             let key = ctx.key_for(&name);
             if env.get(&key).is_none() {
-                if cont_assigns_var(cont, &name, ctx)
+                if cont_assigns_var(cont, &name, ctx, env)
                     && is_non_enumerable_set_expr(set, env, ctx.defs)?
                 {
                     run.deferred_guards.push(node.clone());
@@ -1225,74 +1227,111 @@ fn key_path_target(
 /// variable name and the key path (outermost first). A primed definition
 /// without parameters (`Op'`, as an unnamed `INSTANCE` leaves it, or an instance
 /// operator `I!Op'`) is the prime of the state variable it stands for, as TLC's
-/// `getPrimedVar` follows it.
+/// `getPrimedVar` follows it. A name `env` binds (a quantifier's, say) is never
+/// a definition: `y' = 2` under `\E y \in S` tests the bound value.
 fn prime_target(
     expr: &Expr,
     vars: &[Arc<str>],
     defs: &Definitions,
+    env: &Env,
 ) -> Option<(Arc<str>, Vec<Expr>)> {
+    let resolver = DefinedVariable { vars, defs };
     key_path_target(expr, &|e| match e {
         Expr::Prime(name) if vars.contains(name) => Some(name.clone()),
+        Expr::Prime(name) if env.contains_key(name) => None,
         Expr::Prime(name) => {
-            defined_variable(&Expr::Var(name.clone()), vars, defs, &mut Vec::new())
+            resolver.follow(&Expr::Var(name.clone()), &Scope::Root, &[], &mut Vec::new())
         }
         other => crate::substitution::primed_call(other)
-            .and_then(|call| defined_variable(call, vars, defs, &mut Vec::new())),
+            .and_then(|call| resolver.follow(call, &Scope::Root, &[], &mut Vec::new())),
     })
 }
 
-/// The state variable `expr` stands for when it is one, or a definition without
-/// parameters whose body stands for one: an operator of `defs`, an instance
-/// operator (`I!Op`, `I!J!Op`) with the instance's substitutions applied
-/// (`Ident == r` in an `INSTANCE M WITH r <- x` stands for `x`), or a `LET`
-/// whose body does (`LET a == r IN a` stands for what `r` does). A
-/// parameterized instance `P(a)!Op` stands for no variable, as in TLC.
-fn defined_variable(
-    expr: &Expr,
-    vars: &[Arc<str>],
-    defs: &Definitions,
-    followed: &mut Vec<(Arc<str>, Arc<str>)>,
-) -> Option<Arc<str>> {
-    let (scope, name, body): (Arc<str>, Arc<str>, Arc<Expr>) = match expr {
-        Expr::Var(name) if vars.contains(name) => return Some(name.clone()),
-        Expr::Var(name) => match defs.get(name)? {
-            (params, body) if params.is_empty() => (Arc::from(""), name.clone(), body.clone()),
-            _ => return None,
-        },
-        Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
-            let Expr::Var(alias) = instance.as_ref() else {
-                return None;
-            };
-            let body =
-                super::global_state::RESOLVED_INSTANCES.with(|instances| {
-                    match instances.borrow().get(alias)?.get(op)? {
-                        (params, body) if params.is_empty() => Some(body.clone()),
-                        _ => None,
-                    }
-                })?;
-            (alias.clone(), op.clone(), body)
-        }
-        Expr::Let(bound, binding, body) => {
-            return match body.as_ref() {
-                Expr::Var(read) if read == bound => match let_definition(binding) {
+/// The definitions a name read in a followed definition body refers to: those
+/// the walk sees, or the substituted definitions of a named instance.
+#[derive(Clone, PartialEq)]
+enum Scope {
+    Root,
+    Instance(Arc<str>),
+}
+
+/// Follows a definition without parameters to the state variable its body
+/// stands for, resolving every name in the scope it is read in.
+struct DefinedVariable<'a> {
+    vars: &'a [Arc<str>],
+    defs: &'a Definitions,
+}
+
+impl DefinedVariable<'_> {
+    /// The state variable `expr` stands for, read in `scope` under the `LET`
+    /// names `lets` (innermost last, with the value each binds, none for an
+    /// operator with parameters or a function): a state variable, a `LET` name
+    /// whose value does, a definition without parameters of `scope` or an
+    /// instance operator without parameters (`I!Op`, `I!J!Op`, its body read in
+    /// the instance) whose body does, or a `LET` whose body does. A
+    /// parameterized instance `P(a)!Op` stands for no variable, as in TLC.
+    fn follow(
+        &self,
+        expr: &Expr,
+        scope: &Scope,
+        lets: &[(Arc<str>, Option<Expr>)],
+        followed: &mut Vec<(Scope, Arc<str>)>,
+    ) -> Option<Arc<str>> {
+        let (definition_scope, name) = match expr {
+            Expr::Var(name) => {
+                if let Some(index) = lets.iter().rposition(|(bound, _)| bound == name) {
+                    let value = lets[index].1.as_ref()?;
+                    return self.follow(value, scope, &lets[..index], followed);
+                }
+                if self.vars.contains(name) {
+                    return Some(name.clone());
+                }
+                (scope.clone(), name.clone())
+            }
+            Expr::QualifiedCall(instance, op, args) if args.is_empty() => match instance.as_ref() {
+                Expr::Var(alias) => (Scope::Instance(alias.clone()), op.clone()),
+                _ => return None,
+            },
+            Expr::Let(bound, binding, body) => {
+                let value = match let_definition(binding) {
                     Some((params, value))
                         if params.is_empty() && !matches!(value, Expr::FnDef(..)) =>
                     {
-                        defined_variable(value, vars, defs, followed)
+                        Some(value.clone())
                     }
                     Some(_) => None,
-                    None => defined_variable(binding, vars, defs, followed),
-                },
-                other => defined_variable(other, vars, defs, followed),
-            };
+                    None => Some(binding.as_ref().clone()),
+                };
+                let mut inner = lets.to_vec();
+                inner.push((bound.clone(), value));
+                return self.follow(body, scope, &inner, followed);
+            }
+            _ => return None,
+        };
+        if followed
+            .iter()
+            .any(|(s, n)| *s == definition_scope && *n == name)
+        {
+            return None;
         }
-        _ => return None,
-    };
-    if followed.iter().any(|(s, n)| *s == scope && *n == name) {
-        return None;
+        let body = self.definition(&definition_scope, &name)?;
+        followed.push((definition_scope.clone(), name));
+        self.follow(&body, &definition_scope, &[], followed)
     }
-    followed.push((scope, name));
-    defined_variable(&body, vars, defs, followed)
+
+    /// The body of the definition `name` without parameters in `scope`.
+    fn definition(&self, scope: &Scope, name: &Arc<str>) -> Option<Arc<Expr>> {
+        let body_without_params =
+            |definition: Option<&(Vec<Arc<str>>, Arc<Expr>)>| match definition? {
+                (params, body) if params.is_empty() => Some(body.clone()),
+                _ => None,
+            };
+        match scope {
+            Scope::Root => body_without_params(self.defs.get(name)),
+            Scope::Instance(alias) => super::global_state::RESOLVED_INSTANCES
+                .with(|instances| body_without_params(instances.borrow().get(alias)?.get(name))),
+        }
+    }
 }
 
 fn restore(env: &mut Env, key: &Arc<str>, prev: Option<Value>) {

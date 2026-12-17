@@ -375,6 +375,11 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             if let Some(val) = env.get(&primed) {
                 return Ok(val.clone());
             }
+            if let Some(value) = env.get(name)
+                && super::global_state::is_rigid_name(name)
+            {
+                return Ok(value.clone());
+            }
             if let Some((params, body)) = defs.get(name)
                 && params.is_empty()
             {
@@ -387,11 +392,6 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     });
                 }
                 return in_next_state(name, env, |env| eval(body, env, defs));
-            }
-            if let Some(value) = env.get(name)
-                && super::global_state::is_rigid_name(name)
-            {
-                return Ok(value.clone());
             }
             Err(EvalError::undefined_var_with_env(primed, env, defs))
         }

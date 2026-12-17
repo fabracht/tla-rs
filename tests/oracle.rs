@@ -8208,8 +8208,12 @@ fn test_should_pass_primed_let_instance_call() {
 /// instance argument `P(I!Ident)!Step`, as a membership target with an
 /// `UNCHANGED I!Ident` beside it, through a nested instance, through a `LET`
 /// body (`LetIdent == LET a == r IN a`), and as a definition an unnamed
-/// `INSTANCE` brings in (`Ident' = e`) (#268). TLC: no error, 4 distinct states
-/// each (15 for the membership). Default engine only:
+/// `INSTANCE` brings in (`Ident' = e`) (#268). Each name is resolved where it
+/// is read: a quantifier's `y` in `y' = 2` is the bound value, not a definition
+/// `y`; a nested `LET` name is the `LET`'s, not a definition of the same name;
+/// an instance operator reads the instance's definitions, an extended module's
+/// included, not the root's. TLC: no error, 4 distinct states each (15 for the
+/// membership). Default engine only:
 /// the inference engine finds no successor through the primed call.
 #[test]
 fn test_should_pass_primed_instance_call() {
@@ -8224,6 +8228,10 @@ fn test_should_pass_primed_instance_call() {
         ("primed_instance_call_nested", 4),
         ("primed_instance_call_let", 4),
         ("primed_instance_call_unnamed", 4),
+        ("primed_instance_call_bound", 4),
+        ("primed_instance_call_let_nested", 4),
+        ("primed_instance_call_let_clash", 4),
+        ("primed_instance_call_extended", 4),
     ];
     for (name, states) in cases {
         let path = format!("test_cases/should_pass/primed_instance_call/{name}.tla");
