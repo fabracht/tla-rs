@@ -80,7 +80,14 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
 /// when that is 1, and an error when both are 0 or when the divisor does not fit
 /// in TLC's 32-bit integers (`gcd(-2^31, 0)`).
 fn reduce(rational: &Value) -> Result<Value> {
-    let not_rational = || argument_error("first", "Half", "a record", rational);
+    let not_rational = || {
+        argument_error(
+            "first",
+            "Reduce",
+            "a record with integer fields num and den",
+            rational,
+        )
+    };
     let Value::Record(fields) = rational else {
         return Err(not_rational());
     };
