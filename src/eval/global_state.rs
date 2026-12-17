@@ -5,7 +5,6 @@ use std::sync::Arc;
 use super::{ParameterizedInstances, ResolvedInstances};
 use crate::ast::{Env, Expr, State, Value};
 use crate::eval::EvalError;
-use crate::symmetry::{Permutation, rename};
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -412,68 +411,37 @@ pub fn report_profiling_stats() {
 }
 
 /// The states the search stored so far, each with the state it was first reached
-/// from and, when symmetry stored it renamed, the renaming from the state reached
-/// to the one stored. `TLCExt!Trace` builds the path to the state being evaluated
-/// from them only when it is read: the path to `current` when `at_successor` (the
-/// environment holds a successor of `current`), and without `current` otherwise
-/// (the environment holds `current`), followed by the state the environment holds.
+/// from, from which `TLCExt!Trace` builds the path to the state being evaluated
+/// only when it is read. `Trace` is the path to `current` when `at_successor`
+/// (the environment holds a successor of `current`), and the path to the state
+/// `current` was reached from otherwise (the environment holds `current`), followed
+/// by the state the environment holds.
 struct TracePath {
     vars: Vec<Arc<str>>,
     states: Vec<State>,
     parents: Vec<Option<usize>>,
-    renamings: BTreeMap<usize, Permutation>,
     current: Option<usize>,
     at_successor: bool,
 }
 
 impl TracePath {
-    /// The behavior that ends in the stored state `last`: walking back, each
-    /// stored state is renamed by the renamings of the states after it, so every
-    /// step is one the spec takes, as symmetry maps steps to steps.
-    fn path_to(&self, last: usize) -> Vec<State> {
-        let mut path = Vec::new();
-        let mut renaming = Permutation::new();
-        let mut index = Some(last);
-        while let Some(at) = index {
-            let Some(state) = self.states.get(at) else {
-                break;
-            };
-            path.push(match renaming.is_empty() {
-                true => state.clone(),
-                false => rename(state, &renaming),
-            });
-            if let Some(stored_as) = self.renamings.get(&at) {
-                renaming = compose(&renaming, stored_as);
-            }
-            index = self.parents.get(at).copied().flatten();
+    fn last_before_current(&self) -> Option<usize> {
+        match self.at_successor {
+            true => self.current,
+            false => self
+                .current
+                .and_then(|current| self.parents.get(current).copied().flatten()),
         }
+    }
+
+    fn path_to(&self, last: Option<usize>) -> Vec<&State> {
+        let mut path: Vec<&State> =
+            std::iter::successors(last, |&index| self.parents.get(index).copied().flatten())
+                .filter_map(|index| self.states.get(index))
+                .collect();
         path.reverse();
         path
     }
-
-    fn before_current(&self) -> Vec<State> {
-        let Some(current) = self.current else {
-            return Vec::new();
-        };
-        let mut path = self.path_to(current);
-        if !self.at_successor {
-            path.pop();
-        }
-        path
-    }
-}
-
-/// The renaming `outer` after `inner`.
-fn compose(outer: &Permutation, inner: &Permutation) -> Permutation {
-    let mut composed: Permutation = inner
-        .iter()
-        .map(|(from, to)| (from.clone(), outer.get(to).unwrap_or(to).clone()))
-        .collect();
-    for (from, to) in outer {
-        composed.entry(from.clone()).or_insert_with(|| to.clone());
-    }
-    composed.retain(|from, to| from != to);
-    composed
 }
 
 thread_local! {
@@ -492,13 +460,9 @@ fn update_trace_path(update: impl FnOnce(&mut TracePath)) {
 pub(crate) struct TraceTracking(());
 
 impl TraceTracking {
-    /// Stores `state`, the next state by index, first reached from `parent` as
-    /// the state `renaming` renames to `state`.
-    pub(crate) fn record(&self, state: &State, parent: Option<usize>, renaming: Permutation) {
+    /// Stores `state`, the next state by index, first reached from `parent`.
+    pub(crate) fn record(&self, state: &State, parent: Option<usize>) {
         update_trace_path(|trace| {
-            if renaming.iter().any(|(from, to)| from != to) {
-                trace.renamings.insert(trace.states.len(), renaming);
-            }
             trace.states.push(state.clone());
             trace.parents.push(parent);
         });
@@ -513,17 +477,6 @@ impl TraceTracking {
     /// `at_successor`, at the current state itself otherwise.
     pub(crate) fn at_successor(&self, at_successor: bool) {
         update_trace_path(|trace| trace.at_successor = at_successor);
-    }
-
-    /// Replaces the stored states by `states`, each first reached from
-    /// `parents[i]`, the graph liveness checking evaluates.
-    pub(crate) fn replace_states(&self, states: Vec<State>, parents: Vec<Option<usize>>) {
-        update_trace_path(|trace| {
-            trace.renamings.clear();
-            trace.states = states;
-            trace.parents = parents;
-            trace.current = None;
-        });
     }
 }
 
@@ -549,7 +502,6 @@ pub(crate) fn track_trace(vars: &[Arc<str>]) -> TraceTracking {
             vars: vars.to_vec(),
             states: Vec::new(),
             parents: Vec::new(),
-            renamings: BTreeMap::new(),
             current: None,
             at_successor: false,
         })
@@ -590,8 +542,8 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
             .filter_map(|var| env.get(var).cloned())
             .collect();
         let records = trace
-            .before_current()
-            .iter()
+            .path_to(trace.last_before_current())
+            .into_iter()
             .map(|state| state_record(&trace.vars, &state.values))
             .chain(std::iter::once(state_record(&trace.vars, &current)))
             .collect();

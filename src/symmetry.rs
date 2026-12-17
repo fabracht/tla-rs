@@ -86,20 +86,7 @@ impl SymmetryConfig {
 
     /// `state` with every element of the symmetric sets renamed by `permutation`.
     pub fn permute(&self, state: &State, permutation: &Permutation) -> State {
-        rename(state, permutation)
-    }
-
-    /// The renaming that takes `state` to its canonical form: `canonicalize(state)`
-    /// is `rename(state, renaming_to_canonical(state))`.
-    pub fn renaming_to_canonical(&self, state: &State) -> Permutation {
-        let mut renamed = Cow::Borrowed(state);
-        let mut renaming = Permutation::new();
-        for sym_set in &self.symmetric_sets {
-            let mapping = self.mapping_for_set(&renamed, sym_set);
-            renamed = Cow::Owned(rename(&renamed, &mapping));
-            renaming.extend(mapping);
-        }
-        renaming
+        self.apply_mapping(state, permutation)
     }
 
     pub fn canonicalize<'a>(&self, state: &'a State) -> Cow<'a, State> {
@@ -115,10 +102,6 @@ impl SymmetryConfig {
     }
 
     fn canonicalize_for_set(&self, state: &State, sym_set: &BTreeSet<Value>) -> State {
-        rename(state, &self.mapping_for_set(state, sym_set))
-    }
-
-    fn mapping_for_set(&self, state: &State, sym_set: &BTreeSet<Value>) -> Permutation {
         let ordering = self.compute_element_ordering(state, sym_set);
         let canonical_elements: Vec<_> = sym_set.iter().cloned().collect();
 
@@ -128,7 +111,8 @@ impl SymmetryConfig {
                 mapping.insert(original.clone(), canonical_elements[i].clone());
             }
         }
-        mapping
+
+        self.apply_mapping(state, &mapping)
     }
 
     fn compute_element_ordering(&self, state: &State, sym_set: &BTreeSet<Value>) -> Vec<Value> {
@@ -190,45 +174,64 @@ impl SymmetryConfig {
             }
         }
     }
-}
 
-/// `state` with every element `renaming` maps renamed to its image.
-pub fn rename(state: &State, renaming: &Permutation) -> State {
-    State {
-        values: state
+    fn apply_mapping(&self, state: &State, mapping: &BTreeMap<Value, Value>) -> State {
+        let values = state
             .values
             .iter()
-            .map(|value| rename_value(value, renaming))
-            .collect(),
-    }
-}
-
-fn rename_value(value: &Value, mapping: &Permutation) -> Value {
-    if let Some(mapped) = mapping.get(value) {
-        return mapped.clone();
+            .map(|value| self.apply_mapping_to_value(value, mapping))
+            .collect();
+        State { values }
     }
 
-    match value {
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
-            value.clone()
+    fn apply_mapping_to_value(&self, value: &Value, mapping: &BTreeMap<Value, Value>) -> Value {
+        if let Some(mapped) = mapping.get(value) {
+            return mapped.clone();
         }
-        Value::Set(s) => Value::set(s.iter().map(|e| rename_value(e, mapping)).collect()),
-        Value::Fn(f) => Value::func(
-            f.iter()
-                .map(|(k, v)| (rename_value(k, mapping), rename_value(v, mapping)))
-                .collect(),
-        ),
-        Value::Record(r) => Value::func(
-            r.iter()
-                .map(|(k, v)| {
-                    (
-                        rename_value(&Value::Str(k.clone()), mapping),
-                        rename_value(v, mapping),
-                    )
-                })
-                .collect(),
-        ),
-        Value::Tuple(t) => Value::tuple(t.iter().map(|e| rename_value(e, mapping)).collect()),
+
+        match value {
+            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
+                value.clone()
+            }
+            Value::Set(s) => {
+                let mapped: BTreeSet<_> = s
+                    .iter()
+                    .map(|e| self.apply_mapping_to_value(e, mapping))
+                    .collect();
+                Value::set(mapped)
+            }
+            Value::Fn(f) => {
+                let mapped: BTreeMap<_, _> = f
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            self.apply_mapping_to_value(k, mapping),
+                            self.apply_mapping_to_value(v, mapping),
+                        )
+                    })
+                    .collect();
+                Value::func(mapped)
+            }
+            Value::Record(r) => {
+                let mapped: BTreeMap<Value, Value> = r
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            self.apply_mapping_to_value(&Value::Str(k.clone()), mapping),
+                            self.apply_mapping_to_value(v, mapping),
+                        )
+                    })
+                    .collect();
+                Value::func(mapped)
+            }
+            Value::Tuple(t) => {
+                let mapped: Vec<_> = t
+                    .iter()
+                    .map(|e| self.apply_mapping_to_value(e, mapping))
+                    .collect();
+                Value::tuple(mapped)
+            }
+        }
     }
 }
 

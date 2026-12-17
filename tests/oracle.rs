@@ -4855,18 +4855,22 @@ fn test_tlcext_trace_in_fairness() {
     }
 }
 
-/// Under `SYMMETRY`, `Trace` is a behavior of the spec ending in the state
-/// evaluated, not the sequence of stored representatives: `x` alternates on every
-/// step (TLC: 4 distinct states) (#220).
+/// `Trace` with `SYMMETRY` is rejected before the search: tla-rs evaluates the
+/// stored representative, and no path both ends there and starts in an initial
+/// state once a renaming happened, where TLC (4 distinct states) evaluates the
+/// state it reached (#220).
 #[test]
 fn test_tlcext_trace_under_symmetry() {
-    let path = "test_cases/should_pass/tlcext/tlcext_trace_symmetry.tla";
+    let path = "test_cases/should_error/tlcext/tlcext_trace_symmetry.tla";
     for (inference, result) in check_on_both_engines(path) {
         match result {
-            CheckResult::Ok(stats) => {
-                assert_eq!(stats.distinct_states, 4, "inference={inference}")
-            }
-            other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(_, reason)) => assert!(
+                reason.contains("TLCExt!Trace cannot be used with SYMMETRY"),
+                "inference={inference}, got: {reason}"
+            ),
+            other => panic!(
+                "{path} inference={inference}: Trace with SYMMETRY is rejected, got: {other:?}"
+            ),
         }
     }
 }

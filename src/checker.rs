@@ -15,10 +15,10 @@ use indexmap::IndexSet;
 use crate::ast::InstanceDecl;
 use crate::ast::{Env, Expr, FairnessConstraint, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
-    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, TraceTracking,
-    contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
-    expr_references, generate_initial_states, generate_next_states, make_primed_names,
-    observed_next_states, reads_trace, set_checker_level, track_trace, update_checker_stats,
+    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
+    eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
+    generate_initial_states, generate_next_states, make_primed_names, observed_next_states,
+    reads_trace, set_checker_level, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -988,6 +988,20 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         .chain(&spec.temporal_assumptions)
         .any(|expr| reads_trace(expr, &defs))
         .then(|| track_trace(&spec.vars));
+    if trace.is_some() && !symmetry.is_empty() {
+        let name = config
+            .symmetry_definition
+            .as_ref()
+            .map(|(name, _, _)| name.clone())
+            .or_else(|| config.symmetric_constants.first().cloned())
+            .unwrap_or_else(|| Arc::from("SYMMETRY"));
+        return CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(
+            name,
+            "TLCExt!Trace cannot be used with SYMMETRY: tla-rs evaluates the symmetry \
+             representative, so the path would not be the behavior TLC reports"
+                .to_string(),
+        ));
+    }
 
     if !config.quiet {
         eprintln!("  Computing initial states...");
@@ -1321,7 +1335,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 parent.push(None);
                 parent_action.push(None);
                 if let (Some(trace), Some(stored)) = (&trace, states.get_index(idx)) {
-                    trace.record(stored, None, symmetry.renaming_to_canonical(&state));
+                    trace.record(stored, None);
                 }
                 if collect_edges {
                     all_edges.push(Vec::new());
@@ -1878,11 +1892,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     parent.push(Some(current_idx));
                     parent_action.push(transition.action.clone());
                     if let (Some(trace), Some(stored)) = (&trace, states.get_index(succ_idx)) {
-                        trace.record(
-                            stored,
-                            Some(current_idx),
-                            symmetry.renaming_to_canonical(&transition.state),
-                        );
+                        trace.record(stored, Some(current_idx));
                     }
                     if collect_edges {
                         all_edges.push(Vec::new());
@@ -2122,7 +2132,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             renamed_successors: &renamed_successors,
             tableau_properties: &tableau_properties,
             symmetry: &symmetry,
-            trace: trace.as_ref(),
         };
         match check_liveness_properties(ctx, &states, &parent, &all_edges, &elapsed_secs) {
             Ok(LivenessCheckOutcome::Ok) => {}
@@ -3141,7 +3150,6 @@ struct LivenessContext<'a> {
     renamed_successors: &'a HashMap<(usize, usize), State>,
     tableau_properties: &'a [TableauProperty],
     symmetry: &'a SymmetryConfig,
-    trace: Option<&'a TraceTracking>,
 }
 
 /// The graph a symmetry-reduced search explored: representative states, their
@@ -3363,7 +3371,6 @@ fn check_liveness_properties(
         renamed_successors,
         tableau_properties,
         symmetry,
-        trace,
     } = ctx;
     if let Some((name, message)) = spec
         .liveness_properties
@@ -3451,9 +3458,6 @@ fn check_liveness_properties(
 
     for (idx, state) in states.iter().enumerate() {
         graph.add_state(state.clone(), parent[idx]);
-    }
-    if let (Some(trace), Some(_)) = (trace, &expansion) {
-        trace.replace_states(states.iter().cloned().collect(), parent.to_vec());
     }
 
     if !config.quiet {
