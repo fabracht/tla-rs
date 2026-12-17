@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{ParameterizedInstances, ResolvedInstances};
-use crate::ast::{Env, Expr, State, Value};
+use super::{Definitions, ParameterizedInstances, ResolvedInstances};
+use crate::ast::{Env, Expr, State, TlcExtOperator, Value};
 use crate::eval::EvalError;
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
@@ -415,13 +415,16 @@ pub fn report_profiling_stats() {
 /// only when it is read. `Trace` is the path to `current` when `at_successor`
 /// (the environment holds a successor of `current`), and the path to the state
 /// `current` was reached from otherwise (the environment holds `current`), followed
-/// by the state the environment holds.
+/// by the states left for a next state (`Op'`) and the state the environment
+/// holds. Under `SYMMETRY` nothing is stored and `Trace` fails.
 struct TracePath {
     vars: Vec<Arc<str>>,
     states: Vec<State>,
     parents: Vec<Option<usize>>,
     current: Option<usize>,
     at_successor: bool,
+    left_for_next_state: Vec<Vec<Value>>,
+    symmetric: bool,
 }
 
 impl TracePath {
@@ -463,8 +466,10 @@ impl TraceTracking {
     /// Stores `state`, the next state by index, first reached from `parent`.
     pub(crate) fn record(&self, state: &State, parent: Option<usize>) {
         update_trace_path(|trace| {
-            trace.states.push(state.clone());
-            trace.parents.push(parent);
+            if !trace.symmetric {
+                trace.states.push(state.clone());
+                trace.parents.push(parent);
+            }
         });
     }
 
@@ -495,8 +500,10 @@ pub(crate) fn evaluate_trace_at(index: usize) {
 }
 
 /// Starts tracking the states `Trace` reads for a spec with variables `vars`, with
-/// no state before the current one, as when evaluating an initial state.
-pub(crate) fn track_trace(vars: &[Arc<str>]) -> TraceTracking {
+/// no state before the current one, as when evaluating an initial state. When
+/// `symmetric`, `Trace` fails instead: the search evaluates the representative
+/// of each state, so no path both starts in an initial state and ends there.
+pub(crate) fn track_trace(vars: &[Arc<str>], symmetric: bool) -> TraceTracking {
     TRACE_PATH.with(|cell| {
         *cell.borrow_mut() = Some(TracePath {
             vars: vars.to_vec(),
@@ -504,9 +511,48 @@ pub(crate) fn track_trace(vars: &[Arc<str>]) -> TraceTracking {
             parents: Vec::new(),
             current: None,
             at_successor: false,
+            left_for_next_state: Vec::new(),
+            symmetric,
         })
     });
     TraceTracking(())
+}
+
+/// Whether the spec loads `TLCExt`, through `EXTENDS` or `INSTANCE` at any depth:
+/// one of `defs`, or of an instance's definitions, is its native `Trace`.
+pub(crate) fn loads_tlcext(defs: &Definitions) -> bool {
+    let defines_trace = |defs: &Definitions| {
+        defs.values()
+            .any(|(_, body)| matches!(body.as_ref(), Expr::TLCExt(TlcExtOperator::Trace, _)))
+    };
+    defines_trace(defs)
+        || RESOLVED_INSTANCES.with(|instances| instances.borrow().values().any(defines_trace))
+        || PARAMETERIZED_INSTANCES.with(|instances| {
+            instances
+                .borrow()
+                .values()
+                .any(|instance| defines_trace(&instance.module_defs))
+        })
+}
+
+/// Notes that the state `env` holds is left to evaluate an expression in its
+/// next state, where `Trace` ends with that next state after it.
+pub(crate) fn enter_next_state(env: &Env) {
+    update_trace_path(|trace| {
+        let left = trace
+            .vars
+            .iter()
+            .filter_map(|var| env.get(var).cloned())
+            .collect();
+        trace.left_for_next_state.push(left);
+    });
+}
+
+/// Returns from the next state [`enter_next_state`] entered.
+pub(crate) fn leave_next_state() {
+    update_trace_path(|trace| {
+        trace.left_for_next_state.pop();
+    });
 }
 
 fn state_record(vars: &[Arc<str>], values: &[Value]) -> Value {
@@ -523,6 +569,12 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
                 "TLCExt!Trace is only defined while model checking",
             ));
         };
+        if trace.symmetric {
+            return Err(EvalError::domain_error(
+                "TLCExt!Trace cannot be used with SYMMETRY: tla-rs evaluates the symmetry \
+                 representative, so the path would not be the behavior TLC reports",
+            ));
+        }
         let unassigned: Vec<&str> = trace
             .vars
             .iter()
@@ -545,6 +597,12 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
             .path_to(trace.last_before_current())
             .into_iter()
             .map(|state| state_record(&trace.vars, &state.values))
+            .chain(
+                trace
+                    .left_for_next_state
+                    .iter()
+                    .map(|values| state_record(&trace.vars, values)),
+            )
             .chain(std::iter::once(state_record(&trace.vars, &current)))
             .collect();
         Ok(Value::tuple(records))

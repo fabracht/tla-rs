@@ -4855,34 +4855,55 @@ fn test_tlcext_trace_in_fairness() {
     }
 }
 
-/// `Trace` with `SYMMETRY` is rejected before the search: tla-rs evaluates the
-/// stored representative, and no path both ends there and starts in an initial
-/// state once a renaming happened, where TLC (4 distinct states) evaluates the
-/// state it reached (#220).
+/// Evaluating `Trace` under `SYMMETRY` fails, wherever it is reached (directly,
+/// through a parameterized instance, or through an operator passed as an
+/// argument): tla-rs evaluates the stored representative, and no path both ends
+/// there and starts in an initial state once a renaming happened, where TLC (4
+/// and 3 distinct states) evaluates the state it reached (#220).
 #[test]
 fn test_tlcext_trace_under_symmetry() {
     for path in [
         "test_cases/should_error/tlcext/tlcext_trace_symmetry.tla",
         "test_cases/should_error/tlcext/tlcext_trace_symmetry_instance.tla",
+        "test_cases/should_error/tlcext/tlcext_trace_symmetry_operator_argument.tla",
     ] {
         for (inference, result) in check_on_both_engines(path) {
             match result {
-                CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(_, reason)) => {
-                    assert!(
-                        reason.contains("TLCExt!Trace cannot be used with SYMMETRY"),
-                        "{path} inference={inference}, got: {reason}"
-                    )
-                }
+                CheckResult::InvariantError(e, ..) => assert!(
+                    e.to_string()
+                        .contains("TLCExt!Trace cannot be used with SYMMETRY"),
+                    "{path} inference={inference}, got: {e}"
+                ),
                 other => panic!(
-                    "{path} inference={inference}: Trace with SYMMETRY is rejected, got: {other:?}"
+                    "{path} inference={inference}: Trace with SYMMETRY fails, got: {other:?}"
                 ),
             }
         }
     }
 }
 
-/// A spec under `SYMMETRY` that never reads `Trace` is not rejected, even when
-/// it calls an operator of a parameterized instance or extends `TLCExt` (TLC: 3
+/// `Trace` read in the next state (`Depth'`) ends with the successor after the
+/// state expanded, and `Trace` read through an operator passed to an instance's
+/// operator is the path too (TLC: 4 distinct states each) (#220).
+#[test]
+fn test_tlcext_trace_primed_and_as_operator_argument() {
+    for path in [
+        "test_cases/should_pass/tlcext/tlcext_trace_primed.tla",
+        "test_cases/should_pass/tlcext/tlcext_trace_operator_argument.tla",
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.distinct_states, 4, "{path} inference={inference}")
+                }
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A spec under `SYMMETRY` that never evaluates `Trace` runs, even when it calls
+/// an operator of a parameterized instance or extends `TLCExt` (TLC: 3
 /// distinct states) (#220).
 #[test]
 fn test_tlcext_symmetry_without_trace() {

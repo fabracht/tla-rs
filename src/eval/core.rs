@@ -353,6 +353,7 @@ fn in_next_state(
         .chain(&primed)
         .map(|key| (key.clone(), env.get(key).cloned()))
         .collect();
+    super::global_state::enter_next_state(env);
     let mut unassigned = Vec::new();
     for (var, primed_var) in vars.iter().zip(&primed) {
         match env.remove(primed_var) {
@@ -366,6 +367,7 @@ fn in_next_state(
         }
     }
     let result = evaluate(env);
+    super::global_state::leave_next_state();
     for (key, value) in saved {
         match value {
             Some(value) => {

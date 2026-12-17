@@ -13,12 +13,12 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, FairnessConstraint, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
-    generate_initial_states, generate_next_states, make_primed_names, observed_next_states,
-    reads_trace, set_checker_level, track_trace, update_checker_stats,
+    generate_initial_states, generate_next_states, loads_tlcext, make_primed_names,
+    observed_next_states, set_checker_level, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -948,65 +948,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     };
 
-    let count_bodies = config
-        .count_properties
-        .iter()
-        .filter_map(|name| defs.get(name).map(|(_, body)| body.as_ref()));
-    let safety_parts = spec
-        .safety_properties
-        .iter()
-        .map(|property| match property {
-            SafetyProperty::Init { predicate, .. } => predicate,
-            SafetyProperty::Action { formula, .. } => formula,
-        });
-    let evaluated: Vec<&Expr> = [init_expr, next_expr]
-        .into_iter()
-        .chain(&spec.invariants)
-        .chain(&config.state_constraints)
-        .chain(&config.action_constraints)
-        .chain(&config.view)
-        .chain(safety_parts)
-        .chain(count_bodies)
-        .chain(
-            spec.fairness
-                .iter()
-                .flat_map(|constraint| match constraint {
-                    FairnessConstraint::Weak(subscript, action)
-                    | FairnessConstraint::Strong(subscript, action) => [subscript, action],
-                }),
-        )
-        .chain(
-            spec.quantified_fairness
-                .iter()
-                .flat_map(|(_, domain, body)| [domain, body]),
-        )
-        .chain(
-            spec.liveness_properties
-                .iter()
-                .map(|property| &property.formula),
-        )
-        .chain(&spec.temporal_assumptions)
-        .collect();
-    let reads = |unknown_calls_count: bool| {
-        evaluated
-            .iter()
-            .any(|expr| reads_trace(expr, &defs, unknown_calls_count))
-    };
-    if !symmetry.is_empty() && reads(false) {
-        let name = config
-            .symmetry_definition
-            .as_ref()
-            .map(|(name, _, _)| name.clone())
-            .or_else(|| config.symmetric_constants.first().cloned())
-            .unwrap_or_else(|| Arc::from("SYMMETRY"));
-        return CheckResult::PrepareError(PrepareSpecError::InvalidSymmetry(
-            name,
-            "TLCExt!Trace cannot be used with SYMMETRY: tla-rs evaluates the symmetry \
-             representative, so the path would not be the behavior TLC reports"
-                .to_string(),
-        ));
-    }
-    let trace = (symmetry.is_empty() && reads(true)).then(|| track_trace(&spec.vars));
+    let trace = loads_tlcext(&defs).then(|| track_trace(&spec.vars, !symmetry.is_empty()));
 
     if !config.quiet {
         eprintln!("  Computing initial states...");
