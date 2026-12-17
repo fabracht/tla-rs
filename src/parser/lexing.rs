@@ -48,9 +48,10 @@ pub struct Parser {
     /// apply inside parentheses: the stack is kept there, and readers check
     /// `paren_depth` before using it.
     pub(super) list_col_stack: Vec<u32>,
-    /// Whether the `/`-is-integer-division warning has already been emitted, so a
-    /// spec with many `/` uses gets one warning, not one per occurrence.
-    pub(super) warned_slash: bool,
+    /// The first `/` parsed as integer division, which carries the module's one
+    /// warning for it, and makes a later definition of `/` in the module an
+    /// error, since that use refers to no definition.
+    pub(super) integer_slash: Option<Span>,
     /// Canonical names of infix operators the module defines itself (e.g. `oplus`
     /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
     /// definition instead of the built-in, shadowing it within the module.
@@ -140,7 +141,7 @@ impl Parser {
             let_arities: Vec::new(),
             call_arguments: None,
             list_col_stack: Vec::new(),
-            warned_slash: false,
+            integer_slash: None,
             user_infix_ops: BTreeSet::new(),
             local_infix_ops: BTreeSet::new(),
             defined_infix_ops: BTreeSet::new(),

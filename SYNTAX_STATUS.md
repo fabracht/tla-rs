@@ -38,7 +38,7 @@ Cross-checked against:
 | `+` | | Addition |
 | `-` | | Subtraction / Negation |
 | `*` | | Multiplication |
-| `/` | | Integer division (aliased to `\div`; warns once — in TLA+ `/` is real division from the Reals module; use `\div`). In a spec that extends `Reals` or `RealTime`, or defines `/` itself, `/` is that definition, so it fails as in TLC |
+| `/` | | Integer division (aliased to `\div`; warns once — in TLA+ `/` is real division from the Reals module; use `\div`). In a spec that extends `Reals` or `RealTime`, `/` is the Reals definition, which fails as in TLC. A module may define `/` itself; a use before that definition is a parse error, as in SANY, and a root that both extends `Reals` and defines `/` uses its own definition, where SANY rejects the redefinition |
 | `\div` | | Integer division |
 | `%` | | Modulo; the divisor must be positive, as in TLC (`(-7) % 2 = 1`; `7 % 0` and `7 % (-2)` are errors) |
 | `^` | | Exponentiation |

@@ -843,9 +843,9 @@ impl Parser {
                     let right = self.parse_exponential()?;
                     left = Expr::Mul(Box::new(left), Box::new(right));
                 }
-                Token::Slash if !self.warned_slash => {
-                    self.warned_slash = true;
+                Token::Slash if self.integer_slash.is_none() => {
                     let span = self.current_span();
+                    self.integer_slash = Some(span);
                     self.warnings.push(crate::span::Spanned::new(
                         super::SLASH_DIVISION_WARNING.to_string(),
                         span,

@@ -104,7 +104,7 @@ impl Parser {
                         self.advance();
                         let start = self.pos;
                         let warnings = self.warnings.len();
-                        let warned_slash = self.warned_slash;
+                        let integer_slash = self.integer_slash;
                         match self.parse_expr() {
                             Ok(expr)
                                 if self.at_unit_start()
@@ -120,7 +120,7 @@ impl Parser {
                             _ => {
                                 self.pos = start;
                                 self.warnings.truncate(warnings);
-                                self.warned_slash = warned_slash;
+                                self.integer_slash = integer_slash;
                             }
                         }
                     }
@@ -190,6 +190,16 @@ impl Parser {
                     };
                     if self.theorem_names.remove(&name) {
                         self.definitions.remove(&name);
+                    }
+                    if let Definition::Infix { symbol, .. } = &definition
+                        && symbol.as_ref() == "/"
+                        && let Some(use_span) = self.integer_slash
+                    {
+                        return Err(ParseError::new(
+                            "could not find a definition of `/` where it is used: the module \
+                             defines `/` only after this use",
+                        )
+                        .with_span(use_span));
                     }
                     match definition {
                         Definition::Infix { symbol, rhs, body } => {

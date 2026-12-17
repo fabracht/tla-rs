@@ -40,7 +40,9 @@ fn reals_and_realtime_specs_check_as_in_tlc() {
 /// module's `CHOOSE m \in Real : m * b = a`, never integer division, so it
 /// fails on `"Reals"` like `x \in Real`; `Infinity` is an unbounded `CHOOSE`;
 /// RealTime's `now` must be assigned, `RTnow` adds a second next-state
-/// relation and `RTBound` needs `\EE` (#227).
+/// relation and `RTBound` needs `\EE`. A `/` used before the module defines
+/// it refers to no definition, as SANY reports, rather than being integer
+/// division (#227).
 #[test]
 fn reals_and_realtime_fail_where_tlc_fails() {
     for (spec, exit, expected) in [
@@ -60,6 +62,11 @@ fn reals_and_realtime_fail_where_tlc_fails() {
             "has 2 conjuncts of the form [][Next]_v",
         ),
         ("realtime_rtbound.tla", 151, "temporal quantifier \\EE"),
+        (
+            "slash_used_before_definition.tla",
+            150,
+            "could not find a definition of `/` where it is used",
+        ),
     ] {
         let output = run("test_cases/should_error/reals", spec);
         let stdout = String::from_utf8_lossy(&output.stdout);
