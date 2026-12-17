@@ -1,4 +1,4 @@
----- MODULE primed_instance_call_bound ----
+---- MODULE primed_bound_definition ----
 EXTENDS Naturals
 VARIABLES x, z
 Init == x = 0 /\ z = 0

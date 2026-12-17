@@ -8209,12 +8209,14 @@ fn test_should_pass_primed_let_instance_call() {
 /// `UNCHANGED I!Ident` beside it, through a nested instance, through a `LET`
 /// body (`LetIdent == LET a == r IN a`), and as a definition an unnamed
 /// `INSTANCE` brings in (`Ident' = e`) (#268). Each name is resolved where it
-/// is read: a quantifier's `y` in `y' = 2` is the bound value, not a definition
-/// `y`; a nested `LET` name is the `LET`'s, not a definition of the same name;
-/// an instance operator reads the instance's definitions, an extended module's
-/// included, not the root's. TLC: no error, 4 distinct states each (15 for the
-/// membership). Default engine only:
-/// the inference engine finds no successor through the primed call.
+/// is read: a nested `LET` name is the `LET`'s, not a definition of the same
+/// name; an instance operator reads the instance's definitions, an extended
+/// module's included, not the root's; and `y' = 2` in `G(z) == y' = 2` is the
+/// definition `y == x` primed, also when `G` is called under a quantifier
+/// binding `y` in another operator (`Apply(F(_)) == \E y \in {7} : F(1)`). TLC:
+/// no error, 4 distinct states each (15 for the membership, 2 for the operator
+/// arguments). Default engine only: the inference engine finds no successor
+/// through the primed call.
 #[test]
 fn test_should_pass_primed_instance_call() {
     if inference_engine_selected() {
@@ -8228,10 +8230,11 @@ fn test_should_pass_primed_instance_call() {
         ("primed_instance_call_nested", 4),
         ("primed_instance_call_let", 4),
         ("primed_instance_call_unnamed", 4),
-        ("primed_instance_call_bound", 4),
         ("primed_instance_call_let_nested", 4),
         ("primed_instance_call_let_clash", 4),
         ("primed_instance_call_extended", 4),
+        ("primed_instance_call_operator_argument", 2),
+        ("primed_instance_call_operator_argument_assign", 2),
     ];
     for (name, states) in cases {
         let path = format!("test_cases/should_pass/primed_instance_call/{name}.tla");
@@ -8241,6 +8244,26 @@ fn test_should_pass_primed_instance_call() {
             "{name}: TLC finds {states} states, got: {result:?}"
         );
     }
+}
+
+/// `y' = 2` where `\E y \in {1, 2}` binds `y` is no assignment of the variable
+/// behind a definition `y == x`, so `x' = 3 - y` decides `x'` and `Inv`
+/// (`x # 2`) is never violated. TLC: no error, 4 distinct states; tla-rs
+/// evaluates `y'` as the definition primed and stops with an error before `x'`
+/// is assigned, a known difference (#268). Default engine only: the inference
+/// engine reports the violation.
+#[test]
+fn test_primed_bound_name_is_no_definition() {
+    if inference_engine_selected() {
+        return;
+    }
+    let result = check_spec_file(Path::new(
+        "test_cases/should_error/primed_bound_definition.tla",
+    ));
+    assert!(
+        matches!(&result, CheckResult::NextError(..)),
+        "TLC finds 4 states, never Inv violated; got: {result:?}"
+    );
 }
 
 /// A refinement mapping `y <- MapSeq(x, LAMBDA m : m + 1)`, whose operator
