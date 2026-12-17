@@ -4835,6 +4835,73 @@ fn test_community_module_override_incomparable_node() {
     }
 }
 
+/// The CommunityModules ship with tla-rs: a spec extends them with no file next
+/// to it, and the folds, `SetToSeq` and `Contains` have the values of TLC's Java
+/// overrides (TLC with `modules.jar`: 16 distinct states). A `SequencesExt.tla`
+/// next to the spec takes precedence over the shipped one (TLC: 3 distinct
+/// states) (#221).
+#[test]
+fn test_community_modules_shipped() {
+    for (path, distinct) in [
+        (
+            "test_cases/should_pass/community_modules/community_bundled.tla",
+            16,
+        ),
+        (
+            "test_cases/should_pass/community_modules/local_copy/community_local_copy.tla",
+            3,
+        ),
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, distinct,
+                    "{path} inference={inference}"
+                ),
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A CommunityModules operator TLC computes only in Java fails with a message
+/// naming it, not with the value of its placeholder TLA+ definition
+/// (`CSVRecords == CHOOSE n : n \in Nat`) (#221).
+#[test]
+fn test_community_module_unsupported_operator() {
+    let path = "test_cases/should_error/community_modules/community_unsupported.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InitError(e) => assert!(
+                e.to_string()
+                    .contains("CSV!CSVRecords is not supported by tla-rs"),
+                "inference={inference}, got: {e}"
+            ),
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
+/// `Contains` evaluates its element even for the empty sequence, as TLC's
+/// override does, so the failing argument is an error in the state where
+/// `x = 2` (TLC: error in the third state) (#221).
+#[test]
+fn test_community_module_contains_evaluates_both_arguments() {
+    let path = "test_cases/should_error/community_modules/community_contains_strict.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(e, trace, ..) => {
+                assert!(
+                    e.to_string().contains("CHOOSE"),
+                    "inference={inference}, got: {e}"
+                );
+                assert_eq!(trace.len(), 3, "inference={inference}");
+            }
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
 /// `TLCExt!Trace` is the path from an initial state to the state evaluated: in
 /// the next-state relation the state expanded, in an invariant the successor
 /// checked, also when invariants are checked as successors are generated. `h`

@@ -22,7 +22,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{Env, Expr, Quantifier, TlcExtOperator, Value};
+use crate::ast::{CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, Value};
 use crate::checker::format_value;
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,7 +50,7 @@ fn insertion_sort(
 }
 /// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
 /// built-in such as `SelectSeq` applies its operator argument.
-fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
+pub(super) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
     match operator {
         Expr::Var(name) => Some(Expr::FnCall(name.clone(), args)),
         Expr::QualifiedCall(instance, name, instance_args) if instance_args.is_empty() => {
@@ -1657,6 +1657,22 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 args.len()
             ))),
         },
+
+        Expr::Community(CommunityOperator::Unsupported(operator), _) => {
+            Err(EvalError::domain_error(format!(
+                "{}!{} is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules",
+                operator.module, operator.name
+            )))
+        }
+
+        Expr::Community(
+            operator @ (CommunityOperator::FoldSet
+            | CommunityOperator::FoldFunction
+            | CommunityOperator::FoldFunctionOnSet
+            | CommunityOperator::FoldSeq
+            | CommunityOperator::FoldBag),
+            args,
+        ) => super::community::fold(*operator, args, env, defs),
 
         Expr::Community(operator, args) => {
             let args = args

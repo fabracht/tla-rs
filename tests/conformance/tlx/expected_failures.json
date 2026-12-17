@@ -28,13 +28,6 @@
   "reason": "evaluation error where TLC passes: next_error: sequence index 5 out of bounds (sequence has 2 elements)"
  },
  {
-  "id": "BG1",
-  "tlc": "pass 9",
-  "observed": "error",
-  "group": "module BagsExt is not shipped",
-  "reason": "module BagsExt is not shipped: instance_error: module BagsExt not found (no file BagsExt.tla in spec directory)"
- },
- {
   "id": "BG2",
   "tlc": "error",
   "observed": "pass 1",
@@ -104,13 +97,6 @@
   "reason": "evaluation error where TLC passes: next_error: `f` is used as a whole value in its own definition"
  },
  {
-  "id": "CMP81Fold",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module Functions is not shipped",
-  "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
- },
- {
   "id": "CS91B",
   "tlc": "pass 1501",
   "observed": "violation property",
@@ -121,8 +107,8 @@
   "id": "DyrReduce1",
   "tlc": "pass 45",
   "observed": "error",
-  "group": "module DyadicRationals is not shipped",
-  "reason": "module DyadicRationals is not shipped: instance_error: module DyadicRationals not found (no file DyadicRationals.tla in spec directory)"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
  },
  {
   "id": "E5",
@@ -135,9 +121,9 @@
  {
   "id": "FIXDSymViewCommunity",
   "tlc": "pass 10",
-  "observed": "error",
-  "group": "module SequencesExt is not shipped",
-  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
+  "observed": "pass 9",
+  "group": "state count differs",
+  "reason": "state count differs: ok: as FIXDSymViewOrder, TLC orders the VIEW values by the hash codes of the variable names in a symbol table that counts the extended CommunityModules"
  },
  {
   "id": "FIXDSymViewOrder",
@@ -149,9 +135,9 @@
  {
   "id": "FS1",
   "tlc": "pass 3",
-  "observed": "error",
-  "group": "module FiniteSetsExt is not shipped",
-  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
+  "observed": "violation assumption",
+  "group": "depends on TLC's value order (documented difference)",
+  "reason": "depends on TLC's value order (documented difference): FoldSet folds the elements in set order; TLC orders the sets of SUBSET {1, 2} and UNION {{{1, 2}, {3}}, {{4}}} by size first, tla-rs by value; the other folds agree"
  },
  {
   "id": "FZ1",
@@ -200,25 +186,11 @@
   "issue": 438
  },
  {
-  "id": "FzLivePredErrorVerdict",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module FiniteSetsExt is not shipped",
-  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
- },
- {
-  "id": "FzViewAPropTrace",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module FiniteSetsExt is not shipped",
-  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
- },
- {
-  "id": "FzViewInitInvTrace",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module FiniteSetsExt is not shipped",
-  "reason": "module FiniteSetsExt is not shipped: instance_error: module FiniteSetsExt not found (no file FiniteSetsExt.tla in spec directory)"
+  "id": "FzLivePredErrorStats",
+  "tlc": "error",
+  "observed": "violation property",
+  "group": "TLC reports an error, tla-rs reports a violation",
+  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv1; TLC also fails to evaluate the PROPERTY's CHOOSE over {}, which tla-rs does not reach after the invariant violation (agreed before only because FiniteSetsExt was not shipped)"
  },
  {
   "id": "InPlaceExcept",
@@ -227,6 +199,13 @@
   "group": "no result within the time limit",
   "reason": "no result within the time limit: stopped at 60 s or 1024 MiB",
   "flaky": true
+ },
+ {
+  "id": "InjectiveRecord",
+  "tlc": "error",
+  "observed": "pass 2",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: ok: TLC's IsInjective override rejects a record; tla-rs stores a function with a string domain as a record, so it evaluates the module definition (agreed before only because Functions was not shipped)"
  },
  {
   "id": "InstEnabledAlias",
@@ -464,8 +443,8 @@
   "id": "LazySelectedFunction",
   "tlc": "pass 3",
   "observed": "error",
-  "group": "module Functions is not shipped",
-  "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: sequence index 3 out of bounds (sequence has 1 elements)"
  },
  {
   "id": "LevelActionConstraint",
@@ -612,39 +591,25 @@
   "reason": "operator of a shipped standard module is not supported: Assertion failed: \"Json!ToJson is not supported by tla-rs\""
  },
  {
-  "id": "PH2",
-  "tlc": "pass 1",
-  "observed": "error",
-  "group": "module SequencesExt is not shipped",
-  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
- },
- {
   "id": "PH3",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module Statistics is not shipped",
-  "reason": "module Statistics is not shipped: instance_error: module Statistics not found (no file Statistics.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: assume_error: Statistics!ChiSquare is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
   "id": "PH4",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module Combinatorics is not shipped",
-  "reason": "module Combinatorics is not shipped: instance_error: module Combinatorics not found (no file Combinatorics.tla in spec directory)"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: assume_error: integer overflow in multiplication"
  },
  {
   "id": "PH6",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module SequencesExt is not shipped",
-  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
- },
- {
-  "id": "PredIntRange",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module DyadicRationals is not shipped",
-  "reason": "module DyadicRationals is not shipped: instance_error: module DyadicRationals not found (no file DyadicRationals.tla in spec directory)"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: assume_error: division by zero"
  },
  {
   "id": "RG1",
@@ -665,15 +630,15 @@
   "id": "RS3",
   "tlc": "pass 35",
   "observed": "error",
-  "group": "module CSV is not shipped",
-  "reason": "module CSV is not shipped: instance_error: module CSV not found (no file CSV.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: assume_error: IOUtils!IOExec is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
   "id": "RS4",
   "tlc": "pass 35",
   "observed": "error",
-  "group": "module CSV is not shipped",
-  "reason": "module CSV is not shipped: instance_error: module CSV not found (no file CSV.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: assume_error: IOUtils!IOExec is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
   "id": "RegsAllGet",
@@ -756,29 +721,22 @@
   "id": "SJ2",
   "tlc": "pass 4",
   "observed": "error",
-  "group": "module IOUtils is not shipped",
-  "reason": "module IOUtils is not shipped: instance_error: module IOUtils not found (no file IOUtils.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: assume_error: IOUtils!IOExec is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
   "id": "SJ3",
   "tlc": "pass 4",
   "observed": "error",
-  "group": "module CSV is not shipped",
-  "reason": "module CSV is not shipped: instance_error: module CSV not found (no file CSV.tla in spec directory)"
- },
- {
-  "id": "SJ4",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: assume_error: instance G not found"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: assume_error: IOUtils!IOExec is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
   "id": "SM2",
   "tlc": "pass 4",
   "observed": "error",
-  "group": "module Functions is not shipped",
-  "reason": "module Functions is not shipped: instance_error: module Functions not found (no file Functions.tla in spec directory)"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: invariant_error: cannot access into this value"
  },
  {
   "id": "SM3",
@@ -865,13 +823,6 @@
   "group": "TLC reports an error, tla-rs reports a violation",
   "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
   "issue": 441
- },
- {
-  "id": "ST1",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module SequencesExt is not shipped",
-  "reason": "module SequencesExt is not shipped: error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
  },
  {
   "id": "STK1",
@@ -1121,15 +1072,15 @@
   "id": "TVShape",
   "tlc": "pass 37",
   "observed": "error",
-  "group": "module VectorClocks is not shipped",
-  "reason": "module VectorClocks is not shipped: instance_error: module VectorClocks not found (no file VectorClocks.tla in spec directory)"
+  "group": "TLCGet key or TLCGet in a temporal property not supported",
+  "reason": "TLCGet key or TLCGet in a temporal property not supported: liveness_property_error: PROPERTY 'TraceMatched': TLCGet, RandomElement, the time built-ins and TLCExt's Trace and TLCGetOrDefault are not supported in a temporal formula: their value depends on the r"
  },
  {
   "id": "TVShapeBad",
   "tlc": "violation assumption",
   "observed": "error",
-  "group": "module VectorClocks is not shipped",
-  "reason": "module VectorClocks is not shipped: instance_error: module VectorClocks not found (no file VectorClocks.tla in spec directory)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: constraint_error: VectorClocks!CausalOrder is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
   "id": "TraceConstr",
@@ -1137,13 +1088,6 @@
   "observed": "pass 22",
   "group": "TLC computes TLCExt!Trace wrong in a CONSTRAINT (documented difference)",
   "reason": "TLC computes TLCExt!Trace wrong in a CONSTRAINT: past the second step TLC 2026.10 gives a path of 2 or 3 states (a CONSTRAINT PrintT(Len(Trace)) on TraceOp-like specs prints 2 for a state 4 steps deep), so Len(Trace) <= 5 excludes nothing; tla-rs gives the whole path, as in the next-state relation and in the invariants of states inside the CONSTRAINT, where TLC agrees, and finds 22 states"
- },
- {
-  "id": "US1",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "module SequencesExt is not shipped",
-  "reason": "module SequencesExt is not shipped: instance_error: module SequencesExt not found (no file SequencesExt.tla in spec directory)"
  },
  {
   "id": "UnionAssignmentComparisonError",

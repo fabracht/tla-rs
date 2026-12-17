@@ -203,8 +203,10 @@ pub enum GraphKind {
 
 /// An operator of a CommunityModules module that TLC evaluates through a Java
 /// override in `modules.jar` (`tlc2.overrides.Graphs`, `UndirectedGraphs`,
-/// `IOUtils`) because its TLA+ definition cannot be enumerated; the parser gives
-/// it the body of the definition of that name in the module of that name.
+/// `IOUtils`, `FiniteSetsExt`, `Functions`, `SequencesExt`, `BagsExt`) because
+/// its TLA+ definition cannot be enumerated, is too slow, or computes another
+/// value (the folds' order, `Contains` evaluating both arguments); the parser
+/// gives it the body of the definition of that name in the module of that name.
 ///
 /// A graph is a record with a set field `node` and a set field `edge`; edges that
 /// are not a pair of nodes (`<<a, b>>` directed, `{a, b}` or `{a}` undirected) are
@@ -226,7 +228,65 @@ pub enum CommunityOperator {
     IoEnv,
     /// `atoi(str)` of `IOUtils`: the 32-bit integer the string denotes.
     Atoi,
+    /// `FoldSet(op, base, S)` of `FiniteSetsExt`: `op(x, acc)` over the elements
+    /// of `S` in order, from `base`.
+    FoldSet,
+    /// `FoldFunction(op, base, f)` of `Functions`: `op(f[x], acc)` over `DOMAIN f`
+    /// in order, from `base`.
+    FoldFunction,
+    /// `FoldFunctionOnSet(op, base, f, S)` of `Functions`: `op(f[x], acc)` over
+    /// `S` in order, from `base`.
+    FoldFunctionOnSet,
+    /// `FoldSeq(op, base, s)` of `SequencesExt`: `FoldFunction(op, base, s)`.
+    FoldSeq,
+    /// `FoldBag(op, base, B)` of `BagsExt`: `op(acc, x)` once per copy of each
+    /// element `x` of `DOMAIN B` in order, from `base`.
+    FoldBag,
+    /// `SetToSeq(S)` of `SequencesExt`: the elements of `S` in order.
+    SetToSeq,
+    /// `Contains(s, e)` of `SequencesExt`: `e` is an element of the sequence `s`,
+    /// both evaluated.
+    Contains,
+    /// An operator whose Java override reads or writes files, runs processes or
+    /// computes a value its TLA+ definition does not (`TRUE`, an unbounded
+    /// `CHOOSE`, a placeholder record): evaluating it is an error naming it.
+    Unsupported(UnsupportedCommunityOperator),
 }
+
+/// A CommunityModules operator tla-rs does not evaluate: its module and name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedCommunityOperator {
+    pub module: &'static str,
+    pub name: &'static str,
+}
+
+/// The CommunityModules operators TLC evaluates only through a Java override that
+/// tla-rs lacks: module, name and arity.
+const UNSUPPORTED_COMMUNITY_OPERATORS: [(&str, &str, usize); 23] = [
+    ("CBOR", "ToCBOR", 1),
+    ("CBOR", "FromCBOR", 1),
+    ("CBOR", "CBORSerialize", 2),
+    ("CBOR", "CBORDeserialize", 1),
+    ("CSV", "CSVWrite", 3),
+    ("CSV", "CSVWriteRecord", 4),
+    ("CSV", "CSVRead", 3),
+    ("CSV", "CSVRecords", 1),
+    ("GraphViz", "DotDiGraph", 3),
+    ("IOUtils", "IOSerialize", 3),
+    ("IOUtils", "IODeserialize", 2),
+    ("IOUtils", "Serialize", 3),
+    ("IOUtils", "Deserialize", 2),
+    ("IOUtils", "IOExec", 1),
+    ("IOUtils", "IOEnvExec", 2),
+    ("IOUtils", "IOExecTemplate", 2),
+    ("IOUtils", "IOEnvExecTemplate", 3),
+    ("Statistics", "ChiSquare", 3),
+    ("SVG", "SVGElemToString", 1),
+    ("SVG", "NodeOfRingNetwork", 5),
+    ("SVG", "NodesOfDirectedMultiGraph", 3),
+    ("SVG", "PointOnLine", 3),
+    ("VectorClocks", "CausalOrder", 4),
+];
 
 impl CommunityOperator {
     /// The operator that the definition `name` with `arity` parameters of the
@@ -242,7 +302,19 @@ impl CommunityOperator {
             ("UndirectedGraphs", "ConnectedComponents", 1) => Some(Self::ConnectedComponents),
             ("IOUtils", "IOEnv", 0) => Some(Self::IoEnv),
             ("IOUtils", "atoi", 1) => Some(Self::Atoi),
-            _ => None,
+            ("FiniteSetsExt", "FoldSet", 3) => Some(Self::FoldSet),
+            ("Functions", "FoldFunction", 3) => Some(Self::FoldFunction),
+            ("Functions", "FoldFunctionOnSet", 4) => Some(Self::FoldFunctionOnSet),
+            ("SequencesExt", "FoldSeq", 3) => Some(Self::FoldSeq),
+            ("BagsExt", "FoldBag", 3) => Some(Self::FoldBag),
+            ("SequencesExt", "SetToSeq", 1) => Some(Self::SetToSeq),
+            ("SequencesExt", "Contains", 2) => Some(Self::Contains),
+            _ => UNSUPPORTED_COMMUNITY_OPERATORS
+                .iter()
+                .find(|unsupported| **unsupported == (module, name, arity))
+                .map(|(module, name, _)| {
+                    Self::Unsupported(UnsupportedCommunityOperator { module, name })
+                }),
         }
     }
 }
