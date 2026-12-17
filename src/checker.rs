@@ -18,7 +18,7 @@ use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
     generate_initial_states, generate_next_states, make_primed_names, observed_next_states,
-    set_checker_level, update_checker_stats,
+    reads_trace, set_checker_level, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -948,6 +948,28 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         }
     };
 
+    let count_bodies = config
+        .count_properties
+        .iter()
+        .filter_map(|name| defs.get(name).map(|(_, body)| body.as_ref()));
+    let safety_parts = spec
+        .safety_properties
+        .iter()
+        .map(|property| match property {
+            SafetyProperty::Init { predicate, .. } => predicate,
+            SafetyProperty::Action { formula, .. } => formula,
+        });
+    let trace = [init_expr, next_expr]
+        .into_iter()
+        .chain(&spec.invariants)
+        .chain(&config.state_constraints)
+        .chain(&config.action_constraints)
+        .chain(&config.view)
+        .chain(safety_parts)
+        .chain(count_bodies)
+        .any(|expr| reads_trace(expr, &defs))
+        .then(|| track_trace(&spec.vars));
+
     if !config.quiet {
         eprintln!("  Computing initial states...");
     }
@@ -1506,6 +1528,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 env.insert(var.clone(), val.clone());
             }
         }
+        if let Some(trace) = &trace {
+            trace.set_path(reconstruct_trace(current_idx, &states, &parent, &parent_action).0);
+        }
 
         let ctx = EvalContext {
             state_vars: spec.vars.clone(),
@@ -1546,7 +1571,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 let recorded = RefCell::new(BTreeMap::new());
                 let constraint_env = RefCell::new(&mut constraint_env);
                 let view = RefCell::new(view.as_mut());
-                let observe = |transition: &Transition, _: &[usize]| -> Result<bool, EvalError> {
+                let check_generated = |transition: &Transition| -> Result<bool, EvalError> {
                     let state = &transition.state;
                     let position = emitted.replace(emitted.get() + 1);
                     let kept_before = fresh_states.borrow().len() + fresh_views.borrow().len();
@@ -1642,6 +1667,16 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                     record(within, view_key, Some(Checked::Invariants(verdict)));
                     Ok(stops)
                 };
+                let observe = |transition: &Transition, _: &[usize]| -> Result<bool, EvalError> {
+                    if let Some(trace) = &trace {
+                        trace.at_successor(true);
+                    }
+                    let stops = check_generated(transition);
+                    if let Some(trace) = &trace {
+                        trace.at_successor(false);
+                    }
+                    stops
+                };
                 let generated = observed_next_states(
                     next_expr,
                     current,
@@ -1686,6 +1721,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         {
             stats.transitions += 1;
             stats.states_generated = generated_before + first_generated_at + 1;
+            if let Some(trace) = &trace {
+                trace.at_successor(true);
+            }
             *stats
                 .transitions_by_action
                 .entry(transition.action.clone())
@@ -1749,15 +1787,24 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                 None => state_passes_constraints(&transition.state, &mut constraint_env)
                     .map_err(|e| (SuccessorCheck::Constraint, e))
                     .and_then(|passes| match passes {
-                        true => passes_action_constraints(
-                            &config.action_constraints,
-                            &mut env,
-                            &primed_vars,
-                            &transition.state,
-                            &defs,
-                            &ctx,
-                        )
-                        .map_err(|e| (SuccessorCheck::ActionConstraint, e)),
+                        true => {
+                            if let Some(trace) = &trace {
+                                trace.at_successor(false);
+                            }
+                            let passes = passes_action_constraints(
+                                &config.action_constraints,
+                                &mut env,
+                                &primed_vars,
+                                &transition.state,
+                                &defs,
+                                &ctx,
+                            )
+                            .map_err(|e| (SuccessorCheck::ActionConstraint, e));
+                            if let Some(trace) = &trace {
+                                trace.at_successor(true);
+                            }
+                            passes
+                        }
                         false => Ok(false),
                     }),
             };
@@ -1883,6 +1930,9 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
                         max_violation_traces,
                     );
                 }
+            }
+            if let Some(trace) = &trace {
+                trace.at_successor(false);
             }
             if !action_properties.is_empty() {
                 match violated_action_property(
@@ -2018,6 +2068,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         stats.states_generated = generated_before + successors.generated;
     }
 
+    drop(trace);
     stats.elapsed_secs = elapsed_secs();
     stats.dot_graph = do_export(&states, &parent, None, &all_edges);
 

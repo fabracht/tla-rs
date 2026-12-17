@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::Definitions;
-use crate::ast::{Expr, Value};
+use crate::ast::{Expr, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 pub(crate) fn format_expr_brief(expr: &Expr) -> String {
@@ -523,8 +523,9 @@ fn primes_any(
 
 /// Whether `expr` can take different values in different states: it refers to a
 /// state variable (or primes one), `ENABLED`, or a built-in whose value depends on
-/// the run (`TLCGet`, `RandomElement`, time), directly or through the definitions it
-/// calls. A call to an unknown operator counts as a reference.
+/// the run (`TLCGet`, `RandomElement`, time, `TLCExt`'s `Trace` and
+/// `TLCGetOrDefault`), directly or through the definitions it calls. A call to an
+/// unknown operator counts as a reference.
 pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
     let mut visited = Visits::default();
     let is_state = |e: &Expr| match e {
@@ -534,7 +535,8 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
         | Expr::TLCGet(_)
         | Expr::RandomElement(_)
         | Expr::JavaTime
-        | Expr::SystemTime => true,
+        | Expr::SystemTime
+        | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _) => true,
         Expr::Var(name) => vars.contains(name),
         _ => false,
     };
@@ -556,8 +558,8 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
 
 /// Whether evaluating `expr` once more could be observed: it uses a built-in with
 /// a side effect (`TLCSet`, `Print`, `PrintT`) or whose value depends on the run
-/// (`TLCGet`, `RandomElement`, the time), directly or through definitions. A call
-/// to an unknown operator counts as one.
+/// (`TLCGet`, `TLCGetOrDefault`, `RandomElement`, the time), directly or through
+/// definitions. A call to an unknown operator counts as one.
 pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = Visits::default();
     let is_observable = |e: &Expr| {
@@ -567,6 +569,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
                 | Expr::Print(..)
                 | Expr::PrintT(_)
                 | Expr::TLCGet(_)
+                | Expr::TLCExt(TlcExtOperator::GetOrDefault, _)
                 | Expr::RandomElement(_)
                 | Expr::JavaTime
                 | Expr::SystemTime
@@ -611,14 +614,39 @@ pub(crate) fn needs_effects_in_order(
             ))
 }
 
+/// Whether evaluating `expr` can read `TLCExt!Trace`, directly or through the
+/// definitions and instance operators it calls. A call to an unknown operator
+/// counts as one.
+pub(crate) fn reads_trace(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_defs(
+        expr,
+        defs,
+        &mut Visits::default(),
+        &|e: &Expr| matches!(e, Expr::TLCExt(TlcExtOperator::Trace, _)),
+        Walk {
+            substitutes_operators: true,
+            lets: LetScope::Resolved,
+            unknown_calls_match: true,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+        },
+    )
+}
+
 /// Whether `expr` uses a built-in whose value depends on the run rather than on the
-/// state (`TLCGet`, `RandomElement`, the time), directly or through definitions.
+/// state (`TLCGet`, `RandomElement`, the time, `TLCExt`'s `Trace` and
+/// `TLCGetOrDefault`), directly or through definitions.
 pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = Visits::default();
     let is_run_dependent = |e: &Expr| {
         matches!(
             e,
-            Expr::TLCGet(_) | Expr::RandomElement(_) | Expr::JavaTime | Expr::SystemTime
+            Expr::TLCGet(_)
+                | Expr::RandomElement(_)
+                | Expr::JavaTime
+                | Expr::SystemTime
+                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
         )
     };
     refers_through_defs(
@@ -1033,6 +1061,9 @@ fn refers_through_defs(
                 _ => scope.unknown_calls_match,
             }
         }
+        Expr::TLCExt(_, args) => args
+            .iter()
+            .any(|a| refers_through_defs(a, defs, visited, leaf, scope)),
         Expr::Lambda(_, body) => refers_through_defs(body, defs, visited, leaf, scope),
         Expr::Let(name, binding, body) => match parameterized_let_op(binding) {
             Some((params, op_body)) if scope.lets == LetScope::Resolved => {
@@ -1191,7 +1222,9 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
                     path.iter().any(|p| expr_references(p, name)) || expr_references(val, name)
                 })
         }
-        Expr::FnCall(_, args) => args.iter().any(|a| expr_references(a, name)),
+        Expr::FnCall(_, args) | Expr::TLCExt(_, args) => {
+            args.iter().any(|a| expr_references(a, name))
+        }
         Expr::QualifiedCall(instance, _, args) => {
             expr_references(instance, name) || args.iter().any(|a| expr_references(a, name))
         }
@@ -1322,7 +1355,7 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
                     path.iter().any(|p| expr_contains(p, needle)) || expr_contains(val, needle)
                 })
         }
-        Expr::FnCall(_, args) | Expr::QualifiedCall(_, _, args) => {
+        Expr::FnCall(_, args) | Expr::QualifiedCall(_, _, args) | Expr::TLCExt(_, args) => {
             args.iter().any(|a| expr_contains(a, needle))
         }
         Expr::Lambda(_, body) => expr_contains(body, needle),

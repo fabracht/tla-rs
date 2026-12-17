@@ -182,6 +182,10 @@ impl PrimeDistribution<'_> {
             TLCToString(e) => TLCToString(un(e, bound)),
             RandomElement(e) => RandomElement(un(e, bound)),
             TLCGet(e) => TLCGet(un(e, bound)),
+            TLCExt(operator, args) => TLCExt(
+                *operator,
+                args.iter().map(|arg| self.distribute(arg, bound)).collect(),
+            ),
             TLCEval(e) => TLCEval(un(e, bound)),
             IsABag(e) => IsABag(un(e, bound)),
             BagToSet(e) => BagToSet(un(e, bound)),
@@ -887,6 +891,10 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(b, subs)),
         ),
         Expr::TLCEval(e) => Expr::TLCEval(Box::new(substitute_expr(e, subs))),
+        Expr::TLCExt(operator, args) => Expr::TLCExt(
+            *operator,
+            args.iter().map(|arg| substitute_expr(arg, subs)).collect(),
+        ),
 
         Expr::IsABag(e) => Expr::IsABag(Box::new(substitute_expr(e, subs))),
         Expr::BagToSet(e) => Expr::BagToSet(Box::new(substitute_expr(e, subs))),

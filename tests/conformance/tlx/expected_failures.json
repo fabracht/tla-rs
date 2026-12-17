@@ -806,9 +806,10 @@
  {
   "id": "SN11",
   "tlc": "pass 15",
-  "observed": "error",
-  "group": "operator of a shipped standard module is not supported",
-  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!TLCGetOrDefault is not supported by tla-rs\""
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: invariant_violation: Inv. TLC evaluates the constant definition D == TLCGetOrDefault(3, 7) once at startup, before ASSUME TLCSet(3, 1), so D = 7; tla-rs evaluates it at each use, where it is 1. Without that ASSUME both find 15 states",
+  "issue": 563
  },
  {
   "id": "SN12",
@@ -1133,23 +1134,9 @@
  {
   "id": "TraceConstr",
   "tlc": "pass 27",
-  "observed": "error",
-  "group": "operator of a shipped standard module is not supported",
-  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
- },
- {
-  "id": "TraceOp",
-  "tlc": "pass 27",
-  "observed": "error",
-  "group": "operator of a shipped standard module is not supported",
-  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
- },
- {
-  "id": "TraceOpView",
-  "tlc": "pass 8",
-  "observed": "error",
-  "group": "operator of a shipped standard module is not supported",
-  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
+  "observed": "pass 22",
+  "group": "TLC computes TLCExt!Trace wrong in a CONSTRAINT (documented difference)",
+  "reason": "TLC computes TLCExt!Trace wrong in a CONSTRAINT: past the second step TLC 2026.10 gives a path of 2 or 3 states (a CONSTRAINT PrintT(Len(Trace)) on TraceOp-like specs prints 2 for a state 4 steps deep), so Len(Trace) <= 5 excludes nothing; tla-rs gives the whole path, as in invariants and the next-state relation, where TLC agrees, and finds 22 states"
  },
  {
   "id": "US1",
@@ -1225,13 +1212,6 @@
   "observed": "pass 717",
   "group": "state count differs",
   "reason": "state count differs: ok:"
- },
- {
-  "id": "ViewTracePath",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "operator of a shipped standard module is not supported",
-  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!Trace is not supported by tla-rs\""
  },
  {
   "id": "Y1",

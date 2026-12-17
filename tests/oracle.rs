@@ -4739,7 +4739,7 @@ fn test_randomization_json_toolbox_standard_modules() {
 
 /// `EXTENDS TLCExt` loads TLC's standard module without a file, also in a
 /// constant module: `AssertEq`, `TLCNoOp` and `TLCCache` have TLC's meaning,
-/// and an operator tla-rs does not implement, such as `Trace`, fails naming
+/// and an operator tla-rs does not implement, such as `TLCFP`, fails naming
 /// itself (#220).
 #[test]
 fn test_tlcext_standard_module() {
@@ -4762,12 +4762,75 @@ fn test_tlcext_standard_module() {
         }
         other => panic!("AssertEq(x, x % 2) fails at x = 2, got: {other:?}"),
     }
-    match check_spec_file(Path::new("test_cases/should_error/tlcext/tlcext_trace.tla")) {
+    match check_spec_file(Path::new(
+        "test_cases/should_error/tlcext/tlcext_unsupported.tla",
+    )) {
         CheckResult::InvariantError(e, ..) => assert!(
-            e.to_string().contains("TLCExt!Trace is not supported"),
+            e.to_string().contains("TLCExt!TLCFP is not supported"),
             "got: {e}"
         ),
-        other => panic!("Trace should fail naming itself, got: {other:?}"),
+        other => panic!("TLCFP should fail naming itself, got: {other:?}"),
+    }
+}
+
+/// `TLCExt!Trace` is the path from an initial state to the state evaluated: in
+/// the next-state relation the state expanded, in an invariant the successor
+/// checked, also when invariants are checked as successors are generated. `h`
+/// records the length of the path to the predecessor, so the state space
+/// depends on it (TLC: 23 distinct states for both) (#220).
+#[test]
+fn test_tlcext_trace() {
+    for path in [
+        "test_cases/should_pass/tlcext/tlcext_trace_history.tla",
+        "test_cases/should_pass/tlcext/tlcext_trace_observed.tla",
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.distinct_states, 23, "{path} inference={inference}")
+                }
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `TLCExt!Trace` in `Init` before every variable is assigned fails as in TLC
+/// (#220).
+#[test]
+fn test_tlcext_trace_in_init_before_assignment() {
+    match check_spec_file(Path::new("test_cases/should_error/tlcext/tlcext_trace.tla")) {
+        CheckResult::InitError(e) => assert!(
+            e.to_string()
+                .contains("the state is not completely specified yet (variable h undefined)"),
+            "got: {e}"
+        ),
+        other => panic!("Trace reads the unassigned h, got: {other:?}"),
+    }
+}
+
+/// `TLCGetOrDefault` reads a register or falls back to its default,
+/// `TLCGetAndSet` returns the old value and stores `Op(old, val)`, and
+/// `TLCDefer` never evaluates its argument when model checking (TLC: 8
+/// distinct states); `TLCModelValue("p1")` is the model value `p1`, equal to
+/// the cfg's model value of that name (TLC: 3 distinct states) (#220).
+#[test]
+fn test_tlcext_registers_and_model_values() {
+    for (path, distinct) in [
+        ("test_cases/should_pass/tlcext/tlcext_registers.tla", 8),
+        ("test_cases/should_pass/tlcext/tlcext_model_value.tla", 3),
+    ] {
+        for (inference, result) in check_on_both_engines(path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(
+                        stats.distinct_states, distinct,
+                        "{path} inference={inference}"
+                    )
+                }
+                other => panic!("{path} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
     }
 }
 

@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{ParameterizedInstances, ResolvedInstances};
-use crate::ast::{Expr, Value};
+use crate::ast::{Env, Expr, State, Value};
+use crate::eval::EvalError;
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -68,7 +69,8 @@ impl CheckerStats {
 
 thread_local! {
     pub(super) static RNG: RefCell<fastrand::Rng> = const { RefCell::new(fastrand::Rng::with_seed(0)) };
-    pub(super) static TLC_STATE: RefCell<BTreeMap<i64, Value>> = const { RefCell::new(BTreeMap::new()) };
+    /// The `TLCSet` registers, keyed by a nonnegative integer or an `"s:"` name.
+    pub(super) static TLC_STATE: RefCell<BTreeMap<Value, Value>> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static CHECKER_STATS: RefCell<CheckerStats> = const { RefCell::new(CheckerStats::new()) };
     pub(super) static RESOLVED_INSTANCES: RefCell<ResolvedInstances> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static PARAMETERIZED_INSTANCES: RefCell<ParameterizedInstances> = const { RefCell::new(BTreeMap::new()) };
@@ -142,7 +144,7 @@ pub(crate) fn note_effect() {
 
 struct UndoEffects {
     silenced_outside: bool,
-    registers: BTreeMap<i64, Value>,
+    registers: BTreeMap<Value, Value>,
     rng: fastrand::Rng,
 }
 
@@ -406,4 +408,128 @@ pub fn report_profiling_stats() {
         }
     );
     eprintln!("=======================");
+}
+
+/// The path from an initial state that the search reached the state being
+/// evaluated by, which `TLCExt!Trace` reads: `states[..before_current]` precede
+/// the current state, whose values the environment holds.
+struct TracePath {
+    vars: Vec<Arc<str>>,
+    states: Vec<State>,
+    before_current: usize,
+}
+
+thread_local! {
+    static TRACE_PATH: RefCell<Option<TracePath>> = const { RefCell::new(None) };
+}
+
+/// Keeps the path `Trace` reads known to the evaluator until it is dropped.
+pub(crate) struct TraceTracking(());
+
+impl TraceTracking {
+    /// Sets the path to `path`, from an initial state to the state being
+    /// expanded, and evaluates `Trace` at that state.
+    pub(crate) fn set_path(&self, path: Vec<State>) {
+        TRACE_PATH.with(|cell| {
+            if let Some(trace) = cell.borrow_mut().as_mut() {
+                trace.before_current = path.len().saturating_sub(1);
+                trace.states = path;
+            }
+        });
+    }
+
+    /// Evaluates `Trace` at a successor of the last state of the path when
+    /// `at_successor`, at that state itself otherwise.
+    pub(crate) fn at_successor(&self, at_successor: bool) {
+        TRACE_PATH.with(|cell| {
+            if let Some(trace) = cell.borrow_mut().as_mut() {
+                trace.before_current = match at_successor {
+                    true => trace.states.len(),
+                    false => trace.states.len().saturating_sub(1),
+                };
+            }
+        });
+    }
+}
+
+impl Drop for TraceTracking {
+    fn drop(&mut self) {
+        TRACE_PATH.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+/// Starts tracking the path `Trace` reads for a spec with variables `vars`, with
+/// no state before the current one, as when evaluating an initial state.
+pub(crate) fn track_trace(vars: &[Arc<str>]) -> TraceTracking {
+    TRACE_PATH.with(|cell| {
+        *cell.borrow_mut() = Some(TracePath {
+            vars: vars.to_vec(),
+            states: Vec::new(),
+            before_current: 0,
+        })
+    });
+    TraceTracking(())
+}
+
+fn state_record(vars: &[Arc<str>], values: &[Value]) -> Value {
+    Value::record(vars.iter().cloned().zip(values.iter().cloned()).collect())
+}
+
+/// `TLCExt!Trace`: the states from an initial state to the current one, each a
+/// record of the variables, the current one read from `env`.
+pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
+    TRACE_PATH.with(|cell| {
+        let trace = cell.borrow();
+        let Some(trace) = trace.as_ref() else {
+            return Err(EvalError::domain_error(
+                "TLCExt!Trace is only defined while model checking",
+            ));
+        };
+        let unassigned: Vec<&str> = trace
+            .vars
+            .iter()
+            .filter(|var| env.get(var).is_none())
+            .map(|var| var.as_ref())
+            .collect();
+        if !unassigned.is_empty() {
+            return Err(EvalError::domain_error(format!(
+                "In evaluating TLCExt!Trace, the state is not completely specified yet (variable{} {} undefined).",
+                if unassigned.len() > 1 { "s" } else { "" },
+                unassigned.join(",")
+            )));
+        }
+        let current: Vec<Value> = trace
+            .vars
+            .iter()
+            .filter_map(|var| env.get(var).cloned())
+            .collect();
+        let records = trace
+            .states
+            .iter()
+            .take(trace.before_current)
+            .map(|state| state_record(&trace.vars, &state.values))
+            .chain(std::iter::once(state_record(&trace.vars, &current)))
+            .collect();
+        Ok(Value::tuple(records))
+    })
+}
+
+/// `TLCExt!TLCGetOrDefault(key, default)`: the value `TLCSet` stored in the
+/// register `key`, or `default` when there is none or `key` names no register.
+pub(crate) fn tlc_get_or_default(key: &Value, default: Value) -> Value {
+    match key {
+        Value::Int(_) => {}
+        Value::Str(name) if is_named_register(name) => {}
+        _ => return default,
+    }
+    TLC_STATE.with(|registers| {
+        note_register_read();
+        registers.borrow().get(key).cloned().unwrap_or(default)
+    })
+}
+
+/// Whether `TLCSet` and `TLCGet` take the string `key` as the name of a
+/// register, as TLC does for a key that starts with `s:`.
+pub(crate) fn is_named_register(key: &str) -> bool {
+    key.starts_with("s:")
 }

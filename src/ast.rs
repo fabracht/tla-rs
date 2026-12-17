@@ -160,6 +160,39 @@ impl std::fmt::Display for Quantifier {
     }
 }
 
+/// An operator of the standard module `TLCExt` that TLC implements in Java and
+/// tla-rs implements natively; the parser gives it the body of the definition of
+/// that name in a module named `TLCExt`, as TLC's Java override replaces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlcExtOperator {
+    /// `Trace`: the states, as records of the variables, from an initial state to
+    /// the current one along the path the search reached it by.
+    Trace,
+    /// `TLCGetOrDefault(key, default)`: the `TLCSet` register `key`, or `default`
+    /// when it was never set or `key` names no register.
+    GetOrDefault,
+    /// `TLCModelValue(str)`: the model value named `str`.
+    ModelValue,
+    /// `TLCDefer(expression)`: `TRUE`. TLC defers `expression` to the successor
+    /// its simulation mode picks and never evaluates it when model checking, so
+    /// its argument is not evaluated.
+    Defer,
+}
+
+impl TlcExtOperator {
+    /// The operator that the definition `name` with `arity` parameters of the
+    /// module `TLCExt` is.
+    pub fn of_definition(name: &str, arity: usize) -> Option<Self> {
+        match (name, arity) {
+            ("Trace", 0) => Some(Self::Trace),
+            ("TLCGetOrDefault", 2) => Some(Self::GetOrDefault),
+            ("TLCModelValue", 1) => Some(Self::ModelValue),
+            ("TLCDefer", 1) => Some(Self::Defer),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Lit(Value),
@@ -254,6 +287,7 @@ pub enum Expr {
     TLCSet(Box<Expr>, Box<Expr>),
     Any,
     TLCEval(Box<Expr>),
+    TLCExt(TlcExtOperator, Vec<Expr>),
 
     IsABag(Box<Expr>),
     BagToSet(Box<Expr>),

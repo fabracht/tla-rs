@@ -14,19 +14,23 @@ AssertEq(a, b) ==
 
 AssertError(err, exp) == Unsupported("AssertError")
 
-TLCGetOrDefault(key, defaultVal) == Unsupported("TLCGetOrDefault")
+TLCGetOrDefault(key, defaultVal) ==
+  CHOOSE n : TRUE
 
-TLCGetAndSet(key, Op(_, _), val, defaultVal) == Unsupported("TLCGetAndSet")
+TLCGetAndSet(key, Op(_, _), val, defaultVal) ==
+  LET oldVal == TLCGetOrDefault(key, defaultVal)
+  IN CHOOSE v \in {oldVal} : TLCSet(key, Op(oldVal, val))
 
-Trace == Unsupported("Trace")
+Trace == TRUE
 
 CounterExample == Unsupported("CounterExample")
 
 ToTrace(CE) == Unsupported("ToTrace")
 
-TLCModelValue(str) == Unsupported("TLCModelValue")
+TLCModelValue(str) ==
+  CHOOSE v : ToString(v) = str
 
-TLCDefer(expression) == Unsupported("TLCDefer")
+TLCDefer(expression) == TRUE
 
 TLCNoOp(val) == val
 
