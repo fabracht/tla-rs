@@ -572,9 +572,9 @@ impl Parser {
         let mut separators = Vec::new();
         let mut loose = false;
         let mut depth = 0usize;
-        for index in start..end {
+        for (index, token) in self.tokens.iter().enumerate().take(end).skip(start) {
             let outside = depth == 0;
-            match self.tokens[index].value {
+            match token.value {
                 Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
                 Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
                     depth = depth.checked_sub(1)?
@@ -584,7 +584,7 @@ impl Parser {
             if !outside {
                 continue;
             }
-            match (&self.tokens[index].value, bullet) {
+            match (&token.value, bullet) {
                 (Token::And, Some(bullet)) if column(index) == bullet => separators.push(index),
                 (_, Some(bullet)) if column(index) <= bullet => return None,
                 (Token::And, None) => separators.push(index),
