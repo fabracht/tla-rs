@@ -1633,10 +1633,18 @@ impl InstanceResolver {
             self.declared_with_extends(name, |module| module.vars.clone(), &mut Vec::new());
         loading.push(name.clone());
         let mut inner = Imports::default();
+        let mut extended_instances: Vec<Arc<str>> = Vec::new();
         for extended in &extends {
             if crate::stdlib::is_stdlib_module(extended) {
                 self.defer(extended);
             } else if let Some(instance) = self.instantiate(extended, &[], None, loading)? {
+                extended_instances.extend(
+                    instance
+                        .instances
+                        .iter()
+                        .filter_map(|nested| nested.alias.clone())
+                        .filter(|alias| !crate::ast::is_evaluated_let_instance_alias(alias)),
+                );
                 inner.scoped.extend(instance.scoped);
                 inner.links.extend(instance.links);
                 inner.instances.extend(instance.instances);
@@ -1716,6 +1724,7 @@ impl InstanceResolver {
         let own_twin = |head: &Arc<str>| {
             own_instances
                 .iter()
+                .filter(|_| !crate::ast::is_evaluated_let_instance_alias(head))
                 .find(|(_, nested)| nested.alias.as_ref() == Some(head))
                 .map(|(key, _)| InstanceAbstraction::abstract_key(key))
         };
@@ -1728,6 +1737,7 @@ impl InstanceResolver {
                     &format!("{name}#{copy}"),
                     in_scope
                         .iter()
+                        .filter(|link| !crate::ast::is_evaluated_let_instance_alias(&link.key))
                         .map(|link| {
                             let body = definitions
                                 .get(&link.name)
@@ -1739,7 +1749,15 @@ impl InstanceResolver {
                         .chain(inner.scoped.iter().map(|(key, definition)| {
                             (key.clone(), key.clone(), zero_arity_body(definition))
                         })),
-                    path_renames(&own_paths, own_twin, &[]),
+                    path_renames(&own_paths, own_twin, &[])
+                        .into_iter()
+                        .chain(extended_instances.iter().map(|alias| {
+                            (
+                                alias.clone(),
+                                Expr::Var(InstanceAbstraction::abstract_key(alias)),
+                            )
+                        }))
+                        .collect(),
                 )
             })
             .filter(|abstraction| {
@@ -1832,6 +1850,30 @@ impl InstanceResolver {
 
 fn zero_arity_body((params, body): &(Vec<Arc<str>>, Arc<Expr>)) -> Option<Arc<Expr>> {
     params.is_empty().then(|| body.clone())
+}
+
+/// The [`InstanceAbstraction`] of the instance `alias` of `module` with
+/// `substitutions`, written in a module with the variables `scope_vars`, whose
+/// definitions are `definitions` under their keys and whose named instances are
+/// reached through `instances`.
+fn definitions_abstraction(
+    module: &Spec,
+    substitutions: &[(Arc<str>, Expr)],
+    scope_vars: &[Arc<str>],
+    alias: &str,
+    definitions: &DefinitionMap,
+    instances: Vec<(Arc<str>, Expr)>,
+) -> Option<InstanceAbstraction> {
+    InstanceAbstraction::new(
+        &module.vars,
+        substitutions,
+        scope_vars,
+        alias,
+        definitions
+            .iter()
+            .map(|(key, definition)| (key.clone(), key.clone(), zero_arity_body(definition))),
+        instances,
+    )
 }
 
 /// Each definition `links` import into a module that does not define the name
@@ -2039,6 +2081,14 @@ fn nested_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
 /// in that module reaches `J` through (see [`InstanceAbstraction`]).
 fn twin_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
     InstanceAbstraction::abstract_key(&nested_alias(outer, inner))
+}
+
+/// What `ENABLED` written in the module of the instance `outer` reaches the
+/// path starting from its named instance `head` through: the abstract twin, or
+/// `None` for an instance TLC evaluates before `ENABLED`
+/// ([`crate::ast::evaluated_let_instance_alias`]).
+fn twin_path_alias(outer: &Arc<str>, head: &Arc<str>) -> Option<Arc<str>> {
+    (!crate::ast::is_evaluated_let_instance_alias(head)).then(|| twin_alias(outer, head))
 }
 
 /// The variables in scope where the `WITH` expressions of an instance with the
@@ -2306,7 +2356,7 @@ pub fn declared_instances(
             .cloned()
             .chain(path_renames(
                 &paths,
-                |head| Some(twin_alias(outer, head)),
+                |head| twin_path_alias(outer, head),
                 &inst.params,
             ))
             .collect();
@@ -2383,7 +2433,7 @@ pub fn resolve_instance_list(
                     );
                     (
                         path_renames(&paths, |head| Some(nested_alias(outer, head)), &inst.params),
-                        path_renames(&paths, |head| Some(twin_alias(outer, head)), &inst.params),
+                        path_renames(&paths, |head| twin_path_alias(outer, head), &inst.params),
                     )
                 }
                 None => (Vec::new(), Vec::new()),
@@ -2407,15 +2457,12 @@ pub fn resolve_instance_list(
                         .map(|(name, definition)| (name.clone(), definition.clone())),
                 );
                 let scoped = scope_definitions(&alias, &definitions, &declared_names(module));
-                let abstraction = InstanceAbstraction::new(
-                    &module.vars,
+                let abstraction = definitions_abstraction(
+                    module,
                     &substitutions,
                     root_vars,
                     &alias,
-                    scoped.iter().map(|(key, (params, body))| {
-                        let body = params.is_empty().then(|| body.clone());
-                        (key.clone(), key.clone(), body)
-                    }),
+                    &scoped,
                     twin_renames,
                 );
                 let substituted =
@@ -2437,15 +2484,12 @@ pub fn resolve_instance_list(
                     &module_defs,
                 );
                 let scope_vars = instance_scope_vars(root_vars, &params);
-                let abstraction = InstanceAbstraction::new(
-                    &module.vars,
+                let abstraction = definitions_abstraction(
+                    module,
                     &substitutions,
                     &scope_vars,
                     &alias,
-                    module_defs.iter().map(|(key, (params, body))| {
-                        let body = params.is_empty().then(|| body.clone());
-                        (key.clone(), key.clone(), body)
-                    }),
+                    &module_defs,
                     twin_renames,
                 );
                 parameterized.insert(

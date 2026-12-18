@@ -8158,14 +8158,16 @@ fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions(
 }
 
 /// `ENABLED` in an instanced module, read through an invariant or an operator
-/// argument, binds the module's own variables (#533). TLC finds no error, with
-/// these distinct states.
+/// argument, binds the module's own variables (#533), also in an infix
+/// operator's definition (`EnabledInfix`). TLC finds no error, with these
+/// distinct states.
 #[test]
 fn test_should_pass_enabled_over_the_variables_of_an_instance() {
     for (name, states) in [
         ("EnabledFunction", 3),
         ("EnabledConstant", 3),
         ("PrimedArgument", 4),
+        ("EnabledInfix", 3),
     ] {
         let path = format!("test_cases/should_pass/instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -8177,10 +8179,16 @@ fn test_should_pass_enabled_over_the_variables_of_an_instance() {
 
 /// TLC reports the invariant violated by a trace of this length: `ENABLED` in
 /// the instanced module is true where its variables may take any next value
-/// (#533).
+/// (#533), except over a `LET` instance whose `LET` encloses the `ENABLED`,
+/// which TLC evaluates with the `WITH` substitutions first, so that
+/// `EnabledLetInstanceOutside` asks whether `0' = 0 + 1` can hold.
 #[test]
 fn test_should_violate_enabled_over_the_variables_of_an_instance() {
-    for (name, trace) in [("EnabledMappedToConstant", 1), ("EnabledNested", 2)] {
+    for (name, trace) in [
+        ("EnabledMappedToConstant", 1),
+        ("EnabledNested", 2),
+        ("EnabledLetInstanceOutside", 1),
+    ] {
         let path = format!("test_cases/should_violate/instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
             CheckResult::InvariantViolation(counterexample, _) => {
@@ -8198,7 +8206,10 @@ fn test_should_violate_enabled_over_the_variables_of_an_instance() {
 /// states, in each of these (`J!ANext` enabled, `J!ANext /\ r' = r` not), for a
 /// named, unnamed, `LET` and parameterized instance of the module, a `WITH`
 /// through a definition, a path `J!K`, an instance declared in an extended
-/// module, a parameterized `J`, and a module variable named like the root's.
+/// module, also with the `ENABLED` written there (`EnabledExtendedDefinition`),
+/// a parameterized `J`, a module variable named like the root's, and a `LET`
+/// instance inside the `ENABLED` or its operator (`EnabledLetInside`, whose
+/// `ENABLED` inside the `LET` of `J` sees `J`'s `WITH` substituted first).
 #[test]
 fn test_should_pass_enabled_of_an_instance_declared_in_an_instanced_module() {
     for name in [
@@ -8213,6 +8224,8 @@ fn test_should_pass_enabled_of_an_instance_declared_in_an_instanced_module() {
         "EnabledNestedParameterized",
         "EnabledNestedParameterizedUnnamed",
         "EnabledSameName",
+        "EnabledExtendedDefinition",
+        "EnabledLetInside",
     ] {
         let path = format!("test_cases/should_pass/nested_instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -8261,10 +8274,11 @@ fn test_should_violate_fairness_of_an_instance_declared_in_an_instanced_module()
 
 /// An error inside `ENABLED` written in an instanced module (TLC also reports
 /// one) names the module's variable `w` as written, not the name `ENABLED`
-/// binds it by.
+/// binds it by, and suggests none of those names (`EnabledSuggestion`, where
+/// `y'` is bound when `w'` is read).
 #[test]
 fn test_should_error_enabled_of_an_instance_naming_the_written_variable() {
-    for name in ["EnabledUnbound", "EnabledSubscript"] {
+    for name in ["EnabledUnbound", "EnabledSubscript", "EnabledSuggestion"] {
         let path = format!("test_cases/should_error/instance_enabled_written_name/{name}.tla");
         match check_spec_file(Path::new(&path)) {
             CheckResult::InvariantError(error, ..) => {

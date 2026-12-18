@@ -229,15 +229,16 @@ impl InstanceAbstraction {
     /// variables `scope_vars`; `None` when the module has no variable. Fairness
     /// is expanded unless each variable keeps its name or is mapped to a
     /// distinct variable of `scope_vars`. `definitions` gives, for each name
-    /// the module's definitions refer to a definition by, the key of that
-    /// definition and its body when it takes no parameter. A definition whose
-    /// body is a variable or a tuple of them, as `vars == <<x, y>>`, is replaced
-    /// by that body over the fresh variables, so `UNCHANGED vars` and the
-    /// subscript `_vars` name variables. The fresh variable names start with
-    /// `prefix` ([`InstanceAbstraction::fresh_variable`]). `instances` replaces
-    /// each path to a named instance the module declares by the path to its
-    /// abstract twin, the same instance with the `WITH` expressions over the
-    /// fresh variables and the abstract copies.
+    /// the module's definitions refer to a definition by, as an identifier or as
+    /// an infix operator, the key of that definition and its body when it takes
+    /// no parameter. A definition whose body is a variable or a tuple of them,
+    /// as `vars == <<x, y>>`, is replaced by that body over the fresh
+    /// variables, so `UNCHANGED vars` and the subscript `_vars` name variables.
+    /// The fresh variable names start with `prefix`
+    /// ([`InstanceAbstraction::fresh_variable`]). `instances` replaces each path
+    /// to a named instance the module declares by the path to its abstract
+    /// twin, the same instance with the `WITH` expressions over the fresh
+    /// variables and the abstract copies.
     pub fn new(
         module_vars: &[Arc<str>],
         substitutions: &[(Arc<str>, Expr)],
@@ -251,13 +252,13 @@ impl InstanceAbstraction {
             Some((_, Expr::Var(name))) => Some(name.clone()),
             Some(_) => None,
         };
+        if module_vars.is_empty() {
+            return None;
+        }
         let targets: Option<std::collections::BTreeSet<Arc<str>>> = module_vars
             .iter()
             .map(|var| target(var).filter(|name| scope_vars.contains(name)))
             .collect();
-        if module_vars.is_empty() {
-            return None;
-        }
         let renaming = targets.is_some_and(|targets| targets.len() == module_vars.len());
         let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
             .iter()
@@ -274,6 +275,12 @@ impl InstanceAbstraction {
                     .iter()
                     .map(|(name, key, _)| (name.clone(), Expr::Var(Self::abstract_key(key)))),
             )
+            .chain(definitions.iter().map(|(name, key, _)| {
+                (
+                    crate::ast::infix_key(name),
+                    Expr::Var(Self::abstract_key(key)),
+                )
+            }))
             .chain(instances)
             .collect();
         let tuples: Vec<(usize, Arc<Expr>)> = definitions
@@ -338,10 +345,11 @@ impl InstanceAbstraction {
         }
     }
 
-    /// Whether `name` is a fresh name [`InstanceAbstraction::fresh_variable`]
-    /// gives a module variable.
+    /// Whether `name`, with any primes, is a fresh name
+    /// [`InstanceAbstraction::fresh_variable`] gives a module variable.
     pub fn is_fresh_variable(name: &str) -> bool {
-        name.strip_suffix(FRESH_SUFFIX)
+        name.trim_end_matches('\'')
+            .strip_suffix(FRESH_SUFFIX)
             .is_some_and(|base| base.contains('!') && !base.ends_with(ABSTRACT_SUFFIX))
     }
 

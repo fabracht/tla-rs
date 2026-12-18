@@ -1246,8 +1246,10 @@ impl Parser {
             }
             Token::Enabled => {
                 self.advance_operator(Fixity::Prefix)?;
-                let action = self.parse_unary()?;
-                Ok(Expr::EnabledOp(Box::new(action)))
+                self.enabled_depth += 1;
+                let action = self.parse_unary();
+                self.enabled_depth -= 1;
+                Ok(Expr::EnabledOp(Box::new(action?)))
             }
             _ => self.parse_postfix(),
         }

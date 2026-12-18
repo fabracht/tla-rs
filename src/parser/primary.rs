@@ -177,14 +177,18 @@ impl Parser {
                     }
                     self.expect(Token::RParen)?;
                     self.call_arguments = Some((self.pos, args.len()));
-                    match self.let_instance_alias(&name) {
-                        Some(alias) if *self.peek() == Token::Bang => Ok(Expr::FnCall(alias, args)),
+                    let let_instance = match *self.peek() == Token::Bang {
+                        true => self.let_instance_reference(&name),
+                        false => None,
+                    };
+                    match let_instance {
+                        Some(alias) => Ok(Expr::FnCall(alias, args)),
                         _ if overridden => Ok(Expr::FnCall(name, args)),
                         _ => self.apply_operator(name, args),
                     }
-                } else if let Some(alias) = self
-                    .let_instance_alias(&name)
-                    .filter(|_| *self.peek() == Token::Bang)
+                } else if let Some(alias) = (*self.peek() == Token::Bang)
+                    .then(|| self.let_instance_reference(&name))
+                    .flatten()
                 {
                     Ok(Expr::Var(alias))
                 } else if overridden {
@@ -763,7 +767,7 @@ impl Parser {
         if *self.peek() != Token::Bang {
             return Ok(Expr::Var(name));
         }
-        let mut instance = self.let_instance_alias(&name).unwrap_or(name);
+        let mut instance = self.let_instance_reference(&name).unwrap_or(name);
         loop {
             self.expect(Token::Bang)?;
             let op = self.expect_ident()?;
@@ -1279,7 +1283,7 @@ impl Parser {
         }
         self.instances.push(instance);
         self.let_scope.push(name.clone());
-        self.let_instances.push((name, alias));
+        self.let_instances.push((name, alias, self.enabled_depth));
         Ok(())
     }
 

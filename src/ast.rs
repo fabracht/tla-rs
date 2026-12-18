@@ -623,6 +623,22 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
         .is_some_and(|last| last.contains('@'))
 }
 
+const EVALUATED_LET_INSTANCE: &str = "@evaluated";
+
+/// The alias of the copy of the `LET` instance `alias` that the uses inside an
+/// `ENABLED` the `LET` encloses refer to: TLC evaluates such an instance before
+/// `ENABLED`, with the substitutions of an instance around it applied first.
+pub fn evaluated_let_instance_alias(alias: &str) -> Arc<str> {
+    format!("{alias}{EVALUATED_LET_INSTANCE}").into()
+}
+
+/// Whether the instance path or key `alias` goes through an
+/// [`evaluated_let_instance_alias`], which `ENABLED` and fairness written in an
+/// instanced module leave as it is.
+pub fn is_evaluated_let_instance_alias(alias: &str) -> bool {
+    alias.contains(EVALUATED_LET_INSTANCE)
+}
+
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')
