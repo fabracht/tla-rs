@@ -9367,6 +9367,11 @@ fn test_should_error_constant_operator_arity() {
     }
 }
 
+/// A constant operator, `CONSTANT F(_)`, that the cfg does not assign is
+/// reported missing, as TLC reports it ("The constant parameter F is not
+/// assigned a value by the configuration file"), though a module the spec
+/// extends defines a `LOCAL F`, which the spec does not see, under both
+/// engines.
 #[test]
 fn test_should_error_constant_operator_unassigned() {
     let path =
