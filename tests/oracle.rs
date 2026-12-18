@@ -9009,6 +9009,28 @@ fn test_should_violate_liveness_disjunction() {
     }
 }
 
+/// A cfg `F <- G` for a constant declared with parameters (`CONSTANT F(_)`) makes
+/// `F` the operator `G` wherever it is called (#336): in the root, in a module the
+/// root extends (an action argument `Step(y, y')`), and in an instanced module
+/// through an explicit or implicit `WITH`. TLC finds 4, 6, 7 and 7 distinct states.
+#[test]
+fn test_should_pass_constant_operator_substitution() {
+    for (name, states) in [
+        ("constant_operator_substitution", 4),
+        ("constant_operator_substitution_extends", 6),
+        ("constant_operator_substitution_with", 7),
+        ("constant_operator_substitution_instance", 7),
+    ] {
+        let path = format!("test_cases/should_pass/constant_operator_substitution/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+                "{name}.tla, inference engine: {inference}: TLC finds {states} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
 /// A primed tuple, record or instance tuple, `e' = v`, assigns none of the
 /// variables inside `e`: reading their unassigned primed values is an error in
 /// the first state, as in TLC, on both engines. `UNCHANGED M!vars` of an
@@ -9036,6 +9058,40 @@ fn test_should_error_primed_tuple_is_not_an_assignment() {
                 other => panic!("{spec} should fail, inference={inference}, got: {other:?}"),
             }
         }
+    }
+}
+
+/// A constant operator substituted by an operator with a different number of
+/// parameters is an error, as in TLC ("The configuration file substitutes for F
+/// with G of different number of arguments").
+#[test]
+fn test_should_error_constant_operator_arity() {
+    let path = "test_cases/should_error/constant_operator_arity/constant_operator_arity.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(
+                &result,
+                CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message))
+                    if message.contains("'G' takes 2 argument(s) and 'F' takes 1")
+            ),
+            "inference engine: {inference}: expected the argument count mismatch, got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_error_constant_operator_unassigned() {
+    let path =
+        "test_cases/should_error/constant_operator_unassigned/constant_operator_unassigned.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(
+                &result,
+                CheckResult::PrepareError(PrepareSpecError::MissingConstants(missing))
+                    if missing.iter().any(|name| name.as_ref() == "F")
+            ),
+            "inference engine: {inference}: expected F reported missing, got: {result:?}"
+        );
     }
 }
 

@@ -723,11 +723,13 @@ fn merge_module_declarations(
     declarations.add(
         &spec.vars,
         &spec.constants,
+        &spec.constant_operators,
         &spec.definitions,
         &spec.operator_arities,
     );
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
+    spec.constant_operators = declarations.constant_operators;
     spec.definitions = declarations.definitions;
     replace_held_copies(spec, source_path);
     spec.operator_arities = declarations.operator_arities;
@@ -1264,6 +1266,7 @@ fn home_among(
 struct Declarations {
     vars: Vec<Arc<str>>,
     constants: Vec<Arc<str>>,
+    constant_operators: BTreeMap<Arc<str>, usize>,
     definitions: DefinitionMap,
     operator_arities: BTreeMap<Arc<str>, Option<usize>>,
     instances: Vec<InstanceDecl>,
@@ -1275,6 +1278,7 @@ impl Declarations {
         &mut self,
         vars: &[Arc<str>],
         constants: &[Arc<str>],
+        constant_operators: &BTreeMap<Arc<str>, usize>,
         definitions: &DefinitionMap,
         operator_arities: &BTreeMap<Arc<str>, Option<usize>>,
     ) {
@@ -1298,6 +1302,11 @@ impl Declarations {
                 self.constants.push(constant.clone());
             }
         }
+        self.constant_operators.extend(
+            constant_operators
+                .iter()
+                .map(|(name, arity)| (name.clone(), *arity)),
+        );
     }
 
     fn import<'a>(&mut self, imports: &Imports, visible: impl Iterator<Item = &'a Link>) {
@@ -1379,6 +1388,7 @@ fn collect_declarations(
         module.infix_symbols.clone(),
     );
     let operator_arities = module.operator_arities.clone();
+    let constant_operators = module.constant_operators.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
@@ -1418,6 +1428,7 @@ fn collect_declarations(
     declarations.add(
         &vars,
         &constants,
+        &constant_operators,
         &rename(&definitions, local_links.into_iter()),
         &operator_arities,
     );
@@ -2501,6 +2512,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -2545,6 +2557,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
