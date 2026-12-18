@@ -589,11 +589,12 @@ fn prepare_explorer(
     apply_constants_json(&mut domains, constants_json);
 
     #[cfg(target_arch = "wasm32")]
-    let prepared = crate::checker::prepare_spec(&spec, &domains);
+    let prepared = crate::checker::prepare_spec(&spec, &domains, !config.allow_deadlock);
     #[cfg(not(target_arch = "wasm32"))]
-    let prepared = crate::checker::prepare_spec(&spec, &domains, None, true);
+    let prepared =
+        crate::checker::prepare_spec(&spec, &domains, !config.allow_deadlock, None, true);
 
-    let (env, defs) = prepared.map_err(|e| format!("{e:?}"))?;
+    let (env, defs) = prepared.map_err(|e| e.describe(&spec))?;
     Ok((spec, env, defs))
 }
 
@@ -1100,6 +1101,19 @@ Next == x' = x
         assert_eq!(out["states"].as_array().unwrap().len(), 1);
         assert_eq!(out["states"][0]["json"]["count"], 0);
         assert_eq!(out["states"][0]["display"]["count"], "0");
+    }
+
+    /// The explorer evaluates the ASSUMEs with `TLCGet("config").deadlock` read
+    /// from the cfg's `CHECK_DEADLOCK`, as TLC does.
+    #[test]
+    fn explore_init_reads_check_deadlock_in_tlcget_config() {
+        let spec = "---- MODULE D ----\nEXTENDS TLC\nVARIABLE x\nASSUME TLCGet(\"config\").deadlock = FALSE\nInit == x = 0\nNext == x' = x\n====\n";
+        let out = json(&explore_init(
+            spec,
+            "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+            "{}",
+        ));
+        assert_eq!(out["ok"], true, "{out}");
     }
 
     #[test]

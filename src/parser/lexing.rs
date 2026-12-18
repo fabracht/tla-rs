@@ -87,6 +87,7 @@ pub struct Parser {
     pub(super) module_name: Option<Arc<str>>,
     pub(super) operator_segments: Vec<super::precedence::OperatorSegment>,
     pub(super) operator_arities: BTreeMap<Arc<str>, Option<usize>>,
+    pub(super) written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
 }
 
 impl Parser {
@@ -177,6 +178,7 @@ impl Parser {
             module_name: super::module_name(input),
             operator_segments: Vec::new(),
             operator_arities: BTreeMap::new(),
+            written_conjuncts: BTreeMap::new(),
         })
     }
 

@@ -331,8 +331,8 @@ thread_local! {
 }
 
 /// Sets whether the run checks for deadlock, as `TLCGet("config").deadlock`
-/// reports it.
-pub fn set_checks_deadlock(on: bool) {
+/// reports it: `checker::prepare_spec` sets it for every run it prepares.
+pub(crate) fn set_checks_deadlock(on: bool) {
     CHECKS_DEADLOCK.with(|c| c.set(on));
 }
 

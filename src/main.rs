@@ -1098,8 +1098,6 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    tla_checker::eval::set_checks_deadlock(!config.allow_deadlock);
-
     if (scenario_input.is_some() || replay_path.is_some() || interactive_mode)
         && !config.action_constraints.is_empty()
     {
@@ -1126,14 +1124,19 @@ fn main() -> ExitCode {
         }
         println!();
 
-        let (env, defs) =
-            match prepare_spec(&spec, &domains, Some(&PathBuf::from(&spec_path)), false) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    report_prepare_error(&error, &spec, &source, &colors);
-                    return exit_with(error.exit_status());
-                }
-            };
+        let (env, defs) = match prepare_spec(
+            &spec,
+            &domains,
+            !config.allow_deadlock,
+            Some(&PathBuf::from(&spec_path)),
+            false,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                report_prepare_error(&error, &spec, &source, &colors);
+                return exit_with(error.exit_status());
+            }
+        };
         match execute_scenario_with(&spec, &scenario, &env, &defs) {
             Ok(result) => {
                 let vars_of_interest: Vec<&str> = spec.vars.iter().map(|s| s.as_ref()).collect();
@@ -1155,7 +1158,13 @@ fn main() -> ExitCode {
 
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(ref replay_file) = replay_path {
-        match run_interactive_replay(&spec, &domains, &spec_path, replay_file) {
+        match run_interactive_replay(
+            &spec,
+            &domains,
+            !config.allow_deadlock,
+            &spec_path,
+            replay_file,
+        ) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("replay mode error: {}", e);
@@ -1166,7 +1175,7 @@ fn main() -> ExitCode {
 
     #[cfg(not(target_arch = "wasm32"))]
     if interactive_mode {
-        match run_interactive(&spec, &domains, &spec_path) {
+        match run_interactive(&spec, &domains, !config.allow_deadlock, &spec_path) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("interactive mode error: {}", e);

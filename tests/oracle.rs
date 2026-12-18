@@ -5490,6 +5490,18 @@ fn test_should_error_constant_module_false_conditions() {
             "constant_module_value_invariant",
             "the invariant Foo is equal to 4",
         ),
+        (
+            "constant_module_init_written_name",
+            "the spec is trivially false because Zeta is false",
+        ),
+        (
+            "constant_module_init_equal_bodies",
+            "the operator Zed, which equals 7, cannot be used as a spec",
+        ),
+        (
+            "constant_module_init_through_definition",
+            "the spec is trivially false because Zeta is false",
+        ),
     ] {
         let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -5502,7 +5514,9 @@ fn test_should_error_constant_module_false_conditions() {
 }
 
 /// An invariant of a constant module that is not a constant (it uses
-/// `ENABLED`) or fails to evaluate, or a `PROPERTY` that is not a Boolean, is
+/// `ENABLED`) or fails to evaluate, a `PROPERTY` that is not a Boolean, or a
+/// temporal `PROPERTY` (`<>Holds`, without a `SPECIFICATION` or with one whose
+/// only initial conjunct is the name of a TRUE definition, which TLC drops), is
 /// kept by TLC for states the module never has, so the run lacks an initial
 /// predicate (TLC: "did not specify the initial state predicate", exit 151),
 /// under both engines.
@@ -5512,6 +5526,8 @@ fn test_should_error_constant_module_kept_conditions() {
         "constant_module_enabled_invariant",
         "constant_module_failing_invariant",
         "constant_module_value_property",
+        "constant_module_temporal_property",
+        "constant_module_named_init_temporal_property",
     ] {
         let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -5531,12 +5547,18 @@ fn test_should_error_constant_module_kept_conditions() {
 /// conjunct is evaluated in the initial state, so a FALSE one gives no state
 /// and the run passes (TLC: 0 distinct states), and a TRUE one gives the empty
 /// state, whose next-state relation is evaluated (TLC: 1 distinct state), under
-/// both engines.
+/// both engines. `N > 5` written inline is such a conjunct though a definition
+/// `Big == N > 5` has the same body, and temporal `PROPERTY`s are checked on
+/// the states of the run: `<>Holds` holds on the empty state, and `<>(1 = 2)`
+/// and `[](1 = 2)` hold where there is no state.
 #[test]
 fn test_should_pass_constant_module_inline_init() {
     for (fixture, distinct) in [
         ("constant_module_inline_init_false", 0),
         ("constant_module_inline_init", 1),
+        ("constant_module_inline_init_like_definition", 0),
+        ("constant_module_temporal_property_holds", 1),
+        ("constant_module_temporal_property_no_state", 0),
     ] {
         let path = format!("test_cases/should_pass/{fixture}/{fixture}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -5545,6 +5567,29 @@ fn test_should_pass_constant_module_inline_init() {
                 "{fixture}, inference: {inference}: TLC finds {distinct} distinct states, got {result:?}"
             );
         }
+    }
+}
+
+/// A temporal `PROPERTY` of a constant module whose `SPECIFICATION` keeps an
+/// initial conjunct written as an expression (`1 = 1`) is checked on the empty
+/// state, as in TLC: `<>(1 = 2)` is a temporal property violation (exit 13) and
+/// `[](1 = 2)` an invariant violation by the initial state (exit 12), under
+/// both engines.
+#[test]
+fn test_should_violate_constant_module_temporal_properties() {
+    let liveness = "test_cases/should_violate/constant_module_temporal_property_violated/constant_module_temporal_property_violated.tla";
+    for (inference, result) in check_on_both_engines(liveness) {
+        assert!(
+            matches!(&result, CheckResult::LivenessViolation(violation, _) if violation.property.contains("Live")),
+            "inference: {inference}: TLC reports Live violated, got {result:?}"
+        );
+    }
+    let invariant = "test_cases/should_violate/constant_module_box_property_violated/constant_module_box_property_violated.tla";
+    for (inference, result) in check_on_both_engines(invariant) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(..)),
+            "inference: {inference}: TLC reports invariant Safe violated, got {result:?}"
+        );
     }
 }
 
@@ -5694,8 +5739,8 @@ fn test_should_error_constant_module_extended_false_assume() {
 }
 
 /// A cfg directive a module without variables cannot have is rejected, as in
-/// TLC (exit 151): INIT and NEXT name constants, a temporal PROPERTY needs an
-/// initial predicate, and a VIEW other than a number or string is a constant.
+/// TLC (exit 151): INIT and NEXT name constants, and a VIEW other than a number
+/// or string is a constant.
 #[test]
 fn test_should_error_constant_module_cfg_directives() {
     for (fixture, expected) in [
@@ -5706,10 +5751,6 @@ fn test_should_error_constant_module_cfg_directives() {
         (
             "constant_module_cfg_next",
             "the next state action Next cannot be a constant",
-        ),
-        (
-            "constant_module_temporal_property",
-            "PROPERTY 'Live' is temporal, and the spec declares no variables",
         ),
         (
             "constant_module_view",

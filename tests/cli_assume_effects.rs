@@ -39,3 +39,13 @@ fn a_scenario_sees_check_deadlock_false_in_tlcget_config() {
         "{output}"
     );
 }
+
+/// `tla --validate`, which evaluates the ASSUMEs to translate a `PROPERTY`, reads
+/// `TLCGet("config").deadlock` from the cfg's `CHECK_DEADLOCK FALSE`, as TLC
+/// prints `<<"deadlock", FALSE>>`.
+#[test]
+fn validate_sees_check_deadlock_false_in_tlcget_config() {
+    let output = run("assume_config_deadlock_property.tla", &["--validate"]).to_lowercase();
+    assert!(output.contains("<<\"deadlock\", false>>"), "{output}");
+    assert!(!output.contains("<<\"deadlock\", true>>"), "{output}");
+}

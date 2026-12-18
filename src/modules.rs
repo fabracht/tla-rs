@@ -112,12 +112,6 @@ fn shipped_module_sources() -> impl Iterator<Item = &'static (&'static str, &'st
         .chain(COMMUNITY_MODULE_SOURCES.iter())
 }
 
-/// Whether tla-rs ships `module` as TLA+ text, served when no file of that name
-/// is found.
-pub fn ships_standard_module(module: &str) -> bool {
-    shipped_module_sources().any(|(name, _)| *name == module)
-}
-
 fn standard_module_source(path: &Path) -> Option<&'static str> {
     if path.parent() != Some(Path::new(STANDARD_MODULE_DIR)) {
         return None;
@@ -731,6 +725,7 @@ fn merge_module_declarations(
         &spec.constant_operators,
         &spec.definitions,
         &spec.operator_arities,
+        &spec.written_conjuncts,
     );
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
@@ -748,6 +743,7 @@ fn merge_module_declarations(
     spec.definitions = declarations.definitions;
     replace_held_copies(spec, source_path);
     spec.operator_arities = declarations.operator_arities;
+    spec.written_conjuncts = declarations.written_conjuncts;
     spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
         if !spec.instances.iter().any(|own| own.alias == inst.alias) {
@@ -1284,6 +1280,7 @@ struct Declarations {
     constant_operators: BTreeMap<Arc<str>, usize>,
     definitions: DefinitionMap,
     operator_arities: BTreeMap<Arc<str>, Option<usize>>,
+    written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
     instances: Vec<InstanceDecl>,
     theorem_names: std::collections::BTreeSet<Arc<str>>,
     assumes: Vec<Expr>,
@@ -1298,6 +1295,7 @@ impl Declarations {
         constant_operators: &BTreeMap<Arc<str>, usize>,
         definitions: &DefinitionMap,
         operator_arities: &BTreeMap<Arc<str>, Option<usize>>,
+        written_conjuncts: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
     ) {
         for (name, definition) in definitions {
             self.theorem_names.remove(name);
@@ -1305,6 +1303,10 @@ impl Declarations {
             match operator_arities.get(name) {
                 Some(arguments) => self.operator_arities.insert(name.clone(), *arguments),
                 None => self.operator_arities.remove(name),
+            };
+            match written_conjuncts.get(name) {
+                Some(names) => self.written_conjuncts.insert(name.clone(), names.clone()),
+                None => self.written_conjuncts.remove(name),
             };
         }
         for var in vars {
@@ -1331,6 +1333,7 @@ impl Declarations {
         for link in visible {
             if let Some(definition) = imports.scoped.get(&link.key) {
                 self.operator_arities.remove(&link.name);
+                self.written_conjuncts.remove(&link.name);
                 self.definitions
                     .insert(link.name.clone(), definition.clone());
                 if link.theorem {
@@ -1404,6 +1407,7 @@ fn collect_declarations(
                 &constant_operators,
                 &DefinitionMap::new(),
                 &BTreeMap::new(),
+                &BTreeMap::new(),
             );
             declarations.assumes.extend(assumes);
             declarations.assume_sites.extend(assume_sites);
@@ -1426,6 +1430,7 @@ fn collect_declarations(
     let assume_sites = module.assume_sites.clone();
     let written = (module.definitions.clone(), module.assumes.clone());
     let operator_arities = module.operator_arities.clone();
+    let written_conjuncts = module.written_conjuncts.clone();
     let constant_operators = module.constant_operators.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
@@ -1473,6 +1478,7 @@ fn collect_declarations(
         &constant_operators,
         &substitute_definitions(&definitions, &local_renamings),
         &operator_arities,
+        &written_conjuncts,
     );
     declarations.assumes.extend(
         assumes
@@ -2601,6 +2607,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
@@ -2647,6 +2655,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
