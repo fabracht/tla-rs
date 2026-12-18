@@ -686,7 +686,8 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
             (ErrorPhase::Parse, StructuredError::parse(message, None))
         }
         PrepareSpecError::LivenessProperty(message)
-        | PrepareSpecError::ConstantSubstitution(message) => {
+        | PrepareSpecError::ConstantSubstitution(message)
+        | PrepareSpecError::FalseConstant(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
         PrepareSpecError::MissingInit => (

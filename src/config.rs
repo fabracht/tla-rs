@@ -1586,6 +1586,11 @@ fn apply_parsed_config(
     }
 
     if let Some(ref init_name) = cfg.init {
+        if spec.vars.is_empty() {
+            return Err(format!(
+                "the initial predicate {init_name} cannot be a constant"
+            ));
+        }
         match cfg_definition(&spec.definitions, &spec.theorem_names, init_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 spec.init = Some((**expr).clone());
@@ -1603,6 +1608,11 @@ fn apply_parsed_config(
     }
 
     if let Some(ref next_name) = cfg.next {
+        if spec.vars.is_empty() {
+            return Err(format!(
+                "the next state action {next_name} cannot be a constant"
+            ));
+        }
         match cfg_definition(&spec.definitions, &spec.theorem_names, next_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 spec.next = Some((**expr).clone());
@@ -1704,6 +1714,15 @@ fn apply_parsed_config(
                             mode,
                         )
                         .map_err(|e| format!("PROPERTY '{prop_name}': {e}"))?;
+                        if spec.vars.is_empty()
+                            && parts
+                                .iter()
+                                .any(|part| !matches!(part, PropertyPart::Init(_)))
+                        {
+                            return Err(format!(
+                                "PROPERTY '{prop_name}' is temporal, and the spec declares no variables: it has no initial state predicate"
+                            ));
+                        }
                         add_property_parts(spec, prop_name, parts);
                     }
                     checker_config.properties.push(prop_name.clone());
@@ -1800,6 +1819,11 @@ fn apply_parsed_config(
     if let Some(view_name) = &cfg.view {
         match cfg_definition(&spec.definitions, &spec.theorem_names, view_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
+                if spec.vars.is_empty() && !is_written_value(expr) {
+                    return Err(format!(
+                        "the view function {view_name} cannot be a constant"
+                    ));
+                }
                 checker_config.view = Some((**expr).clone());
             }
             Some(_) => {
@@ -1820,6 +1844,13 @@ fn apply_parsed_config(
     }
 
     Ok(warnings)
+}
+
+/// Whether `expr` is a number or a string as written: in a module without
+/// variables, TLC evaluates every other definition once, as a constant, and
+/// rejects the result as a view.
+fn is_written_value(expr: &Expr) -> bool {
+    matches!(expr, Expr::Lit(Value::Int(_) | Value::Str(_)))
 }
 
 /// The next-state relations of the `[][Next]_v` conjuncts of a `SPECIFICATION`
@@ -2016,7 +2047,7 @@ fn resolve_specification(
     }
     if let Some(next_expr) = next_relations.pop() {
         spec.init = match collect_init(&inlined) {
-            Some(Expr::Lit(Value::Bool(false))) => None,
+            Some(Expr::Lit(Value::Bool(false))) if !spec.vars.is_empty() => None,
             Some(Expr::Lit(Value::Bool(true))) | None => {
                 spec.vars.is_empty().then_some(Expr::Lit(Value::Bool(true)))
             }

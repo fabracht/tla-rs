@@ -18,7 +18,7 @@ use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
     generate_initial_states, generate_next_states, loads_tlcext, make_primed_names,
-    observed_next_states, set_checker_level, track_trace, update_checker_stats,
+    observed_next_states, reads_variables, set_checker_level, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -348,52 +348,104 @@ pub enum PrepareSpecError {
     ConstantSubstitution(String),
     /// The spec defines no initial predicate and the cfg names none.
     MissingInit,
+    /// A condition of a module without variables that TLC evaluates once, as a
+    /// constant (an invariant, say), is not TRUE.
+    FalseConstant(String),
 }
 
 pub const MISSING_INIT_MESSAGE: &str = "missing Init definition";
 
-/// Whether `module` is a standard module: built in, or shipped as TLA+ text
-/// without ASSUMEs.
-fn is_standard_module(module: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    if crate::modules::ships_standard_module(module) {
-        return true;
-    }
-    stdlib::is_stdlib_module(module)
+/// A condition of a module without variables that a run evaluates once, as the
+/// constant it is, with what TLC calls it.
+struct ConstantCondition<'a> {
+    description: String,
+    expr: &'a Expr,
+    invariant: bool,
 }
 
-/// Whether checking `spec` means evaluating its ASSUMEs and nothing else: a
-/// constant module (no variables, no Init or Next), as TLC checks one, with no
-/// invariant, property, constraint, view, count or export to apply, which TLC
-/// would evaluate or reject (an ACTION_CONSTRAINT or SYMMETRY among them), and
-/// extending only standard modules, whose ASSUMEs TLC would evaluate but
-/// `prepare_spec` does not.
-pub fn checks_only_assumptions(spec: &Spec, config: &CheckerConfig) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    if config.export_dot_path.is_some()
-        || spec.extends.iter().any(|module| {
-            config
-                .spec_path
-                .as_ref()
-                .is_some_and(|path| path.with_file_name(format!("{module}.tla")).exists())
-        })
-    {
-        return false;
+/// The conditions of `spec`, a module without variables: the initial predicate
+/// a cfg `SPECIFICATION` gives, the invariants, the state-predicate parts of the
+/// cfg `PROPERTY`s, and the cfg `CONSTRAINT`s and `ACTION_CONSTRAINT`s.
+fn constant_conditions<'a>(
+    spec: &'a Spec,
+    config: &'a CheckerConfig,
+) -> Vec<ConstantCondition<'a>> {
+    let named = |kind: &str, name: Option<&Arc<str>>| match name {
+        Some(name) => format!("the {kind} {name}"),
+        None => format!("an unnamed {kind}"),
+    };
+    let condition = |description: String, expr: &'a Expr| ConstantCondition {
+        description,
+        expr,
+        invariant: false,
+    };
+    let init = spec.init.iter().map(|init| {
+        condition(
+            "the initial predicate of the specification".to_string(),
+            init,
+        )
+    });
+    let invariants =
+        spec.invariants
+            .iter()
+            .zip(spec.invariant_names.iter())
+            .map(|(invariant, name)| ConstantCondition {
+                description: named("invariant", name.as_ref()),
+                expr: invariant,
+                invariant: true,
+            });
+    let properties = spec
+        .safety_properties
+        .iter()
+        .filter_map(|property| match property {
+            SafetyProperty::Init { name, predicate } => {
+                Some(condition(named("property", Some(name)), predicate))
+            }
+            SafetyProperty::Action { .. } => None,
+        });
+    let constraints = config
+        .state_constraints
+        .iter()
+        .map(|constraint| condition("a CONSTRAINT".to_string(), constraint));
+    let action_constraints = config
+        .action_constraints
+        .iter()
+        .map(|constraint| condition("an ACTION_CONSTRAINT".to_string(), constraint));
+    init.chain(invariants)
+        .chain(properties)
+        .chain(constraints)
+        .chain(action_constraints)
+        .collect()
+}
+
+/// Checks `spec`, a module without variables, as TLC does once its ASSUMEs hold:
+/// it has no state, so each condition of [`constant_conditions`] is evaluated
+/// once and must be TRUE, and the run passes with no state. An invariant that
+/// is not a constant (it uses `ENABLED`, say) or not a Boolean is kept by TLC
+/// for states the run never has, which then lacks an initial predicate.
+fn check_constant_module(
+    spec: &Spec,
+    config: &CheckerConfig,
+    domains: &Env,
+    defs: &Definitions,
+) -> CheckResult {
+    for condition in constant_conditions(spec, config) {
+        if condition.invariant && reads_variables(condition.expr, &spec.vars, defs) {
+            return CheckResult::PrepareError(PrepareSpecError::MissingInit);
+        }
+        let description = condition.description;
+        let message = match eval(condition.expr, &mut domains.clone(), defs) {
+            Ok(Value::Bool(true)) => continue,
+            Ok(Value::Bool(false)) => format!("{description} is equal to FALSE"),
+            Ok(_) if condition.invariant => {
+                return CheckResult::PrepareError(PrepareSpecError::MissingInit);
+            }
+            Ok(other) => format!("{description} is {}, not a Boolean", format_value(&other)),
+            Err(error) => format!("{description} cannot be evaluated: {error}"),
+        };
+        return CheckResult::PrepareError(PrepareSpecError::FalseConstant(message));
     }
-    spec.vars.is_empty()
-        && spec.extends.iter().all(|module| is_standard_module(module))
-        && config.action_constraints.is_empty()
-        && config.symmetric_constants.is_empty()
-        && config.symmetry_definition.is_none()
-        && spec.init.is_none()
-        && spec.next.is_none()
-        && spec.invariants.is_empty()
-        && spec.safety_properties.is_empty()
-        && spec.liveness_properties.is_empty()
-        && config.state_constraints.is_empty()
-        && config.view.is_none()
-        && config.count_properties.is_empty()
-        && !config.export_dot_string
+    CheckResult::Ok(CheckStats::default())
 }
 
 /// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
@@ -922,8 +974,8 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         generated: 0,
     });
 
-    if checks_only_assumptions(spec, config) {
-        return CheckResult::Ok(CheckStats::default());
+    if spec.vars.is_empty() {
+        return check_constant_module(spec, config, &domains, &defs);
     }
     let init_expr = match spec.init.as_ref() {
         Some(e) => e,
@@ -4394,7 +4446,10 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 json_string(message)
             )
         }
-        CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) => {
+        CheckResult::PrepareError(
+            PrepareSpecError::ConstantSubstitution(message)
+            | PrepareSpecError::FalseConstant(message),
+        ) => {
             format!(
                 r#"{{"status": "config_error", "error": {}}}"#,
                 json_string(message)

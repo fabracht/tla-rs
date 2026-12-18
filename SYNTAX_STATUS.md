@@ -201,7 +201,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `EXTENDS` | Import module |
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
-| `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
+| `ASSUME` | Evaluated at startup, the ASSUMEs of the modules the spec extends first (also those of a file next to the spec named like a standard module, which TLC loads in its place), as in TLC; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name`. A module without variables is checked by its ASSUMEs: as in TLC, its cfg `INVARIANT`, `CONSTRAINT`, `ACTION_CONSTRAINT`, state-predicate `PROPERTY` and `SPECIFICATION` initial predicate are each evaluated once and must be TRUE, the run passes with 0 states, and a cfg `INIT`, `NEXT`, temporal `PROPERTY` or `VIEW` (other than a number or string) is a cfg error; a definition named `Init` or `Next` does not define a behavior there |
 | `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`), at the top level or anywhere in a `LET`; in a `LET`, a name defined or declared twice, or declared and not defined with the declared arguments, is an error, as in SANY |
 | `Op(F(_, _), _ \oplus _, x) == e` | Operator parameters, also infix ones named by a symbol a module may define (`_ \oplus _`, `_ \prec _`, `_ ** _`); the argument for one is an operator name, a `LAMBDA`, or an infix operator written alone (`Op(\cup, +, 1)`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
@@ -416,7 +416,7 @@ Numbers are from the 0.24.4 CLI on the specs in `test_cases/official/`, with the
 
 | Spec | Status | Notes |
 |------|--------|-------|
-| CarTalkPuzzle | ✓ | Constant module (no variables): `--validate` with `N=40`, `P=4` parses and evaluates it, reporting only that no `VARIABLES` are declared |
+| CarTalkPuzzle | ✓ | Constant module (no variables), `N=40`, `P=4`: checked by its ASSUMEs, 0 states (TLC: 0) |
 | DieHard | ✓ | Finds the solution: `NotSolved` violated after 14 states explored, 7-state trace |
 | EWD840 | ✓ | Termination detection, `N=2`, `--allow-deadlock`: 54 states (TLC: 54) |
 | Hanoi | ✓ | `D=3`, `N=3`: finds the solution, `NotSolved` violated with an 8-state trace |

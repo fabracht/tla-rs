@@ -1024,10 +1024,7 @@ fn main() -> ExitCode {
         let mut config_issue = false;
         let mut parse_issue = false;
 
-        if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
-            eprintln!("  Warning: no VARIABLES declared");
-            config_issue = true;
-        } else if spec.vars.is_empty() {
+        if spec.vars.is_empty() {
             println!("  Variables: none (a constant module, checked by its ASSUMEs)");
         } else {
             println!("  Variables: {} declared", spec.vars.len());
@@ -1760,7 +1757,8 @@ fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &Colo
         PrepareSpecError::RefinementConfigError(message)
         | PrepareSpecError::ModuleParse(message)
         | PrepareSpecError::LivenessProperty(message)
-        | PrepareSpecError::ConstantSubstitution(message) => {
+        | PrepareSpecError::ConstantSubstitution(message)
+        | PrepareSpecError::FalseConstant(message) => {
             eprintln!(
                 "{}",
                 Diagnostic::error(message).render_colored(source, colors)

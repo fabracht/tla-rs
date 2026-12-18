@@ -525,10 +525,13 @@ impl Default for ModuleRegistry {
     }
 }
 
-/// Adds the `VARIABLES`, `CONSTANTS` and definitions of the user modules `spec`
-/// extends, transitively, as in the module TLC builds from the `EXTENDS` chain:
-/// variables and constants ahead of its own, definitions under its own (a module's
-/// definition overrides one it extends, the root's override all). A state is
+/// Adds the `VARIABLES`, `CONSTANTS`, `ASSUME`s and definitions of the user modules
+/// `spec` extends, transitively, as in the module TLC builds from the `EXTENDS`
+/// chain: variables, constants and assumptions ahead of its own, definitions under
+/// its own (a module's definition overrides one it extends, the root's override
+/// all). A spec that declares no variable, even through what it extends, has no
+/// behavior: an `Init` or `Next` found by its name does not define one, as in TLC,
+/// which checks such a module by its assumptions. A state is
 /// indexed by `spec.vars`, and the cfg names definitions, so both must be complete
 /// before the cfg is applied and the spec is checked. A module that does not parse is an error, so it is reported
 /// before the cfg names a definition it was to provide; a module that cannot be
@@ -548,7 +551,12 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
-    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))
+    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
+    if spec.vars.is_empty() {
+        spec.init = None;
+        spec.next = None;
+    }
+    Ok(())
 }
 
 /// The `warnings` of the root's parse that still hold for `spec` once
@@ -728,6 +736,11 @@ fn merge_module_declarations(
     );
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
+    spec.assumes = declarations
+        .assumes
+        .into_iter()
+        .chain(spec.assumes.drain(..))
+        .collect();
     spec.definitions = declarations.definitions;
     replace_held_copies(spec, source_path);
     spec.operator_arities = declarations.operator_arities;
@@ -1268,6 +1281,7 @@ struct Declarations {
     operator_arities: BTreeMap<Arc<str>, Option<usize>>,
     instances: Vec<InstanceDecl>,
     theorem_names: std::collections::BTreeSet<Arc<str>>,
+    assumes: Vec<Expr>,
 }
 
 impl Declarations {
@@ -1360,24 +1374,30 @@ fn collect_declarations(
     visited: &mut Vec<Arc<str>>,
     declarations: &mut Declarations,
 ) -> Result<(), String> {
-    if crate::stdlib::is_stdlib_module(name) || visited.contains(name) {
+    if visited.contains(name) {
         return Ok(());
     }
     visited.push(name.clone());
+    if crate::stdlib::is_stdlib_module(name) {
+        declarations
+            .assumes
+            .extend(shadowing_module_assumes(name, resolver));
+        return Ok(());
+    }
     let module = match resolver.registry.load(name, &resolver.spec_path) {
         Ok(module) => module,
         Err(error @ ModuleError::ParseError(_)) => return Err(error.describe(name)),
         Err(_) => return Ok(()),
     };
-    let (extends, instances, vars, constants, definitions, theorem_names, infix_symbols) = (
+    let (extends, instances, vars, constants, theorem_names, infix_symbols) = (
         module.extends.clone(),
         module.instances.clone(),
         module.vars.clone(),
         module.constants.clone(),
-        module.definitions.clone(),
         module.theorem_names.clone(),
         module.infix_symbols.clone(),
     );
+    let written = (module.definitions.clone(), module.assumes.clone());
     let operator_arities = module.operator_arities.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
@@ -1390,13 +1410,16 @@ fn collect_declarations(
     .difference(&infix_symbols)
     .cloned()
     .collect();
-    let definitions = match inherited.is_empty() {
-        true => definitions,
-        false => resolver
-            .registry
-            .reparse_with_infix_symbols(name, &resolver.spec_path, inherited)?
-            .definitions
-            .clone(),
+    let (definitions, assumes) = match inherited.is_empty() {
+        true => written,
+        false => {
+            let reparsed = resolver.registry.reparse_with_infix_symbols(
+                name,
+                &resolver.spec_path,
+                inherited,
+            )?;
+            (reparsed.definitions.clone(), reparsed.assumes.clone())
+        }
     };
     let imports = resolver.imports(&instances, &mut Vec::new())?;
     let imported = imported_definitions(&imports, imports.links.iter(), &definitions);
@@ -1415,11 +1438,17 @@ fn collect_declarations(
         .extend(imports.instances.iter().cloned());
 
     let local_links: Vec<&Link> = imports.links.iter().filter(|link| link.local).collect();
+    let local_renamings = renamings(&definitions, local_links.into_iter());
     declarations.add(
         &vars,
         &constants,
-        &rename(&definitions, local_links.into_iter()),
+        &substitute_definitions(&definitions, &local_renamings),
         &operator_arities,
+    );
+    declarations.assumes.extend(
+        assumes
+            .iter()
+            .map(|assume| substitute_expr(assume, &local_renamings)),
     );
     declarations.theorem_names.extend(theorem_names);
     Ok(())
@@ -1855,8 +1884,31 @@ fn scoped_instance(
     }
 }
 
-fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>) -> DefinitionMap {
-    let renamings: Vec<(Arc<str>, Expr)> = links
+/// The `ASSUME`s of a module file next to the spec named like the standard module
+/// `name`, which TLC loads in place of the standard one: tla-rs keeps its own
+/// definitions of the standard module, and checks the file's assumptions.
+fn shadowing_module_assumes(name: &str, resolver: &mut InstanceResolver) -> Vec<Expr> {
+    let shadowed = resolver
+        .spec_path
+        .with_file_name(format!("{name}.tla"))
+        .exists();
+    match shadowed {
+        true => resolver
+            .registry
+            .load(name, &resolver.spec_path)
+            .map(|module| module.assumes.clone())
+            .unwrap_or_default(),
+        false => Vec::new(),
+    }
+}
+
+/// The names of `links` that `definitions` does not define, each with the key of
+/// the definition it stands for.
+fn renamings<'a>(
+    definitions: &DefinitionMap,
+    links: impl Iterator<Item = &'a Link>,
+) -> Vec<(Arc<str>, Expr)> {
+    links
         .filter(|link| !definitions.contains_key(&link.name))
         .flat_map(|link| {
             let identifier = (link.name.clone(), Expr::Var(link.key.clone()));
@@ -1868,8 +1920,7 @@ fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>
             });
             std::iter::once(identifier).chain(infix)
         })
-        .collect();
-    substitute_definitions(definitions, &renamings)
+        .collect()
 }
 
 /// `definitions` with `substitutions` applied to each body, except for the names

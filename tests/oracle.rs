@@ -5362,61 +5362,186 @@ fn test_should_error_constant_module_false_assume() {
     );
 }
 
-/// A constant module with a cfg INVARIANT is not passed on its ASSUMEs alone
-/// (#215): TLC evaluates the invariant, which is false here.
-#[test]
-fn test_should_error_constant_module_invariant() {
-    let path = Path::new(
-        "test_cases/should_error/constant_module_invariant/constant_module_invariant.tla",
-    );
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "INVARIANT Limit is false for N = 4, got: {result:?}"
-    );
+/// The error applying the cfg of the fixture `path` gives, if any.
+fn cfg_error(path: &Path) -> Option<String> {
+    let input = fs::read_to_string(path).expect("failed to read spec file");
+    let mut spec = parse(&input).expect("the fixture parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg_input = fs::read_to_string(path.with_extension("cfg")).expect("failed to read cfg");
+    let tlc_cfg = parse_cfg(&cfg_input).expect("failed to parse cfg");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    apply_config(
+        &tlc_cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    )
+    .err()
 }
 
-/// A constant module that extends a user module is not passed on its own
-/// ASSUMEs: the extended module's ASSUMEs, which TLC evaluates, are not checked
-/// (#215).
-#[test]
-fn test_should_error_constant_module_extending_user_module() {
-    let path =
-        Path::new("test_cases/should_error/constant_module_extends/constant_module_extends.tla");
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "CMExtended's ASSUME 1 = 2 is false, got: {result:?}"
-    );
+/// Whether `result` is the error TLC reports (exit 151) for a condition of a
+/// module without variables that is not TRUE, with `message`.
+fn is_false_constant(result: &CheckResult, message: &str) -> bool {
+    matches!(result, CheckResult::PrepareError(_))
+        && result.exit_status(false) == tla_checker::exit_status::ExitStatus::ErrorConfigParse
+        && format!("{result:?}").contains(message)
 }
 
-/// A user module named like a standard one (`Bags.tla` next to the spec) is a
-/// user module: a constant module extending it is not passed on its own
-/// ASSUMEs, since TLC also checks `Bags`'s false one (#215).
+/// A module without variables that passes, under both engines: TLC checks its
+/// ASSUMEs, finds no initial state and passes with 0 states.
 #[test]
-fn test_should_error_constant_module_user_bags() {
-    let path = Path::new(
-        "test_cases/should_error/constant_module_user_bags/constant_module_user_bags.tla",
-    );
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "the user's Bags.tla has ASSUME 1 = 2, got: {result:?}"
-    );
+fn test_should_pass_constant_modules_with_no_state() {
+    for (fixture, what) in [
+        (
+            "constant_module_extends_user",
+            "a constant module extending a user module (#520)",
+        ),
+        (
+            "constant_module_cfg_directives",
+            "a cfg INVARIANT, CONSTRAINT, ACTION_CONSTRAINT, state-predicate PROPERTY and SYMMETRY, all TRUE (#580)",
+        ),
+        (
+            "constant_module_init_name",
+            "a definition named Init that the cfg does not name (#334)",
+        ),
+        (
+            "constant_module_init_next_names",
+            "definitions named Init and Next that the cfg does not name (#334)",
+        ),
+        (
+            "constant_module_specification",
+            "a cfg SPECIFICATION whose initial predicate is TRUE",
+        ),
+    ] {
+        let path = format!("test_cases/should_pass/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.states_explored, 0, "{what}, inference: {inference}")
+                }
+                other => panic!(
+                    "{what} passes with 0 states (TLC), inference: {inference}, got: {other:?}"
+                ),
+            }
+        }
+    }
 }
 
-/// A constant module with an ACTION_CONSTRAINT is not passed on its ASSUMEs
-/// alone: TLC evaluates the constraint, which is FALSE here (#215).
+/// A condition of a constant module TLC evaluates once is FALSE: TLC reports
+/// it (exit 151), under both engines.
 #[test]
-fn test_should_error_constant_module_action_constraint() {
-    let path = Path::new(
-        "test_cases/should_error/constant_module_action_constraint/constant_module_action_constraint.tla",
-    );
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "ACTION_CONSTRAINT AC is FALSE, got: {result:?}"
-    );
+fn test_should_error_constant_module_false_conditions() {
+    for (fixture, expected) in [
+        (
+            "constant_module_invariant",
+            "the invariant Limit is equal to FALSE",
+        ),
+        (
+            "constant_module_action_constraint",
+            "an ACTION_CONSTRAINT is equal to FALSE",
+        ),
+        (
+            "constant_module_false_constraint",
+            "a CONSTRAINT is equal to FALSE",
+        ),
+        (
+            "constant_module_false_property",
+            "the property Fails is equal to FALSE",
+        ),
+        (
+            "constant_module_false_specification",
+            "the initial predicate of the specification is equal to FALSE",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                is_false_constant(&result, expected),
+                "{fixture}, inference: {inference}: expected {expected:?}, got {result:?}"
+            );
+        }
+    }
+}
+
+/// An invariant of a constant module that is not a constant (it uses
+/// `ENABLED`) is kept by TLC for states the module never has, so the run lacks
+/// an initial predicate (TLC: "did not specify the initial state predicate",
+/// exit 151), under both engines.
+#[test]
+fn test_should_error_constant_module_enabled_invariant() {
+    let path = "test_cases/should_error/constant_module_enabled_invariant/constant_module_enabled_invariant.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(
+                result,
+                CheckResult::PrepareError(PrepareSpecError::MissingInit)
+            ),
+            "inference: {inference}: got {result:?}"
+        );
+    }
+}
+
+/// The ASSUMEs of the modules a constant module extends are checked, as TLC
+/// does (exit 10): those of a user module, and of a file next to the spec named
+/// like a standard module, which TLC loads in its place.
+#[test]
+fn test_should_error_constant_module_extended_false_assume() {
+    for fixture in [
+        "constant_module_extends",
+        "constant_module_user_bags",
+        "constant_module_extends_false_assume",
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(
+                    result,
+                    CheckResult::PrepareError(PrepareSpecError::AssumeViolation(0))
+                ),
+                "{fixture}, inference: {inference}: the extended module's ASSUME is false, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A cfg directive a module without variables cannot have is rejected, as in
+/// TLC (exit 151): INIT and NEXT name constants, a temporal PROPERTY needs an
+/// initial predicate, and a VIEW other than a number or string is a constant.
+#[test]
+fn test_should_error_constant_module_cfg_directives() {
+    for (fixture, expected) in [
+        (
+            "constant_module_cfg_init",
+            "the initial predicate Init cannot be a constant",
+        ),
+        (
+            "constant_module_cfg_next",
+            "the next state action Next cannot be a constant",
+        ),
+        (
+            "constant_module_temporal_property",
+            "PROPERTY 'Live' is temporal, and the spec declares no variables",
+        ),
+        (
+            "constant_module_view",
+            "the view function View cannot be a constant",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        let error = cfg_error(Path::new(&path));
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{fixture}: expected {expected:?}, got {error:?}"
+        );
+    }
 }
 
 /// `Cardinality` without `EXTENDS FiniteSets` is an unknown operator, as in SANY
