@@ -451,6 +451,13 @@ pub enum Expr {
     BoxAction(Box<Expr>, Box<Expr>),
     DiamondAction(Box<Expr>, Box<Expr>),
     EnabledOp(Box<Expr>),
+    /// `ENABLED A` written in an instanced module: as in TLA+, `ENABLED` binds
+    /// the instanced module's own variables, not those of the expressions the
+    /// instance maps them to. Each pair names one of them, by a fresh name or by
+    /// the name of the state variable it shares its name with, and the
+    /// expression giving its value in the current state; `A` refers to these
+    /// names, and its steps may give them any next value.
+    InstanceEnabled(Vec<(Arc<str>, Expr)>, Box<Expr>),
 
     QualifiedCall(Box<Expr>, Arc<str>, Vec<Expr>),
 
@@ -647,7 +654,6 @@ pub struct LivenessProperty {
     pub name: Arc<str>,
     pub formula: Expr,
     pub from_specification: bool,
-    pub unsupported: Option<String>,
 }
 
 /// The non-liveness parts of a cfg `PROPERTY`, checked during the safety search as
@@ -1041,7 +1047,6 @@ pub enum PropertyPart {
     /// Everything else: in the form `liveness::find_violation` checks, or as written
     /// for the tableau checker.
     Liveness(Expr),
-    UnsupportedLiveness(Expr, String),
 }
 
 /// Split a cfg `PROPERTY` into what is checked and how. Every conjunct is an
@@ -1072,7 +1077,6 @@ pub fn classify_property(
         instances,
         mode,
         unsupported: std::cell::RefCell::new(None),
-        unsupported_liveness: std::cell::RefCell::new(None),
     };
     let normalized = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
     if let Some(message) = normalizer.unsupported.take() {
@@ -1082,18 +1086,7 @@ pub fn classify_property(
     let mut parts = Vec::new();
     let mut levels = crate::level::LevelAnalysis::new(vars, defs);
     classify_into(&normalized, mode, &mut levels, &mut parts)?;
-    Ok(match normalizer.unsupported_liveness.take() {
-        Some(message) => parts
-            .into_iter()
-            .map(|part| match part {
-                PropertyPart::Liveness(formula) => {
-                    PropertyPart::UnsupportedLiveness(formula, message.clone())
-                }
-                other => other,
-            })
-            .collect(),
-        None => parts,
-    })
+    Ok(parts)
 }
 
 /// `expr` with the operators and `LET` definitions whose bodies are temporal expanded
@@ -1105,7 +1098,6 @@ pub fn inline_temporal_definitions(expr: &Expr, vars: &[Arc<str>], defs: &Defini
         instances: &InstanceDefinitions::default(),
         mode: Classification::Syntactic,
         unsupported: std::cell::RefCell::new(None),
-        unsupported_liveness: std::cell::RefCell::new(None),
     };
     normalizer.normalize(expr, &[], &mut Vec::new(), 0)
 }
@@ -1114,7 +1106,6 @@ pub fn inline_temporal_definitions(expr: &Expr, vars: &[Arc<str>], defs: &Defini
 pub struct InstanceDefinitions {
     pub resolved: BTreeMap<Arc<str>, DefinitionMap>,
     pub parameterized: crate::eval::ParameterizedInstances,
-    pub renaming_variables: BTreeSet<Arc<str>>,
     pub resolution_error: Option<String>,
     pub unresolved: BTreeMap<Arc<str>, String>,
 }
@@ -1146,7 +1137,6 @@ struct Normalizer<'a> {
     instances: &'a InstanceDefinitions,
     mode: Classification,
     unsupported: std::cell::RefCell<Option<String>>,
-    unsupported_liveness: std::cell::RefCell<Option<String>>,
 }
 
 impl Normalizer<'_> {
@@ -1311,29 +1301,6 @@ impl Normalizer<'_> {
         let merged = crate::eval::with_instance_definitions(self.defs, &alias, &instance_defs);
         if !crate::eval::reaches_temporal(body, &merged) {
             return call.clone();
-        }
-        if !self.instances.renaming_variables.contains(&alias) {
-            let name = instance_display(&alias);
-            let message = || {
-                format!(
-                    "`{name}!{op}` has a fairness condition or ENABLED over the variables of an \
-                     instance that maps them to expressions rather than to distinct variables; \
-                     TLA+ evaluates ENABLED there over the instance's variables, which tla-rs \
-                     does not support yet"
-                )
-            };
-            let refers = |pred: &dyn Fn(&Expr) -> bool| {
-                crate::eval::refers_through_definitions(body, &merged, pred)
-            };
-            if refers(&|e| matches!(e, Expr::EnabledOp(_))) {
-                self.unsupported.borrow_mut().get_or_insert_with(message);
-                return call.clone();
-            }
-            if refers(&|e| matches!(e, Expr::WeakFairness(..) | Expr::StrongFairness(..))) {
-                self.unsupported_liveness
-                    .borrow_mut()
-                    .get_or_insert_with(message);
-            }
         }
         let prefix = instance_key(&alias, "");
         let qualified: Vec<(Arc<str>, Expr)> = instance_defs
@@ -1648,9 +1615,7 @@ fn classify_into(
                         };
                         parts.push(PropertyPart::Liveness(bind(temporal)));
                     }
-                    PropertyPart::Liveness(_) | PropertyPart::UnsupportedLiveness(_, _) => {
-                        has_liveness = true
-                    }
+                    PropertyPart::Liveness(_) => has_liveness = true,
                 }
             }
             if has_liveness {

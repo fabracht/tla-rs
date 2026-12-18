@@ -10,7 +10,7 @@ use crate::ast::{
 };
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
-use crate::substitution::{apply_substitutions, substitute_expr};
+use crate::substitution::{InstanceAbstraction, apply_instance_substitutions, substitute_expr};
 
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
@@ -686,7 +686,13 @@ fn merge_module_declarations(
     for module in &spec.extends {
         collect_declarations(module, &mut resolver, &mut visited, &mut declarations)?;
     }
-    let imports = resolver.imports(&spec.instances, &mut Vec::new())?;
+    let scope_vars: Vec<Arc<str>> = spec
+        .vars
+        .iter()
+        .chain(&declarations.vars)
+        .cloned()
+        .collect();
+    let imports = resolver.imports(&spec.instances, &scope_vars, &mut Vec::new())?;
     declarations.import(&imports, imports.links.iter());
     declarations
         .instances
@@ -1408,7 +1414,8 @@ fn collect_declarations(
             .definitions
             .clone(),
     };
-    let imports = resolver.imports(&instances, &mut Vec::new())?;
+    let scope_vars: Vec<Arc<str>> = vars.iter().chain(&declarations.vars).cloned().collect();
+    let imports = resolver.imports(&instances, &scope_vars, &mut Vec::new())?;
     let imported = imported_definitions(&imports, imports.links.iter(), &definitions);
     for inst in instances.iter().filter(|inst| inst.alias.is_some()) {
         declarations
@@ -1482,9 +1489,12 @@ impl InstanceResolver {
         }
     }
 
+    /// The unnamed instances of `instances`, declared in a module with the
+    /// variables `scope_vars`.
     fn imports(
         &mut self,
         instances: &[InstanceDecl],
+        scope_vars: &[Arc<str>],
         loading: &mut Vec<Arc<str>>,
     ) -> Result<Imports, String> {
         let mut imports = Imports::default();
@@ -1493,8 +1503,12 @@ impl InstanceResolver {
                 self.defer(&inst.module_name);
                 continue;
             }
-            let Some(instance) =
-                self.instantiate(&inst.module_name, &inst.substitutions, loading)?
+            let Some(instance) = self.instantiate(
+                &inst.module_name,
+                &inst.substitutions,
+                Some(scope_vars),
+                loading,
+            )?
             else {
                 continue;
             };
@@ -1535,6 +1549,35 @@ impl InstanceResolver {
         instances
     }
 
+    /// The variables module `name` declares, with those of the modules it
+    /// extends, transitively.
+    fn variables_with_extends(
+        &mut self,
+        name: &Arc<str>,
+        visiting: &mut Vec<Arc<str>>,
+    ) -> Vec<Arc<str>> {
+        if visiting.contains(name) {
+            return Vec::new();
+        }
+        let (extends, mut vars) = match self.registry.load(name, &self.spec_path) {
+            Ok(module) => (module.extends.clone(), module.vars.clone()),
+            Err(_) => return Vec::new(),
+        };
+        visiting.push(name.clone());
+        for extended in extends
+            .iter()
+            .filter(|extended| !crate::stdlib::is_stdlib_module(extended))
+        {
+            for var in self.variables_with_extends(extended, visiting) {
+                if !vars.contains(&var) {
+                    vars.push(var);
+                }
+            }
+        }
+        visiting.pop();
+        vars
+    }
+
     /// The constants and variables module `name` declares, with those of the
     /// modules it extends, transitively.
     fn declared_with_extends(
@@ -1563,12 +1606,15 @@ impl InstanceResolver {
     /// Module `name` instanced with `substitutions`: the names it exports, linked
     /// to its definitions under fresh keys, together with the definitions of the
     /// modules it extends and instances, all rewritten so that every name refers
-    /// to the definition in scope where it was written. `None` when the module
-    /// cannot be found or read.
+    /// to the definition in scope where it was written. The `substitutions` are
+    /// written in a module with the variables `scope_vars`, or the module is
+    /// extended (`None`) and shares the variables of the module extending it.
+    /// `None` when the module cannot be found or read.
     fn instantiate(
         &mut self,
         name: &Arc<str>,
         substitutions: &[(Arc<str>, Expr)],
+        scope_vars: Option<&[Arc<str>]>,
         loading: &mut Vec<Arc<str>>,
     ) -> Result<Option<Imports>, String> {
         if loading.contains(name) {
@@ -1607,18 +1653,19 @@ impl InstanceResolver {
                 .clone(),
         };
         let declared = self.declared_with_extends(name, &mut Vec::new());
+        let module_vars = self.variables_with_extends(name, &mut Vec::new());
         loading.push(name.clone());
         let mut inner = Imports::default();
         for extended in &extends {
             if crate::stdlib::is_stdlib_module(extended) {
                 self.defer(extended);
-            } else if let Some(instance) = self.instantiate(extended, &[], loading)? {
+            } else if let Some(instance) = self.instantiate(extended, &[], None, loading)? {
                 inner.scoped.extend(instance.scoped);
                 inner.links.extend(instance.links);
                 inner.instances.extend(instance.instances);
             }
         }
-        let imports = self.imports(&instances, loading)?;
+        let imports = self.imports(&instances, &module_vars, loading)?;
         inner.scoped.extend(imports.scoped);
         inner.links.extend(imports.links);
         inner.instances.extend(imports.instances);
@@ -1690,11 +1737,67 @@ impl InstanceResolver {
             .chain(inner.instances)
             .map(|nested| scoped_instance(nested, &[], &renamings, &inherited))
             .collect();
-        let mut scoped = substitute_definitions(&inner.scoped, &renamings);
-        let own = substitute_definitions(&definitions, &renamings);
+        let abstraction = scope_vars
+            .and_then(|scope_vars| {
+                InstanceAbstraction::new(
+                    &module_vars,
+                    substitutions,
+                    scope_vars,
+                    &format!("{name}#{copy}"),
+                    in_scope
+                        .iter()
+                        .map(|link| {
+                            let body = definitions
+                                .get(&link.name)
+                                .filter(|_| own_links.iter().any(|own| own.key == link.key))
+                                .or_else(|| inner.scoped.get(&link.key))
+                                .and_then(zero_arity_body);
+                            (link.name.clone(), link.key.clone(), body)
+                        })
+                        .chain(inner.scoped.iter().map(|(key, definition)| {
+                            (key.clone(), key.clone(), zero_arity_body(definition))
+                        })),
+                )
+            })
+            .filter(|abstraction| {
+                definitions
+                    .values()
+                    .chain(inner.scoped.values())
+                    .any(|(_, body)| abstraction.applies_to(body))
+            });
+        let substitute = || {
+            (
+                substitute_definitions(&inner.scoped, &renamings),
+                substitute_definitions(&definitions, &renamings),
+            )
+        };
+        let (mut scoped, own) = match &abstraction {
+            Some(abstraction) => abstraction.substituting(substitute),
+            None => substitute(),
+        };
         for link in &own_links {
             if let Some(definition) = own.get(&link.name) {
                 scoped.insert(link.key.clone(), definition.clone());
+            }
+        }
+        if let Some(abstraction) = &abstraction {
+            let abstract_copy = |(params, body): &(Vec<Arc<str>>, Arc<Expr>)| {
+                let (params, body) = abstraction.abstract_operator(params, body, &renamings);
+                (params, Arc::new(body))
+            };
+            for (key, definition) in &inner.scoped {
+                scoped.insert(
+                    InstanceAbstraction::abstract_key(key),
+                    abstract_copy(definition),
+                );
+            }
+            for link in &own_links {
+                if let Some(definition) = definitions.get(&link.name) {
+                    scoped.insert(
+                        InstanceAbstraction::abstract_key(&link.key),
+                        abstract_copy(definition),
+                    );
+                }
             }
         }
         let instance_links = own_instances.iter().filter_map(|(key, nested)| {
@@ -1718,6 +1821,10 @@ impl InstanceResolver {
             instances: nested_instances,
         }))
     }
+}
+
+fn zero_arity_body((params, body): &(Vec<Arc<str>>, Arc<Expr>)) -> Option<Arc<Expr>> {
+    params.is_empty().then(|| body.clone())
 }
 
 /// Each definition `links` import into a module that does not define the name
@@ -2146,15 +2253,18 @@ pub fn resolve_instances(
     spec: &Spec,
     registry: &ModuleRegistry,
 ) -> std::result::Result<InstanceResolution, ModuleError> {
-    resolve_instance_list(&spec.instances, registry)
+    resolve_instance_list(&spec.instances, &spec.vars, registry)
 }
 
 /// [`resolve_instances`] for `instances`, which may include the ones
 /// [`declared_instances`] finds in instanced modules. A substitution applies
 /// only to a name the module declares, and the named instances a module
 /// declares are renamed in its definitions to the aliases they resolve under.
+/// The `WITH` expressions are those of the root module, whose variables are
+/// `root_vars`.
 pub fn resolve_instance_list(
     instances: &[InstanceDecl],
+    root_vars: &[Arc<str>],
     registry: &ModuleRegistry,
 ) -> std::result::Result<InstanceResolution, ModuleError> {
     let mut resolved = BTreeMap::new();
@@ -2198,7 +2308,18 @@ pub fn resolve_instance_list(
                         .map(|(name, definition)| (name.clone(), definition.clone())),
                 );
                 let scoped = scope_definitions(&alias, &definitions, &declared_names(module));
-                let substituted = apply_substitutions(&scoped, &substitutions);
+                let abstraction = InstanceAbstraction::new(
+                    &module.vars,
+                    &substitutions,
+                    root_vars,
+                    &alias,
+                    scoped.iter().map(|(key, (params, body))| {
+                        let body = params.is_empty().then(|| body.clone());
+                        (key.clone(), key.clone(), body)
+                    }),
+                );
+                let substituted =
+                    apply_instance_substitutions(&scoped, &substitutions, abstraction.as_ref());
                 resolved.insert(alias.clone(), substituted);
                 instance_vars.insert(alias, module.vars.clone());
             } else {
@@ -2215,12 +2336,28 @@ pub fn resolve_instance_list(
                     &declared_names(module),
                     &module_defs,
                 );
+                let scope_vars: Vec<Arc<str>> = root_vars
+                    .iter()
+                    .filter(|var| !params.contains(var))
+                    .cloned()
+                    .collect();
+                let abstraction = InstanceAbstraction::new(
+                    &module.vars,
+                    &substitutions,
+                    &scope_vars,
+                    &alias,
+                    module_defs.iter().map(|(key, (params, body))| {
+                        let body = params.is_empty().then(|| body.clone());
+                        (key.clone(), key.clone(), body)
+                    }),
+                );
                 parameterized.insert(
                     alias,
                     ParameterizedInstance {
                         params,
                         module_defs,
                         substitutions,
+                        abstraction,
                     },
                 );
             }

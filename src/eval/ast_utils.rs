@@ -393,7 +393,10 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
         &|e| {
             matches!(
                 e,
-                Expr::EnabledOp(_) | Expr::WeakFairness(..) | Expr::StrongFairness(..)
+                Expr::EnabledOp(_)
+                    | Expr::InstanceEnabled(..)
+                    | Expr::WeakFairness(..)
+                    | Expr::StrongFairness(..)
             )
         },
         Walk {
@@ -412,7 +415,7 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
 /// `ENABLED` reads the state it is evaluated in.
 pub(crate) fn contains_enabled(expr: &Expr) -> bool {
     let mut visited = Visits::default();
-    let is_enabled = |e: &Expr| matches!(e, Expr::EnabledOp(_));
+    let is_enabled = |e: &Expr| matches!(e, Expr::EnabledOp(_) | Expr::InstanceEnabled(..));
     refers_through_defs(
         expr,
         &Definitions::new(),
@@ -655,7 +658,9 @@ fn refers_to_state(
 ) -> bool {
     let mut visited = Visits::default();
     let is_state = |e: &Expr| match e {
-        Expr::Prime(_) | Expr::Unchanged(_) | Expr::EnabledOp(_) => true,
+        Expr::Prime(_) | Expr::Unchanged(_) | Expr::EnabledOp(_) | Expr::InstanceEnabled(..) => {
+            true
+        }
         Expr::TLCGet(_)
         | Expr::RandomElement(_)
         | Expr::JavaTime
@@ -834,7 +839,7 @@ fn read_or_passed(body: &Expr, name: &Arc<str>, defs: &Definitions) -> (bool, Ve
         false
     };
     let read = refers_through_definitions(body, &Definitions::new(), &|node| match node {
-        Expr::EnabledOp(action) => expr_references(action, name),
+        Expr::EnabledOp(action) | Expr::InstanceEnabled(_, action) => expr_references(action, name),
         Expr::Let(bound, binding, let_body) if bound != name && expr_references(binding, name) => {
             let (read, let_passed) = read_or_passed(let_body, bound, defs);
             passed.borrow_mut().extend(let_passed);
@@ -1072,7 +1077,7 @@ fn refers_through_defs(
     }
     match expr {
         Expr::Prime(_) | Expr::Unchanged(_) => false,
-        Expr::EnabledOp(_) if scope.skips_enabled => false,
+        Expr::EnabledOp(_) | Expr::InstanceEnabled(..) if scope.skips_enabled => false,
         Expr::Var(name) if scope.skips_deferred && is_deferred_definition(name) => false,
         Expr::Var(name) => match definition(defs, name).as_deref() {
             Some((params, body)) if params.is_empty() => {
@@ -1139,6 +1144,12 @@ fn refers_through_defs(
         | Expr::Always(e)
         | Expr::Eventually(e)
         | Expr::EnabledOp(e) => refers_through_defs(e, defs, visited, leaf, scope),
+        Expr::InstanceEnabled(bindings, action) => {
+            bindings
+                .iter()
+                .any(|(_, value)| refers_through_defs(value, defs, visited, leaf, scope))
+                || refers_through_defs(action, defs, visited, leaf, scope)
+        }
         Expr::And(l, r)
         | Expr::Or(l, r)
         | Expr::Implies(l, r)
@@ -1411,6 +1422,12 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
         | Expr::Always(e)
         | Expr::Eventually(e)
         | Expr::EnabledOp(e) => expr_references(e, name),
+        Expr::InstanceEnabled(bindings, action) => {
+            bindings
+                .iter()
+                .any(|(_, value)| expr_references(value, name))
+                || expr_references(action, name)
+        }
         Expr::And(l, r)
         | Expr::Or(l, r)
         | Expr::Implies(l, r)
@@ -1546,6 +1563,12 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         | Expr::Always(e)
         | Expr::Eventually(e)
         | Expr::EnabledOp(e) => expr_contains(e, needle),
+        Expr::InstanceEnabled(bindings, action) => {
+            bindings
+                .iter()
+                .any(|(_, value)| expr_contains(value, needle))
+                || expr_contains(action, needle)
+        }
         Expr::And(l, r)
         | Expr::Or(l, r)
         | Expr::Implies(l, r)

@@ -8094,21 +8094,80 @@ fn test_qualified_name_as_action_subscript() {
     }
 }
 
+/// `ENABLED` and fairness written in an instanced module bind the module's own
+/// variables, also when the `WITH` maps them to expressions (#533): TLC finds no
+/// error in each of these refinements, with 4 distinct states.
 #[test]
-fn test_should_error_fairness_of_an_instance_mapping_variables_to_expressions() {
-    let path = "test_cases/should_error/refinement_instance/RefinementMappedFairness.tla";
-    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
-        CheckResult::LivenessError(error, _) => {
-            let message = tla_checker::checker::format_eval_error(&error.error);
-            assert!(
-                message.contains("over the instance's variables"),
-                "{message}"
-            );
-            assert_eq!(error.property.as_deref(), Some("Refinement"));
+fn test_should_pass_fairness_of_an_instance_mapping_variables_to_expressions() {
+    let cases = [
+        "RefinementExprFair",
+        "RefinementTuple",
+        "RefinementWeakFairness",
+        "RefinementParameterizedExpr",
+    ];
+    for name in cases {
+        let path = format!("test_cases/should_pass/refinement_instance/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4, "{name}"),
+            other => panic!("{name}: TLC finds no error, got: {other:?}"),
         }
-        other => panic!(
-            "TLC reports Refinement violated by stuttering, which needs ENABLED over the instance's variables, got: {other:?}"
-        ),
+    }
+}
+
+/// The fairness of the abstract spec is enabled over its own variables but never
+/// taken, or (`RefinementStrongFairness`) enabled infinitely often and never
+/// taken: TLC reports `Refinement` violated (#533).
+#[test]
+fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions() {
+    let cases = [
+        "RefinementMappedFairness",
+        "RefinementUnnamed",
+        "RefinementRecord",
+        "RefinementStrongFairness",
+        "RefinementParameterizedConstant",
+    ];
+    for name in cases {
+        let path = format!("test_cases/should_violate/refinement_instance/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::LivenessViolation(violation, _) => {
+                assert_eq!(violation.property, "Refinement", "{name}")
+            }
+            other => panic!("{name}: TLC reports Refinement violated, got: {other:?}"),
+        }
+    }
+}
+
+/// `ENABLED` in an instanced module, read through an invariant or an operator
+/// argument, binds the module's own variables (#533). TLC finds no error, with
+/// these distinct states.
+#[test]
+fn test_should_pass_enabled_over_the_variables_of_an_instance() {
+    for (name, states) in [
+        ("EnabledFunction", 3),
+        ("EnabledConstant", 3),
+        ("PrimedArgument", 4),
+    ] {
+        let path = format!("test_cases/should_pass/instance_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}: TLC finds no error, got: {other:?}"),
+        }
+    }
+}
+
+/// TLC reports the invariant violated by a trace of this length: `ENABLED` in
+/// the instanced module is true where its variables may take any next value
+/// (#533).
+#[test]
+fn test_should_violate_enabled_over_the_variables_of_an_instance() {
+    for (name, trace) in [("EnabledMappedToConstant", 1), ("EnabledNested", 2)] {
+        let path = format!("test_cases/should_violate/instance_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantViolation(counterexample, _) => {
+                assert_eq!(counterexample.trace.len(), trace, "{name}")
+            }
+            other => panic!("{name}: TLC reports the invariant violated, got: {other:?}"),
+        }
     }
 }
 

@@ -47,6 +47,33 @@ pub fn apply_substitutions(module_defs: &Definitions, subs: &[(Arc<str>, Expr)])
     result
 }
 
+/// [`apply_substitutions`] for the definitions of an instance, which `ENABLED`
+/// and fairness in them see through `abstraction` when the instance has one, and
+/// with the abstract copies of every definition when they hold one.
+pub fn apply_instance_substitutions(
+    module_defs: &Definitions,
+    subs: &[(Arc<str>, Expr)],
+    abstraction: Option<&InstanceAbstraction>,
+) -> Definitions {
+    let abstraction = abstraction.filter(|abstraction| {
+        module_defs
+            .values()
+            .any(|(_, body)| abstraction.applies_to(body))
+    });
+    let Some(abstraction) = abstraction else {
+        return apply_substitutions(module_defs, subs);
+    };
+    let mut result = abstraction.substituting(|| apply_substitutions(module_defs, subs));
+    for (name, (params, body)) in module_defs {
+        let (params, body) = abstraction.abstract_operator(params, body, subs);
+        result.insert(
+            InstanceAbstraction::abstract_key(name),
+            (params, Arc::new(body)),
+        );
+    }
+    result
+}
+
 /// The operator `params` `body` with `subs` applied, avoiding capture as for a
 /// binder: a substitution of a parameter's name does not reach the body, and a
 /// parameter whose name a replacement uses is renamed to a fresh name first
@@ -79,6 +106,289 @@ fn substitute_operator(
         renamed.push(fresh);
     }
     (renamed, substitute_expr(&body, &free))
+}
+
+/// An instanced module's variables as `ENABLED` and fairness written in the
+/// module see them. In TLA+ `ENABLED A` binds the primed variables of `A`
+/// before the instance substitutes, so `ENABLED` asks whether some next values
+/// of the module's own variables make `A` true, not some next state of the
+/// expressions they are mapped to, and a primed argument passed to `A` is bound
+/// apart from them. Each variable is given a fresh name, and each definition an
+/// abstract copy over the fresh names (under
+/// [`InstanceAbstraction::abstract_key`]); while the instance's definitions are
+/// substituted, `ENABLED A` becomes [`Expr::InstanceEnabled`] of the abstract
+/// `A`. When the `WITH` maps some variable to an expression rather than to a
+/// distinct variable, `WF_v(A)` and `SF_v(A)` become their definitions with that
+/// `ENABLED`; otherwise they only rename variables, and are kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstanceAbstraction {
+    fresh: Vec<(Arc<str>, Arc<str>)>,
+    renames: Vec<(Arc<str>, Expr)>,
+    expands_fairness: bool,
+}
+
+/// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
+/// `bindings` in `action`: a substitution of one of them does not reach the
+/// action, and one whose replacement uses one of them renames it first.
+fn substitute_instance_enabled(
+    bindings: &[(Arc<str>, Expr)],
+    action: &Expr,
+    subs: &[(Arc<str>, Expr)],
+) -> Expr {
+    let free: Vec<(Arc<str>, Expr)> = subs
+        .iter()
+        .filter(|(target, _)| !bindings.iter().any(|(name, _)| name == target))
+        .cloned()
+        .collect();
+    let mut action = action.clone();
+    let mut names = Vec::with_capacity(bindings.len());
+    for (name, _) in bindings {
+        if !free.iter().any(|(_, repl)| expr_references(repl, name)) {
+            names.push(name.clone());
+            continue;
+        }
+        let fresh = fresh_name(name, |cand| {
+            expr_references(&action, cand)
+                || bindings.iter().any(|(other, _)| other == cand)
+                || free
+                    .iter()
+                    .any(|(p, r)| p == cand || expr_references(r, cand))
+        });
+        action = substitute_expr(&action, &[(name.clone(), Expr::Var(fresh.clone()))]);
+        names.push(fresh);
+    }
+    let bindings = names
+        .into_iter()
+        .zip(bindings)
+        .map(|(name, (_, value))| (name, substitute_expr(value, subs)))
+        .collect();
+    let action = without_abstraction(|| substitute_expr(&action, &free));
+    Expr::InstanceEnabled(bindings, Box::new(action))
+}
+
+/// Whether `expr` is a name or a tuple of names, as the body of `vars == <<x, y>>`.
+fn is_variable_tuple(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(_) => true,
+        Expr::TupleLit(items) => items.iter().all(is_variable_tuple),
+        _ => false,
+    }
+}
+
+/// Which fairness condition [`InstanceAbstraction::fairness`] defines.
+#[derive(Clone, Copy)]
+enum Fairness {
+    Weak,
+    Strong,
+}
+
+thread_local! {
+    static ABSTRACTION: std::cell::RefCell<Option<InstanceAbstraction>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn abstraction_in_scope() -> Option<InstanceAbstraction> {
+    ABSTRACTION.with(|cell| cell.borrow().clone())
+}
+
+/// Restores the abstraction in scope before [`with_abstraction_in_scope`] when
+/// dropped.
+struct RestoreAbstraction(Option<InstanceAbstraction>);
+
+impl Drop for RestoreAbstraction {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        ABSTRACTION.with(|cell| *cell.borrow_mut() = previous);
+    }
+}
+
+fn with_abstraction_in_scope<T>(
+    abstraction: Option<InstanceAbstraction>,
+    body: impl FnOnce() -> T,
+) -> T {
+    let restore = RestoreAbstraction(ABSTRACTION.with(|cell| cell.replace(abstraction)));
+    let result = body();
+    drop(restore);
+    result
+}
+
+fn without_abstraction<T>(body: impl FnOnce() -> T) -> T {
+    with_abstraction_in_scope(None, body)
+}
+
+/// A name an instanced module's definitions use for a definition, the key of
+/// that definition, and its body when it takes no parameter.
+pub type AbstractedDefinition = (Arc<str>, Arc<str>, Option<Arc<Expr>>);
+
+impl InstanceAbstraction {
+    /// The abstraction of the instance of a module with the variables
+    /// `module_vars`, instanced with `substitutions` from a module with the
+    /// variables `scope_vars`; `None` when the module has no variable. Fairness
+    /// is expanded unless each variable keeps its name or is mapped to a
+    /// distinct variable of `scope_vars`. `definitions` gives, for each name
+    /// the module's definitions refer to a definition by, the key of that
+    /// definition and its body when it takes no parameter. A definition whose
+    /// body is a variable or a tuple of them, as `vars == <<x, y>>`, is replaced
+    /// by that body over the fresh variables, so `UNCHANGED vars` and the
+    /// subscript `_vars` name variables. The fresh variable names start with
+    /// `prefix`.
+    pub fn new(
+        module_vars: &[Arc<str>],
+        substitutions: &[(Arc<str>, Expr)],
+        scope_vars: &[Arc<str>],
+        prefix: &str,
+        definitions: impl IntoIterator<Item = AbstractedDefinition>,
+    ) -> Option<Self> {
+        let target = |var: &Arc<str>| match substitutions.iter().find(|(name, _)| name == var) {
+            None => Some(var.clone()),
+            Some((_, Expr::Var(name))) => Some(name.clone()),
+            Some(_) => None,
+        };
+        let targets: Option<std::collections::BTreeSet<Arc<str>>> = module_vars
+            .iter()
+            .map(|var| target(var).filter(|name| scope_vars.contains(name)))
+            .collect();
+        if module_vars.is_empty() {
+            return None;
+        }
+        let renaming = targets.is_some_and(|targets| targets.len() == module_vars.len());
+        let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
+            .iter()
+            .map(|var| match scope_vars.contains(var) {
+                true => (var.clone(), var.clone()),
+                false => (var.clone(), Arc::from(format!("{prefix}!{var}$"))),
+            })
+            .collect();
+        let definitions: Vec<AbstractedDefinition> = definitions.into_iter().collect();
+        let renamed_vars = fresh.iter().filter(|(var, name)| var != name).count();
+        let mut renames: Vec<(Arc<str>, Expr)> = fresh
+            .iter()
+            .filter(|(var, name)| var != name)
+            .map(|(var, name)| (var.clone(), Expr::Var(name.clone())))
+            .chain(
+                definitions
+                    .iter()
+                    .map(|(name, key, _)| (name.clone(), Expr::Var(Self::abstract_key(key)))),
+            )
+            .collect();
+        let tuples: Vec<(usize, Arc<Expr>)> = definitions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, _, body))| {
+                let body = body.as_ref().filter(|body| is_variable_tuple(body))?;
+                Some((renamed_vars + index, body.clone()))
+            })
+            .collect();
+        for _ in 0..=tuples.len() {
+            let replaced: Vec<(usize, Expr)> = tuples
+                .iter()
+                .map(|(index, body)| (*index, substitute_expr(body, &renames)))
+                .collect();
+            let unchanged = replaced
+                .iter()
+                .all(|(index, replacement)| renames[*index].1 == *replacement);
+            for (index, replacement) in replaced {
+                renames[index].1 = replacement;
+            }
+            if unchanged {
+                break;
+            }
+        }
+        Some(Self {
+            fresh,
+            renames,
+            expands_fairness: !renaming,
+        })
+    }
+
+    /// Whether substituting into `body` meets what this abstraction rewrites: an
+    /// `ENABLED`, or a fairness condition when the instance maps its variables
+    /// to expressions.
+    pub fn applies_to(&self, body: &Expr) -> bool {
+        match self.expands_fairness {
+            true => crate::eval::mentions_enabled(body),
+            false => crate::eval::contains_enabled(body),
+        }
+    }
+
+    /// The key of the abstract copy of the definition with the key `key`.
+    pub fn abstract_key(key: &str) -> Arc<str> {
+        Arc::from(format!("{key}$abstract"))
+    }
+
+    /// `substitute` run with `ENABLED` and fairness rewritten as this abstraction
+    /// defines.
+    pub fn substituting<T>(&self, substitute: impl FnOnce() -> T) -> T {
+        with_abstraction_in_scope(Some(self.clone()), substitute)
+    }
+
+    /// The abstract copy of the operator `params` `body`: over the fresh
+    /// variables and the abstract copies of the definitions, with `substitutions`
+    /// applied to the rest.
+    pub fn abstract_operator(
+        &self,
+        params: &[Arc<str>],
+        body: &Expr,
+        substitutions: &[(Arc<str>, Expr)],
+    ) -> (Vec<Arc<str>>, Expr) {
+        without_abstraction(|| {
+            let (params, body) = substitute_operator(params, body, &self.renames);
+            substitute_operator(&params, &body, &self.of_other_names(substitutions))
+        })
+    }
+
+    /// `substitutions` without those of the module's variables, which the
+    /// abstract copies keep as variables.
+    fn of_other_names(&self, substitutions: &[(Arc<str>, Expr)]) -> Vec<(Arc<str>, Expr)> {
+        substitutions
+            .iter()
+            .filter(|(target, _)| !self.fresh.iter().any(|(var, _)| var == target))
+            .cloned()
+            .collect()
+    }
+
+    fn enabled(&self, action: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+        let bindings = self
+            .fresh
+            .iter()
+            .map(|(var, fresh)| {
+                (
+                    fresh.clone(),
+                    substitute_expr(&Expr::Var(var.clone()), subs),
+                )
+            })
+            .collect();
+        let action = without_abstraction(|| {
+            substitute_expr(
+                &substitute_expr(action, &self.renames),
+                &self.of_other_names(subs),
+            )
+        });
+        Expr::InstanceEnabled(bindings, Box::new(action))
+    }
+
+    /// `WF_v(A)` (`SF_v(A)`) by its definition, `[]<>~ENABLED <<A>>_v \/ []<><<A>>_v`
+    /// (`<>[]~ENABLED <<A>>_v \/ []<><<A>>_v`), with this abstraction's `ENABLED`.
+    fn fairness(
+        &self,
+        fairness: Fairness,
+        subscript: &Expr,
+        action: &Expr,
+        subs: &[(Arc<str>, Expr)],
+    ) -> Expr {
+        let step = Expr::DiamondAction(
+            Box::new(substitute_expr(action, subs)),
+            Box::new(substitute_expr(subscript, subs)),
+        );
+        let written = Expr::DiamondAction(Box::new(action.clone()), Box::new(subscript.clone()));
+        let disabled = Expr::Not(Box::new(self.enabled(&written, subs)));
+        let often = |f: Expr| Expr::Always(Box::new(Expr::Eventually(Box::new(f))));
+        let unless_taken = match fairness {
+            Fairness::Weak => often(disabled),
+            Fairness::Strong => Expr::Eventually(Box::new(Expr::Always(Box::new(disabled)))),
+        };
+        Expr::Or(Box::new(unless_taken), Box::new(often(step)))
+    }
 }
 
 /// The name [`primed_application`] binds its operator to.
@@ -199,7 +509,7 @@ impl PrimeDistribution<'_> {
             BagCardinality(e) => BagCardinality(un(e, bound)),
             Always(e) => Always(un(e, bound)),
             Eventually(e) => Eventually(un(e, bound)),
-            EnabledOp(_) => primed_application(expr),
+            EnabledOp(_) | InstanceEnabled(..) => primed_application(expr),
 
             And(l, r) => And(un(l, bound), un(r, bound)),
             Or(l, r) => Or(un(l, bound), un(r, bound)),
@@ -845,14 +1155,24 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(l, subs)),
             Box::new(substitute_expr(r, subs)),
         ),
-        Expr::WeakFairness(subscript, action) => Expr::WeakFairness(
-            Box::new(substitute_expr(subscript, subs)),
-            Box::new(substitute_expr(action, subs)),
-        ),
-        Expr::StrongFairness(subscript, action) => Expr::StrongFairness(
-            Box::new(substitute_expr(subscript, subs)),
-            Box::new(substitute_expr(action, subs)),
-        ),
+        Expr::WeakFairness(subscript, action) => match abstraction_in_scope() {
+            Some(abstraction) if abstraction.expands_fairness => {
+                abstraction.fairness(Fairness::Weak, subscript, action, subs)
+            }
+            _ => Expr::WeakFairness(
+                Box::new(substitute_expr(subscript, subs)),
+                Box::new(substitute_expr(action, subs)),
+            ),
+        },
+        Expr::StrongFairness(subscript, action) => match abstraction_in_scope() {
+            Some(abstraction) if abstraction.expands_fairness => {
+                abstraction.fairness(Fairness::Strong, subscript, action, subs)
+            }
+            _ => Expr::StrongFairness(
+                Box::new(substitute_expr(subscript, subs)),
+                Box::new(substitute_expr(action, subs)),
+            ),
+        },
         Expr::BoxAction(action, subscript) => Expr::BoxAction(
             Box::new(substitute_expr(action, subs)),
             Box::new(substitute_expr(subscript, subs)),
@@ -861,7 +1181,13 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(action, subs)),
             Box::new(substitute_expr(subscript, subs)),
         ),
-        Expr::EnabledOp(e) => Expr::EnabledOp(Box::new(substitute_expr(e, subs))),
+        Expr::EnabledOp(e) => match abstraction_in_scope() {
+            Some(abstraction) => abstraction.enabled(e, subs),
+            None => Expr::EnabledOp(Box::new(substitute_expr(e, subs))),
+        },
+        Expr::InstanceEnabled(bindings, action) => {
+            substitute_instance_enabled(bindings, action, subs)
+        }
 
         Expr::QualifiedCall(inst, op, args) => Expr::QualifiedCall(
             Box::new(substitute_expr(inst, subs)),
