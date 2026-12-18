@@ -61,6 +61,7 @@ pub fn prepare_from_path_with_engine(
             message: err.message.clone(),
             span: err.span,
         })?;
+    let module_parses = crate::modules::SharedModuleParses::begin();
     crate::modules::merge_extended_declarations(&mut spec, spec_path).map_err(|message| {
         PrepareError::Parse {
             message,
@@ -120,6 +121,7 @@ pub fn prepare_from_path_with_engine(
     if let Some(message) = legacy_temporal_warning(&spec, checker_config.check_liveness) {
         warnings.push(Spanned::new(message, Span::default()));
     }
+    drop(module_parses);
 
     Ok(Prepared {
         spec,

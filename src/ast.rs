@@ -667,6 +667,7 @@ impl SafetyProperty {
     }
 }
 
+#[derive(Clone)]
 pub struct Spec {
     pub vars: Vec<Arc<str>>,
     pub constants: Vec<Arc<str>>,
@@ -1043,10 +1044,10 @@ pub enum PropertyPart {
 /// obligation, so a shape the checker cannot represent is an error: in a
 /// `SPECIFICATION` body a dropped conjunct only weakens an assumption, but in a
 /// property it would silently report the missing obligation as satisfied.
-/// A disjunction of liveness properties is checked as the conjunction of its
-/// disjuncts, which can only report a violation that does not exist, never miss one
-/// that does; any other disjunction with a temporal disjunct is rejected, since
-/// splitting it would turn a state predicate or `[]P` into a hard obligation.
+/// With [`Classification::Rewriting`] a disjunction with a temporal disjunct is
+/// checked only as `<>(P \/ Q)` or `[]<>(P \/ Q)` (see `merge_disjuncts`) and is
+/// rejected otherwise: checking each disjunct as its own obligation would report a
+/// behavior that satisfies one of them as a violation.
 ///
 /// With [`Classification::Syntactic`] the property is classified as TLC does, on its
 /// syntax once operators are expanded: only a state predicate, `[]P` and `[][A]_v`
@@ -1593,20 +1594,20 @@ fn classify_into(
             Ok(())
         }
         Expr::Or(l, r) => {
-            let mut disjuncts = Vec::new();
-            classify_into(l, mode, levels, &mut disjuncts)?;
-            classify_into(r, mode, levels, &mut disjuncts)?;
-            if !disjuncts
-                .iter()
-                .all(|part| matches!(part, PropertyPart::Liveness(_)))
-            {
-                return Err(format!(
+            let mut left = Vec::new();
+            classify_into(l, mode, levels, &mut left)?;
+            let mut right = Vec::new();
+            classify_into(r, mode, levels, &mut right)?;
+            match (left.as_slice(), right.as_slice()) {
+                ([PropertyPart::Liveness(l)], [PropertyPart::Liveness(r)]) => {
+                    parts.push(PropertyPart::Liveness(merge_disjuncts(l, r)?));
+                    Ok(())
+                }
+                _ => Err(format!(
                     "a disjunction with a disjunct that is not a liveness property (such as \
                      `x = 1 \\/ <>P` or `[]P \\/ []Q`){LEGACY_UNSUPPORTED}"
-                ));
+                )),
             }
-            parts.extend(disjuncts);
-            Ok(())
         }
         Expr::Always(inner) if is_state_level(inner) => {
             use crate::level::Level;
@@ -1635,8 +1636,17 @@ fn classify_into(
                     PropertyPart::Init(p) => parts.push(PropertyPart::Init(bind(p))),
                     PropertyPart::Invariant(p) => parts.push(PropertyPart::Invariant(bind(p))),
                     PropertyPart::Action(f) => parts.push(PropertyPart::Action(bind(f))),
-                    PropertyPart::Liveness(_) => has_liveness = true,
-                    PropertyPart::UnsupportedLiveness(_, _) => has_liveness = true,
+                    PropertyPart::Liveness(f) if mode == Classification::Rewriting => {
+                        let temporal = if is_state_level(&f) {
+                            always(eventually(f))
+                        } else {
+                            f
+                        };
+                        parts.push(PropertyPart::Liveness(bind(temporal)));
+                    }
+                    PropertyPart::Liveness(_) | PropertyPart::UnsupportedLiveness(_, _) => {
+                        has_liveness = true
+                    }
                 }
             }
             if has_liveness {
@@ -1657,6 +1667,25 @@ fn classify_into(
 
 const LEGACY_UNSUPPORTED: &str = " is not supported in a PROPERTY by the legacy liveness engine; \
      the tableau engine checks it (`--liveness-engine tableau`, MCP `liveness_engine: \"tableau\"`)";
+
+/// The disjunction of two properties in the forms `liveness_form` returns, as one
+/// such form. Only `<>P \/ <>Q` (`<>(P \/ Q)`) and `[]<>P \/ []<>Q` (`[]<>(P \/ Q)`:
+/// a behavior with infinitely many `P \/ Q` states has infinitely many `P` states or
+/// infinitely many `Q` states) have one; a behavior violates any other disjunction
+/// only when it violates both disjuncts, which the per-property search cannot express.
+fn merge_disjuncts(l: &Expr, r: &Expr) -> Result<Expr, String> {
+    let or = |p: &Expr, q: &Expr| Expr::Or(Box::new(p.clone()), Box::new(q.clone()));
+    match (l, r) {
+        (Expr::Eventually(p), Expr::Eventually(q)) if is_state_level(p) && is_state_level(q) => {
+            Ok(eventually(or(p, q)))
+        }
+        (p, q) if is_state_level(p) && is_state_level(q) => Ok(or(p, q)),
+        _ => Err(format!(
+            "a disjunction of temporal formulas other than `<>P \\/ <>Q` or `[]<>P \\/ []<>Q` \
+             (such as `[]<>P \\/ <>[]Q`){LEGACY_UNSUPPORTED}"
+        )),
+    }
+}
 
 fn liveness_form(expr: &Expr) -> Result<Expr, String> {
     let unsupported = |what: &str| Err(format!("{what}{LEGACY_UNSUPPORTED}"));

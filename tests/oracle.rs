@@ -36,7 +36,11 @@ fn check_spec_file_with_config(path: &Path, mut config: CheckerConfig) -> CheckR
 /// Parse a spec (with its adjacent cfg) and check it under exactly the engine the
 /// caller's config names — no `TLA_ENGINE` override. Used by the differential test
 /// that must exercise both engines in one process.
-fn check_loaded(path: &Path, mut config: CheckerConfig) -> CheckResult {
+fn check_loaded(path: &Path, config: CheckerConfig) -> CheckResult {
+    tla_checker::modules::sharing_module_parses(|| check_loaded_spec(path, config))
+}
+
+fn check_loaded_spec(path: &Path, mut config: CheckerConfig) -> CheckResult {
     let input = fs::read_to_string(path).expect("failed to read spec file");
     let mut spec = match parse(&input) {
         Ok(s) => s,
@@ -3879,24 +3883,47 @@ fn test_should_pass_unused_unsupported_definitions() {
     }
 }
 
+fn module_cycle_error(path: &str) -> String {
+    match check_spec_file_allow_deadlock(Path::new(path)) {
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
+        other => panic!("{path} should report a module cycle, got: {other:?}"),
+    }
+}
+
 #[test]
 fn test_should_error_extends_cycle() {
-    let path = Path::new("test_cases/should_error/extends_cycle/extends_cycle.tla");
-    let result = check_spec_file_allow_deadlock(path);
-    match result {
-        CheckResult::PrepareError(PrepareSpecError::InstanceError(e)) => {
-            let msg = format!("{:?}", e);
-            assert!(
-                msg.contains("cyclic"),
-                "error should mention cyclic dependency, got: {}",
-                msg
-            );
-        }
-        other => panic!(
-            "extends_cycle.tla should produce PrepareSpecError::InstanceError, got: {:?}",
-            other
+    assert_eq!(
+        module_cycle_error("test_cases/should_error/extends_cycle/extends_cycle.tla"),
+        "cyclic module dependency: CycleA -> CycleB -> CycleA"
+    );
+}
+
+#[test]
+fn test_should_error_instance_cycle() {
+    assert_eq!(
+        module_cycle_error("test_cases/should_error/instance_cycle/instance_cycle.tla"),
+        "cyclic module dependency: InstA -> InstB -> InstA"
+    );
+}
+
+#[test]
+fn test_should_error_unnamed_instance_cycle() {
+    assert_eq!(
+        module_cycle_error(
+            "test_cases/should_error/unnamed_instance_cycle/unnamed_instance_cycle.tla"
         ),
-    }
+        "cyclic module dependency: InstA -> InstB -> InstA"
+    );
+}
+
+#[test]
+fn test_should_error_extends_instance_cycle() {
+    assert_eq!(
+        module_cycle_error(
+            "test_cases/should_error/extends_instance_cycle/extends_instance_cycle.tla"
+        ),
+        "cyclic module dependency: ExtB -> ExtA -> ExtB"
+    );
 }
 
 #[test]
@@ -8948,6 +8975,36 @@ fn test_five_link_primed_chain() {
         assert!(
             matches!(&result, CheckResult::InvariantViolation(cex, _) if cex.trace.len() == 2),
             "inference engine: {inference}: TLC reports Inv violated in 2 states, got: {result:?}"
+        );
+    }
+}
+
+/// Disjunctions of `<>P` or of `[]<>P` formulas, also under `\A` and as the negation
+/// of a conjunction, hold under both liveness engines, as TLC reports; the legacy
+/// engine used to check each disjunct as its own obligation (#259).
+#[test]
+fn test_should_pass_liveness_disjunction() {
+    let path = "test_cases/should_pass/legacy_liveness_disjunction/LivenessDisjunction.tla";
+    for engine in BOTH_LIVENESS_ENGINES {
+        let result = check_with_engine(path, engine);
+        assert!(
+            matches!(result, CheckResult::Ok(_)),
+            "{engine:?}: TLC finds no error, got: {result:?}"
+        );
+    }
+}
+
+/// `\A x \in {4, 5} : <>(p = 7) \/ <>(p = x)` fails for `x = 5`, as TLC reports,
+/// under both liveness engines (#259).
+#[test]
+fn test_should_violate_liveness_disjunction() {
+    let path =
+        "test_cases/should_violate/legacy_liveness_disjunction/LivenessDisjunctionViolated.tla";
+    for engine in BOTH_LIVENESS_ENGINES {
+        let result = check_with_engine(path, engine);
+        assert!(
+            matches!(&result, CheckResult::LivenessViolation(v, _) if v.property == "QuantifiedOr"),
+            "{engine:?}: TLC reports QuantifiedOr violated, got: {result:?}"
         );
     }
 }

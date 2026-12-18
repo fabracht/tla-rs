@@ -134,3 +134,25 @@ fn a_cfg_error_exits_151() {
 fn a_state_limit_without_violations_keeps_exiting_1() {
     assert_exit("Pass", &["--max-states", "2"], 1);
 }
+
+#[test]
+fn a_module_cycle_exits_150() {
+    for cycle in [
+        "extends_cycle",
+        "instance_cycle",
+        "unnamed_instance_cycle",
+        "extends_instance_cycle",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg(format!("{cycle}/{cycle}.tla"))
+            .current_dir("test_cases/should_error")
+            .output()
+            .expect("tla runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cyclic module dependency"),
+            "{cycle} reports its cycle\nstderr: {stderr}"
+        );
+        assert_eq!(output.status.code(), Some(150), "{cycle} exits with 150");
+    }
+}
