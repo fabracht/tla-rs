@@ -253,6 +253,27 @@ pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
 
 thread_local! {
     static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
+    static CHECKS_DEADLOCK: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Sets whether the run checks for deadlock, as `TLCGet("config").deadlock`
+/// reports it.
+pub fn set_checks_deadlock(on: bool) {
+    CHECKS_DEADLOCK.with(|c| c.set(on));
+}
+
+/// `TLCGet("config")`: the fields of TLC's record that do not depend on its
+/// installation or run (`install`, `seed` and `fingerprint` are left out), for
+/// tla-rs's single-worker breadth-first search.
+pub(crate) fn tlc_config_record() -> Value {
+    Value::record(BTreeMap::from([
+        (Arc::from("mode"), Value::Str(Arc::from("bfs"))),
+        (Arc::from("worker"), Value::Int(1)),
+        (
+            Arc::from("deadlock"),
+            Value::Bool(CHECKS_DEADLOCK.with(|c| c.get())),
+        ),
+    ]))
 }
 
 pub fn set_symbolic_integers(on: bool) {

@@ -5487,6 +5487,21 @@ fn test_should_error_constant_module_enabled_invariant() {
     }
 }
 
+/// `TLCGet("config")` has TLC's `mode`, `worker` and `deadlock` fields for a
+/// single-worker breadth-first search, `deadlock` following `CHECK_DEADLOCK`
+/// (TLC: no error, 0 states), under both engines.
+#[test]
+fn test_should_pass_tlcget_config() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/tlcget_config/tlcget_config.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 0),
+            "inference: {inference}: got {result:?}"
+        );
+    }
+}
+
 /// The ASSUMEs of the modules a constant module extends are checked, as TLC
 /// does (exit 10): those of a user module, and of a file next to the spec named
 /// like a standard module, which TLC loads in its place.

@@ -878,6 +878,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         config.allow_unassigned_stutter,
     );
     crate::eval::set_symbolic_integers(config.symbolic_integers);
+    crate::eval::set_checks_deadlock(!config.allow_deadlock);
     crate::eval::set_enum_caps(crate::eval::EnumCaps {
         powerset: config.max_powerset,
         permutations: config.max_permutations,
