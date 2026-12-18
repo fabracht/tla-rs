@@ -1117,14 +1117,7 @@
  {
   "id": "VR2",
   "tlc": "pass 688",
-  "observed": "pass 717",
-  "group": "state count differs",
-  "reason": "state count differs: ok:"
- },
- {
-  "id": "Y1",
-  "tlc": "pass 7894",
-  "observed": "pass 11100",
+  "observed": "pass 691",
   "group": "state count differs",
   "reason": "state count differs: ok:"
  }
