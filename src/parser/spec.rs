@@ -413,6 +413,7 @@ impl Parser {
             safety_properties: Vec::new(),
             temporal_assumptions: Vec::new(),
             constant_substitutions: Vec::new(),
+            constant_operators: self.constant_operators.clone(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
             infix_symbols: self.user_infix_ops.clone(),
@@ -779,7 +780,13 @@ impl Parser {
                     self.infix_constants.insert(symbol.clone());
                     crate::ast::infix_key(&symbol)
                 }
-                None => self.parse_param()?,
+                None => {
+                    let (name, arity) = self.parse_declared_param()?;
+                    if !variables && arity > 0 {
+                        self.constant_operators.insert(name.clone(), arity);
+                    }
+                    name
+                }
             };
             let (same_kind, other_kind) = if variables {
                 (
@@ -824,25 +831,35 @@ impl Parser {
     }
 
     fn parse_param(&mut self) -> Result<Arc<str>> {
+        self.parse_declared_param().map(|(name, _)| name)
+    }
+
+    /// A declared name and the number of arguments it takes: `F(_, _)` takes two,
+    /// `x` and `_` none.
+    fn parse_declared_param(&mut self) -> Result<(Arc<str>, usize)> {
         let span = self.current_span();
         match self.peek() {
             Token::Ident(name) => {
                 let name = name.clone();
                 self.advance();
+                let mut arity = 0;
                 if *self.peek() == Token::LParen {
                     self.advance();
-                    while *self.peek() != Token::RParen && *self.peek() != Token::Eof {
+                    loop {
+                        self.expect(Token::Underscore)?;
+                        arity += 1;
+                        if *self.peek() != Token::Comma {
+                            break;
+                        }
                         self.advance();
                     }
-                    if *self.peek() == Token::RParen {
-                        self.advance();
-                    }
+                    self.expect(Token::RParen)?;
                 }
-                Ok(name)
+                Ok((name, arity))
             }
             Token::Underscore => {
                 self.advance();
-                Ok("_".into())
+                Ok(("_".into(), 0))
             }
             other => Err(ParseError::new(format!("unexpected {other}"))
                 .with_span(span)
