@@ -31,6 +31,8 @@ impl Parser {
             Token::BagAdd => Some(Arc::from("oplus")),
             Token::BagSub => Some(Arc::from("ominus")),
             Token::Concat => Some(Arc::from("o")),
+            Token::Ampersand => Some(Arc::from("&")),
+            Token::Pipe => Some(Arc::from("|")),
             Token::ColonGt => Some(Arc::from(":>")),
             Token::AtAt => Some(Arc::from("@@")),
             Token::Slash => Some(Arc::from("/")),

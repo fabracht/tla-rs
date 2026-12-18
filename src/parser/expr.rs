@@ -29,7 +29,7 @@ impl InfixLevel {
             "..." => Self::Range,
             "++" | "oplus" => Self::Sum,
             "--" | "ominus" => Self::Difference,
-            "**" | "/" | "//" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
+            "**" | "/" | "//" | "&" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
             "^^" => Self::Power,
             _ => Self::Additive,
         }
@@ -1349,7 +1349,13 @@ impl Parser {
             return Ok(expr);
         }
         self.expect(Token::Bang)?;
-        let op_name = self.expect_ident()?;
+        let op_name = match Self::infix_op_name(self.peek()) {
+            Some(symbol) => {
+                self.advance();
+                symbol
+            }
+            None => self.expect_ident()?,
+        };
         let mut args = Vec::new();
         if *self.peek() == Token::LParen {
             self.advance();

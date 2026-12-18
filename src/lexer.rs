@@ -746,7 +746,7 @@ impl<'a> Lexer<'a> {
             "A" | "forall" => Token::Forall,
             "lnot" | "neg" => Token::Not,
             "equiv" => Token::Equiv,
-            "o" => Token::Concat,
+            "o" | "circ" => Token::Concat,
             other => Token::CustomOp(other.into()),
         })
     }

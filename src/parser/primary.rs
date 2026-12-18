@@ -121,6 +121,9 @@ impl Parser {
             let labeled = self.parse_expr()?;
             return Ok(super::expr::wrap_with_label(labeled, Some(label)));
         }
+        if let Some(call) = self.parse_infix_operator_call()? {
+            return Ok(call);
+        }
         let span = self.current_span();
         match self.peek().clone() {
             Token::Int(n) => {
@@ -256,6 +259,35 @@ impl Parser {
                 .with_span(span)
                 .with_context("expression", format!("{other}"))),
         }
+    }
+
+    /// An infix operator applied in prefix form, `&(a, b)` for `a & b`, as SANY
+    /// accepts it, or `None` when the current token does not start one.
+    fn parse_infix_operator_call(&mut self) -> Result<Option<Expr>> {
+        let prefix_meaning = matches!(self.peek(), Token::And | Token::Or | Token::Minus);
+        let infix = super::precedence::operator(self.peek(), super::precedence::Fixity::Infix);
+        if prefix_meaning || infix.is_none() || *self.peek_n(1) != Token::LParen {
+            return Ok(None);
+        }
+        let open = self.pos + 1;
+        let two_arguments = self
+            .closing_bracket(open)
+            .is_some_and(|close| self.top_level_items(open + 1, close) == 2);
+        if !two_arguments {
+            return Ok(None);
+        }
+        let Some(Expr::Lambda(params, body)) = self.operator_as_lambda() else {
+            return Ok(None);
+        };
+        self.expect(Token::LParen)?;
+        let left = self.parse_argument()?;
+        self.expect(Token::Comma)?;
+        let right = self.parse_argument()?;
+        self.expect(Token::RParen)?;
+        let arguments: Vec<(Arc<str>, Expr)> = params.into_iter().zip([left, right]).collect();
+        Ok(Some(crate::substitution::substitute_expr(
+            &body, &arguments,
+        )))
     }
 
     pub(super) fn parse_argument(&mut self) -> Result<Expr> {

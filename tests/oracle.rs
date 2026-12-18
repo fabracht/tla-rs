@@ -506,6 +506,53 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
     }
 }
 
+/// `\circ` is `\o`: on sequences and strings, at its precedence, in prefix form,
+/// defined under either name and used under the other, and as an operator
+/// parameter. `&`, `&&` and `|` are user-definable infix operators with SANY's
+/// precedence and associativity, defined at the top level, `LOCAL`, in a `LET`,
+/// in an extended or instanced module, applied in prefix form `&(a, b)` and
+/// `I!&(a, b)`, and as an operator parameter (#523, TLC: no error, distinct
+/// states as listed), under both engines.
+#[test]
+fn test_should_pass_circ_and_ampersand_on_both_engines() {
+    for (fixture, distinct) in [
+        ("circ_sequences", 3),
+        ("circ_defined", 1),
+        ("o_defined_used_as_circ", 1),
+        ("circ_operator_parameter", 1),
+        ("ampersand_infix", 3),
+        ("ampersand_let_local", 1),
+        ("ampersand_extends", 1),
+        ("ampersand_instance", 1),
+    ] {
+        let path = format!("test_cases/should_pass/circ_and_ampersand/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == distinct),
+                "{fixture} (inference engine: {inference}): TLC finds {distinct} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `&` and `|` defined as infix operators conflict in precedence with `*` and `+`
+/// as in SANY ("Precedence conflict between ops & ... and *").
+#[test]
+fn test_should_error_infix_symbol_precedence_conflict() {
+    assert_rejected_definitions(
+        "infix_symbol_precedence_conflict",
+        &[
+            (
+                "AmpersandTimes",
+                "precedence conflict between `&` and `*`",
+                6,
+                21,
+            ),
+            ("PlusPipe", "precedence conflict between `+` and `|`", 7, 15),
+        ],
+    );
+}
+
 /// A `LET` infix operator `\o` and an operator `o(p, q)` of the same `LET` or of
 /// the module are different operators (TLC: no error), under both engines.
 #[test]
