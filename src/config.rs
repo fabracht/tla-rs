@@ -1877,16 +1877,13 @@ fn collect_init(expr: &Expr) -> Option<Expr> {
 /// it names, its temporal definitions inlined, that form its initial
 /// predicate, each with the name it is written as (`Spec::written_conjuncts`):
 /// one written as the name of a definition with a temporal operator stands for
-/// that definition's conjuncts, as TLC reads a `SPECIFICATION`. A conjunct
-/// written as the name of a definition the cfg replaces (`Name <- Def`) has no
-/// name, as TLC evaluates the replacement as a predicate. Where the written
-/// conjuncts are not known, the parts without a temporal operator are one
-/// conjunct, without a name.
+/// that definition's conjuncts, as TLC reads a `SPECIFICATION`. Where the
+/// written conjuncts are not known, the parts without a temporal operator are
+/// one conjunct, without a name.
 fn named_init_conjuncts(
     name: Option<&Arc<str>>,
     body: &Expr,
     written: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
-    overridden: &crate::parser::OperatorOverrides,
 ) -> Vec<(Option<Arc<str>>, Expr)> {
     let unnamed = |expr: &Expr| collect_init(expr).map(|init| (None, init));
     let names = name.and_then(|name| written.get(name));
@@ -1896,9 +1893,8 @@ fn named_init_conjuncts(
             .iter()
             .zip(leaves)
             .flat_map(|(name, leaf)| match name {
-                Some(name) if overridden.contains_key(name) => unnamed(leaf).into_iter().collect(),
                 Some(_) if crate::ast::has_temporal_operator(leaf) => {
-                    named_init_conjuncts(name.as_ref(), leaf, written, overridden)
+                    named_init_conjuncts(name.as_ref(), leaf, written)
                 }
                 Some(name) => vec![(Some(name.clone()), leaf.clone())],
                 None => unnamed(leaf).into_iter().collect(),
@@ -2097,14 +2093,10 @@ fn resolve_specification(
             Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
-        spec.specification_init = spec.vars.is_empty().then(|| {
-            named_init_conjuncts(
-                written_name,
-                &inlined,
-                &spec.written_conjuncts,
-                &spec.operator_overrides,
-            )
-        });
+        spec.specification_init = spec
+            .vars
+            .is_empty()
+            .then(|| named_init_conjuncts(written_name, &inlined, &spec.written_conjuncts));
         spec.next = Some(next_expr);
         let mut assumptions = Vec::new();
         let mut warnings = Vec::new();

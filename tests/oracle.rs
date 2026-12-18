@@ -5550,17 +5550,13 @@ fn test_should_error_constant_module_kept_conditions() {
 /// both engines. `N > 5` written inline is such a conjunct though a definition
 /// `Big == N > 5` has the same body, and temporal `PROPERTY`s are checked on
 /// the states of the run: `<>Holds` holds on the empty state, and `<>(1 = 2)`
-/// and `[](1 = 2)` hold where there is no state. A conjunct written as a name
-/// the cfg replaces (`Zeta <- Other`) is such a conjunct too: TLC evaluates the
-/// replacement in the initial state instead of naming it as a constant.
+/// and `[](1 = 2)` hold where there is no state.
 #[test]
 fn test_should_pass_constant_module_inline_init() {
     for (fixture, distinct) in [
         ("constant_module_inline_init_false", 0),
         ("constant_module_inline_init", 1),
         ("constant_module_inline_init_like_definition", 0),
-        ("constant_module_overridden_init_false", 0),
-        ("constant_module_overridden_init_true", 1),
         ("constant_module_temporal_property_holds", 1),
         ("constant_module_temporal_property_no_state", 0),
     ] {
