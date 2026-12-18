@@ -32,17 +32,30 @@ impl Operator {
         self.low > incoming.high || (self == incoming && self.left_associative)
     }
 
-    fn shifts_before(self, incoming: Operator) -> bool {
+    pub(super) fn shifts_before(self, incoming: Operator) -> bool {
         self.high < incoming.low
     }
+
+    /// Whether this is an infix relation such as `=`, `\in` or `\prec`.
+    pub(super) fn is_relation(self) -> bool {
+        self.fixity == Fixity::Infix && self.low == RELATION && self.high == RELATION
+    }
+
+    /// Whether this infix operator binds tighter than the relations, so it
+    /// joins the operands of a relation (`@@`, `:>`, `\cup`, `..`, `+`, `^`...).
+    pub(super) fn joins_terms(self) -> bool {
+        self.fixity == Fixity::Infix && self.low > RELATION
+    }
 }
+
+const RELATION: u8 = 5;
 
 const fn infix(symbol: &'static str, low: u8, high: u8, left: bool) -> Operator {
     Operator::new(symbol, Fixity::Infix, low, high, left)
 }
 
 const fn relation(symbol: &'static str) -> Operator {
-    infix(symbol, 5, 5, false)
+    infix(symbol, RELATION, RELATION, false)
 }
 
 const fn prefix(symbol: &'static str, low: u8, high: u8) -> Operator {

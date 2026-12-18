@@ -73,6 +73,9 @@ Cross-checked against:
 | `STRING` | | The set of all strings: membership only (`s \in STRING`); enumerating it is an error, as in TLC |
 | `"a\"b"` | | String literal; `\"`, `\\`, `\n`, `\t`, `\r` and `\f` are escapes, any other escape is an error |
 
+### Operator Precedence
+Infix and prefix operators, built-in or user-defined, nest by the precedence ranges of SANY's operator table (tla2tools' `tla2sany.parser.Operators`). `..` binds tighter than `\cup`, `\cap` and `\`, so `1..2 \cup 4..5` is `(1..2) \cup (4..5)` and `1..Len(s) \ S` is `(1..Len(s)) \ S`; `\X` binds tighter than `\cup` (`A \cup B \X C` is `A \cup (B \X C)`); `*` binds tighter than `%` (`7 % 2 * 3` is `7 % 6`); `(-)` binds tighter than `(+)`; a prefix `-`, `SUBSET`, `UNION` or `DOMAIN` takes only the operators that bind tighter than it (`-a * b` is `-(a * b)`, `SUBSET a ^^ b` is `SUBSET (a ^^ b)`). A bound's set in `\A`, `\E`, `CHOOSE` and set and function constructors takes every operator above the relations (`\A x \in 1..2 \cup 4..5 : P`). Operators whose ranges overlap, and a non-associative operator repeated, are a parse error that asks for parentheses, as in SANY: `1..2..3`, `a \cup b \cap c`, `a \ b \ c`, `a % b + c`, `2 ^ 3 ^ 2`, `-a \X b`.
+
 ### Quantifiers
 | ASCII | Unicode | Description |
 |-------|---------|-------------|
@@ -330,7 +333,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 ### Other Missing
 | Feature | Description |
 |---------|-------------|
-| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Symbol operators have SANY's precedence; backslash names that tla-rs does not build in, such as `\prec` and `\star`, parse at the additive level ([#468](https://github.com/fabracht/tla-rs/issues/468)). Infix definitions work in a `LET` too (`LET a \succ b == a > b IN 2 \succ 1`). |
+| User-defined postfix operators | A definition such as `a^+ == a + 1` does not parse. Infix definitions work, both backslash names (`a \prec b == a < b`) and symbols (`a ** b == a * b`, `a (/) b == a \div b`). Every user-defined infix operator, symbol or backslash name, has SANY's precedence (see Operator Precedence): `\prec` ranks with `=`, `\star` with `*`. Infix definitions work in a `LET` too (`LET a \succ b == a > b IN 2 \succ 1`). |
 | `-+->` | The "while-plus" operator does not parse. |
 
 ---

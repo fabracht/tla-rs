@@ -7602,6 +7602,7 @@ fn test_should_error_precedence_conflicts() {
         ("implies_chain", "`=>` and `=>`", 3),
         ("times_negative", "`*` and `-`", 4),
         ("cup_then_cap", "`\\cup` and `\\cap`", 3),
+        ("range_chain", "`..` and `..`", 4),
         ("and_list_continued_by_or_then_and", "`\\/` and `/\\`", 10),
         ("or_operand_list_then_or_and", "`\\/` and `/\\`", 11),
         (
@@ -7644,6 +7645,24 @@ fn test_should_pass_precedence_accepted() {
             matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
             "{name}.tla: expected {states} states, got: {result:?}"
         );
+    }
+}
+
+/// `..` binds tighter than `\cup`, `\cap` and `\`, and every infix operator
+/// nests by its SANY precedence range: `1..2 \cup 4..5` is `(1..2) \cup (4..5)`,
+/// `{<<1, 1>>} \cup {2} \X {3}` takes the product first, `7 % 2 * 3` is
+/// `7 % (2 * 3)`, and user-defined `\prec`, `\star`, `\uplus` and `^^` rank as in
+/// SANY (#500). TLC: 4 and 2 distinct states.
+#[test]
+fn test_should_pass_operator_precedence_ranges() {
+    for (name, states) in [("range_operands", 4), ("operator_ranges", 2)] {
+        let path = format!("test_cases/should_pass/precedence_accepted/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == states),
+                "{name}.tla, inference engine: {inference}: TLC finds {states} distinct states, got: {result:?}"
+            );
+        }
     }
 }
 
