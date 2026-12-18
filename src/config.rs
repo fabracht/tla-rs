@@ -1990,6 +1990,19 @@ fn resolve_specification(
         if engine == LivenessEngine::Tableau {
             return Ok(Vec::new());
         }
+        let instance_fairness = spec.temporal_assumptions.iter().any(|assumption| {
+            crate::eval::refers_through_definitions(assumption, &spec.definitions, &|e| {
+                matches!(e, Expr::InstanceEnabled(..))
+            })
+        });
+        if checks_liveness && instance_fairness {
+            return Err(format!(
+                "SPECIFICATION '{spec_name}': its fairness is written in an instance that maps \
+                 variables to expressions, so it is evaluated over the instance's own \
+                 variables, which the legacy liveness engine does not support; use \
+                 --liveness-engine tableau"
+            ));
+        }
         if checks_liveness && !assumptions.is_empty() {
             warnings.push(format!(
                 "SPECIFICATION '{spec_name}': its temporal conjuncts other than WF/SF are \

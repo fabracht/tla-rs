@@ -1549,47 +1549,19 @@ impl InstanceResolver {
         instances
     }
 
-    /// The variables module `name` declares, with those of the modules it
-    /// extends, transitively.
-    fn variables_with_extends(
-        &mut self,
-        name: &Arc<str>,
-        visiting: &mut Vec<Arc<str>>,
-    ) -> Vec<Arc<str>> {
-        if visiting.contains(name) {
-            return Vec::new();
-        }
-        let (extends, mut vars) = match self.registry.load(name, &self.spec_path) {
-            Ok(module) => (module.extends.clone(), module.vars.clone()),
-            Err(_) => return Vec::new(),
-        };
-        visiting.push(name.clone());
-        for extended in extends
-            .iter()
-            .filter(|extended| !crate::stdlib::is_stdlib_module(extended))
-        {
-            for var in self.variables_with_extends(extended, visiting) {
-                if !vars.contains(&var) {
-                    vars.push(var);
-                }
-            }
-        }
-        visiting.pop();
-        vars
-    }
-
-    /// The constants and variables module `name` declares, with those of the
-    /// modules it extends, transitively.
+    /// The names `select` gives of module `name` and of the modules it
+    /// extends, transitively, each once.
     fn declared_with_extends(
         &mut self,
         name: &Arc<str>,
+        select: fn(&Spec) -> Vec<Arc<str>>,
         visiting: &mut Vec<Arc<str>>,
     ) -> Vec<Arc<str>> {
         if visiting.contains(name) {
             return Vec::new();
         }
         let (extends, mut declared) = match self.registry.load(name, &self.spec_path) {
-            Ok(module) => (module.extends.clone(), declared_names(module)),
+            Ok(module) => (module.extends.clone(), select(module)),
             Err(_) => return Vec::new(),
         };
         visiting.push(name.clone());
@@ -1597,7 +1569,11 @@ impl InstanceResolver {
             .iter()
             .filter(|extended| !crate::stdlib::is_stdlib_module(extended))
         {
-            declared.extend(self.declared_with_extends(extended, visiting));
+            for declared_name in self.declared_with_extends(extended, select, visiting) {
+                if !declared.contains(&declared_name) {
+                    declared.push(declared_name);
+                }
+            }
         }
         visiting.pop();
         declared
@@ -1652,8 +1628,9 @@ impl InstanceResolver {
                 .definitions
                 .clone(),
         };
-        let declared = self.declared_with_extends(name, &mut Vec::new());
-        let module_vars = self.variables_with_extends(name, &mut Vec::new());
+        let declared = self.declared_with_extends(name, declared_names, &mut Vec::new());
+        let module_vars =
+            self.declared_with_extends(name, |module| module.vars.clone(), &mut Vec::new());
         loading.push(name.clone());
         let mut inner = Imports::default();
         for extended in &extends {
@@ -1728,15 +1705,20 @@ impl InstanceResolver {
                     .map(|link| (link.name.clone(), Expr::Var(link.key.clone()))),
             )
             .collect();
-        let nested_instances = own_instances
+        let nested_instances: Vec<InstanceDecl> = own_instances
             .iter()
             .map(|(key, nested)| InstanceDecl {
                 alias: Some(key.clone()),
                 ..(*nested).clone()
             })
             .chain(inner.instances)
-            .map(|nested| scoped_instance(nested, &[], &renamings, &inherited))
             .collect();
+        let own_twin = |head: &Arc<str>| {
+            own_instances
+                .iter()
+                .find(|(_, nested)| nested.alias.as_ref() == Some(head))
+                .map(|(key, _)| InstanceAbstraction::abstract_key(key))
+        };
         let abstraction = scope_vars
             .and_then(|scope_vars| {
                 InstanceAbstraction::new(
@@ -1757,6 +1739,7 @@ impl InstanceResolver {
                         .chain(inner.scoped.iter().map(|(key, definition)| {
                             (key.clone(), key.clone(), zero_arity_body(definition))
                         })),
+                    path_renames(&own_paths, own_twin, &[]),
                 )
             })
             .filter(|abstraction| {
@@ -1800,6 +1783,30 @@ impl InstanceResolver {
                 }
             }
         }
+        let twins: Vec<InstanceDecl> = match &abstraction {
+            Some(abstraction) => {
+                let twin_renamings = abstraction.abstract_substitutions(&renamings);
+                let twin_inherited = abstraction.abstract_substitutions(&inherited);
+                nested_instances
+                    .iter()
+                    .filter_map(|nested| {
+                        let alias = nested.alias.as_ref()?;
+                        let twin = InstanceDecl {
+                            alias: Some(InstanceAbstraction::abstract_key(alias)),
+                            ..nested.clone()
+                        };
+                        (!InstanceAbstraction::is_abstract_key(alias))
+                            .then(|| scoped_instance(twin, &[], &twin_renamings, &twin_inherited))
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let nested_instances = nested_instances
+            .into_iter()
+            .map(|nested| scoped_instance(nested, &[], &renamings, &inherited))
+            .chain(twins)
+            .collect();
         let instance_links = own_instances.iter().filter_map(|(key, nested)| {
             Some(Link {
                 name: nested.alias.clone()?,
@@ -2027,6 +2034,24 @@ fn nested_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
     format!("{outer}!{inner}").into()
 }
 
+/// The alias of the abstract twin of `I!J`, for `inner` the named instance `J`
+/// declared in the module of the instance `outer` `I`: what `ENABLED` written
+/// in that module reaches `J` through (see [`InstanceAbstraction`]).
+fn twin_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
+    InstanceAbstraction::abstract_key(&nested_alias(outer, inner))
+}
+
+/// The variables in scope where the `WITH` expressions of an instance with the
+/// parameters `params` are written: the root variables `root_vars` its
+/// parameters do not hide.
+fn instance_scope_vars(root_vars: &[Arc<str>], params: &[Arc<str>]) -> Vec<Arc<str>> {
+    root_vars
+        .iter()
+        .filter(|var| !params.contains(var))
+        .cloned()
+        .collect()
+}
+
 /// A path by which a module refers to one of its named instances or to theirs
 /// in turn, `J`, `J!K`, ..., with the instance it starts from and the number of
 /// arguments the instances along it take together, which a use of the path
@@ -2192,13 +2217,17 @@ fn is_nested_instance(nested: &InstanceDecl) -> bool {
 /// taking `inst`'s parameters before their own (see [`scoped_instance`]): with
 /// `inst`'s substitutions for the names `module` declares applied to their
 /// `WITH` expressions, and inherited for the names they leave to the implicit
-/// substitution, which refer to `module`'s. Those of
-/// an unnamed instance are found by [`merge_extended_declarations`], which
-/// scopes each copy of the module.
+/// substitution, which refer to `module`'s. When `ENABLED` or fairness written
+/// in `module` may be abstracted ([`InstanceAbstraction`]), each also has its
+/// abstract twin, under [`twin_alias`], whose `WITH` expressions see `module`'s
+/// variables by the fresh names `ENABLED` binds, in a root module with the
+/// variables `root_vars`. Those of an unnamed instance are found by
+/// [`merge_extended_declarations`], which scopes each copy of the module.
 pub fn declared_instances(
     inst: &InstanceDecl,
     module: &Spec,
     registry: &ModuleRegistry,
+    root_vars: &[Arc<str>],
 ) -> Vec<InstanceDecl> {
     let Some(outer) = inst.alias.as_ref() else {
         return Vec::new();
@@ -2228,6 +2257,61 @@ pub fn declared_instances(
         ))
         .chain(own_definitions.iter().cloned())
         .collect();
+    let twins = (!module.vars.is_empty()
+        && module
+            .definitions
+            .values()
+            .any(|(_, body)| crate::eval::mentions_enabled(body)))
+    .then(|| {
+        let declared = declared_names(module);
+        let kept_params: Vec<Arc<str>> = inst
+            .params
+            .iter()
+            .filter(|param| {
+                !declared.contains(param)
+                    && !inst
+                        .substitutions
+                        .iter()
+                        .any(|(target, _)| target == *param)
+                    && !paths.iter().any(|nested| nested.path == **param)
+            })
+            .cloned()
+            .collect();
+        let scope_vars = instance_scope_vars(root_vars, &kept_params);
+        let fresh_vars = module.vars.iter().map(|var| {
+            let fresh = InstanceAbstraction::fresh_variable(outer, var, &scope_vars);
+            (var.clone(), Expr::Var(fresh))
+        });
+        let abstract_definitions = definition_renamings(
+            module.definitions.keys().map(|name| {
+                let qualified = Expr::QualifiedCall(
+                    Box::new(outer_reference.clone()),
+                    InstanceAbstraction::abstract_key(name),
+                    Vec::new(),
+                );
+                (name.clone(), qualified)
+            }),
+            &declared,
+        );
+        let constants = inherited
+            .iter()
+            .filter(|(target, _)| !module.vars.contains(target))
+            .cloned();
+        let twin_inherited: Vec<(Arc<str>, Expr)> = fresh_vars
+            .chain(constants)
+            .chain(abstract_definitions)
+            .collect();
+        let twin_renamings: Vec<(Arc<str>, Expr)> = twin_inherited
+            .iter()
+            .cloned()
+            .chain(path_renames(
+                &paths,
+                |head| Some(twin_alias(outer, head)),
+                &inst.params,
+            ))
+            .collect();
+        (twin_renamings, twin_inherited)
+    });
     let inherited: Vec<(Arc<str>, Expr)> = inherited.into_iter().chain(own_definitions).collect();
     module
         .instances
@@ -2235,17 +2319,29 @@ pub fn declared_instances(
         .filter(|nested| is_nested_instance(nested))
         .filter_map(|nested| {
             let inner = nested.alias.as_ref()?;
-            let scoped = InstanceDecl {
-                alias: Some(nested_alias(outer, inner)),
-                ..nested.clone()
-            };
-            Some(scoped_instance(
-                scoped,
+            let scoped = scoped_instance(
+                InstanceDecl {
+                    alias: Some(nested_alias(outer, inner)),
+                    ..nested.clone()
+                },
                 &inst.params,
                 &renamings,
                 &inherited,
-            ))
+            );
+            let twin = twins.as_ref().map(|(twin_renamings, twin_inherited)| {
+                scoped_instance(
+                    InstanceDecl {
+                        alias: Some(twin_alias(outer, inner)),
+                        ..nested.clone()
+                    },
+                    &inst.params,
+                    twin_renamings,
+                    twin_inherited,
+                )
+            });
+            Some(std::iter::once(scoped).chain(twin))
         })
+        .flatten()
         .collect()
 }
 
@@ -2278,16 +2374,19 @@ pub fn resolve_instance_list(
         };
 
         if let Some(module) = registry.get(&inst.module_name) {
-            let renames = match &inst.alias {
+            let (renames, twin_renames) = match &inst.alias {
                 Some(outer) => {
                     let paths = nested_paths(
                         &module.instances,
                         &mut |name| registry.get(name).map(|loaded| loaded.instances.clone()),
                         &mut vec![inst.module_name.clone()],
                     );
-                    path_renames(&paths, |head| Some(nested_alias(outer, head)), &inst.params)
+                    (
+                        path_renames(&paths, |head| Some(nested_alias(outer, head)), &inst.params),
+                        path_renames(&paths, |head| Some(twin_alias(outer, head)), &inst.params),
+                    )
                 }
-                None => Vec::new(),
+                None => (Vec::new(), Vec::new()),
             };
             if inst.params.is_empty() {
                 let mut substitutions =
@@ -2317,6 +2416,7 @@ pub fn resolve_instance_list(
                         let body = params.is_empty().then(|| body.clone());
                         (key.clone(), key.clone(), body)
                     }),
+                    twin_renames,
                 );
                 let substituted =
                     apply_instance_substitutions(&scoped, &substitutions, abstraction.as_ref());
@@ -2336,11 +2436,7 @@ pub fn resolve_instance_list(
                     &declared_names(module),
                     &module_defs,
                 );
-                let scope_vars: Vec<Arc<str>> = root_vars
-                    .iter()
-                    .filter(|var| !params.contains(var))
-                    .cloned()
-                    .collect();
+                let scope_vars = instance_scope_vars(root_vars, &params);
                 let abstraction = InstanceAbstraction::new(
                     &module.vars,
                     &substitutions,
@@ -2350,6 +2446,7 @@ pub fn resolve_instance_list(
                         let body = params.is_empty().then(|| body.clone());
                         (key.clone(), key.clone(), body)
                     }),
+                    twin_renames,
                 );
                 parameterized.insert(
                     alias,

@@ -53,7 +53,7 @@ pub enum EvalError {
 impl EvalError {
     pub fn not_enumerable(var: Arc<str>, source: String) -> Self {
         Self::NotEnumerable {
-            var,
+            var: crate::substitution::InstanceAbstraction::written_variable(&var).into(),
             source,
             span: None,
         }
@@ -61,7 +61,10 @@ impl EvalError {
 
     pub fn short_description(&self) -> String {
         match self {
-            Self::UndefinedVar { name, .. } => format!("undefined variable `{}`", name),
+            Self::UndefinedVar { name, .. } => format!(
+                "undefined variable `{}`",
+                crate::substitution::InstanceAbstraction::written_variable(name)
+            ),
             Self::TypeMismatch { expected, got, .. } => {
                 format!("expected {}, got {}", expected, value_type_name(got))
             }
@@ -107,7 +110,10 @@ impl EvalError {
         let candidates = env
             .keys()
             .map(|s| s.as_ref())
-            .chain(defs.keys().map(|s| s.as_ref()));
+            .chain(defs.keys().map(|s| s.as_ref()))
+            .filter(|candidate| {
+                !crate::substitution::InstanceAbstraction::is_fresh_variable(candidate)
+            });
         let suggestion = find_similar(&name, candidates, 2).map(|s| s.into());
         Self::UndefinedVar {
             name,
@@ -192,7 +198,11 @@ impl fmt::Display for EvalError {
             Self::UndefinedVar {
                 name, suggestion, ..
             } => {
-                write!(f, "undefined variable '{name}'")?;
+                write!(
+                    f,
+                    "undefined variable '{}'",
+                    crate::substitution::InstanceAbstraction::written_variable(name)
+                )?;
                 if let Some(s) = suggestion {
                     write!(f, ", did you mean '{s}'?")?;
                 }

@@ -182,6 +182,9 @@ enum Fairness {
     Strong,
 }
 
+const ABSTRACT_SUFFIX: &str = "$abstract";
+const FRESH_SUFFIX: &str = "$";
+
 thread_local! {
     static ABSTRACTION: std::cell::RefCell<Option<InstanceAbstraction>> =
         const { std::cell::RefCell::new(None) };
@@ -231,13 +234,17 @@ impl InstanceAbstraction {
     /// body is a variable or a tuple of them, as `vars == <<x, y>>`, is replaced
     /// by that body over the fresh variables, so `UNCHANGED vars` and the
     /// subscript `_vars` name variables. The fresh variable names start with
-    /// `prefix`.
+    /// `prefix` ([`InstanceAbstraction::fresh_variable`]). `instances` replaces
+    /// each path to a named instance the module declares by the path to its
+    /// abstract twin, the same instance with the `WITH` expressions over the
+    /// fresh variables and the abstract copies.
     pub fn new(
         module_vars: &[Arc<str>],
         substitutions: &[(Arc<str>, Expr)],
         scope_vars: &[Arc<str>],
         prefix: &str,
         definitions: impl IntoIterator<Item = AbstractedDefinition>,
+        instances: Vec<(Arc<str>, Expr)>,
     ) -> Option<Self> {
         let target = |var: &Arc<str>| match substitutions.iter().find(|(name, _)| name == var) {
             None => Some(var.clone()),
@@ -254,10 +261,7 @@ impl InstanceAbstraction {
         let renaming = targets.is_some_and(|targets| targets.len() == module_vars.len());
         let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
             .iter()
-            .map(|var| match scope_vars.contains(var) {
-                true => (var.clone(), var.clone()),
-                false => (var.clone(), Arc::from(format!("{prefix}!{var}$"))),
-            })
+            .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
             .collect();
         let definitions: Vec<AbstractedDefinition> = definitions.into_iter().collect();
         let renamed_vars = fresh.iter().filter(|(var, name)| var != name).count();
@@ -270,6 +274,7 @@ impl InstanceAbstraction {
                     .iter()
                     .map(|(name, key, _)| (name.clone(), Expr::Var(Self::abstract_key(key)))),
             )
+            .chain(instances)
             .collect();
         let tuples: Vec<(usize, Arc<Expr>)> = definitions
             .iter()
@@ -311,9 +316,61 @@ impl InstanceAbstraction {
         }
     }
 
-    /// The key of the abstract copy of the definition with the key `key`.
+    /// The key of the abstract copy of the definition with the key `key`, and
+    /// the alias of the abstract twin of the instance with the alias `key`.
     pub fn abstract_key(key: &str) -> Arc<str> {
-        Arc::from(format!("{key}$abstract"))
+        Arc::from(format!("{key}{ABSTRACT_SUFFIX}"))
+    }
+
+    /// Whether `key` is an [`InstanceAbstraction::abstract_key`].
+    pub fn is_abstract_key(key: &str) -> bool {
+        key.ends_with(ABSTRACT_SUFFIX)
+    }
+
+    /// The name `ENABLED` written in the instance with the variables
+    /// `scope_vars` around it, whose fresh names start with `prefix`, binds the
+    /// module variable `var` by: `var` itself when it names a variable of the
+    /// scope, as TLC binds primed variables by name, and a fresh name otherwise.
+    pub fn fresh_variable(prefix: &str, var: &Arc<str>, scope_vars: &[Arc<str>]) -> Arc<str> {
+        match scope_vars.contains(var) {
+            true => var.clone(),
+            false => Arc::from(format!("{prefix}!{var}{FRESH_SUFFIX}")),
+        }
+    }
+
+    /// Whether `name` is a fresh name [`InstanceAbstraction::fresh_variable`]
+    /// gives a module variable.
+    pub fn is_fresh_variable(name: &str) -> bool {
+        name.strip_suffix(FRESH_SUFFIX)
+            .is_some_and(|base| base.contains('!') && !base.ends_with(ABSTRACT_SUFFIX))
+    }
+
+    /// `name`, a variable name with any primes, as written in its module: a
+    /// fresh name [`InstanceAbstraction::fresh_variable`] gives is shown as the
+    /// module variable it stands for.
+    pub fn written_variable(name: &str) -> std::borrow::Cow<'_, str> {
+        let base = name.trim_end_matches('\'');
+        let primes = &name[base.len()..];
+        match base.strip_suffix(FRESH_SUFFIX) {
+            Some(fresh) if Self::is_fresh_variable(base) => {
+                let var = fresh.rsplit_once('!').map_or(fresh, |(_, var)| var);
+                std::borrow::Cow::Owned(format!("{var}{primes}"))
+            }
+            _ => std::borrow::Cow::Borrowed(name),
+        }
+    }
+
+    /// `subs`, written for a named instance the module declares, as its
+    /// abstract twin takes them: the module's variables by their fresh names,
+    /// its definitions and instances by their abstract copies and twins, and the
+    /// rest of `subs` as they are.
+    pub fn abstract_substitutions(&self, subs: &[(Arc<str>, Expr)]) -> Vec<(Arc<str>, Expr)> {
+        self.fresh
+            .iter()
+            .map(|(var, fresh)| (var.clone(), Expr::Var(fresh.clone())))
+            .chain(self.renames.iter().cloned())
+            .chain(self.of_other_names(subs))
+            .collect()
     }
 
     /// `substitute` run with `ENABLED` and fairness rewritten as this abstraction
