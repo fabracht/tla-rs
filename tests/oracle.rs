@@ -2945,6 +2945,26 @@ fn test_should_pass_view_symmetry() {
     }
 }
 
+/// Under `SYMMETRY` two states are one when a renaming maps one to the other, even
+/// when variables are linked through the renamed elements: a function on the set
+/// together with one of its elements (#525, TLC: 6 distinct states) and a function
+/// from the set to itself (#406, TLC: 9 distinct states).
+#[test]
+fn test_should_pass_symmetry_linked_variables() {
+    for (spec, distinct) in [
+        (
+            "test_cases/should_pass/symmetry_function_and_element.tla",
+            6,
+        ),
+        ("test_cases/should_pass/symmetry_function_to_itself.tla", 9),
+    ] {
+        match check_spec_file(Path::new(spec)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, distinct, "{spec}"),
+            other => panic!("{spec} should pass, got: {other:?}"),
+        }
+    }
+}
+
 /// A non-junction token at or left of a junction list's bullet ends the list, which
 /// is then one operand of the expression it starts (`/\ a /\ b => c` is
 /// `(a /\ b) => c`), including inside a quantifier body and after an item holding a
