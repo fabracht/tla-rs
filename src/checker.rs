@@ -454,21 +454,39 @@ fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
 /// trivially false, another value is not a spec); a conjunct that fails to
 /// evaluate, and every other one, is kept for the search to evaluate. `None`
 /// when no conjunct is kept: the run then has no initial state.
-fn constant_module_init(
-    spec: &Spec,
+fn constant_module_init<'a>(
+    spec: &'a Spec,
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Option<Expr>, PrepareSpecError> {
     let mut kept: Vec<Expr> = Vec::new();
+    let replacements: BTreeSet<&Arc<str>> = spec
+        .operator_overrides
+        .values()
+        .flatten()
+        .map(|replacement| &replacement.target)
+        .collect();
+    let named_unless_replacement = |(name, conjunct): (Option<Arc<str>>, &'a Expr)| match name {
+        Some(name) if replacements.contains(&name) => (None, conjunct),
+        name => (name, conjunct),
+    };
     let conjuncts: Vec<(Option<Arc<str>>, &Expr)> = match &spec.specification_init {
         Some(written) => written
             .iter()
             .flat_map(|(name, conjunct)| match name {
                 Some(_) => vec![(name.clone(), conjunct)],
-                None => init_conjuncts(conjunct),
+                None => init_conjuncts(conjunct)
+                    .into_iter()
+                    .map(named_unless_replacement)
+                    .collect(),
             })
             .collect(),
-        None => spec.init.iter().flat_map(init_conjuncts).collect(),
+        None => spec
+            .init
+            .iter()
+            .flat_map(init_conjuncts)
+            .map(named_unless_replacement)
+            .collect(),
     };
     for (name, conjunct) in conjuncts {
         let Some(name) = name else {
