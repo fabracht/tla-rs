@@ -100,6 +100,14 @@ impl WasmCheckResult {
     }
 }
 
+/// The spec `source` defines, as the CLI reads a root module: one without
+/// variables has no behavior.
+fn parse_root(source: &str) -> crate::parser::Result<Spec> {
+    let mut spec = parse(source)?;
+    spec.forget_behavior_without_variables();
+    Ok(spec)
+}
+
 struct WasmInputs {
     spec: Spec,
     domains: Env,
@@ -109,7 +117,7 @@ struct WasmInputs {
 
 #[wasm_bindgen]
 pub fn check_spec(spec_source: &str, constants_json: &str) -> String {
-    let spec = match parse(spec_source) {
+    let spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -135,7 +143,7 @@ pub fn check_spec_with_config(
     allow_deadlock: bool,
     export_dot: bool,
 ) -> String {
-    let spec = match parse(spec_source) {
+    let spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -162,7 +170,7 @@ pub fn check_spec_with_cfg(
     allow_deadlock: bool,
     export_dot: bool,
 ) -> String {
-    let spec = match parse(spec_source) {
+    let spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -217,7 +225,7 @@ pub fn check_spec_with_options(spec_source: &str, options_json: &str) -> String 
         Err(e) => return wasm_error("OptionsError", format!("Invalid options JSON: {e}")),
     };
 
-    let mut spec = match parse(spec_source) {
+    let mut spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -563,7 +571,7 @@ fn prepare_explorer(
     constants_json: &str,
 ) -> Result<(Spec, Env, Definitions), String> {
     crate::intern::clear();
-    let mut spec = parse(spec_source).map_err(|e| format!("{e:?}"))?;
+    let mut spec = parse_root(spec_source).map_err(|e| format!("{e:?}"))?;
 
     let mut domains = Env::new();
     let mut config = CheckerConfig::default();
@@ -1050,6 +1058,18 @@ Next == x' = x
         let result = run(spec, serde_json::json!({}));
         assert!(!result.success);
         assert_eq!(result.error_type.as_deref(), Some("AssumeViolation"));
+    }
+
+    /// A module without variables has no behavior, so its `Init` found by name is
+    /// not an initial predicate: the run passes with no state, as in TLC.
+    #[test]
+    fn test_module_without_variables_ignores_named_init() {
+        let spec = "---- MODULE W ----\nInit == 1 = 2\nNext == TRUE\nASSUME TRUE\n====\n";
+        let result = parse_result(&check_spec_with_cfg(
+            spec, "", "{}", 1000, 100, false, false,
+        ));
+        assert!(result.success, "{:?}", result.error_message);
+        assert_eq!(result.states_explored, 0);
     }
 
     #[test]

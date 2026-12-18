@@ -67,7 +67,7 @@ fn validate_accepts_a_constant_module_that_check_passes() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "stdout: {stdout}");
     assert!(
-        stdout.contains("Variables: none (a constant module, checked by its ASSUMEs)"),
+        stdout.contains("Variables: none (a module without variables, checked as TLC checks one: its ASSUMEs and the cfg conditions it evaluates as constants)"),
         "stdout: {stdout}"
     );
 }

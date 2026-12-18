@@ -1785,6 +1785,7 @@ fn apply_parsed_config(
         match cfg_definition(&spec.definitions, &spec.theorem_names, c.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.state_constraints.push((**expr).clone());
+                checker_config.state_constraint_names.push(Some(c.clone()));
             }
             Some(_) => {
                 return Err(format!(
@@ -1802,6 +1803,7 @@ fn apply_parsed_config(
         match spec.definitions.get(c.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.action_constraints.push((**expr).clone());
+                checker_config.action_constraint_names.push(Some(c.clone()));
             }
             Some(_) => {
                 return Err(format!(
@@ -2047,10 +2049,8 @@ fn resolve_specification(
     }
     if let Some(next_expr) = next_relations.pop() {
         spec.init = match collect_init(&inlined) {
-            Some(Expr::Lit(Value::Bool(false))) if !spec.vars.is_empty() => None,
-            Some(Expr::Lit(Value::Bool(true))) | None => {
-                spec.vars.is_empty().then_some(Expr::Lit(Value::Bool(true)))
-            }
+            init if spec.vars.is_empty() => init,
+            Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
         spec.next = Some(next_expr);
@@ -2692,6 +2692,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2753,6 +2754,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2814,6 +2816,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2877,6 +2880,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2942,6 +2946,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -3053,6 +3058,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],

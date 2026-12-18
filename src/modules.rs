@@ -552,10 +552,7 @@ impl Default for ModuleRegistry {
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
-    if spec.vars.is_empty() {
-        spec.init = None;
-        spec.next = None;
-    }
+    spec.forget_behavior_without_variables();
     Ok(())
 }
 
@@ -740,6 +737,11 @@ fn merge_module_declarations(
         .assumes
         .into_iter()
         .chain(spec.assumes.drain(..))
+        .collect();
+    spec.assume_sites = declarations
+        .assume_sites
+        .into_iter()
+        .chain(spec.assume_sites.drain(..))
         .collect();
     spec.definitions = declarations.definitions;
     replace_held_copies(spec, source_path);
@@ -1282,6 +1284,7 @@ struct Declarations {
     instances: Vec<InstanceDecl>,
     theorem_names: std::collections::BTreeSet<Arc<str>>,
     assumes: Vec<Expr>,
+    assume_sites: Vec<crate::ast::AssumeSite>,
 }
 
 impl Declarations {
@@ -1379,9 +1382,11 @@ fn collect_declarations(
     }
     visited.push(name.clone());
     if crate::stdlib::is_stdlib_module(name) {
-        declarations
-            .assumes
-            .extend(shadowing_module_assumes(name, resolver));
+        if let Some((constants, assumes, assume_sites)) = shadowing_module(name, resolver) {
+            declarations.add(&[], &constants, &DefinitionMap::new(), &BTreeMap::new());
+            declarations.assumes.extend(assumes);
+            declarations.assume_sites.extend(assume_sites);
+        }
         return Ok(());
     }
     let module = match resolver.registry.load(name, &resolver.spec_path) {
@@ -1397,6 +1402,7 @@ fn collect_declarations(
         module.theorem_names.clone(),
         module.infix_symbols.clone(),
     );
+    let assume_sites = module.assume_sites.clone();
     let written = (module.definitions.clone(), module.assumes.clone());
     let operator_arities = module.operator_arities.clone();
     for inner in &extends {
@@ -1450,6 +1456,7 @@ fn collect_declarations(
             .iter()
             .map(|assume| substitute_expr(assume, &local_renamings)),
     );
+    declarations.assume_sites.extend(assume_sites);
     declarations.theorem_names.extend(theorem_names);
     Ok(())
 }
@@ -1884,22 +1891,28 @@ fn scoped_instance(
     }
 }
 
-/// The `ASSUME`s of a module file next to the spec named like the standard module
-/// `name`, which TLC loads in place of the standard one: tla-rs keeps its own
-/// definitions of the standard module, and checks the file's assumptions.
-fn shadowing_module_assumes(name: &str, resolver: &mut InstanceResolver) -> Vec<Expr> {
-    let shadowed = resolver
+/// The `CONSTANTS`, the `ASSUME`s and where each is written, of a module.
+type ShadowingModule = (Vec<Arc<str>>, Vec<Expr>, Vec<crate::ast::AssumeSite>);
+
+/// The constants and assumptions of a module file next to the spec named like
+/// the standard module `name`, which TLC loads in place of the standard one:
+/// tla-rs keeps its own definitions of the standard module, and declares the
+/// file's constants and checks its assumptions. `None` when there is no such
+/// file, or it cannot be loaded.
+fn shadowing_module(name: &str, resolver: &mut InstanceResolver) -> Option<ShadowingModule> {
+    resolver
         .spec_path
         .with_file_name(format!("{name}.tla"))
-        .exists();
-    match shadowed {
-        true => resolver
-            .registry
-            .load(name, &resolver.spec_path)
-            .map(|module| module.assumes.clone())
-            .unwrap_or_default(),
-        false => Vec::new(),
-    }
+        .exists()
+        .then(|| resolver.registry.load(name, &resolver.spec_path).ok())
+        .flatten()
+        .map(|module| {
+            (
+                module.constants.clone(),
+                module.assumes.clone(),
+                module.assume_sites.clone(),
+            )
+        })
 }
 
 /// The names of `links` that `definitions` does not define, each with the key of
@@ -2541,6 +2554,7 @@ mod tests {
             extends: vec![],
             definitions: module_defs,
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: None,
             next: None,
@@ -2570,6 +2584,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![
                 InstanceDecl {
                     alias: Some(Arc::from("S")),

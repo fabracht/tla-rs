@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
@@ -58,8 +58,13 @@ pub struct CheckerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub trace_json_path: Option<PathBuf>,
     pub state_constraints: Vec<Expr>,
+    /// The cfg names of `state_constraints`, in order; one given otherwise (the
+    /// MCP `state_constraint`) has none.
+    pub state_constraint_names: Vec<Option<Arc<str>>>,
     /// The cfg `ACTION_CONSTRAINT`s: a transition that falsifies one is not taken.
     pub action_constraints: Vec<Expr>,
+    /// The cfg names of `action_constraints`, in order.
+    pub action_constraint_names: Vec<Option<Arc<str>>>,
     /// Whether a cfg `INVARIANT` list chose the invariants, rather than the
     /// naming convention.
     pub cfg_invariants: bool,
@@ -130,7 +135,9 @@ impl Default for CheckerConfig {
             #[cfg(not(target_arch = "wasm32"))]
             trace_json_path: None,
             state_constraints: Vec::new(),
+            state_constraint_names: Vec::new(),
             action_constraints: Vec::new(),
+            action_constraint_names: Vec::new(),
             cfg_invariants: false,
             view: None,
             allow_unassigned_stutter: false,
@@ -355,97 +362,194 @@ pub enum PrepareSpecError {
 
 pub const MISSING_INIT_MESSAGE: &str = "missing Init definition";
 
-/// A condition of a module without variables that a run evaluates once, as the
-/// constant it is, with what TLC calls it.
+/// A condition of a module without variables that TLC evaluates once, as the
+/// constant it is, while it reads the cfg: what TLC calls it, and its name.
 struct ConstantCondition<'a> {
-    description: String,
+    kind: &'static str,
+    name: String,
     expr: &'a Expr,
-    invariant: bool,
 }
 
-/// The conditions of `spec`, a module without variables: the initial predicate
-/// a cfg `SPECIFICATION` gives, the invariants, the state-predicate parts of the
-/// cfg `PROPERTY`s, and the cfg `CONSTRAINT`s and `ACTION_CONSTRAINT`s.
-fn constant_conditions<'a>(
-    spec: &'a Spec,
-    config: &'a CheckerConfig,
-) -> Vec<ConstantCondition<'a>> {
-    let named = |kind: &str, name: Option<&Arc<str>>| match name {
-        Some(name) => format!("the {kind} {name}"),
-        None => format!("an unnamed {kind}"),
-    };
-    let condition = |description: String, expr: &'a Expr| ConstantCondition {
-        description,
-        expr,
-        invariant: false,
-    };
-    let init = spec.init.iter().map(|init| {
-        condition(
-            "the initial predicate of the specification".to_string(),
-            init,
-        )
-    });
-    let invariants =
-        spec.invariants
+/// The name of the condition at `index` of `names`, or `unnamed` without one.
+fn condition_name(names: &[Option<Arc<str>>], index: usize) -> String {
+    names
+        .get(index)
+        .and_then(|name| name.as_ref())
+        .map_or_else(|| "unnamed".to_string(), |name| name.to_string())
+}
+
+/// `value` as TLC prints it in the error for a constant condition.
+fn constant_text(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "TRUE".to_string(),
+        Value::Bool(false) => "FALSE".to_string(),
+        other => format_value(other),
+    }
+}
+
+/// The conjuncts of `init`, the initial predicate of a `SPECIFICATION`, each
+/// with the name it is written as when it names a definition or a constant, or
+/// is `TRUE` or `FALSE`. The parser inlines a zero-parameter definition, so a
+/// conjunct equal to the body of one of `definitions` is taken as naming it.
+fn init_conjuncts<'a>(
+    init: &'a Expr,
+    definitions: &crate::ast::DefinitionMap,
+) -> Vec<(Option<String>, &'a Expr)> {
+    let defining = || {
+        definitions
             .iter()
-            .zip(spec.invariant_names.iter())
-            .map(|(invariant, name)| ConstantCondition {
-                description: named("invariant", name.as_ref()),
-                expr: invariant,
-                invariant: true,
-            });
-    let properties = spec
-        .safety_properties
-        .iter()
-        .filter_map(|property| match property {
-            SafetyProperty::Init { name, predicate } => {
-                Some(condition(named("property", Some(name)), predicate))
-            }
-            SafetyProperty::Action { .. } => None,
-        });
-    let constraints = config
-        .state_constraints
-        .iter()
-        .map(|constraint| condition("a CONSTRAINT".to_string(), constraint));
-    let action_constraints = config
-        .action_constraints
-        .iter()
-        .map(|constraint| condition("an ACTION_CONSTRAINT".to_string(), constraint));
-    init.chain(invariants)
-        .chain(properties)
-        .chain(constraints)
-        .chain(action_constraints)
-        .collect()
+            .find(|(_, (params, body))| params.is_empty() && body.as_ref() == init)
+            .map(|(name, _)| name.to_string())
+    };
+    match init {
+        Expr::Lit(value @ Value::Bool(_)) => vec![(Some(constant_text(value)), init)],
+        Expr::Var(name) => vec![(Some(name.to_string()), init)],
+        _ if let Some(name) = defining() => vec![(Some(name), init)],
+        Expr::And(left, right) => init_conjuncts(left, definitions)
+            .into_iter()
+            .chain(init_conjuncts(right, definitions))
+            .collect(),
+        other => vec![(None, other)],
+    }
 }
 
-/// Checks `spec`, a module without variables, as TLC does once its ASSUMEs hold:
-/// it has no state, so each condition of [`constant_conditions`] is evaluated
-/// once and must be TRUE, and the run passes with no state. An invariant that
-/// is not a constant (it uses `ENABLED`, say) or not a Boolean is kept by TLC
-/// for states the run never has, which then lacks an initial predicate.
+/// The initial predicate of `spec`, a module without variables, once TLC has
+/// read its `SPECIFICATION`: a conjunct that names a definition or a constant,
+/// or is `TRUE` or `FALSE`, is evaluated as a constant and dropped when TRUE
+/// (FALSE makes the spec trivially false, another value is not a spec); a
+/// conjunct that fails to evaluate, and every other one, is kept for the search
+/// to evaluate. `None` when no conjunct is kept: the run then has no initial
+/// state.
+fn constant_module_init(
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<Option<Expr>, PrepareSpecError> {
+    let mut kept: Vec<Expr> = Vec::new();
+    let conjuncts = spec
+        .init
+        .iter()
+        .flat_map(|init| init_conjuncts(init, &spec.definitions));
+    for (name, conjunct) in conjuncts {
+        let Some(name) = name else {
+            kept.push(conjunct.clone());
+            continue;
+        };
+        match eval(conjunct, &mut domains.clone(), defs) {
+            Ok(Value::Bool(true)) => {}
+            Ok(Value::Bool(false)) => {
+                return Err(PrepareSpecError::FalseConstant(format!(
+                    "the spec is trivially false because {name} is false"
+                )));
+            }
+            Ok(other) => {
+                return Err(PrepareSpecError::FalseConstant(format!(
+                    "the operator {name}, which equals {}, cannot be used as a spec",
+                    constant_text(&other)
+                )));
+            }
+            Err(_) => kept.push(conjunct.clone()),
+        }
+    }
+    Ok(kept
+        .into_iter()
+        .reduce(|left, right| Expr::And(Box::new(left), Box::new(right))))
+}
+
+/// Checks the conditions of `spec`, a module without variables, as TLC does
+/// once its ASSUMEs hold, and returns the initial predicate left to search
+/// ([`constant_module_init`]). TLC evaluates each condition that is a constant
+/// while it reads the cfg: a FALSE one is an error naming it, as is an
+/// invariant equal to another value. An invariant or the state-predicate part
+/// of a `PROPERTY` that is not a constant (it uses `ENABLED`, say) or fails to
+/// evaluate, or a property that is not a Boolean, is kept for the states of the
+/// run, so without an initial predicate TLC reports that the cfg specifies
+/// none. A `CONSTRAINT` or `ACTION_CONSTRAINT` that is not a constant Boolean is
+/// ignored.
 fn check_constant_module(
     spec: &Spec,
     config: &CheckerConfig,
     domains: &Env,
     defs: &Definitions,
-) -> CheckResult {
-    for condition in constant_conditions(spec, config) {
-        if condition.invariant && reads_variables(condition.expr, &spec.vars, defs) {
-            return CheckResult::PrepareError(PrepareSpecError::MissingInit);
+) -> Result<Option<Expr>, PrepareSpecError> {
+    let init = constant_module_init(spec, domains, defs)?;
+    let evaluate = |expr: &Expr| {
+        (!reads_variables(expr, &spec.vars, defs))
+            .then(|| eval(expr, &mut domains.clone(), defs).ok())
+            .flatten()
+    };
+    let false_condition = |condition: ConstantCondition, value: &Value| {
+        PrepareSpecError::FalseConstant(format!(
+            "the {} {} is equal to {}",
+            condition.kind,
+            condition.name,
+            constant_text(value)
+        ))
+    };
+    let mut needs_init = false;
+    let invariants = spec
+        .invariants
+        .iter()
+        .enumerate()
+        .map(|(index, expr)| ConstantCondition {
+            kind: "invariant",
+            name: condition_name(&spec.invariant_names, index),
+            expr,
+        });
+    for invariant in invariants {
+        match evaluate(invariant.expr) {
+            Some(Value::Bool(true)) => {}
+            Some(value) => return Err(false_condition(invariant, &value)),
+            None => needs_init = true,
         }
-        let description = condition.description;
-        let message = match eval(condition.expr, &mut domains.clone(), defs) {
-            Ok(Value::Bool(true)) => continue,
-            Ok(Value::Bool(false)) => format!("{description} is equal to FALSE"),
-            Ok(_) if condition.invariant => {
-                return CheckResult::PrepareError(PrepareSpecError::MissingInit);
-            }
-            Ok(other) => format!("{description} is {}, not a Boolean", format_value(&other)),
-            Err(error) => format!("{description} cannot be evaluated: {error}"),
-        };
-        return CheckResult::PrepareError(PrepareSpecError::FalseConstant(message));
     }
-    CheckResult::Ok(CheckStats::default())
+    let properties = spec
+        .safety_properties
+        .iter()
+        .filter_map(|property| match property {
+            SafetyProperty::Init { name, predicate } => Some(ConstantCondition {
+                kind: "property",
+                name: name.to_string(),
+                expr: predicate,
+            }),
+            SafetyProperty::Action { .. } => None,
+        });
+    for property in properties {
+        match evaluate(property.expr) {
+            Some(Value::Bool(true)) => {}
+            Some(value @ Value::Bool(false)) => return Err(false_condition(property, &value)),
+            _ => needs_init = true,
+        }
+    }
+    let constraints = config
+        .state_constraints
+        .iter()
+        .enumerate()
+        .map(|(index, expr)| ConstantCondition {
+            kind: "constraint",
+            name: condition_name(&config.state_constraint_names, index),
+            expr,
+        })
+        .chain(
+            config
+                .action_constraints
+                .iter()
+                .enumerate()
+                .map(|(index, expr)| ConstantCondition {
+                    kind: "action constraint",
+                    name: condition_name(&config.action_constraint_names, index),
+                    expr,
+                }),
+        );
+    for constraint in constraints {
+        if let Some(value @ Value::Bool(false)) = evaluate(constraint.expr) {
+            return Err(false_condition(constraint, &value));
+        }
+    }
+    match (init, needs_init) {
+        (None, true) => Err(PrepareSpecError::MissingInit),
+        (init, _) => Ok(init),
+    }
 }
 
 /// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
@@ -823,8 +927,11 @@ pub fn prepare_spec(
         return Err(PrepareSpecError::MissingConstants(missing));
     }
 
+    let mut assume_domains = with_infinite_integers(&domains);
     for (idx, assume) in spec.assumes.iter().enumerate() {
-        match eval(assume, &mut domains, &defs) {
+        let value =
+            eval(assume, &mut assume_domains, &defs).or_else(|_| eval(assume, &mut domains, &defs));
+        match value {
             Ok(Value::Bool(true)) => {}
             Ok(Value::Bool(false)) => return Err(PrepareSpecError::AssumeViolation(idx)),
             Ok(other) => {
@@ -838,6 +945,25 @@ pub fn prepare_spec(
     }
 
     Ok((domains, defs))
+}
+
+/// `domains` with `Nat` and `Int` as the infinite sets they are, where the run
+/// bounds them, for evaluating the ASSUMEs: they are constant, so membership in
+/// `Nat` or `Int` is decided exactly, as in TLC. An ASSUME that this makes fail
+/// to evaluate (it enumerates `Nat`, say) is evaluated over the bounded sets.
+fn with_infinite_integers(domains: &Env) -> Env {
+    let mut infinite = domains.clone();
+    let sets = [
+        ("Nat", crate::eval::bounded_nat(), IntDomain::Nat),
+        ("Int", crate::eval::bounded_int(), IntDomain::Int),
+    ];
+    for (name, bounded, domain) in sets {
+        let name: Arc<str> = Arc::from(name);
+        if domains.get(&name) == Some(&bounded) {
+            infinite.insert(name, Value::IntSet(domain));
+        }
+    }
+    infinite
 }
 
 fn needs_liveness_check(spec: &Spec, config: &CheckerConfig) -> bool {
@@ -995,18 +1121,26 @@ fn check_prepared(
         generated: 0,
     });
 
-    if spec.vars.is_empty() {
-        return check_constant_module(spec, config, &domains, &defs);
-    }
-    let init_expr = match spec.init.as_ref() {
-        Some(e) => e,
-        None => {
+    let constant_init = match spec.vars.is_empty() {
+        true => match check_constant_module(spec, config, &domains, &defs) {
+            Ok(init) => Some(init),
+            Err(error) => return CheckResult::PrepareError(error),
+        },
+        false => None,
+    };
+    let no_state = Expr::Lit(Value::Bool(false));
+    let init_expr = match (&constant_init, spec.init.as_ref()) {
+        (Some(Some(init)), _) => init,
+        (Some(None), _) => &no_state,
+        (None, Some(e)) => e,
+        (None, None) => {
             return CheckResult::PrepareError(PrepareSpecError::MissingInit);
         }
     };
-    let next_expr = match spec.next.as_ref() {
-        Some(e) => e,
-        None => {
+    let next_expr = match (spec.next.as_ref(), &constant_init) {
+        (Some(e), _) => e,
+        (None, Some(None)) => &no_state,
+        (None, _) => {
             return CheckResult::NextError(
                 EvalError::DomainError {
                     message: "missing Next definition".to_string(),
@@ -1033,7 +1167,7 @@ fn check_prepared(
         eprintln!("  Found {} initial states", initial.len());
     }
 
-    if initial.is_empty() {
+    if initial.is_empty() && !spec.vars.is_empty() {
         return CheckResult::NoInitialStates;
     }
 
@@ -4613,6 +4747,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: None,
             next: None,
@@ -4710,6 +4845,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("count"), lit_int(0))),
             next: Some(and(
@@ -4757,6 +4893,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("count"), lit_int(0))),
             next: Some(and(
@@ -4813,6 +4950,7 @@ mod tests {
             extends: vec![],
             definitions,
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(init),
             next: None,
@@ -4926,6 +5064,7 @@ mod tests {
             extends: vec![],
             definitions,
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(init),
             next: Some(next),
@@ -4969,6 +5108,7 @@ mod tests {
             extends: vec![],
             definitions,
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(init),
             next: Some(next),
@@ -5002,6 +5142,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("count"), lit_int(0))),
             next: Some(and(
@@ -5052,6 +5193,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("count"), lit_int(0))),
             next: Some(eq(
@@ -5106,6 +5248,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("count"), lit_int(0))),
             next: Some(and(
@@ -5152,6 +5295,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(and(
                 eq(var_expr("lo"), lit_int(0)),
@@ -5215,6 +5359,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("x"), lit_int(0))),
             next: Some(and(
@@ -5262,6 +5407,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("x"), lit_int(0))),
             next: Some(and(
@@ -5330,6 +5476,7 @@ mod tests {
                 (vec![], Arc::new(eq(prime_expr("x"), var_expr("x")))),
             )]),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("x"), lit_int(1))),
             next: Some(labeled_action("Action", fn_call0("Action"))),
@@ -5384,6 +5531,7 @@ mod tests {
                 ),
             )]),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: Some(eq(var_expr("x"), lit_int(0))),
             next: Some(labeled_action("Action", fn_call0("Action"))),

@@ -311,14 +311,17 @@ fn print_spec_header(spec_path: &str, spec: &Spec) {
                 .join(", ")
         );
     }
-    println!(
-        "  Variables: {}",
-        spec.vars
-            .iter()
-            .map(|s| s.as_ref())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    match spec.vars.is_empty() {
+        true => println!("  Variables: none"),
+        false => println!(
+            "  Variables: {}",
+            spec.vars
+                .iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
     if !spec.constants.is_empty() {
         println!(
             "  Constants: {}",
@@ -1025,7 +1028,9 @@ fn main() -> ExitCode {
         let mut parse_issue = false;
 
         if spec.vars.is_empty() {
-            println!("  Variables: none (a constant module, checked by its ASSUMEs)");
+            println!(
+                "  Variables: none (a module without variables, checked as TLC checks one: its ASSUMEs and the cfg conditions it evaluates as constants)"
+            );
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
@@ -1123,7 +1128,7 @@ fn main() -> ExitCode {
             match prepare_spec(&spec, &domains, Some(&PathBuf::from(&spec_path)), false) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    report_prepare_error(&error, &source, &colors);
+                    report_prepare_error(&error, &spec, &source, &colors);
                     return exit_with(error.exit_status());
                 }
             };
@@ -1657,7 +1662,7 @@ fn main() -> ExitCode {
             }
             eprintln!("{}", diag.render_colored(&source, &colors));
         }
-        CheckResult::PrepareError(error) => report_prepare_error(&error, &source, &colors),
+        CheckResult::PrepareError(error) => report_prepare_error(&error, &spec, &source, &colors),
     }
     exit_with(status)
 }
@@ -1701,7 +1706,12 @@ fn print_violations_before_end(stats: &CheckStats) {
     print_violation_breakdown(stats);
 }
 
-fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &ColorConfig) {
+fn report_prepare_error(
+    error: &PrepareSpecError,
+    spec: &Spec,
+    source: &Source,
+    colors: &ColorConfig,
+) {
     match error {
         PrepareSpecError::InstanceError(e) => {
             let diag =
@@ -1720,17 +1730,18 @@ fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &Colo
             eprintln!("{}", diag.render_colored(source, colors));
         }
         PrepareSpecError::AssumeViolation(idx) => {
+            let assume = spec.describe_assume(*idx);
             let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
                 .with_note(format!(
-                    "ASSUME constraint {} is not satisfied by current constant values",
-                    idx
+                    "{assume} is not satisfied by current constant values"
                 ))
                 .with_help("check that --constant values satisfy all ASSUME constraints");
             eprintln!("{}", diag.render_colored(source, colors));
         }
         PrepareSpecError::AssumeError(idx, e) => {
+            let assume = spec.describe_assume(*idx);
             let diag = eval_error_to_diagnostic(e)
-                .with_note(format!("error occurred while evaluating ASSUME {}", idx));
+                .with_note(format!("error occurred while evaluating {assume}"));
             eprintln!("{}", diag.render_colored(source, colors));
         }
         PrepareSpecError::InvalidSymmetry(name, reason) => {

@@ -108,25 +108,33 @@ impl Parser {
                     self.forget_theorems(&declared);
                     self.constants.extend(declared);
                 }
-                Token::Assume => {
-                    self.advance();
-                    if let Token::Ident(name) = self.peek().clone()
-                        && *self.peek_n(1) == Token::EqEq
-                    {
-                        self.advance();
-                        self.advance();
-                        let expr = self.parse_expr()?;
-                        if self.constants.contains(&name) || self.variables.contains(&name) {
-                            self.assumes.push(expr);
-                            continue;
+                Token::Assume | Token::Axiom => {
+                    let assumed = self.advance() == Token::Assume;
+                    let named = match self.peek().clone() {
+                        Token::Ident(name) if *self.peek_n(1) == Token::EqEq => {
+                            self.advance();
+                            self.advance();
+                            Some(name)
                         }
+                        _ => None,
+                    };
+                    let (line, column) = self.source.line_col(self.current_span().start);
+                    let expr = self.parse_expr()?;
+                    if let Some(name) = named
+                        && !self.constants.contains(&name)
+                        && !self.variables.contains(&name)
+                    {
                         self.theorem_names.insert(name.clone());
                         self.definitions.insert(name, expr.clone());
-                        self.assumes.push(expr);
-                        continue;
                     }
-                    let expr = self.parse_expr()?;
-                    self.assumes.push(expr);
+                    if assumed {
+                        self.assumes.push(expr);
+                        self.assume_sites.push(crate::ast::AssumeSite {
+                            module: self.module_name.clone(),
+                            line,
+                            column,
+                        });
+                    }
                 }
                 Token::Theorem | Token::Lemma => {
                     self.advance();
@@ -402,6 +410,7 @@ impl Parser {
             extends,
             definitions: all_defs,
             assumes: self.assumes.clone(),
+            assume_sites: self.assume_sites.clone(),
             instances,
             init,
             next,
