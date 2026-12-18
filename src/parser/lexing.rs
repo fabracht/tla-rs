@@ -37,11 +37,7 @@ pub struct Parser {
     /// scope here must not be inlined from the top-level definitions — the local
     /// `LET` binding shadows it, and inlining would use the wrong (top-level) body.
     pub(super) let_scope: Vec<Arc<str>>,
-    /// The `LET` instances in scope: the name each is written by, its alias,
-    /// and the [`Self::enabled_depth`] its `LET` is at.
-    pub(super) let_instances: Vec<(Arc<str>, Arc<str>, usize)>,
-    /// How many `ENABLED` operands enclose the expression being parsed.
-    pub(super) enabled_depth: usize,
+    pub(super) let_instances: Vec<(Arc<str>, Arc<str>)>,
     pub(super) let_arities: Vec<(Arc<str>, usize)>,
     pub(super) call_arguments: Option<(usize, usize)>,
     /// Bullet columns of the junction lists whose items are currently being
@@ -159,7 +155,6 @@ impl Parser {
             fresh_counter: 0,
             let_scope: Vec::new(),
             let_instances: Vec::new(),
-            enabled_depth: 0,
             let_arities: Vec::new(),
             call_arguments: None,
             list_col_stack: Vec::new(),
@@ -199,43 +194,8 @@ impl Parser {
     pub(super) fn let_instance_alias(&self, name: &str) -> Option<Arc<str>> {
         self.let_instances
             .iter()
-            .find(|(local, ..)| local.as_ref() == name)
-            .map(|(_, alias, _)| alias.clone())
-    }
-
-    /// The alias a use of the `LET` instance `name` refers to. Inside an
-    /// `ENABLED` the `LET` encloses, TLC evaluates the instance before
-    /// `ENABLED`, so such a use refers to a copy of the instance under
-    /// [`crate::ast::evaluated_let_instance_alias`], which `ENABLED` written in
-    /// an instanced module does not abstract.
-    pub(super) fn let_instance_reference(&mut self, name: &str) -> Option<Arc<str>> {
-        let (alias, depth) = self
-            .let_instances
-            .iter()
-            .find(|(local, ..)| local.as_ref() == name)
-            .map(|(_, alias, depth)| (alias.clone(), *depth))?;
-        if self.enabled_depth <= depth {
-            return Some(alias);
-        }
-        let evaluated = crate::ast::evaluated_let_instance_alias(&alias);
-        let declared =
-            |instance: &InstanceDecl, alias: &Arc<str>| instance.alias.as_ref() == Some(alias);
-        if !self
-            .instances
-            .iter()
-            .any(|instance| declared(instance, &evaluated))
-        {
-            let copy = self
-                .instances
-                .iter()
-                .find(|instance| declared(instance, &alias))
-                .map(|instance| InstanceDecl {
-                    alias: Some(evaluated.clone()),
-                    ..instance.clone()
-                });
-            self.instances.extend(copy);
-        }
-        Some(evaluated)
+            .find(|(local, _)| local.as_ref() == name)
+            .map(|(_, alias)| alias.clone())
     }
 
     pub fn warnings(&self) -> &[Spanned<String>] {

@@ -8159,8 +8159,10 @@ fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions(
 
 /// `ENABLED` in an instanced module, read through an invariant or an operator
 /// argument, binds the module's own variables (#533), also in an infix
-/// operator's definition (`EnabledInfix`). TLC finds no error, with these
-/// distinct states.
+/// operator's definition (`EnabledInfix`), and leaves a constant named like an
+/// infix operator of the module to its substitution
+/// (`EnabledConstantNamedLikeOperator`, `CONSTANT prec` with `a \prec b`). TLC
+/// finds no error, with these distinct states.
 #[test]
 fn test_should_pass_enabled_over_the_variables_of_an_instance() {
     for (name, states) in [
@@ -8168,6 +8170,7 @@ fn test_should_pass_enabled_over_the_variables_of_an_instance() {
         ("EnabledConstant", 3),
         ("PrimedArgument", 4),
         ("EnabledInfix", 3),
+        ("EnabledConstantNamedLikeOperator", 3),
     ] {
         let path = format!("test_cases/should_pass/instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -8179,15 +8182,18 @@ fn test_should_pass_enabled_over_the_variables_of_an_instance() {
 
 /// TLC reports the invariant violated by a trace of this length: `ENABLED` in
 /// the instanced module is true where its variables may take any next value
-/// (#533), except over a `LET` instance whose `LET` encloses the `ENABLED`,
-/// which TLC evaluates with the `WITH` substitutions first, so that
-/// `EnabledLetInstanceOutside` asks whether `0' = 0 + 1` can hold.
+/// (#533), except over an instance a `LET` declares, where the `WITH`
+/// substitutions are applied first, so that `EnabledLetInstanceOutside` asks
+/// whether `0' = 0 + 1` can hold, and `EnabledLetInstanceInside`, with the
+/// `LET` inside the `ENABLED`, whether `0' = 0 + 1 /\ ~ENABLED (0' = 0 + 1)`
+/// can.
 #[test]
 fn test_should_violate_enabled_over_the_variables_of_an_instance() {
     for (name, trace) in [
         ("EnabledMappedToConstant", 1),
         ("EnabledNested", 2),
         ("EnabledLetInstanceOutside", 1),
+        ("EnabledLetInstanceInside", 1),
     ] {
         let path = format!("test_cases/should_violate/instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -8207,9 +8213,7 @@ fn test_should_violate_enabled_over_the_variables_of_an_instance() {
 /// named, unnamed, `LET` and parameterized instance of the module, a `WITH`
 /// through a definition, a path `J!K`, an instance declared in an extended
 /// module, also with the `ENABLED` written there (`EnabledExtendedDefinition`),
-/// a parameterized `J`, a module variable named like the root's, and a `LET`
-/// instance inside the `ENABLED` or its operator (`EnabledLetInside`, whose
-/// `ENABLED` inside the `LET` of `J` sees `J`'s `WITH` substituted first).
+/// a parameterized `J`, and a module variable named like the root's.
 #[test]
 fn test_should_pass_enabled_of_an_instance_declared_in_an_instanced_module() {
     for name in [
@@ -8225,7 +8229,6 @@ fn test_should_pass_enabled_of_an_instance_declared_in_an_instanced_module() {
         "EnabledNestedParameterizedUnnamed",
         "EnabledSameName",
         "EnabledExtendedDefinition",
-        "EnabledLetInside",
     ] {
         let path = format!("test_cases/should_pass/nested_instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -8288,6 +8291,72 @@ fn test_should_error_enabled_of_an_instance_naming_the_written_variable() {
             }
             other => panic!("{name}: TLC reports an error, got: {other:?}"),
         }
+    }
+}
+
+/// An operator missing from an instance the instanced module declares, used
+/// inside `ENABLED` (TLC rejects the spec), is reported with the instance named
+/// as written, not by the twin `ENABLED` reaches it through.
+#[test]
+fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance() {
+    let path =
+        "test_cases/should_error/instance_enabled_missing_operator/EnabledMissingOperator.tla";
+    match check_spec_file(Path::new(path)) {
+        CheckResult::InvariantError(error, ..) => {
+            let message = tla_checker::checker::format_eval_error(&error);
+            assert!(
+                message.contains("operator Missing not found in instance I!J"),
+                "{message}"
+            );
+            assert!(!message.contains('$'), "{message}");
+        }
+        other => panic!("TLC reports an error, got: {other:?}"),
+    }
+}
+
+/// `ENABLED` or fairness written in an instanced module whose action is that
+/// of an instance a `LET` declares, under an instance that maps a variable to
+/// a constant, in a `PROPERTY`: TLC evaluates such an instance differently
+/// along different evaluation paths, so tla-rs refuses the property rather than
+/// guess (TLC finds no error in `LetEnabledProperty` and reports `Ref` violated
+/// in the other two).
+#[test]
+fn test_should_error_property_through_a_let_instance_of_an_instance() {
+    let expected =
+        "has a fairness condition or ENABLED over the variables of an instance that maps them";
+    for name in ["LetEnabledProperty", "LetTemporalProperty"] {
+        let path = format!("test_cases/should_error/instance_let_enabled/{name}.tla");
+        let path = Path::new(&path);
+        let input = fs::read_to_string(path).unwrap();
+        let mut spec = parse(&input).expect("spec parses");
+        tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+        let cfg = parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap())
+            .expect("cfg parses");
+        let mut config = CheckerConfig {
+            spec_path: Some(path.to_path_buf()),
+            ..Default::default()
+        };
+        let Err(message) = apply_config(
+            &cfg,
+            &mut spec,
+            &mut Env::new(),
+            &mut config,
+            &[],
+            &[],
+            false,
+        ) else {
+            panic!("{name}: the property must be refused");
+        };
+        assert!(message.contains(expected), "{name}: {message}");
+    }
+    let path = "test_cases/should_error/instance_let_enabled/LetFairnessProperty.tla";
+    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
+        CheckResult::LivenessError(error, _) => {
+            let message = tla_checker::checker::format_eval_error(&error.error);
+            assert!(message.contains(expected), "{message}");
+            assert_eq!(error.property.as_deref(), Some("Ref"));
+        }
+        other => panic!("LetFairnessProperty must be refused, got: {other:?}"),
     }
 }
 

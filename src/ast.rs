@@ -623,28 +623,24 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
         .is_some_and(|last| last.contains('@'))
 }
 
-const EVALUATED_LET_INSTANCE: &str = "@evaluated";
-
-/// The alias of the copy of the `LET` instance `alias` that the uses inside an
-/// `ENABLED` the `LET` encloses refer to: TLC evaluates such an instance before
-/// `ENABLED`, with the substitutions of an instance around it applied first.
-pub fn evaluated_let_instance_alias(alias: &str) -> Arc<str> {
-    format!("{alias}{EVALUATED_LET_INSTANCE}").into()
-}
-
-/// Whether the instance path or key `alias` goes through an
-/// [`evaluated_let_instance_alias`], which `ENABLED` and fairness written in an
-/// instanced module leave as it is.
-pub fn is_evaluated_let_instance_alias(alias: &str) -> bool {
-    alias.contains(EVALUATED_LET_INSTANCE)
-}
-
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')
         .map(|part| part.split('@').next().unwrap_or(part))
+        .map(crate::substitution::InstanceAbstraction::written_key)
         .collect::<Vec<_>>()
         .join("!")
+}
+
+/// The name the definition under `key` is written by: `key` without the
+/// instance of an [`instance_key`] and without the suffix of an abstract copy
+/// ([`crate::substitution::InstanceAbstraction::abstract_key`]).
+pub fn definition_display(key: &str) -> &str {
+    let key = crate::substitution::InstanceAbstraction::written_key(key);
+    match key.split_once('.') {
+        Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
+        _ => key,
+    }
 }
 
 /// The name under which a substitution renames the infix operator `\name`,
@@ -670,6 +666,7 @@ pub struct LivenessProperty {
     pub name: Arc<str>,
     pub formula: Expr,
     pub from_specification: bool,
+    pub unsupported: Option<String>,
 }
 
 /// The non-liveness parts of a cfg `PROPERTY`, checked during the safety search as
@@ -1063,6 +1060,7 @@ pub enum PropertyPart {
     /// Everything else: in the form `liveness::find_violation` checks, or as written
     /// for the tableau checker.
     Liveness(Expr),
+    UnsupportedLiveness(Expr, String),
 }
 
 /// Split a cfg `PROPERTY` into what is checked and how. Every conjunct is an
@@ -1093,6 +1091,7 @@ pub fn classify_property(
         instances,
         mode,
         unsupported: std::cell::RefCell::new(None),
+        unsupported_liveness: std::cell::RefCell::new(None),
     };
     let normalized = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
     if let Some(message) = normalizer.unsupported.take() {
@@ -1102,7 +1101,18 @@ pub fn classify_property(
     let mut parts = Vec::new();
     let mut levels = crate::level::LevelAnalysis::new(vars, defs);
     classify_into(&normalized, mode, &mut levels, &mut parts)?;
-    Ok(parts)
+    Ok(match normalizer.unsupported_liveness.take() {
+        Some(message) => parts
+            .into_iter()
+            .map(|part| match part {
+                PropertyPart::Liveness(formula) => {
+                    PropertyPart::UnsupportedLiveness(formula, message.clone())
+                }
+                other => other,
+            })
+            .collect(),
+        None => parts,
+    })
 }
 
 /// `expr` with the operators and `LET` definitions whose bodies are temporal expanded
@@ -1114,6 +1124,7 @@ pub fn inline_temporal_definitions(expr: &Expr, vars: &[Arc<str>], defs: &Defini
         instances: &InstanceDefinitions::default(),
         mode: Classification::Syntactic,
         unsupported: std::cell::RefCell::new(None),
+        unsupported_liveness: std::cell::RefCell::new(None),
     };
     normalizer.normalize(expr, &[], &mut Vec::new(), 0)
 }
@@ -1122,6 +1133,7 @@ pub fn inline_temporal_definitions(expr: &Expr, vars: &[Arc<str>], defs: &Defini
 pub struct InstanceDefinitions {
     pub resolved: BTreeMap<Arc<str>, DefinitionMap>,
     pub parameterized: crate::eval::ParameterizedInstances,
+    pub renaming_variables: BTreeSet<Arc<str>>,
     pub resolution_error: Option<String>,
     pub unresolved: BTreeMap<Arc<str>, String>,
 }
@@ -1153,6 +1165,7 @@ struct Normalizer<'a> {
     instances: &'a InstanceDefinitions,
     mode: Classification,
     unsupported: std::cell::RefCell<Option<String>>,
+    unsupported_liveness: std::cell::RefCell<Option<String>>,
 }
 
 impl Normalizer<'_> {
@@ -1317,6 +1330,33 @@ impl Normalizer<'_> {
         let merged = crate::eval::with_instance_definitions(self.defs, &alias, &instance_defs);
         if !crate::eval::reaches_temporal(body, &merged) {
             return call.clone();
+        }
+        if !self.instances.renaming_variables.contains(&alias) {
+            let name = instance_display(&alias);
+            let message = || {
+                format!(
+                    "`{name}!{op}` has a fairness condition or ENABLED over the variables of an \
+                     instance that maps them to expressions rather than to distinct variables, \
+                     through an instance a LET declares, which tla-rs does not support yet"
+                )
+            };
+            let refers = |pred: &dyn Fn(&Expr) -> bool| {
+                crate::eval::refers_through_definitions(body, &merged, pred)
+            };
+            let through_let_instance =
+                |action: &Expr| crate::eval::refers_to_let_instance(action, &merged);
+            if refers(&|e| matches!(e, Expr::EnabledOp(action) if through_let_instance(action))) {
+                self.unsupported.borrow_mut().get_or_insert_with(message);
+                return call.clone();
+            }
+            if refers(&|e| {
+                matches!(e, Expr::WeakFairness(_, action) | Expr::StrongFairness(_, action)
+                    if through_let_instance(action))
+            }) {
+                self.unsupported_liveness
+                    .borrow_mut()
+                    .get_or_insert_with(message);
+            }
         }
         let prefix = instance_key(&alias, "");
         let qualified: Vec<(Arc<str>, Expr)> = instance_defs
@@ -1631,7 +1671,9 @@ fn classify_into(
                         };
                         parts.push(PropertyPart::Liveness(bind(temporal)));
                     }
-                    PropertyPart::Liveness(_) => has_liveness = true,
+                    PropertyPart::Liveness(_) | PropertyPart::UnsupportedLiveness(_, _) => {
+                        has_liveness = true
+                    }
                 }
             }
             if has_liveness {

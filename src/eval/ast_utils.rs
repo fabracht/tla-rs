@@ -799,6 +799,22 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
+/// Whether `expr`, or a definition of `defs` it uses, refers to an instance a
+/// `LET` declares ([`crate::ast::is_let_instance_alias`]).
+pub(crate) fn refers_to_let_instance(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &names_let_instance)
+}
+
+/// Whether `expr` names an instance a `LET` declares, or calls an operator of
+/// one.
+pub(crate) fn names_let_instance(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(name) | Expr::FnCall(name, _) => crate::ast::is_let_instance_alias(name),
+        Expr::QualifiedCall(instance, ..) => names_let_instance(instance),
+        _ => false,
+    }
+}
+
 /// Whether `body` reads `name` inside an `ENABLED`, directly, through a `LET`
 /// name bound to an expression of it, or through the parameter of an operator of
 /// `defs` or of an instance it is passed to (`Apply(G, x')` with

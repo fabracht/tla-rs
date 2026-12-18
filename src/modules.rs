@@ -1642,8 +1642,7 @@ impl InstanceResolver {
                     instance
                         .instances
                         .iter()
-                        .filter_map(|nested| nested.alias.clone())
-                        .filter(|alias| !crate::ast::is_evaluated_let_instance_alias(alias)),
+                        .filter_map(|nested| nested.alias.clone()),
                 );
                 inner.scoped.extend(instance.scoped);
                 inner.links.extend(instance.links);
@@ -1724,7 +1723,6 @@ impl InstanceResolver {
         let own_twin = |head: &Arc<str>| {
             own_instances
                 .iter()
-                .filter(|_| !crate::ast::is_evaluated_let_instance_alias(head))
                 .find(|(_, nested)| nested.alias.as_ref() == Some(head))
                 .map(|(key, _)| InstanceAbstraction::abstract_key(key))
         };
@@ -1732,12 +1730,12 @@ impl InstanceResolver {
             .and_then(|scope_vars| {
                 InstanceAbstraction::new(
                     &module_vars,
+                    &declared,
                     substitutions,
                     scope_vars,
                     &format!("{name}#{copy}"),
                     in_scope
                         .iter()
-                        .filter(|link| !crate::ast::is_evaluated_let_instance_alias(&link.key))
                         .map(|link| {
                             let body = definitions
                                 .get(&link.name)
@@ -1765,6 +1763,23 @@ impl InstanceResolver {
                     .values()
                     .chain(inner.scoped.values())
                     .any(|(_, body)| abstraction.applies_to(body))
+            })
+            .map(|abstraction| {
+                let visible: DefinitionMap = inner
+                    .scoped
+                    .iter()
+                    .map(|(key, definition)| (key.clone(), definition.clone()))
+                    .chain(in_scope.iter().filter_map(|link| {
+                        let definition = inner.scoped.get(&link.key)?;
+                        Some((link.name.clone(), definition.clone()))
+                    }))
+                    .chain(
+                        definitions
+                            .iter()
+                            .map(|(name, definition)| (name.clone(), definition.clone())),
+                    )
+                    .collect();
+                abstraction.with_definitions(&visible)
             });
         let substitute = || {
             (
@@ -1866,6 +1881,7 @@ fn definitions_abstraction(
 ) -> Option<InstanceAbstraction> {
     InstanceAbstraction::new(
         &module.vars,
+        &module.constants,
         substitutions,
         scope_vars,
         alias,
@@ -1874,6 +1890,7 @@ fn definitions_abstraction(
             .map(|(key, definition)| (key.clone(), key.clone(), zero_arity_body(definition))),
         instances,
     )
+    .map(|abstraction| abstraction.with_definitions(definitions))
 }
 
 /// Each definition `links` import into a module that does not define the name
@@ -2081,14 +2098,6 @@ fn nested_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
 /// in that module reaches `J` through (see [`InstanceAbstraction`]).
 fn twin_alias(outer: &Arc<str>, inner: &Arc<str>) -> Arc<str> {
     InstanceAbstraction::abstract_key(&nested_alias(outer, inner))
-}
-
-/// What `ENABLED` written in the module of the instance `outer` reaches the
-/// path starting from its named instance `head` through: the abstract twin, or
-/// `None` for an instance TLC evaluates before `ENABLED`
-/// ([`crate::ast::evaluated_let_instance_alias`]).
-fn twin_path_alias(outer: &Arc<str>, head: &Arc<str>) -> Option<Arc<str>> {
-    (!crate::ast::is_evaluated_let_instance_alias(head)).then(|| twin_alias(outer, head))
 }
 
 /// The variables in scope where the `WITH` expressions of an instance with the
@@ -2356,7 +2365,7 @@ pub fn declared_instances(
             .cloned()
             .chain(path_renames(
                 &paths,
-                |head| twin_path_alias(outer, head),
+                |head| Some(twin_alias(outer, head)),
                 &inst.params,
             ))
             .collect();
@@ -2433,7 +2442,7 @@ pub fn resolve_instance_list(
                     );
                     (
                         path_renames(&paths, |head| Some(nested_alias(outer, head)), &inst.params),
-                        path_renames(&paths, |head| twin_path_alias(outer, head), &inst.params),
+                        path_renames(&paths, |head| Some(twin_alias(outer, head)), &inst.params),
                     )
                 }
                 None => (Vec::new(), Vec::new()),

@@ -758,6 +758,7 @@ impl Parser {
                 name: name.clone(),
                 formula,
                 from_specification: true,
+                unsupported: None,
             }));
         for warning in warnings {
             self.warnings

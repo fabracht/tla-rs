@@ -750,6 +750,13 @@ pub fn is_value_definition(name: &str) -> bool {
     name.ends_with(VALUE_DEFINITION_SUFFIX)
 }
 
+/// Whether `name` is a definition the spec declares, rather than one made for
+/// a cfg value ([`is_value_definition`]) or an abstract copy of an instance's
+/// definition ([`crate::substitution::InstanceAbstraction::abstract_key`]).
+pub fn is_declared_definition(name: &str) -> bool {
+    !is_value_definition(name) && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
+}
+
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
@@ -1402,7 +1409,7 @@ fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
         ..InstanceDefinitions::default()
     };
     match resolution {
-        Ok(Ok((resolved, parameterized, _))) => {
+        Ok(Ok((resolved, parameterized, instance_vars))) => {
             let unresolved = spec
                 .instances
                 .iter()
@@ -1419,6 +1426,7 @@ fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
                 })
                 .collect();
             InstanceDefinitions {
+                renaming_variables: instances_renaming_variables(spec, &instance_vars),
                 resolved,
                 parameterized,
                 resolution_error: None,
@@ -1430,6 +1438,42 @@ fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
         Err(crate::checker::PrepareSpecError::InstanceError(error)) => failure(error.to_string()),
         Err(error) => failure(format!("could not resolve instances: {error:?}")),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instances_renaming_variables(
+    spec: &Spec,
+    instance_vars: &BTreeMap<Arc<str>, Vec<Arc<str>>>,
+) -> BTreeSet<Arc<str>> {
+    spec.instances
+        .iter()
+        .filter(|instance| instance.params.is_empty())
+        .filter_map(|instance| {
+            let alias = instance.alias.clone()?;
+            let module_vars = instance_vars.get(&alias)?;
+            let substituted = |var: &Arc<str>| {
+                instance
+                    .substitutions
+                    .iter()
+                    .find(|(name, _)| name == var)
+                    .map(|(_, expr)| expr)
+            };
+            let targets: Option<BTreeSet<&Arc<str>>> = module_vars
+                .iter()
+                .map(|var| {
+                    let target = match substituted(var) {
+                        None => Some(var),
+                        Some(Expr::Var(name)) => Some(name),
+                        Some(_) => None,
+                    };
+                    target.filter(|name| spec.vars.contains(*name))
+                })
+                .collect();
+            targets
+                .is_some_and(|targets| targets.len() == module_vars.len())
+                .then_some(alias)
+        })
+        .collect()
 }
 
 pub fn apply_config(
@@ -1836,7 +1880,16 @@ fn add_property_parts(spec: &mut Spec, name: &Arc<str>, parts: Vec<PropertyPart>
                 name: name.clone(),
                 formula,
                 from_specification: false,
+                unsupported: None,
             }),
+            PropertyPart::UnsupportedLiveness(formula, message) => {
+                spec.liveness_properties.push(LivenessProperty {
+                    name: name.clone(),
+                    formula,
+                    from_specification: false,
+                    unsupported: Some(message),
+                })
+            }
         }
     }
     if let Some(predicate) = invariant {

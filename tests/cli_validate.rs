@@ -205,3 +205,17 @@ fn validate_reports_unparsed_definitions_in_definition_order() {
     );
     assert!(position("DeclaredTwiceInOne") < usize::MAX, "{stderr}");
 }
+
+#[test]
+fn validate_counts_the_definitions_an_unnamed_instance_declares_once() {
+    let output = validate(
+        "test_cases/should_pass/nested_instance_enabled",
+        "EnabledUnnamed.tla",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Definitions: 9 declared"),
+        "stdout: {stdout}"
+    );
+}

@@ -119,12 +119,15 @@ fn substitute_operator(
 /// substituted, `ENABLED A` becomes [`Expr::InstanceEnabled`] of the abstract
 /// `A`. When the `WITH` maps some variable to an expression rather than to a
 /// distinct variable, `WF_v(A)` and `SF_v(A)` become their definitions with that
-/// `ENABLED`; otherwise they only rename variables, and are kept.
+/// `ENABLED`; otherwise they only rename variables, and are kept. An `ENABLED`,
+/// `WF` or `SF` whose action refers to an instance a `LET` declares is
+/// substituted as written ([`InstanceAbstraction::with_definitions`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstanceAbstraction {
     fresh: Vec<(Arc<str>, Arc<str>)>,
     renames: Vec<(Arc<str>, Expr)>,
     expands_fairness: bool,
+    let_instance_definitions: std::collections::BTreeSet<Arc<str>>,
 }
 
 /// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
@@ -225,13 +228,16 @@ pub type AbstractedDefinition = (Arc<str>, Arc<str>, Option<Arc<Expr>>);
 
 impl InstanceAbstraction {
     /// The abstraction of the instance of a module with the variables
-    /// `module_vars`, instanced with `substitutions` from a module with the
-    /// variables `scope_vars`; `None` when the module has no variable. Fairness
-    /// is expanded unless each variable keeps its name or is mapped to a
-    /// distinct variable of `scope_vars`. `definitions` gives, for each name
-    /// the module's definitions refer to a definition by, as an identifier or as
-    /// an infix operator, the key of that definition and its body when it takes
-    /// no parameter. A definition whose body is a variable or a tuple of them,
+    /// `module_vars` and the constants `constants`, instanced with
+    /// `substitutions` from a module with the variables `scope_vars`; `None`
+    /// when the module has no variable. Fairness is expanded unless each
+    /// variable keeps its name or is mapped to a distinct variable of
+    /// `scope_vars`. `definitions` gives, for each name the module's
+    /// definitions refer to a definition by, as an identifier or as an infix
+    /// operator, the key of that definition and its body when it takes no
+    /// parameter; an identifier the module declares as a variable or constant
+    /// names that, and only the infix operator of that name is the
+    /// definition. A definition whose body is a variable or a tuple of them,
     /// as `vars == <<x, y>>`, is replaced by that body over the fresh
     /// variables, so `UNCHANGED vars` and the subscript `_vars` name variables.
     /// The fresh variable names start with `prefix`
@@ -241,6 +247,7 @@ impl InstanceAbstraction {
     /// variables and the abstract copies.
     pub fn new(
         module_vars: &[Arc<str>],
+        constants: &[Arc<str>],
         substitutions: &[(Arc<str>, Expr)],
         scope_vars: &[Arc<str>],
         prefix: &str,
@@ -265,32 +272,28 @@ impl InstanceAbstraction {
             .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
             .collect();
         let definitions: Vec<AbstractedDefinition> = definitions.into_iter().collect();
-        let renamed_vars = fresh.iter().filter(|(var, name)| var != name).count();
         let mut renames: Vec<(Arc<str>, Expr)> = fresh
             .iter()
             .filter(|(var, name)| var != name)
             .map(|(var, name)| (var.clone(), Expr::Var(name.clone())))
-            .chain(
-                definitions
-                    .iter()
-                    .map(|(name, key, _)| (name.clone(), Expr::Var(Self::abstract_key(key)))),
+            .collect();
+        let mut tuples: Vec<(usize, Arc<Expr>)> = Vec::new();
+        for (name, key, body) in &definitions {
+            if module_vars.contains(name) || constants.contains(name) {
+                continue;
+            }
+            if let Some(body) = body.as_ref().filter(|body| is_variable_tuple(body)) {
+                tuples.push((renames.len(), body.clone()));
+            }
+            renames.push((name.clone(), Expr::Var(Self::abstract_key(key))));
+        }
+        renames.extend(definitions.iter().map(|(name, key, _)| {
+            (
+                crate::ast::infix_key(name),
+                Expr::Var(Self::abstract_key(key)),
             )
-            .chain(definitions.iter().map(|(name, key, _)| {
-                (
-                    crate::ast::infix_key(name),
-                    Expr::Var(Self::abstract_key(key)),
-                )
-            }))
-            .chain(instances)
-            .collect();
-        let tuples: Vec<(usize, Arc<Expr>)> = definitions
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (_, _, body))| {
-                let body = body.as_ref().filter(|body| is_variable_tuple(body))?;
-                Some((renamed_vars + index, body.clone()))
-            })
-            .collect();
+        }));
+        renames.extend(instances);
         for _ in 0..=tuples.len() {
             let replaced: Vec<(usize, Expr)> = tuples
                 .iter()
@@ -310,6 +313,36 @@ impl InstanceAbstraction {
             fresh,
             renames,
             expands_fairness: !renaming,
+            let_instance_definitions: std::collections::BTreeSet::new(),
+        })
+    }
+
+    /// This abstraction for an instance whose definitions, by the names they
+    /// refer to each other by, are `definitions`. TLC evaluates an instance a
+    /// `LET` declares in an instanced module differently depending on the
+    /// evaluation path, so an `ENABLED` or fairness condition whose action
+    /// refers to one, directly or through `definitions`, is left with the
+    /// substitutions applied first, as before `ENABLED` was abstracted.
+    pub fn with_definitions(self, definitions: &crate::eval::Definitions) -> Self {
+        let let_instance_definitions = definitions
+            .iter()
+            .filter(|(_, (_, body))| crate::eval::refers_to_let_instance(body, definitions))
+            .map(|(name, _)| name.clone())
+            .collect();
+        Self {
+            let_instance_definitions,
+            ..self
+        }
+    }
+
+    /// Whether `action` refers to an instance a `LET` declares, directly or
+    /// through a definition [`InstanceAbstraction::with_definitions`] found to
+    /// refer to one.
+    fn refers_to_let_instance(&self, action: &Expr) -> bool {
+        crate::eval::refers_through_definitions(action, &crate::eval::Definitions::new(), &|e| {
+            crate::eval::names_let_instance(e)
+                || matches!(e, Expr::Var(name) | Expr::FnCall(name, _)
+                    if self.let_instance_definitions.contains(name))
         })
     }
 
@@ -327,6 +360,11 @@ impl InstanceAbstraction {
     /// the alias of the abstract twin of the instance with the alias `key`.
     pub fn abstract_key(key: &str) -> Arc<str> {
         Arc::from(format!("{key}{ABSTRACT_SUFFIX}"))
+    }
+
+    /// `key` without the suffix [`InstanceAbstraction::abstract_key`] adds.
+    pub fn written_key(key: &str) -> &str {
+        key.strip_suffix(ABSTRACT_SUFFIX).unwrap_or(key)
     }
 
     /// Whether `key` is an [`InstanceAbstraction::abstract_key`].
@@ -1221,6 +1259,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(r, subs)),
         ),
         Expr::WeakFairness(subscript, action) => match abstraction_in_scope() {
+            Some(abstraction) if abstraction.refers_to_let_instance(action) => {
+                without_abstraction(|| substitute_node(expr, subs))
+            }
             Some(abstraction) if abstraction.expands_fairness => {
                 abstraction.fairness(Fairness::Weak, subscript, action, subs)
             }
@@ -1230,6 +1271,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             ),
         },
         Expr::StrongFairness(subscript, action) => match abstraction_in_scope() {
+            Some(abstraction) if abstraction.refers_to_let_instance(action) => {
+                without_abstraction(|| substitute_node(expr, subs))
+            }
             Some(abstraction) if abstraction.expands_fairness => {
                 abstraction.fairness(Fairness::Strong, subscript, action, subs)
             }
@@ -1247,6 +1291,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(subscript, subs)),
         ),
         Expr::EnabledOp(e) => match abstraction_in_scope() {
+            Some(abstraction) if abstraction.refers_to_let_instance(e) => {
+                without_abstraction(|| substitute_node(expr, subs))
+            }
             Some(abstraction) => abstraction.enabled(e, subs),
             None => Expr::EnabledOp(Box::new(substitute_expr(e, subs))),
         },
@@ -1368,6 +1415,14 @@ mod tests {
         let expr = Expr::Let(var("G"), Box::new(Expr::Var(var("F"))), Box::new(body));
         let lambda = Expr::Lambda(vec![var("v")], Box::new(Expr::Var(var("v"))));
         assert_eq!(substitute_expr(&expr, &[(var("F"), lambda)]), lit_int(1));
+    }
+
+    #[test]
+    fn an_abstract_copy_and_twin_are_shown_by_their_written_names() {
+        assert_eq!(crate::ast::definition_display("I.prec$abstract"), "prec");
+        assert_eq!(crate::ast::definition_display("I.prec"), "prec");
+        assert_eq!(crate::ast::definition_display(".."), "..");
+        assert_eq!(crate::ast::instance_display("I!J$abstract"), "I!J");
     }
 
     fn var(name: &str) -> Arc<str> {

@@ -42,6 +42,18 @@ fn validate_spec_returns_summary_for_valid_spec() {
 }
 
 #[test]
+fn validate_spec_counts_the_definitions_an_unnamed_instance_declares_once() {
+    let out = runner::validate_spec(&ValidateSpecInput {
+        spec_path: pass_spec("nested_instance_enabled/EnabledUnnamed"),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    assert!(matches!(out.status, ValidationStatus::Ok));
+    assert_eq!(out.spec.expect("spec summary").definition_count, 9);
+}
+
+#[test]
 fn validate_spec_reports_what_the_tableau_engine_cannot_check() {
     let validate = |spec: &str, config: &str| {
         runner::validate_spec(&ValidateSpecInput {
