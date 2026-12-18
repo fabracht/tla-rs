@@ -63,25 +63,6 @@ pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs))
 }
 
-/// `I!op(a, b)` where the instanced module does not define `op`, for an infix
-/// operator of a standard module that a module may also define (`\o` of
-/// Sequences, `:>` and `@@` of TLC, `(+)` and `(-)` of Bags): the standard
-/// `a op b`, which the module gets from the standard module it extends.
-fn standard_infix_application(op: &str, args: &[Expr]) -> Option<Expr> {
-    let [left, right] = args else {
-        return None;
-    };
-    let (left, right) = (Box::new(left.clone()), Box::new(right.clone()));
-    Some(match op {
-        "o" => Expr::Concat(left, right),
-        ":>" => Expr::SingleFn(left, right),
-        "@@" => Expr::FnMerge(left, right),
-        "oplus" => Expr::BagAdd(left, right),
-        "ominus" => Expr::BagSub(left, right),
-        _ => return None,
-    })
-}
-
 fn floor_div(a: i64, b: i64) -> Option<i64> {
     let q = a.checked_div(b)?;
     let r = a % b;
@@ -759,15 +740,12 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                     .get(instance_name)
                     .ok_or_else(|| EvalError::missing_instance(instance_name, defs, "instance"))?;
 
-                let Some((params, body)) = instance_defs.get(op) else {
-                    return match standard_infix_application(op, args) {
-                        Some(application) => eval(&application, env, defs),
-                        None => Err(EvalError::domain_error(format!(
-                            "operator {op} not found in instance {}",
-                            crate::ast::instance_display(instance_name)
-                        ))),
-                    };
-                };
+                let (params, body) = instance_defs.get(op).ok_or_else(|| {
+                    EvalError::domain_error(format!(
+                        "operator {op} not found in instance {}",
+                        crate::ast::instance_display(instance_name)
+                    ))
+                })?;
 
                 if args.len() != params.len() {
                     return Err(EvalError::domain_error(format!(
@@ -819,15 +797,12 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                         super::resolve_parameterized_defs_symbolic(param_inst, inst_args);
 
                     let scoped = crate::ast::instance_key(instance_name, op);
-                    let Some((params, body)) = instance_defs.get(&scoped) else {
-                        return match standard_infix_application(op, args) {
-                            Some(application) => eval(&application, env, defs),
-                            None => Err(EvalError::domain_error(format!(
-                                "operator {op} not found in instance {}",
-                                crate::ast::instance_display(instance_name)
-                            ))),
-                        };
-                    };
+                    let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
+                        EvalError::domain_error(format!(
+                            "operator {op} not found in instance {}",
+                            crate::ast::instance_display(instance_name)
+                        ))
+                    })?;
 
                     if args.len() != params.len() {
                         return Err(EvalError::domain_error(format!(

@@ -1341,25 +1341,27 @@ impl Parser {
         Ok(expr)
     }
 
-    /// Whether `token` is an infix operator of the standard modules that a module
-    /// cannot define in tla-rs (`+` of Naturals, `\sqsubseteq` of Bags), so that
-    /// `I!+(a, b)` is the standard `a + b` of the module `I` instances.
-    fn standard_module_infix(token: &Token) -> bool {
-        matches!(
-            token,
-            Token::Plus
-                | Token::Minus
-                | Token::Star
-                | Token::Caret
-                | Token::Lt
-                | Token::Gt
-                | Token::Le
-                | Token::Ge
-                | Token::Mod
-                | Token::Div
-                | Token::DotDot
-                | Token::SqSubseteq
-        )
+    /// The name `I!op` gives an infix operator of the standard modules that a
+    /// module cannot define in tla-rs (`+` of Naturals, `\sqsubseteq` of Bags):
+    /// the instance resolves it to the standard operator when its module imports
+    /// that standard module.
+    fn standard_module_infix(token: &Token) -> Option<Arc<str>> {
+        let name = match token {
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Caret => "^",
+            Token::Lt => "<",
+            Token::Gt => ">",
+            Token::Le => "leq",
+            Token::Ge => "geq",
+            Token::Mod => "%",
+            Token::Div => "div",
+            Token::DotDot => "..",
+            Token::SqSubseteq => "sqsubseteq",
+            _ => return None,
+        };
+        Some(Arc::from(name))
     }
 
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
@@ -1370,12 +1372,9 @@ impl Parser {
             return Ok(expr);
         }
         self.expect(Token::Bang)?;
-        if Self::standard_module_infix(self.peek())
-            && let Some(application) = self.parse_infix_operator_call()?
-        {
-            return Ok(application);
-        }
-        let op_name = match Self::infix_op_name(self.peek()) {
+        let symbol =
+            Self::infix_op_name(self.peek()).or_else(|| Self::standard_module_infix(self.peek()));
+        let op_name = match symbol {
             Some(symbol) => {
                 self.advance();
                 symbol

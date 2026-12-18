@@ -514,8 +514,9 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
 /// `I!&(a, b)`, and as an operator parameter. In prefix form `-(a, b)` is
 /// `a - b`, and an argument may bind names (`=(\A a, b \in S : P, TRUE)`);
 /// `I!+(a, b)` and `I!\o(a, b)` apply the standard operators the instanced
-/// module extends (#523, TLC: no error, distinct states as listed), under both
-/// engines.
+/// module extends (#523), and `I!\prec(a, b)`, `P(0)!\prec(a, b)` and
+/// `I!**(a, b)` the module's infix definitions (#476) (TLC: no error, distinct
+/// states as listed), under both engines.
 #[test]
 fn test_should_pass_circ_and_ampersand_on_both_engines() {
     for (fixture, distinct) in [
@@ -529,6 +530,7 @@ fn test_should_pass_circ_and_ampersand_on_both_engines() {
         ("ampersand_instance", 1),
         ("prefix_form_arguments", 1),
         ("qualified_standard_infix", 1),
+        ("qualified_custom_infix", 1),
     ] {
         let path = format!("test_cases/should_pass/circ_and_ampersand/{fixture}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -537,6 +539,50 @@ fn test_should_pass_circ_and_ampersand_on_both_engines() {
                 "{fixture} (inference engine: {inference}): TLC finds {distinct} distinct states, got: {result:?}"
             );
         }
+    }
+}
+
+/// `Op!+(a, b)` where `Op` is not an instance, `I!+(a, b)` where the module of
+/// `I` does not import Naturals, and `I!op(a, b)` where it has `op` only from a
+/// `LOCAL INSTANCE` or a `LOCAL` definition, are errors, as in SANY ("Unknown
+/// operator: `Nope!+'", "Cannot find label `+'", "Unknown operator: `I!\o'"),
+/// under both engines; the module's own uses of
+/// its `LOCAL` operators still apply them (TLC: 1 distinct state).
+#[test]
+fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
+    let fixture = |name: &str| format!("test_cases/should_error/qualified_symbol/{name}.tla");
+    for (name, message) in [
+        ("undeclared_instance", "instance Nope not found"),
+        ("record_prefix", "qualified call requires instance name"),
+        (
+            "local_instance_symbol",
+            "operator o not found in instance I",
+        ),
+        (
+            "local_infix_definition",
+            "operator prec not found in instance I",
+        ),
+        (
+            "local_symbol_parameterized",
+            "operator o not found in instance I",
+        ),
+        (
+            "standard_module_not_imported",
+            "operator + not found in instance I",
+        ),
+    ] {
+        for (inference, result) in check_on_both_engines(&fixture(name)) {
+            assert!(
+                matches!(&result, CheckResult::InvariantError(error, ..) if error.to_string().contains(message)),
+                "{name} (inference engine: {inference}): SANY rejects it, expected `{message}`, got: {result:?}"
+            );
+        }
+    }
+    for (inference, result) in check_on_both_engines(&fixture("local_definitions_used_inside")) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: TLC finds 1 distinct state, got: {result:?}"
+        );
     }
 }
 

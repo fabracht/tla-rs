@@ -705,7 +705,9 @@ pub fn resolve_spec_instances(
         }
         instances.push(inst);
     }
-    Ok(resolve_instance_list(&instances, &registry))
+    let interfaces =
+        crate::modules::instance_interfaces(&instances, spec_path, &spec.operator_overrides);
+    Ok(resolve_instance_list(&instances, &registry, &interfaces))
 }
 
 pub fn prepare_spec(
