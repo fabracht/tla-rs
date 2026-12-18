@@ -205,3 +205,21 @@ fn validate_reports_unparsed_definitions_in_definition_order() {
     );
     assert!(position("DeclaredTwiceInOne") < usize::MAX, "{stderr}");
 }
+
+#[test]
+fn validate_does_not_warn_about_an_infix_symbol_the_spec_extends() {
+    let output = validate(
+        "test_cases/should_pass/circ_and_ampersand",
+        "ampersand_extends.tla",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Warning"),
+        "`|` is defined by the extended AmpersandBase, so `Init` parses: {stderr}"
+    );
+}

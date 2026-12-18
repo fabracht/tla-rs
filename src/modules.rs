@@ -143,8 +143,12 @@ struct ParsedSource {
     source: String,
     overrides: parser::OperatorOverrides,
     symbols: BTreeSet<Arc<str>>,
-    parsed: Result<Spec, parser::ParseError>,
+    parsed: Result<ParsedModule, parser::ParseError>,
 }
+
+/// A module as [`parser::parse_with_infix_symbols`] returns it, with the
+/// warnings of its parse.
+type ParsedModule = (Spec, Vec<crate::span::Spanned<String>>);
 
 thread_local! {
     static PARSED_SOURCES: RefCell<Vec<ParsedSource>> = const { RefCell::new(Vec::new()) };
@@ -198,9 +202,8 @@ fn parse_module_source(
     source: &str,
     overrides: &parser::OperatorOverrides,
     symbols: &BTreeSet<Arc<str>>,
-) -> Result<Spec, parser::ParseError> {
-    let parse =
-        || parser::parse_with_infix_symbols(source, overrides, symbols).map(|(spec, _)| spec);
+) -> Result<ParsedModule, parser::ParseError> {
+    let parse = || parser::parse_with_infix_symbols(source, overrides, symbols);
     if SHARING_SCOPES.with(Cell::get) == 0 {
         return parse();
     }
@@ -338,7 +341,7 @@ impl ModuleRegistry {
                 ModuleError::ParseError(format!("{location}: {e}"))
             });
 
-        let mut spec = parsed?;
+        let (mut spec, _) = parsed?;
         locate_unparsed(&mut spec, &file);
         self.modules.insert(name.clone(), spec);
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
@@ -386,7 +389,7 @@ impl ModuleRegistry {
             .modules
             .get(name)
             .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(name))?;
-        let reparsed =
+        let (reparsed, _) =
             reparse_with_infix_symbols(module, &self.overrides, base_path, &source_path, symbols)?;
         self.modules.insert(name.clone(), reparsed);
         self.modules
@@ -444,7 +447,7 @@ impl ModuleRegistry {
             .collect();
         let content = read_module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut written = parse_module_source(&content, &uses_only, &BTreeSet::new())
+        let (mut written, _) = parse_module_source(&content, &uses_only, &BTreeSet::new())
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         written.operator_overrides = uses_only;
         merge_module_declarations(&mut written, base_path, source_path)?;
@@ -551,18 +554,26 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))
 }
 
-/// The `warnings` of the root's parse that still hold for `spec` once
-/// [`merge_extended_declarations`] completed it: a `/` is not integer division
-/// where `spec` extends a definition of `/`, such as the Reals module's.
-pub fn merged_warnings(
-    spec: &Spec,
+/// [`merge_extended_declarations`] of the root `spec`, whose parse gave
+/// `warnings`, with the warnings that hold for the merged `spec`: those of its
+/// last parse, which is a new one when it extends infix symbols its first parse
+/// did not know (a use of `|` it extends fails to parse without them), and no
+/// warning that a `/` is integer division where `spec` extends a definition of
+/// `/`, such as the Reals module's.
+pub fn merge_root_declarations(
+    spec: &mut Spec,
+    spec_path: &Path,
     warnings: Vec<crate::span::Spanned<String>>,
-) -> Vec<crate::span::Spanned<String>> {
+) -> (Vec<crate::span::Spanned<String>>, Result<(), String>) {
+    let (reparse_warnings, merged) =
+        sharing_module_parses(|| merge_reparsing(spec, spec_path, spec_path));
     let slash_defined = spec.infix_symbols.contains("/");
-    warnings
+    let warnings = reparse_warnings
+        .unwrap_or(warnings)
         .into_iter()
         .filter(|warning| !(slash_defined && warning.value == parser::SLASH_DIVISION_WARNING))
-        .collect()
+        .collect();
+    (warnings, merged)
 }
 
 fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
@@ -585,17 +596,17 @@ fn reparse_with_infix_symbols(
     spec_path: &Path,
     source_path: &Path,
     symbols: BTreeSet<Arc<str>>,
-) -> Result<Spec, String> {
+) -> Result<ParsedModule, String> {
     let file: Arc<str> = source_path.display().to_string().into();
     let content = read_module_source(source_path).map_err(|e| format!("{file}: {e}"))?;
     let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
-    let mut reparsed =
+    let (mut reparsed, warnings) =
         parse_module_source(&content, overrides, &symbols).map_err(|e| format!("{file}: {e}"))?;
     reparsed.operator_overrides = spec.operator_overrides.clone();
     if source_path != spec_path {
         locate_unparsed(&mut reparsed, &file);
     }
-    Ok(reparsed)
+    Ok((reparsed, warnings))
 }
 
 /// The modules `spec` reaches through `EXTENDS` and every `INSTANCE` (named,
@@ -680,6 +691,38 @@ fn merge_module_declarations(
     spec_path: &Path,
     source_path: &Path,
 ) -> Result<(), String> {
+    merge_reparsing(spec, spec_path, source_path).1
+}
+
+/// What one pass of [`merge_reparsing`] did with a module.
+enum MergePass {
+    Merged,
+    /// The module was parsed again knowing the infix symbols it extends, with
+    /// these warnings, and is merged by the next pass.
+    Reparsed(Vec<crate::span::Spanned<String>>),
+}
+
+/// [`merge_module_declarations`], with the warnings of the module's last parse
+/// when it had to be parsed again.
+fn merge_reparsing(
+    spec: &mut Spec,
+    spec_path: &Path,
+    source_path: &Path,
+) -> (
+    Option<Vec<crate::span::Spanned<String>>>,
+    Result<(), String>,
+) {
+    let mut reparse_warnings = None;
+    loop {
+        match merge_pass(spec, spec_path, source_path) {
+            Ok(MergePass::Merged) => return (reparse_warnings, Ok(())),
+            Ok(MergePass::Reparsed(warnings)) => reparse_warnings = Some(warnings),
+            Err(error) => return (reparse_warnings, Err(error)),
+        }
+    }
+}
+
+fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<MergePass, String> {
     let mut resolver = InstanceResolver::new(spec_path, spec.operator_overrides.clone());
     let mut visited = Vec::new();
     let mut declarations = Declarations::default();
@@ -701,14 +744,15 @@ fn merge_module_declarations(
     .cloned()
     .collect();
     if !inherited.is_empty() {
-        *spec = reparse_with_infix_symbols(
+        let (reparsed, warnings) = reparse_with_infix_symbols(
             spec,
             &spec.operator_overrides,
             spec_path,
             source_path,
             inherited,
         )?;
-        return merge_module_declarations(spec, spec_path, source_path);
+        *spec = reparsed;
+        return Ok(MergePass::Reparsed(warnings));
     }
     reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
 
@@ -752,7 +796,7 @@ fn merge_module_declarations(
             });
         }
     }
-    Ok(())
+    Ok(MergePass::Merged)
 }
 
 /// Points the definitions the module `spec` (read from `source_path`) holds as

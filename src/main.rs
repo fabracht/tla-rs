@@ -893,9 +893,12 @@ fn main() -> ExitCode {
     };
 
     let module_parses = tla_checker::modules::SharedModuleParses::begin();
-    let merged =
-        tla_checker::modules::merge_extended_declarations(&mut spec, Path::new(&spec_path));
-    for warning in &tla_checker::modules::merged_warnings(&spec, parse_warnings) {
+    let (warnings, merged) = tla_checker::modules::merge_root_declarations(
+        &mut spec,
+        Path::new(&spec_path),
+        parse_warnings,
+    );
+    for warning in &warnings {
         eprintln!("  Warning: {}", warning.value);
         if warning.span != tla_checker::span::Span::default() {
             let (line, column) = source.line_char_col(warning.span.start);

@@ -805,7 +805,7 @@ impl Parser {
 
     fn parse_multiplicative(&mut self) -> Result<Expr> {
         let first = match self.peek() {
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 self.parse_negated_product()?
             }
@@ -816,7 +816,7 @@ impl Parser {
 
     fn parse_negated_product(&mut self) -> Result<Expr> {
         let operand = match self.peek() {
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 self.parse_negated_product()?
             }
@@ -918,7 +918,7 @@ impl Parser {
                 let expr = self.parse_unary()?;
                 Ok(Expr::Not(Box::new(expr)))
             }
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Neg(Box::new(expr)))
@@ -1341,6 +1341,27 @@ impl Parser {
         Ok(expr)
     }
 
+    /// Whether `token` is an infix operator of the standard modules that a module
+    /// cannot define in tla-rs (`+` of Naturals, `\sqsubseteq` of Bags), so that
+    /// `I!+(a, b)` is the standard `a + b` of the module `I` instances.
+    fn standard_module_infix(token: &Token) -> bool {
+        matches!(
+            token,
+            Token::Plus
+                | Token::Minus
+                | Token::Star
+                | Token::Caret
+                | Token::Lt
+                | Token::Gt
+                | Token::Le
+                | Token::Ge
+                | Token::Mod
+                | Token::Div
+                | Token::DotDot
+                | Token::SqSubseteq
+        )
+    }
+
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
         if *self.peek_n(1) == Token::Colon {
             self.check_selected_operator(self.pos)?;
@@ -1349,6 +1370,11 @@ impl Parser {
             return Ok(expr);
         }
         self.expect(Token::Bang)?;
+        if Self::standard_module_infix(self.peek())
+            && let Some(application) = self.parse_infix_operator_call()?
+        {
+            return Ok(application);
+        }
         let op_name = match Self::infix_op_name(self.peek()) {
             Some(symbol) => {
                 self.advance();

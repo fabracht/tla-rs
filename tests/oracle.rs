@@ -511,8 +511,11 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
 /// parameter. `&`, `&&` and `|` are user-definable infix operators with SANY's
 /// precedence and associativity, defined at the top level, `LOCAL`, in a `LET`,
 /// in an extended or instanced module, applied in prefix form `&(a, b)` and
-/// `I!&(a, b)`, and as an operator parameter (#523, TLC: no error, distinct
-/// states as listed), under both engines.
+/// `I!&(a, b)`, and as an operator parameter. In prefix form `-(a, b)` is
+/// `a - b`, and an argument may bind names (`=(\A a, b \in S : P, TRUE)`);
+/// `I!+(a, b)` and `I!\o(a, b)` apply the standard operators the instanced
+/// module extends (#523, TLC: no error, distinct states as listed), under both
+/// engines.
 #[test]
 fn test_should_pass_circ_and_ampersand_on_both_engines() {
     for (fixture, distinct) in [
@@ -524,6 +527,8 @@ fn test_should_pass_circ_and_ampersand_on_both_engines() {
         ("ampersand_let_local", 1),
         ("ampersand_extends", 1),
         ("ampersand_instance", 1),
+        ("prefix_form_arguments", 1),
+        ("qualified_standard_infix", 1),
     ] {
         let path = format!("test_cases/should_pass/circ_and_ampersand/{fixture}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -533,6 +538,24 @@ fn test_should_pass_circ_and_ampersand_on_both_engines() {
             );
         }
     }
+}
+
+/// A root that uses `|` defined by the module it extends fails to parse until
+/// it is parsed again knowing `|`: no warning of the first parse survives.
+#[test]
+fn test_no_warning_for_an_infix_symbol_the_spec_extends() {
+    let prepared = tla_checker::load::prepare_from_path(
+        Path::new("test_cases/should_pass/circ_and_ampersand/ampersand_extends.tla"),
+        None,
+        &[],
+    )
+    .expect("the spec loads");
+    let warnings: Vec<&str> = prepared
+        .warnings
+        .iter()
+        .map(|warning| warning.value.as_str())
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 /// `&` and `|` defined as infix operators conflict in precedence with `*` and `+`
