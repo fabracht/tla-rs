@@ -178,7 +178,8 @@ fn primed_binding_read_by_enabled(
     body: &Expr,
     defs: &Definitions,
 ) -> bool {
-    super::ast_utils::contains_free_prime_ref(binding, &Definitions::new())
+    super::global_state::enabled_in_run()
+        && super::ast_utils::contains_prime_syntactically(binding)
         && super::ast_utils::enabled_reads(body, name, defs)
 }
 

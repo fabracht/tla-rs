@@ -685,6 +685,7 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))] spec_path: Option<&PathBuf>,
     #[cfg(not(target_arch = "wasm32"))] quiet: bool,
 ) -> Result<(Env, Definitions), PrepareSpecError> {
+    crate::eval::set_enabled_in_run(true);
     let user_constants = domains.clone();
     let mut domains = Env::new();
     stdlib::load_builtins(&mut domains);
@@ -785,6 +786,7 @@ pub fn prepare_spec(
         }
     }
 
+    crate::eval::record_enabled_in_run(spec, &defs);
     Ok((domains, defs))
 }
 

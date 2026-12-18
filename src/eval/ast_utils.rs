@@ -381,6 +381,32 @@ fn instance_operator_takes_parameters(instance: &Expr, op: &Arc<str>) -> bool {
     }
 }
 
+/// Whether `expr` holds an `ENABLED` or a fairness condition, which checking reads
+/// through `ENABLED`, as written: in the bodies of its `LET` operators too, and of
+/// the instance operators it calls.
+pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
+    let mut visited = Visits::default();
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut visited,
+        &|e| {
+            matches!(
+                e,
+                Expr::EnabledOp(_) | Expr::WeakFairness(..) | Expr::StrongFairness(..)
+            )
+        },
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+        },
+    )
+}
+
 /// Whether `expr` holds an `ENABLED`, as written: priming it must then evaluate
 /// the whole expression in the next state rather than prime its parts, since an
 /// `ENABLED` reads the state it is evaluated in.
@@ -925,6 +951,28 @@ fn is_temporal_operator(e: &Expr) -> bool {
             | Expr::StrongFairness(_, _)
             | Expr::BoxAction(_, _)
             | Expr::DiamondAction(_, _)
+    )
+}
+
+/// Whether `expr` primes a variable anywhere as written, also inside an `ENABLED`
+/// and in the bodies of its `LET` operators, without following definitions: it
+/// holds wherever [`contains_free_prime_ref`] holds for no definitions, and walks
+/// `expr` once, without rewriting or copying its `LET`s.
+pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
+    let mut visited = Visits::default();
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut visited,
+        &|e| matches!(e, Expr::Prime(_) | Expr::Unchanged(_)),
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+        },
     )
 }
 

@@ -9057,6 +9057,8 @@ fn test_should_pass_enabled_primed_argument() {
         ("enabled_primed_argument_nested", 1),
         ("enabled_primed_argument_after_assignment", 4),
         ("enabled_primed_argument_instance", 1),
+        ("enabled_primed_argument_parameterized_instance", 1),
+        ("enabled_primed_argument_extended", 1),
         ("enabled_primed_argument_operator_argument", 1),
         ("enabled_primed_argument_instance_property", 4),
         ("enabled_primed_argument_operator_argument_property", 4),

@@ -207,6 +207,65 @@ pub(crate) fn with_state_vars_in_scope<T>(read: impl FnOnce(Option<&[Arc<str>]>)
     STATE_VARS.with(|cell| read(cell.borrow().as_deref()))
 }
 
+thread_local! {
+    static ENABLED_IN_RUN: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether the run may evaluate an `ENABLED`: true unless [`set_enabled_in_run`]
+/// recorded that none of its definitions, instances and formulas holds one or a
+/// fairness condition.
+pub(crate) fn enabled_in_run() -> bool {
+    ENABLED_IN_RUN.with(Cell::get)
+}
+
+pub(crate) fn set_enabled_in_run(enabled: bool) {
+    ENABLED_IN_RUN.with(|cell| cell.set(enabled));
+}
+
+/// Records for [`enabled_in_run`] whether `spec`, its definitions `defs` or the
+/// run's instances hold an `ENABLED` or a fairness condition.
+pub(crate) fn record_enabled_in_run(spec: &crate::ast::Spec, defs: &Definitions) {
+    let found = super::ast_utils::mentions_enabled;
+    let formulas = spec
+        .init
+        .iter()
+        .chain(&spec.next)
+        .chain(&spec.invariants)
+        .chain(&spec.assumes)
+        .chain(&spec.temporal_assumptions)
+        .chain(
+            spec.liveness_properties
+                .iter()
+                .map(|property| &property.formula),
+        )
+        .chain(
+            spec.safety_properties
+                .iter()
+                .map(|property| match property {
+                    crate::ast::SafetyProperty::Init { predicate, .. } => predicate,
+                    crate::ast::SafetyProperty::Action { formula, .. } => formula,
+                }),
+        );
+    let in_instances = RESOLVED_INSTANCES.with(|instances| {
+        instances
+            .borrow()
+            .values()
+            .any(|instance_defs| instance_defs.values().any(|(_, body)| found(body)))
+    }) || PARAMETERIZED_INSTANCES.with(|instances| {
+        instances.borrow().values().any(|instance| {
+            instance.module_defs.values().any(|(_, body)| found(body))
+                || instance.substitutions.iter().any(|(_, expr)| found(expr))
+        })
+    });
+    set_enabled_in_run(
+        !spec.fairness.is_empty()
+            || !spec.quantified_fairness.is_empty()
+            || defs.values().any(|(_, body)| found(body))
+            || formulas.into_iter().any(found)
+            || in_instances,
+    );
+}
+
 /// Whether the run has an instance, static or parameterized.
 pub(crate) fn instances_loaded() -> bool {
     RESOLVED_INSTANCES.with(|instances| !instances.borrow().is_empty())
@@ -322,6 +381,7 @@ pub fn set_resolved_instances(instances: ResolvedInstances) {
 }
 
 pub fn clear_resolved_instances() {
+    set_enabled_in_run(true);
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
