@@ -211,20 +211,36 @@ thread_local! {
     static ENABLED_IN_RUN: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Whether the run may evaluate an `ENABLED`: true unless [`set_enabled_in_run`]
-/// recorded that none of its definitions, instances and formulas holds one or a
-/// fairness condition.
+/// Whether an evaluation on this thread may meet an `ENABLED`: false only inside
+/// [`with_enabled_in_run`] for a check whose spec has none, so an expression
+/// evaluated outside a check (a scenario step, a REPL hypothesis) always counts.
 pub(crate) fn enabled_in_run() -> bool {
     ENABLED_IN_RUN.with(Cell::get)
 }
 
-pub(crate) fn set_enabled_in_run(enabled: bool) {
-    ENABLED_IN_RUN.with(|cell| cell.set(enabled));
+/// `check` run with [`enabled_in_run`] set to `mentions_enabled`
+/// ([`spec_mentions_enabled`] of the checked spec); true again afterwards, also on
+/// a panic.
+pub(crate) fn with_enabled_in_run<T>(mentions_enabled: bool, check: impl FnOnce() -> T) -> T {
+    ENABLED_IN_RUN.with(|cell| cell.set(mentions_enabled));
+    let scope = EnabledInRun;
+    let result = check();
+    drop(scope);
+    result
 }
 
-/// Records for [`enabled_in_run`] whether `spec`, its definitions `defs` or the
-/// run's instances hold an `ENABLED` or a fairness condition.
-pub(crate) fn record_enabled_in_run(spec: &crate::ast::Spec, defs: &Definitions) {
+/// Restores [`enabled_in_run`] to true when dropped.
+struct EnabledInRun;
+
+impl Drop for EnabledInRun {
+    fn drop(&mut self) {
+        ENABLED_IN_RUN.with(|cell| cell.set(true));
+    }
+}
+
+/// Whether `spec`, its definitions `defs` or the run's instances hold an `ENABLED`
+/// or a fairness condition, which checking reads through `ENABLED`.
+pub(crate) fn spec_mentions_enabled(spec: &crate::ast::Spec, defs: &Definitions) -> bool {
     let found = super::ast_utils::mentions_enabled;
     let formulas = spec
         .init
@@ -257,13 +273,11 @@ pub(crate) fn record_enabled_in_run(spec: &crate::ast::Spec, defs: &Definitions)
                 || instance.substitutions.iter().any(|(_, expr)| found(expr))
         })
     });
-    set_enabled_in_run(
-        !spec.fairness.is_empty()
-            || !spec.quantified_fairness.is_empty()
-            || defs.values().any(|(_, body)| found(body))
-            || formulas.into_iter().any(found)
-            || in_instances,
-    );
+    !spec.fairness.is_empty()
+        || !spec.quantified_fairness.is_empty()
+        || defs.values().any(|(_, body)| found(body))
+        || formulas.into_iter().any(found)
+        || in_instances
 }
 
 /// Whether the run has an instance, static or parameterized.
@@ -381,7 +395,6 @@ pub fn set_resolved_instances(instances: ResolvedInstances) {
 }
 
 pub fn clear_resolved_instances() {
-    set_enabled_in_run(true);
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());

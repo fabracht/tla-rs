@@ -78,7 +78,7 @@ pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
     evaluate_trace_at, loads_tlcext, track_trace, with_state_vars,
 };
-pub(crate) use self::global_state::{record_enabled_in_run, set_enabled_in_run};
+pub(crate) use self::global_state::{spec_mentions_enabled, with_enabled_in_run};
 pub(crate) use self::helpers::eval_set;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
