@@ -2232,3 +2232,33 @@ fn validate_demo_keeps_tlcset_values_stored_by_an_assume() {
         out.error
     );
 }
+
+/// An `ENABLED` in a `state_constraint` binds the primes of an operator argument
+/// it passes, as in TLC, although the spec has no `ENABLED`: `Q(x')` is never
+/// enabled, so the constraint holds in every state and all 4 are explored (#276).
+#[test]
+fn check_spec_state_constraint_enabled_substitutes_a_primed_argument() {
+    let input = CheckSpecInput {
+        spec_path: pass_spec("enabled_primed_argument/enabled_primed_argument_constraint"),
+        max_states: 1000,
+        max_depth: 100,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: Some(
+            "ENABLED (x' = x + 1 /\\ LET Q(a) == ENABLED (a = x + 1 /\\ x' = 0) IN ~Q(x'))"
+                .to_string(),
+        ),
+        liveness_engine: None,
+        config_path: None,
+    };
+    match runner::check_spec(&input).outcome {
+        CheckOutcome::Ok { stats, .. } => assert_eq!(stats.states_explored, 4),
+        other => panic!("expected ok, got {other:?}"),
+    }
+}

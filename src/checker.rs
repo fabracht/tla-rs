@@ -847,7 +847,14 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),
     };
-    let mentions_enabled = crate::eval::spec_mentions_enabled(spec, &defs);
+    let mentions_enabled = crate::eval::spec_mentions_enabled(spec, &defs)
+        || config
+            .state_constraints
+            .iter()
+            .chain(&config.action_constraints)
+            .chain(&config.view)
+            .chain(config.symmetry_definition.iter().map(|(_, expr, _)| expr))
+            .any(crate::eval::mentions_enabled);
     crate::eval::with_enabled_in_run(mentions_enabled, || {
         check_prepared(spec, domains, defs, substituted_constants, config)
     })

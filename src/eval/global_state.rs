@@ -212,8 +212,9 @@ thread_local! {
 }
 
 /// Whether an evaluation on this thread may meet an `ENABLED`: false only inside
-/// [`with_enabled_in_run`] for a check whose spec has none, so an expression
-/// evaluated outside a check (a scenario step, a REPL hypothesis) always counts.
+/// [`with_enabled_in_run`] for a check whose spec and checker options (state and
+/// action constraints, view, symmetry) have none, so an expression evaluated
+/// outside a check (a scenario step, a REPL hypothesis) always counts.
 pub(crate) fn enabled_in_run() -> bool {
     ENABLED_IN_RUN.with(Cell::get)
 }
