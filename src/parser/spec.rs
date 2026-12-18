@@ -845,16 +845,15 @@ impl Parser {
                 let mut arity = 0;
                 if *self.peek() == Token::LParen {
                     self.advance();
-                    arity = 1;
-                    while *self.peek() != Token::RParen && *self.peek() != Token::Eof {
-                        if *self.peek() == Token::Comma {
-                            arity += 1;
+                    loop {
+                        self.expect(Token::Underscore)?;
+                        arity += 1;
+                        if *self.peek() != Token::Comma {
+                            break;
                         }
                         self.advance();
                     }
-                    if *self.peek() == Token::RParen {
-                        self.advance();
-                    }
+                    self.expect(Token::RParen)?;
                 }
                 Ok((name, arity))
             }

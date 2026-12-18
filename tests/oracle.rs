@@ -9048,3 +9048,19 @@ fn test_should_error_constant_operator_arity() {
         );
     }
 }
+
+#[test]
+fn test_should_error_constant_operator_unassigned() {
+    let path =
+        "test_cases/should_error/constant_operator_unassigned/constant_operator_unassigned.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(
+                &result,
+                CheckResult::PrepareError(PrepareSpecError::MissingConstants(missing))
+                    if missing.iter().any(|name| name.as_ref() == "F")
+            ),
+            "inference engine: {inference}: expected F reported missing, got: {result:?}"
+        );
+    }
+}

@@ -791,12 +791,8 @@ pub fn prepare_spec(
     substitute_constants(spec, &mut domains, &mut defs)?;
 
     let missing: Vec<_> = spec
-        .constants
-        .iter()
-        .filter(|c| {
-            !domains.contains_key(c)
-                && !(spec.constant_operators.contains_key(*c) && defs.contains_key(*c))
-        })
+        .unassigned_constants(&domains)
+        .into_iter()
         .cloned()
         .collect();
     if !missing.is_empty() {
