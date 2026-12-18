@@ -900,7 +900,27 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),
     };
+    let mentions_enabled = crate::eval::spec_mentions_enabled(spec, &defs)
+        || config
+            .state_constraints
+            .iter()
+            .chain(&config.action_constraints)
+            .chain(&config.view)
+            .chain(config.symmetry_definition.iter().map(|(_, expr, _)| expr))
+            .any(crate::eval::mentions_enabled);
+    crate::eval::with_enabled_in_run(mentions_enabled, || {
+        check_prepared(spec, domains, defs, substituted_constants, config)
+    })
+}
 
+/// [`check`] of `spec` once prepared into `domains` and `defs`.
+fn check_prepared(
+    spec: &Spec,
+    domains: Env,
+    defs: Definitions,
+    substituted_constants: BTreeMap<Arc<str>, Arc<str>>,
+    config: &CheckerConfig,
+) -> CheckResult {
     let mut symmetric_sets: Vec<BTreeSet<Value>> = Vec::new();
     for sym_const in &config.symmetric_constants {
         if let Some(Value::Set(elements)) = domains.get(sym_const) {

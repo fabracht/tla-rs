@@ -958,13 +958,6 @@
   "issue": 533
  },
  {
-  "id": "TSREnabledInst2",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "evaluation error where TLC reports a violation",
-  "reason": "evaluation error where TLC reports a violation: invariant_error: undefined variable `x'` help: did you mean `x`?"
- },
- {
   "id": "TSREnabledInstExpr",
   "tlc": "pass 12",
   "observed": "error",

@@ -9148,3 +9148,92 @@ fn test_should_violate_liveness_disjunction() {
         );
     }
 }
+
+/// A primed tuple, record or instance tuple, `e' = v`, assigns none of the
+/// variables inside `e`: reading their unassigned primed values is an error in
+/// the first state, as in TLC, on both engines. `UNCHANGED M!vars` of an
+/// instance tuple is `M!vars' = M!vars` and fails the same way in TLC (#257).
+#[test]
+fn test_should_error_primed_tuple_is_not_an_assignment() {
+    for (spec, unassigned) in [
+        ("primed_tuple", "undefined variable 'a''"),
+        ("primed_singleton_tuple", "undefined variable 'a''"),
+        ("primed_record", "undefined variable 'a''"),
+        ("primed_tuple_of_itself", "undefined variable 'a''"),
+        ("primed_instance_tuple", "x has no next-state value"),
+        ("unchanged_instance_tuple", "x has no next-state value"),
+    ] {
+        let path = format!("test_cases/should_error/primed_tuple/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::NextError(e, trace, ..) => {
+                    assert!(
+                        e.to_string().contains(unassigned),
+                        "{spec} inference={inference}: TLC reports {unassigned}, got: {e}"
+                    );
+                    assert_eq!(trace.len(), 1, "{spec} inference={inference}");
+                }
+                other => panic!("{spec} should fail, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// An argument of an operator used inside `ENABLED` is substituted, so the primed
+/// variables it holds are those `ENABLED` binds: `Op(x')` with
+/// `Op(a) == ENABLED (a = 1 /\ x' = 0)` is never enabled (TLC: 1 distinct state),
+/// also through another operator, and with `ENABLED (x' = 0 /\ a = 0)` always is
+/// (TLC: 4 distinct states) (#276). The same holds for an instance operator,
+/// `I!En(x')`, and for an operator passed as an argument, `Apply(G, x')` with
+/// `Apply(F(_), v) == F(v)`, in `Next` (TLC: 1 distinct state) and in a property
+/// that negates such a call inside `ENABLED` (TLC: no violation, 4 distinct states),
+/// also when a recursive operator, alone or through another, rotates the primed
+/// argument through its parameters before `ENABLED` reads it (TLC: no violation,
+/// 4 distinct states).
+#[test]
+fn test_should_pass_enabled_primed_argument() {
+    for (spec, states) in [
+        ("enabled_primed_argument", 1),
+        ("enabled_primed_argument_nested", 1),
+        ("enabled_primed_argument_after_assignment", 4),
+        ("enabled_primed_argument_instance", 1),
+        ("enabled_primed_argument_parameterized_instance", 1),
+        ("enabled_primed_argument_extended", 1),
+        ("enabled_primed_argument_operator_argument", 1),
+        ("enabled_primed_argument_instance_property", 4),
+        ("enabled_primed_argument_operator_argument_property", 4),
+        ("enabled_primed_argument_rotating_property", 4),
+        ("enabled_primed_argument_mutual_rotating_property", 4),
+    ] {
+        let path = format!("test_cases/should_pass/enabled_primed_argument/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `Op(x')` with `Op(a) == ENABLED (x' = a)` reads `x'` before `ENABLED` assigns
+/// it, an error in the first state as in TLC (#276).
+#[test]
+fn test_should_error_enabled_assigns_primed_argument() {
+    let path =
+        "test_cases/should_error/enabled_primed_argument/enabled_assigns_primed_argument.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::NextError(e, trace, ..) => {
+                assert!(
+                    e.to_string().contains("undefined variable 'x''"),
+                    "inference={inference}: TLC reports x undefined, got: {e}"
+                );
+                assert_eq!(trace.len(), 1, "inference={inference}");
+            }
+            other => panic!("{path} should fail, inference={inference}, got: {other:?}"),
+        }
+    }
+}
