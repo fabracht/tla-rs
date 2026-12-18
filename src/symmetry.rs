@@ -66,15 +66,17 @@ impl SymmetryConfig {
         self.symmetric_sets.is_empty()
     }
 
-    /// Every renaming that permutes each symmetric set within itself: the group
-    /// whose orbits symmetry reduction represents by one state each. `None` when
-    /// it has more than `limit` elements.
+    /// How many renamings permute each symmetric set within itself, `None` when
+    /// the count overflows `usize`.
     pub fn order(&self) -> Option<usize> {
         self.symmetric_sets.iter().try_fold(1usize, |order, set| {
             (1..=set.len()).try_fold(order, |acc, n| acc.checked_mul(n))
         })
     }
 
+    /// Every renaming that permutes each symmetric set within itself: the group
+    /// whose orbits symmetry reduction represents by one state each. `None` when
+    /// it has more than `limit` elements.
     pub fn group(&self, limit: usize) -> Option<Vec<Permutation>> {
         let order = self.order()?;
         if order > limit {
