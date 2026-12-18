@@ -28,7 +28,7 @@ use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
 use crate::stdlib;
-use crate::symmetry::SymmetryConfig;
+use crate::symmetry::{Permutation, SymmetryConfig};
 
 const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 
@@ -2437,7 +2437,7 @@ struct StateView<'a> {
     env: Env,
     seen: HashMap<Value, usize>,
     symmetry: &'a SymmetryConfig,
-    renamings: Vec<crate::symmetry::Permutation>,
+    renamings: Vec<Permutation>,
 }
 
 impl<'a> StateView<'a> {
@@ -3389,6 +3389,7 @@ fn expand_by_symmetry(
         renamed_successors,
         excluded_successors,
     } = *reduced;
+    let reduction = symmetry;
     let symmetry = &symmetry.restricted_to(
         states
             .iter()
@@ -3401,7 +3402,7 @@ fn expand_by_symmetry(
             order: symmetry.order(),
             representatives: states.len(),
         })?;
-    let position: HashMap<&crate::symmetry::Permutation, usize> =
+    let position: HashMap<&Permutation, usize> =
         group.iter().enumerate().map(|(i, p)| (p, i)).collect();
     let identity = group
         .iter()
@@ -3419,14 +3420,26 @@ fn expand_by_symmetry(
             .0;
         let representative = states.get_index(target).ok_or(NotARenaming)?;
         let reached = symmetry.permute(reached, &group[identity]);
-        let sigma = group
+        let (_, to_representative) = reduction.canonical_form(&reached);
+        let from_representative: Permutation = to_representative
             .iter()
-            .position(|p| symmetry.permute(representative, p) == reached)
-            .ok_or(NotARenaming)?;
+            .map(|(element, place)| (place.clone(), element.clone()))
+            .collect();
+        let sigma_renaming: Permutation = group[identity]
+            .keys()
+            .map(|element| {
+                let image = from_representative.get(element).unwrap_or(element);
+                (element.clone(), image.clone())
+            })
+            .collect();
+        let sigma = position.get(&sigma_renaming).copied().ok_or(NotARenaming)?;
+        if symmetry.permute(representative, &group[sigma]) != reached {
+            return Err(NotARenaming);
+        }
         renaming.insert((from, edge), sigma);
     }
     let compose = |outer: usize, inner: usize| -> Option<usize> {
-        let composed: crate::symmetry::Permutation = group[inner]
+        let composed: Permutation = group[inner]
             .iter()
             .map(|(x, y)| (x.clone(), group[outer].get(y).unwrap_or(y).clone()))
             .collect();
