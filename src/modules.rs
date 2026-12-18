@@ -728,11 +728,13 @@ fn merge_module_declarations(
     declarations.add(
         &spec.vars,
         &spec.constants,
+        &spec.constant_operators,
         &spec.definitions,
         &spec.operator_arities,
     );
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
+    spec.constant_operators = declarations.constant_operators;
     spec.assumes = declarations
         .assumes
         .into_iter()
@@ -1279,6 +1281,7 @@ fn home_among(
 struct Declarations {
     vars: Vec<Arc<str>>,
     constants: Vec<Arc<str>>,
+    constant_operators: BTreeMap<Arc<str>, usize>,
     definitions: DefinitionMap,
     operator_arities: BTreeMap<Arc<str>, Option<usize>>,
     instances: Vec<InstanceDecl>,
@@ -1292,6 +1295,7 @@ impl Declarations {
         &mut self,
         vars: &[Arc<str>],
         constants: &[Arc<str>],
+        constant_operators: &BTreeMap<Arc<str>, usize>,
         definitions: &DefinitionMap,
         operator_arities: &BTreeMap<Arc<str>, Option<usize>>,
     ) {
@@ -1315,6 +1319,11 @@ impl Declarations {
                 self.constants.push(constant.clone());
             }
         }
+        self.constant_operators.extend(
+            constant_operators
+                .iter()
+                .map(|(name, arity)| (name.clone(), *arity)),
+        );
     }
 
     fn import<'a>(&mut self, imports: &Imports, visible: impl Iterator<Item = &'a Link>) {
@@ -1382,8 +1391,20 @@ fn collect_declarations(
     }
     visited.push(name.clone());
     if crate::stdlib::is_stdlib_module(name) {
-        if let Some((constants, assumes, assume_sites)) = shadowing_module(name, resolver) {
-            declarations.add(&[], &constants, &DefinitionMap::new(), &BTreeMap::new());
+        if let Some(shadowing) = shadowing_module(name, resolver) {
+            let ShadowingModule {
+                constants,
+                constant_operators,
+                assumes,
+                assume_sites,
+            } = shadowing;
+            declarations.add(
+                &[],
+                &constants,
+                &constant_operators,
+                &DefinitionMap::new(),
+                &BTreeMap::new(),
+            );
             declarations.assumes.extend(assumes);
             declarations.assume_sites.extend(assume_sites);
         }
@@ -1405,6 +1426,7 @@ fn collect_declarations(
     let assume_sites = module.assume_sites.clone();
     let written = (module.definitions.clone(), module.assumes.clone());
     let operator_arities = module.operator_arities.clone();
+    let constant_operators = module.constant_operators.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
@@ -1448,6 +1470,7 @@ fn collect_declarations(
     declarations.add(
         &vars,
         &constants,
+        &constant_operators,
         &substitute_definitions(&definitions, &local_renamings),
         &operator_arities,
     );
@@ -1891,8 +1914,14 @@ fn scoped_instance(
     }
 }
 
-/// The `CONSTANTS`, the `ASSUME`s and where each is written, of a module.
-type ShadowingModule = (Vec<Arc<str>>, Vec<Expr>, Vec<crate::ast::AssumeSite>);
+/// The constants, constant operators, `ASSUME`s and where each is written, of a
+/// module.
+struct ShadowingModule {
+    constants: Vec<Arc<str>>,
+    constant_operators: BTreeMap<Arc<str>, usize>,
+    assumes: Vec<Expr>,
+    assume_sites: Vec<crate::ast::AssumeSite>,
+}
 
 /// The constants and assumptions of a module file next to the spec named like
 /// the standard module `name`, which TLC loads in place of the standard one:
@@ -1906,12 +1935,11 @@ fn shadowing_module(name: &str, resolver: &mut InstanceResolver) -> Option<Shado
         .exists()
         .then(|| resolver.registry.load(name, &resolver.spec_path).ok())
         .flatten()
-        .map(|module| {
-            (
-                module.constants.clone(),
-                module.assumes.clone(),
-                module.assume_sites.clone(),
-            )
+        .map(|module| ShadowingModule {
+            constants: module.constants.clone(),
+            constant_operators: module.constant_operators.clone(),
+            assumes: module.assumes.clone(),
+            assume_sites: module.assume_sites.clone(),
         })
 }
 
@@ -2566,6 +2594,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -2611,6 +2640,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),

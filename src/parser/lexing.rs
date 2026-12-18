@@ -75,6 +75,9 @@ pub struct Parser {
     pub(super) defined_infix_ops: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
     pub(super) infix_constants: BTreeSet<Arc<str>>,
+    /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
+    /// arguments each takes.
+    pub(super) constant_operators: BTreeMap<Arc<str>, usize>,
     /// The cfg's `Op <- Def` substitutions of operators. A use of `Op` that refers
     /// to the overridden definition is left as a call of `Op`, not inlined, and
     /// renamed to `Def` once the module is parsed, where it is not bound.
@@ -168,6 +171,7 @@ impl Parser {
             defined_infix_ops: BTreeSet::new(),
             infix_params: BTreeSet::new(),
             infix_constants: BTreeSet::new(),
+            constant_operators: BTreeMap::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
             module_name: super::module_name(input),

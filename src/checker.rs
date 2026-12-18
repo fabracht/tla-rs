@@ -350,8 +350,8 @@ pub enum PrepareSpecError {
     RefinementConfigError(String),
     /// A liveness property the tableau checker cannot translate.
     LivenessProperty(String),
-    /// A cfg `Name <- Definition` whose definition is missing, takes parameters or
-    /// does not evaluate to a constant value.
+    /// A cfg `Name <- Definition` whose definition is missing, takes a different
+    /// number of arguments than `Name`, or does not evaluate to a constant value.
     ConstantSubstitution(String),
     /// The spec defines no initial predicate and the cfg names none.
     MissingInit,
@@ -719,12 +719,18 @@ fn module_load_error(name: &str, error: ModuleError) -> PrepareSpecError {
     }
 }
 
-fn substituted_value(
+fn argument_mismatch(name: &str, target: &str, expected: usize, found: usize) -> String {
+    format!(
+        "substitution '{name} <- {target}': '{target}' takes {found} argument(s) and '{name}' takes {expected}; a constant can only be replaced by a definition with as many"
+    )
+}
+
+fn substituted_definition<'a>(
     name: &Arc<str>,
     target: &Arc<str>,
-    domains: &mut Env,
-    defs: &Definitions,
-) -> Result<Value, String> {
+    arity: usize,
+    defs: &'a Definitions,
+) -> Result<&'a (Vec<Arc<str>>, Arc<Expr>), String> {
     if defs.contains_key(name) {
         return Err(format!(
             "substitution '{name} <- {target}': '{name}' is a defined operator; only a CONSTANT can be substituted"
@@ -734,29 +740,52 @@ fn substituted_value(
         None => Err(format!(
             "substitution '{name} <- {target}': no definition '{target}'"
         )),
-        Some((params, _)) if !params.is_empty() => Err(format!(
-            "substitution '{name} <- {target}': '{target}' takes parameters, and a constant can only be replaced by a definition without them"
-        )),
-        Some(_) => eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| {
-            format!("substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {e}")
-        }),
+        Some((params, _)) if params.len() != arity => {
+            Err(argument_mismatch(name, target, arity, params.len()))
+        }
+        Some(definition) => Ok(definition),
     }
 }
 
+fn substituted_value(
+    name: &Arc<str>,
+    target: &Arc<str>,
+    domains: &mut Env,
+    defs: &Definitions,
+) -> Result<Value, String> {
+    substituted_definition(name, target, 0, defs)?;
+    eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| {
+        format!("substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {e}")
+    })
+}
+
 /// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant`,
-/// a sweep value or a WASM constant set after the cfg takes precedence), in passes
-/// until none makes progress, so a definition may use a constant substituted after
-/// it in the cfg.
+/// a sweep value or a WASM constant set after the cfg takes precedence). A constant
+/// declared with parameters becomes the operator `Definition` in `defs`, as in TLC.
+/// The others take the value of `Definition`, in passes until none makes progress,
+/// so a definition may use a constant substituted after it in the cfg.
 fn substitute_constants(
     spec: &Spec,
     domains: &mut Env,
-    defs: &Definitions,
+    defs: &mut Definitions,
 ) -> Result<(), PrepareSpecError> {
-    let mut pending: Vec<&(Arc<str>, Arc<str>)> = spec
+    let mut operator_definitions = Vec::new();
+    let mut pending = Vec::new();
+    for substitution @ (name, target) in spec
         .constant_substitutions
         .iter()
         .filter(|(name, _)| !domains.contains_key(name))
-        .collect();
+    {
+        match spec.constant_operators.get(name) {
+            Some(&arity) => {
+                let definition = substituted_definition(name, target, arity, defs)
+                    .map_err(PrepareSpecError::ConstantSubstitution)?;
+                operator_definitions.push((name.clone(), definition.clone()));
+            }
+            None => pending.push(substitution),
+        }
+    }
+    defs.extend(operator_definitions);
     while !pending.is_empty() {
         let mut failures = Vec::new();
         for substitution @ (name, target) in pending.iter().copied() {
@@ -876,7 +905,7 @@ pub fn prepare_spec(
     for (name, def) in &spec.definitions {
         extended_defs.insert(name.clone(), def.clone());
     }
-    let defs = extended_defs;
+    let mut defs = extended_defs;
 
     crate::config::bind_model_value_names(&mut domains, spec, &defs);
 
@@ -915,12 +944,11 @@ pub fn prepare_spec(
         }
     }
 
-    substitute_constants(spec, &mut domains, &defs)?;
+    substitute_constants(spec, &mut domains, &mut defs)?;
 
     let missing: Vec<_> = spec
-        .constants
-        .iter()
-        .filter(|c| !domains.contains_key(c))
+        .unassigned_constants(&domains)
+        .into_iter()
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -4759,6 +4787,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -4860,6 +4889,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -4908,6 +4938,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -4962,6 +4993,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5076,6 +5108,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5120,6 +5153,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5157,6 +5191,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5211,6 +5246,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5263,6 +5299,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5328,6 +5365,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5374,6 +5412,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5422,6 +5461,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5488,6 +5528,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
@@ -5543,6 +5584,7 @@ mod tests {
             safety_properties: vec![],
             temporal_assumptions: vec![],
             constant_substitutions: Vec::new(),
+            constant_operators: Default::default(),
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),

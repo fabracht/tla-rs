@@ -692,6 +692,10 @@ pub struct Spec {
     /// value of the zero-parameter `Definition`, evaluated once the modules the spec
     /// extends and instantiates are loaded.
     pub constant_substitutions: Vec<(Arc<str>, Arc<str>)>,
+    /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
+    /// each takes. A cfg `F <- Def` makes `F` the operator `Def`, which must take
+    /// as many.
+    pub constant_operators: BTreeMap<Arc<str>, usize>,
     /// The cfg's `Op <- Def` substitutions of operators (an `Op` that is not a
     /// declared constant). The modules are parsed with every use of `Op` referring to
     /// `Def`, so they must be parsed again when these change.
