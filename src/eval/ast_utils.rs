@@ -771,51 +771,109 @@ pub(crate) fn refers_through_definitions(
 /// Whether `body` reads `name` inside an `ENABLED`, directly, through a `LET`
 /// name bound to an expression of it, or through the parameter of an operator of
 /// `defs` or of an instance it is passed to (`Apply(G, x')` with
-/// `Apply(F(_), v) == F(v)` and `G(b) == ENABLED ...`, or `I!En(x')`). `ENABLED`
-/// binds the primed variables of its action, so an argument or `LET` binding that
-/// primes a variable is read there by substitution, not by its value in the step:
+/// `Apply(F(_), v) == F(v)` and `G(b) == ENABLED ...`, or `I!En(x')`), however
+/// the arguments of a recursive call rotate. `ENABLED` binds the primed
+/// variables of its action, so an argument or `LET` binding that primes a
+/// variable is read there by substitution, not by its value in the step:
 /// `Op(x')` with `Op(a) == ENABLED (a = 1 /\ x' = 0)` is never enabled, as in TLC.
 pub(crate) fn enabled_reads(body: &Expr, name: &Arc<str>, defs: &Definitions) -> bool {
-    enabled_reads_through(body, name, defs, &RefCell::new(BTreeSet::new()))
+    let (read, passed) = read_or_passed(body, name, defs);
+    read || parameters_read_by_enabled(passed, defs)
 }
 
-fn enabled_reads_through(
-    body: &Expr,
-    name: &Arc<str>,
-    defs: &Definitions,
-    callees: &RefCell<BTreeSet<Arc<str>>>,
-) -> bool {
-    let passes_to_reading =
-        |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
-            if !callees.borrow_mut().insert(callee.clone()) {
-                return false;
-            }
-            let read = args.iter().zip(callee_params).any(|(arg, param)| {
-                expr_references(arg, name)
-                    && enabled_reads_through(callee_body, param, defs, callees)
-            });
-            callees.borrow_mut().remove(callee);
-            read
-        };
-    refers_through_definitions(body, &Definitions::new(), &|node| match node {
+/// An operator parameter: the operator's body and the parameter's name.
+type Parameter = (Arc<Expr>, Arc<str>);
+
+/// Per operator parameter (body address and parameter name): the body, and
+/// whether an `ENABLED` reads the parameter ([`enabled_reads`]).
+type EnabledParameters = HashMap<(usize, Arc<str>), (Arc<Expr>, bool)>;
+
+thread_local! {
+    static ENABLED_PARAMETERS: RefCell<EnabledParameters> = RefCell::new(HashMap::new());
+}
+
+const ENABLED_PARAMETERS_CAPACITY: usize = 4096;
+
+/// Whether `body` reads `name` inside an `ENABLED`, directly or through a `LET`,
+/// and the operator parameters it passes `name` to.
+fn read_or_passed(body: &Expr, name: &Arc<str>, defs: &Definitions) -> (bool, Vec<Parameter>) {
+    let passed = RefCell::new(Vec::new());
+    let pass = |callee_params: &[Arc<str>], callee_body: &Arc<Expr>, args: &[Expr]| {
+        passed.borrow_mut().extend(
+            args.iter()
+                .zip(callee_params)
+                .filter(|(arg, _)| expr_references(arg, name))
+                .map(|(_, param)| (callee_body.clone(), param.clone())),
+        );
+        false
+    };
+    let read = refers_through_definitions(body, &Definitions::new(), &|node| match node {
         Expr::EnabledOp(action) => expr_references(action, name),
-        Expr::Let(bound, binding, let_body) => {
-            expr_references(binding, name) && enabled_reads_through(let_body, bound, defs, callees)
+        Expr::Let(bound, binding, let_body) if bound != name && expr_references(binding, name) => {
+            let (read, let_passed) = read_or_passed(let_body, bound, defs);
+            passed.borrow_mut().extend(let_passed);
+            read
         }
         Expr::FnCall(callee, args) => match definition(defs, callee).as_deref() {
             Some((callee_params, callee_body)) if callee_params.len() == args.len() => {
-                passes_to_reading(callee, callee_params, callee_body, args)
+                pass(callee_params, callee_body, args)
             }
             _ => false,
         },
         Expr::QualifiedCall(instance, op, args) => match instance_operator(instance, op) {
-            Some((key, (op_params, op_body))) if op_params.len() == args.len() => {
-                passes_to_reading(&key, &op_params, &op_body, args)
+            Some((_, (op_params, op_body))) if op_params.len() == args.len() => {
+                pass(&op_params, &op_body, args)
             }
             _ => false,
         },
         _ => false,
-    })
+    });
+    (read, passed.into_inner())
+}
+
+/// Whether an `ENABLED` reads one of `parameters`, or a parameter they are
+/// passed on to: a search over the operator parameters reached, each walked
+/// once, whose verdicts are remembered per parameter. A parameter from which no
+/// read is reached is remembered as unread with every parameter it reaches.
+fn parameters_read_by_enabled(parameters: Vec<Parameter>, defs: &Definitions) -> bool {
+    let mut pending = parameters;
+    let mut unread: HashMap<(usize, Arc<str>), Arc<Expr>> = HashMap::new();
+    while let Some((body, param)) = pending.pop() {
+        let key = (Arc::as_ptr(&body) as usize, param.clone());
+        if unread.contains_key(&key) {
+            continue;
+        }
+        let known =
+            ENABLED_PARAMETERS.with(|cache| cache.borrow().get(&key).map(|(_, read)| *read));
+        match known {
+            Some(true) => return true,
+            Some(false) => continue,
+            None => {}
+        }
+        let (read, passed) = read_or_passed(&body, &param, defs);
+        if read {
+            remember_enabled_parameters([(key, (body, true))]);
+            return true;
+        }
+        unread.insert(key, body);
+        pending.extend(passed);
+    }
+    if !unread.is_empty() {
+        remember_enabled_parameters(unread.into_iter().map(|(key, body)| (key, (body, false))));
+    }
+    false
+}
+
+fn remember_enabled_parameters(
+    verdicts: impl IntoIterator<Item = ((usize, Arc<str>), (Arc<Expr>, bool))>,
+) {
+    ENABLED_PARAMETERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= ENABLED_PARAMETERS_CAPACITY {
+            cache.clear();
+        }
+        cache.extend(verdicts);
+    });
 }
 
 /// Whether the definition `name` with body `body` calls itself, directly or
@@ -1637,5 +1695,75 @@ mod prime_ref_tests {
             &call("Mystery", vec![Expr::Lit(Value::Int(1))]),
             &Definitions::new()
         ));
+    }
+}
+
+#[cfg(test)]
+mod enabled_reads_tests {
+    use super::enabled_reads;
+    use crate::ast::{Expr, Value};
+    use crate::eval::Definitions;
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const DEPTH: usize = 40;
+
+    fn a() -> Expr {
+        Expr::Var(Arc::from("a"))
+    }
+
+    fn unread() -> Expr {
+        Expr::Eq(Box::new(a()), Box::new(Expr::Lit(Value::Int(0))))
+    }
+
+    fn read() -> Expr {
+        Expr::EnabledOp(Box::new(unread()))
+    }
+
+    fn call_chain(last: Expr) -> (Expr, Definitions) {
+        let op = |k: usize| Arc::<str>::from(format!("Op{k}"));
+        let call = |k: usize| Expr::FnCall(op(k), vec![a()]);
+        let defs = (1..=DEPTH)
+            .map(|k| {
+                let body = if k == DEPTH {
+                    last.clone()
+                } else {
+                    Expr::Or(Box::new(call(k + 1)), Box::new(call(k + 1)))
+                };
+                (op(k), (vec![Arc::from("a")], Arc::new(body)))
+            })
+            .collect();
+        (call(1), defs)
+    }
+
+    fn let_chain(last: Expr) -> (Expr, Definitions) {
+        let body = (0..DEPTH).fold(last, |body, _| {
+            Expr::Let(Arc::from("a"), Box::new(a()), Box::new(body))
+        });
+        (body, Definitions::new())
+    }
+
+    fn read_within_a_second(build: fn(Expr) -> (Expr, Definitions), last: Expr) -> Option<bool> {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (body, defs) = build(last);
+            sender
+                .send(enabled_reads(&body, &Arc::from("a"), &defs))
+                .ok();
+        });
+        receiver.recv_timeout(Duration::from_secs(1)).ok()
+    }
+
+    #[test]
+    fn a_chain_of_shared_calls_is_walked_once_per_parameter() {
+        assert_eq!(read_within_a_second(call_chain, unread()), Some(false));
+        assert_eq!(read_within_a_second(call_chain, read()), Some(true));
+    }
+
+    #[test]
+    fn a_chain_of_lets_rebinding_the_name_is_walked_once() {
+        assert_eq!(read_within_a_second(let_chain, unread()), Some(false));
+        assert_eq!(read_within_a_second(let_chain, read()), Some(true));
     }
 }

@@ -8989,7 +8989,10 @@ fn test_should_error_primed_tuple_is_not_an_assignment() {
 /// (TLC: 4 distinct states) (#276). The same holds for an instance operator,
 /// `I!En(x')`, and for an operator passed as an argument, `Apply(G, x')` with
 /// `Apply(F(_), v) == F(v)`, in `Next` (TLC: 1 distinct state) and in a property
-/// that negates such a call inside `ENABLED` (TLC: no violation, 4 distinct states).
+/// that negates such a call inside `ENABLED` (TLC: no violation, 4 distinct states),
+/// also when a recursive operator, alone or through another, rotates the primed
+/// argument through its parameters before `ENABLED` reads it (TLC: no violation,
+/// 4 distinct states).
 #[test]
 fn test_should_pass_enabled_primed_argument() {
     for (spec, states) in [
@@ -9000,6 +9003,8 @@ fn test_should_pass_enabled_primed_argument() {
         ("enabled_primed_argument_operator_argument", 1),
         ("enabled_primed_argument_instance_property", 4),
         ("enabled_primed_argument_operator_argument_property", 4),
+        ("enabled_primed_argument_rotating_property", 4),
+        ("enabled_primed_argument_mutual_rotating_property", 4),
     ] {
         let path = format!("test_cases/should_pass/enabled_primed_argument/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
