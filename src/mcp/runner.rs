@@ -288,6 +288,7 @@ fn replay_scenario_of_one_check(input: &ReplayScenarioInput) -> ReplayScenarioOu
     };
 
     crate::eval::reset_tlc_state();
+    crate::eval::set_checks_deadlock(!loaded.checker_config.allow_deadlock);
     let (env, defs) = match crate::checker::prepare_spec(
         &loaded.spec,
         &loaded.domains,

@@ -957,8 +957,13 @@ pub fn prepare_spec(
 
     let mut assume_domains = with_infinite_integers(&domains);
     for (idx, assume) in spec.assumes.iter().enumerate() {
-        let value =
-            eval(assume, &mut assume_domains, &defs).or_else(|_| eval(assume, &mut domains, &defs));
+        let (symbolic, seen) =
+            crate::eval::without_effects(|| eval(assume, &mut assume_domains, &defs));
+        let value = match symbolic {
+            Ok(value) if !seen.effect_run => Ok(value),
+            Ok(_) => eval(assume, &mut assume_domains, &defs),
+            Err(_) => eval(assume, &mut domains, &defs),
+        };
         match value {
             Ok(Value::Bool(true)) => {}
             Ok(Value::Bool(false)) => return Err(PrepareSpecError::AssumeViolation(idx)),

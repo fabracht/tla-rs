@@ -1098,6 +1098,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    tla_checker::eval::set_checks_deadlock(!config.allow_deadlock);
+
     if (scenario_input.is_some() || replay_path.is_some() || interactive_mode)
         && !config.action_constraints.is_empty()
     {
