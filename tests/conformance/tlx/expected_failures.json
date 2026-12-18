@@ -1146,7 +1146,7 @@
  {
   "id": "VR2",
   "tlc": "pass 688",
-  "observed": "pass 717",
+  "observed": "pass 691",
   "group": "state count differs",
   "reason": "state count differs: ok:"
  }

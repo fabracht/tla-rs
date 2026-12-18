@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
 
 use crate::ast::{State, Value};
 
@@ -9,17 +11,30 @@ pub type Permutation = BTreeMap<Value, Value>;
 
 pub struct SymmetryConfig {
     symmetric_sets: Vec<BTreeSet<Value>>,
+    elements: Vec<Value>,
+    element_index: BTreeMap<Value, usize>,
+    set_ranges: Vec<Range<usize>>,
 }
 
 impl SymmetryConfig {
     pub fn new() -> Self {
         Self {
             symmetric_sets: Vec::new(),
+            elements: Vec::new(),
+            element_index: BTreeMap::new(),
+            set_ranges: Vec::new(),
         }
     }
 
     pub fn add_symmetric_set(&mut self, elements: BTreeSet<Value>) {
         if elements.len() > 1 {
+            let start = self.elements.len();
+            for element in &elements {
+                self.element_index
+                    .insert(element.clone(), self.elements.len());
+                self.elements.push(element.clone());
+            }
+            self.set_ranges.push(start..self.elements.len());
             self.symmetric_sets.push(elements);
         }
     }
@@ -86,235 +101,436 @@ impl SymmetryConfig {
 
     /// `state` with every element of the symmetric sets renamed by `permutation`.
     pub fn permute(&self, state: &State, permutation: &Permutation) -> State {
-        self.apply_mapping(state, permutation)
+        rename_state(state, permutation).into_owned()
     }
 
     /// The representative of `state`'s orbit under every renaming that permutes
     /// each symmetric set within itself: two states get the same one exactly when
     /// some renaming maps one to the other, as TLC's SYMMETRY.
     ///
-    /// The elements are first split into classes by a renaming-invariant refinement
-    /// (each element's view of the state, with itself marked and every other element
-    /// replaced by its class, until no class splits), the classes are placed in order,
-    /// and the least image over the arrangements of each class within its places is
-    /// the representative. Elements the state does not hold all look alike and any
-    /// arrangement of them gives the same image, so only one is tried.
+    /// The elements are colored by a renaming-invariant refinement: an element's
+    /// color is refined by the contexts it occurs in (each a hash of the path from
+    /// its variable, with every enclosing value hashed through the colors of the
+    /// elements it holds, sets and functions as unordered collections) until no
+    /// color splits. When every element the state holds has a color of its own,
+    /// placing the colors in order on each set's elements gives one renaming, and
+    /// its image is the representative. Otherwise the first shared color is split
+    /// by giving each of its elements in turn a color of its own and refining
+    /// again, depth first, and the least image over the renamings reached is the
+    /// representative. Elements whose swap leaves the state unchanged lead to the
+    /// same images, so only one of them is tried, and elements the state does not
+    /// hold are never split.
     pub fn canonicalize<'a>(&self, state: &'a State) -> Cow<'a, State> {
+        self.canonical_form(state).0
+    }
+
+    /// The representative `canonicalize` gives `state`, with a renaming that maps
+    /// `state` to it; elements the renaming leaves in place are not in it.
+    pub fn canonical_form<'a>(&self, state: &'a State) -> (Cow<'a, State>, Permutation) {
         if self.symmetric_sets.is_empty() {
-            return Cow::Borrowed(state);
+            return (Cow::Borrowed(state), Permutation::new());
         }
-        let classes = self.refined_classes(state);
-        let mut mappings = vec![Permutation::new()];
-        for (set_index, set) in self.symmetric_sets.iter().enumerate() {
-            let mut ranked: Vec<(&Rank, &Value)> = classes
-                .iter()
-                .filter(|(_, rank)| rank.set == set_index)
-                .map(|(element, rank)| (rank, element))
-                .collect();
-            ranked.sort();
-            let mut places = set.iter();
-            for block in ranked.chunk_by(|left, right| left.0 == right.0) {
-                let block_places: Vec<Value> = places.by_ref().take(block.len()).cloned().collect();
-                let elements: Vec<Value> = block
+        let tree = self.occurrences(state);
+        let colors = (0..self.elements.len())
+            .map(|element| {
+                let set = self
+                    .set_ranges
                     .iter()
-                    .map(|(_, element)| (*element).clone())
-                    .collect();
-                let orders = if block[0].0.absent {
-                    vec![elements]
-                } else {
-                    self.distinct_orders(state, &elements)
-                };
-                mappings = mappings
-                    .iter()
-                    .flat_map(|partial| {
-                        orders.iter().map(|order| {
-                            let mut mapping = partial.clone();
-                            mapping.extend(order.iter().cloned().zip(block_places.iter().cloned()));
-                            mapping
-                        })
-                    })
-                    .collect();
-            }
-        }
-        let least = mappings
-            .iter()
-            .map(|mapping| self.apply_mapping(state, mapping))
-            .min_by(|left, right| left.values.cmp(&right.values));
-        match least {
-            Some(representative) => Cow::Owned(representative),
-            None => Cow::Borrowed(state),
-        }
-    }
-
-    /// The orderings of `elements` that can give different images of `state`:
-    /// elements whose swap leaves `state` as it is are interchangeable (swaps that
-    /// fix a state compose, so this splits `elements` into groups), and orderings
-    /// that differ only within such a group rename `state` alike, so one of them is
-    /// kept.
-    fn distinct_orders(&self, state: &State, elements: &[Value]) -> Vec<Vec<Value>> {
-        let mut groups: Vec<Vec<Value>> = Vec::new();
-        for element in elements {
-            let interchangeable = groups.iter().position(|group| {
-                let swap: Permutation = [
-                    (group[0].clone(), element.clone()),
-                    (element.clone(), group[0].clone()),
-                ]
-                .into_iter()
-                .collect();
-                self.apply_mapping(state, &swap) == *state
-            });
-            match interchangeable {
-                Some(index) => groups[index].push(element.clone()),
-                None => groups.push(vec![element.clone()]),
-            }
-        }
-        let labels: Vec<usize> = groups
-            .iter()
-            .enumerate()
-            .flat_map(|(index, group)| std::iter::repeat_n(index, group.len()))
-            .collect();
-        distinct_arrangements(labels)
-            .into_iter()
-            .map(|sequence| {
-                let mut next = vec![0usize; groups.len()];
-                sequence
-                    .into_iter()
-                    .filter_map(|label| {
-                        let element = groups.get(label)?.get(*next.get(label)?)?.clone();
-                        next[label] += 1;
-                        Some(element)
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-
-    /// Each element of the symmetric sets with its class: elements of one set share
-    /// a class until their views of `state` differ. The classes are preserved by
-    /// every renaming, so the order of their ranks is too.
-    fn refined_classes(&self, state: &State) -> BTreeMap<Value, Rank> {
-        let mut held = BTreeSet::new();
-        let members: BTreeSet<Value> = self.symmetric_sets.iter().flatten().cloned().collect();
-        for value in &state.values {
-            collect_members(value, &members, &mut held);
-        }
-        let mut classes: BTreeMap<Value, Rank> = self
-            .symmetric_sets
-            .iter()
-            .enumerate()
-            .flat_map(|(set_index, set)| {
-                let held = &held;
-                set.iter().map(move |element| {
-                    (
-                        element.clone(),
-                        Rank {
-                            set: set_index,
-                            absent: !held.contains(element),
-                            class: 0,
-                        },
-                    )
-                })
+                    .take_while(|range| range.end <= element)
+                    .count();
+                2 * set + usize::from(!tree.held[element])
             })
             .collect();
-        let mut class_count = classes.values().collect::<BTreeSet<_>>().len();
-        loop {
-            let views: BTreeMap<&Value, (Rank, Vec<Shape>)> = classes
-                .iter()
-                .map(|(element, rank)| {
-                    let view = state
-                        .values
-                        .iter()
-                        .map(|value| shape(value, element, &classes))
-                        .collect();
-                    (element, (rank.clone(), view))
-                })
-                .collect();
-            let ordered: BTreeSet<&(Rank, Vec<Shape>)> = views.values().collect();
-            let rank_of: BTreeMap<&(Rank, Vec<Shape>), usize> = ordered
+        self.least_image(state, &tree, colors)
+    }
+
+    fn least_image<'a>(
+        &self,
+        state: &'a State,
+        tree: &Occurrences,
+        colors: Vec<usize>,
+    ) -> (Cow<'a, State>, Permutation) {
+        let colors = tree.refine(colors);
+        let Some((first, rest)) = tree.first_shared_color(&colors) else {
+            let placement = self.placement(&colors);
+            return (rename_state(state, &placement), placement);
+        };
+        let mut representatives: Vec<usize> = Vec::new();
+        for element in rest {
+            if !std::iter::once(&first)
+                .chain(&representatives)
+                .any(|&other| self.interchangeable(state, element, other))
+            {
+                representatives.push(element);
+            }
+        }
+        let individualized = |element: usize| {
+            let chosen = colors[element];
+            let split = colors
                 .iter()
                 .enumerate()
-                .map(|(position, view)| (*view, position))
-                .collect();
-            let refined: BTreeMap<Value, Rank> = views
-                .iter()
-                .map(|(element, view)| {
-                    let class = rank_of.get(view).copied().unwrap_or_default();
-                    (
-                        (*element).clone(),
-                        Rank {
-                            class,
-                            ..view.0.clone()
-                        },
-                    )
+                .map(|(other, &color)| match color.cmp(&chosen) {
+                    std::cmp::Ordering::Less => color,
+                    std::cmp::Ordering::Equal if other == element => color,
+                    std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => color + 1,
                 })
                 .collect();
-            let refined_count = ordered.len();
-            classes = refined;
-            if refined_count == class_count {
-                return classes;
+            self.least_image(state, tree, split)
+        };
+        representatives
+            .into_iter()
+            .fold(individualized(first), |least, element| {
+                let image = individualized(element);
+                if image.0.values < least.0.values {
+                    image
+                } else {
+                    least
+                }
+            })
+    }
+
+    /// The renaming that places each set's elements, in the order of their colors,
+    /// on the set's elements in sorted order.
+    fn placement(&self, colors: &[usize]) -> Permutation {
+        let mut mapping = Permutation::new();
+        for range in &self.set_ranges {
+            let mut by_color: Vec<usize> = range.clone().collect();
+            by_color.sort_by_key(|&element| colors[element]);
+            for (element, place) in by_color.into_iter().zip(range.clone()) {
+                if element != place {
+                    mapping.insert(self.elements[element].clone(), self.elements[place].clone());
+                }
             }
-            class_count = refined_count;
         }
+        mapping
     }
 
-    fn apply_mapping(&self, state: &State, mapping: &BTreeMap<Value, Value>) -> State {
-        let values = state
-            .values
-            .iter()
-            .map(|value| self.apply_mapping_to_value(value, mapping))
-            .collect();
-        State { values }
+    fn interchangeable(&self, state: &State, left: usize, right: usize) -> bool {
+        let swap: Permutation = [
+            (self.elements[left].clone(), self.elements[right].clone()),
+            (self.elements[right].clone(), self.elements[left].clone()),
+        ]
+        .into_iter()
+        .collect();
+        *rename_state(state, &swap) == *state
     }
 
-    fn apply_mapping_to_value(&self, value: &Value, mapping: &BTreeMap<Value, Value>) -> Value {
-        if let Some(mapped) = mapping.get(value) {
-            return mapped.clone();
+    /// The values of `state` as a tree in preorder, with the subtrees that hold no
+    /// element of the symmetric sets collapsed to their hash.
+    fn occurrences(&self, state: &State) -> Occurrences {
+        let mut tree = Occurrences {
+            nodes: Vec::new(),
+            held: vec![false; self.elements.len()],
+        };
+        for (variable, value) in state.values.iter().enumerate() {
+            self.flatten(value, None, variable as u64, &mut tree);
         }
+        tree
+    }
 
-        match value {
+    fn flatten(
+        &self,
+        value: &Value,
+        parent: Option<usize>,
+        position: u64,
+        tree: &mut Occurrences,
+    ) -> bool {
+        let index = tree.nodes.len();
+        if let Some(&element) = self.element_index.get(value) {
+            tree.held[element] = true;
+            tree.nodes.push(Node {
+                parent,
+                position,
+                content: Content::Member(element),
+            });
+            return true;
+        }
+        let tag = match value {
+            Value::Set(_) => SET_TAG,
+            Value::Fn(_) => FN_TAG,
+            Value::Record(_) => RECORD_TAG,
+            Value::Tuple(_) => TUPLE_TAG,
             Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
-                value.clone()
+                tree.nodes.push(Node {
+                    parent,
+                    position,
+                    content: Content::Leaf(leaf_hash(value)),
+                });
+                return false;
             }
-            Value::Set(s) => {
-                let mapped: BTreeSet<_> = s
-                    .iter()
-                    .map(|e| self.apply_mapping_to_value(e, mapping))
-                    .collect();
-                Value::set(mapped)
+        };
+        tree.nodes.push(Node {
+            parent,
+            position,
+            content: Content::Composite(tag),
+        });
+        let me = Some(index);
+        let holds = match value {
+            Value::Set(s) => s
+                .iter()
+                .fold(false, |holds, e| self.flatten(e, me, 0, tree) | holds),
+            Value::Fn(f) => f.iter().fold(false, |holds, (k, v)| {
+                self.flatten_pair(k, v, me, tree) | holds
+            }),
+            Value::Record(r) => r.iter().fold(false, |holds, (k, v)| {
+                self.flatten_pair(&Value::Str(k.clone()), v, me, tree) | holds
+            }),
+            Value::Tuple(t) => t.iter().enumerate().fold(false, |holds, (i, e)| {
+                self.flatten(e, me, i as u64, tree) | holds
+            }),
+            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
+                false
             }
-            Value::Fn(f) => {
-                let mapped: BTreeMap<_, _> = f
-                    .iter()
-                    .map(|(k, v)| {
-                        (
-                            self.apply_mapping_to_value(k, mapping),
-                            self.apply_mapping_to_value(v, mapping),
-                        )
-                    })
-                    .collect();
-                Value::func(mapped)
+        };
+        if !holds {
+            tree.nodes.truncate(index + 1);
+            tree.nodes[index].content = Content::Leaf(leaf_hash(value));
+        }
+        holds
+    }
+
+    fn flatten_pair(
+        &self,
+        key: &Value,
+        value: &Value,
+        parent: Option<usize>,
+        tree: &mut Occurrences,
+    ) -> bool {
+        let index = tree.nodes.len();
+        tree.nodes.push(Node {
+            parent,
+            position: 0,
+            content: Content::Composite(PAIR_TAG),
+        });
+        let me = Some(index);
+        let key_holds = self.flatten(key, me, 0, tree);
+        let value_holds = self.flatten(value, me, 1, tree);
+        key_holds || value_holds
+    }
+}
+
+const SET_TAG: u64 = 1;
+const FN_TAG: u64 = 2;
+const RECORD_TAG: u64 = 3;
+const TUPLE_TAG: u64 = 4;
+const PAIR_TAG: u64 = 5;
+const MEMBER_TAG: u64 = 6;
+const ROOT_TAG: u64 = 7;
+
+/// The values of a state in preorder: every node after its parent.
+struct Occurrences {
+    nodes: Vec<Node>,
+    held: Vec<bool>,
+}
+
+struct Node {
+    parent: Option<usize>,
+    position: u64,
+    content: Content,
+}
+
+enum Content {
+    Member(usize),
+    Leaf(u64),
+    Composite(u64),
+}
+
+impl Occurrences {
+    /// `colors` split by the contexts each element occurs in until no color splits
+    /// or every held element has a color of its own. The colors are ranks: a split
+    /// keeps the order of the colors it splits, so renaming the state renames the
+    /// colors with it.
+    fn refine(&self, mut colors: Vec<usize>) -> Vec<usize> {
+        let mut count = distinct(&colors);
+        let mut hashes = vec![0u64; self.nodes.len()];
+        let mut sums = vec![0u64; self.nodes.len()];
+        let mut contexts = vec![0u64; self.nodes.len()];
+        while self.first_shared_color(&colors).is_some() {
+            sums.iter_mut().for_each(|sum| *sum = 0);
+            for (index, node) in self.nodes.iter().enumerate().rev() {
+                hashes[index] = match node.content {
+                    Content::Member(element) => mix(MEMBER_TAG, colors[element] as u64),
+                    Content::Leaf(hash) => hash,
+                    Content::Composite(tag) => mix(tag, sums[index]),
+                };
+                if let Some(parent) = node.parent {
+                    sums[parent] = sums[parent].wrapping_add(mix(hashes[index], node.position));
+                }
             }
-            Value::Record(r) => {
-                let mapped: BTreeMap<Value, Value> = r
-                    .iter()
-                    .map(|(k, v)| {
-                        (
-                            self.apply_mapping_to_value(&Value::Str(k.clone()), mapping),
-                            self.apply_mapping_to_value(v, mapping),
-                        )
-                    })
-                    .collect();
-                Value::func(mapped)
+            let mut signatures = vec![0u64; colors.len()];
+            for (index, node) in self.nodes.iter().enumerate() {
+                contexts[index] = match node.parent {
+                    Some(parent) => mix(mix(contexts[parent], hashes[parent]), node.position),
+                    None => mix(ROOT_TAG, node.position),
+                };
+                if let Content::Member(element) = node.content {
+                    signatures[element] = signatures[element].wrapping_add(fmix(contexts[index]));
+                }
             }
-            Value::Tuple(t) => {
-                let mapped: Vec<_> = t
-                    .iter()
-                    .map(|e| self.apply_mapping_to_value(e, mapping))
-                    .collect();
-                Value::tuple(mapped)
+            let mut order: Vec<usize> = (0..colors.len()).collect();
+            order.sort_by_key(|&element| (colors[element], signatures[element]));
+            let mut refined = vec![0; colors.len()];
+            let mut previous = None;
+            let mut refined_count = 0;
+            for element in order {
+                let key = (colors[element], signatures[element]);
+                if previous != Some(key) {
+                    refined_count += 1;
+                    previous = Some(key);
+                }
+                refined[element] = refined_count - 1;
             }
+            colors = refined;
+            if refined_count == count {
+                break;
+            }
+            count = refined_count;
+        }
+        colors
+    }
+
+    /// The least color two held elements share: its first element and the others.
+    fn first_shared_color(&self, colors: &[usize]) -> Option<(usize, Vec<usize>)> {
+        let mut held: Vec<usize> = (0..colors.len()).filter(|&e| self.held[e]).collect();
+        held.sort_by_key(|&element| colors[element]);
+        let shared = held
+            .windows(2)
+            .find(|pair| colors[pair[0]] == colors[pair[1]])?;
+        let color = colors[shared[0]];
+        let first = shared[0];
+        let rest = held
+            .into_iter()
+            .filter(|&element| element != first && colors[element] == color)
+            .collect();
+        Some((first, rest))
+    }
+}
+
+fn distinct(colors: &[usize]) -> usize {
+    colors.iter().collect::<BTreeSet<_>>().len()
+}
+
+fn fmix(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
+}
+
+fn mix(left: u64, right: u64) -> u64 {
+    fmix(left.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ fmix(right ^ 0x2545_f491_4f6c_dd1d))
+}
+
+/// FNV-1a: a hash that is the same in every run, so representatives are too.
+struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
         }
     }
+}
+
+fn leaf_hash(value: &Value) -> u64 {
+    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn rename_state<'a>(state: &'a State, mapping: &Permutation) -> Cow<'a, State> {
+    match renamed_items(state.values.iter(), |v| renamed(v, mapping), Value::clone) {
+        Some(values) => Cow::Owned(State { values }),
+        None => Cow::Borrowed(state),
+    }
+}
+
+/// `value` with every key of `mapping` replaced by its image, borrowed when it
+/// holds none.
+fn rename<'a>(value: &'a Value, mapping: &Permutation) -> Cow<'a, Value> {
+    match renamed(value, mapping) {
+        Some(image) => Cow::Owned(image),
+        None => Cow::Borrowed(value),
+    }
+}
+
+/// `value` renamed by `mapping`, when that changes it.
+fn renamed(value: &Value, mapping: &Permutation) -> Option<Value> {
+    if let Some(image) = mapping.get(value) {
+        return Some(image.clone());
+    }
+    match value {
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
+        Value::Set(s) => {
+            renamed_items(s.iter(), |e| renamed(e, mapping), Value::clone).map(Value::set)
+        }
+        Value::Fn(f) => renamed_items(
+            f.iter(),
+            |(k, v)| renamed_pair(rename(k, mapping), rename(v, mapping)),
+            |(k, v)| (k.clone(), v.clone()),
+        )
+        .map(Value::func),
+        Value::Record(r) => renamed_items(
+            r.iter(),
+            |(k, v)| {
+                let key = Value::Str(k.clone());
+                let key = match mapping.get(&key) {
+                    Some(image) => Cow::Owned(image.clone()),
+                    None => Cow::Borrowed(&key),
+                };
+                renamed_pair(key, rename(v, mapping))
+            },
+            |(k, v)| (Value::Str(k.clone()), v.clone()),
+        )
+        .map(Value::func),
+        Value::Tuple(t) => {
+            renamed_items(t.iter(), |e| renamed(e, mapping), Value::clone).map(Value::tuple)
+        }
+    }
+}
+
+fn renamed_pair(key: Cow<'_, Value>, value: Cow<'_, Value>) -> Option<(Value, Value)> {
+    match (key, value) {
+        (Cow::Borrowed(_), Cow::Borrowed(_)) => None,
+        (key, value) => Some((key.into_owned(), value.into_owned())),
+    }
+}
+
+/// The items renamed by `rename_item`, which gives an item's image when renaming
+/// changes it, with `keep` taking the others as they are; `None` when no item
+/// changes, without building anything.
+fn renamed_items<I, T, C>(
+    items: I,
+    rename_item: impl Fn(I::Item) -> Option<T>,
+    keep: impl Fn(I::Item) -> T,
+) -> Option<C>
+where
+    I: Iterator + Clone,
+    I::Item: Copy,
+    C: FromIterator<T>,
+{
+    let (position, first) = items
+        .clone()
+        .enumerate()
+        .find_map(|(position, item)| rename_item(item).map(|image| (position, image)))?;
+    Some(
+        items
+            .clone()
+            .take(position)
+            .map(&keep)
+            .chain(std::iter::once(first))
+            .chain(
+                items
+                    .skip(position + 1)
+                    .map(|item| rename_item(item).unwrap_or_else(|| keep(item))),
+            )
+            .collect(),
+    )
 }
 
 /// The elements of `members` that `value` holds, at any depth, added to `held`.
@@ -334,89 +550,6 @@ fn collect_members(value: &Value, members: &BTreeSet<Value>, held: &mut BTreeSet
             .for_each(|(_, v)| collect_members(v, members, held)),
         Value::Tuple(t) => t.iter().for_each(|e| collect_members(e, members, held)),
         Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {}
-    }
-}
-
-/// The class of an element of a symmetric set: its set, whether the state lacks
-/// it, and its place among the classes of the last refinement.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Rank {
-    set: usize,
-    absent: bool,
-    class: usize,
-}
-
-/// A value as one element sees it: itself as `Focus`, every other element of the
-/// symmetric sets as its class, and sets and functions as sorted collections, so
-/// renaming the state and the element together leaves it unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Shape {
-    Focus,
-    Member(Rank),
-    Leaf(Value),
-    Set(Vec<Shape>),
-    Fn(Vec<(Shape, Shape)>),
-    Record(Vec<(Shape, Shape)>),
-    Tuple(Vec<Shape>),
-}
-
-fn shape(value: &Value, focus: &Value, classes: &BTreeMap<Value, Rank>) -> Shape {
-    if value == focus {
-        return Shape::Focus;
-    }
-    if let Some(rank) = classes.get(value) {
-        return Shape::Member(rank.clone());
-    }
-    match value {
-        Value::Set(s) => {
-            let mut shapes: Vec<Shape> = s.iter().map(|e| shape(e, focus, classes)).collect();
-            shapes.sort();
-            Shape::Set(shapes)
-        }
-        Value::Fn(f) => {
-            let mut pairs: Vec<(Shape, Shape)> = f
-                .iter()
-                .map(|(k, v)| (shape(k, focus, classes), shape(v, focus, classes)))
-                .collect();
-            pairs.sort();
-            Shape::Fn(pairs)
-        }
-        Value::Record(r) => {
-            let mut pairs: Vec<(Shape, Shape)> = r
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        shape(&Value::Str(k.clone()), focus, classes),
-                        shape(v, focus, classes),
-                    )
-                })
-                .collect();
-            pairs.sort();
-            Shape::Record(pairs)
-        }
-        Value::Tuple(t) => Shape::Tuple(t.iter().map(|e| shape(e, focus, classes)).collect()),
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
-            Shape::Leaf(value.clone())
-        }
-    }
-}
-
-/// Every distinct ordering of the multiset `labels`, which must be sorted.
-fn distinct_arrangements(mut labels: Vec<usize>) -> Vec<Vec<usize>> {
-    let mut orders = vec![labels.clone()];
-    loop {
-        let Some(pivot) = (1..labels.len()).rev().find(|&i| labels[i - 1] < labels[i]) else {
-            return orders;
-        };
-        let Some(successor) = (pivot..labels.len())
-            .rev()
-            .find(|&j| labels[j] > labels[pivot - 1])
-        else {
-            return orders;
-        };
-        labels.swap(pivot - 1, successor);
-        labels[pivot..].reverse();
-        orders.push(labels.clone());
     }
 }
 
@@ -699,6 +832,45 @@ mod tests {
             .map(|f| State { values: vec![f] })
             .collect();
         assert_one_canonical_form_per_orbit(&config, &states);
+    }
+
+    #[test]
+    fn cycles_through_a_large_set_get_one_form_without_trying_every_renaming() {
+        let set: Vec<Value> = (0..12).map(|i| mv(&format!("e{i:02}"))).collect();
+        let mut config = SymmetryConfig::new();
+        config.add_symmetric_set(set.iter().cloned().collect());
+        let cycles = |order: &[usize], lengths: &[usize]| {
+            let mut successor = BTreeMap::new();
+            let mut start = 0;
+            for length in lengths {
+                let cycle = &order[start..start + length];
+                for (position, element) in cycle.iter().enumerate() {
+                    let next = cycle[(position + 1) % length];
+                    successor.insert(set[*element].clone(), set[next].clone());
+                }
+                start += length;
+            }
+            State {
+                values: vec![Value::func(successor)],
+            }
+        };
+        let in_order: Vec<usize> = (0..12).collect();
+        let shuffled = [7, 2, 11, 0, 5, 9, 3, 10, 1, 6, 8, 4];
+        let one_cycle = config.canonicalize(&cycles(&in_order, &[12])).into_owned();
+        assert_eq!(
+            *config.canonicalize(&cycles(&shuffled, &[12])),
+            one_cycle,
+            "every 12-cycle on the set is a renaming of every other"
+        );
+        assert_eq!(
+            *config.canonicalize(&cycles(&shuffled, &[6, 6])),
+            *config.canonicalize(&cycles(&in_order, &[6, 6]))
+        );
+        assert_ne!(
+            *config.canonicalize(&cycles(&in_order, &[6, 6])),
+            one_cycle,
+            "two 6-cycles are not a renaming of one 12-cycle"
+        );
     }
 
     #[test]

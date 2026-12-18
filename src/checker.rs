@@ -3154,6 +3154,7 @@ fn expand_by_symmetry(
         renamed_successors,
         excluded_successors,
     } = *reduced;
+    let reduction = symmetry;
     let symmetry = &symmetry.restricted_to(
         states
             .iter()
@@ -3184,10 +3185,22 @@ fn expand_by_symmetry(
             .0;
         let representative = states.get_index(target).ok_or(NotARenaming)?;
         let reached = symmetry.permute(reached, &group[identity]);
-        let sigma = group
+        let (_, to_representative) = reduction.canonical_form(&reached);
+        let from_representative: crate::symmetry::Permutation = to_representative
             .iter()
-            .position(|p| symmetry.permute(representative, p) == reached)
-            .ok_or(NotARenaming)?;
+            .map(|(element, place)| (place.clone(), element.clone()))
+            .collect();
+        let sigma_renaming: crate::symmetry::Permutation = group[identity]
+            .keys()
+            .map(|element| {
+                let image = from_representative.get(element).unwrap_or(element);
+                (element.clone(), image.clone())
+            })
+            .collect();
+        let sigma = position.get(&sigma_renaming).copied().ok_or(NotARenaming)?;
+        if symmetry.permute(representative, &group[sigma]) != reached {
+            return Err(NotARenaming);
+        }
         renaming.insert((from, edge), sigma);
     }
     let compose = |outer: usize, inner: usize| -> Option<usize> {
