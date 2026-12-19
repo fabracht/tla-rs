@@ -148,6 +148,171 @@ fn test_should_pass_subexpression_selector_binder_arguments() {
     }
 }
 
+#[test]
+fn test_should_pass_subexpression_positional() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/subexpression_positional.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: `Op!n`, `Op!<<`, `Op!(e)` and `Op!lab` select as in SANY, in ASSUME, NEXT, INVARIANT and PROPERTY (TLC: 3 distinct states, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_imported() {
+    for (inference, result) in check_on_both_engines(
+        "test_cases/should_pass/subexpression_imported/subexpression_imported.tla",
+    ) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: `Op!n` of a definition the spec extends, one a module it extends selects from, and `I!Op!n` of an instance (TLC: 3 distinct states, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_operators() {
+    for (inference, result) in check_on_both_engines(
+        "test_cases/should_pass/subexpression_operators/subexpression_operators.tla",
+    ) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {inference}: `Op!n` numbers operands by SANY's precedence ranges, through user `&`, `|`, `$`, `\\circ`, the prefix form `&(a, b)` and qualified calls `I!+(a, b)` (TLC: 2 distinct states, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_scope() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/subexpression_scope/subexpression_scope.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: a chain of `\\X` is one operator, the arms after a nested `CASE` are its own, and the selected part keeps the scope of its definition, which later definitions `k`, `a`, `y` do not capture (TLC: 1 distinct state, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_nested_instance() {
+    for (inference, result) in check_on_both_engines(
+        "test_cases/should_pass/subexpression_nested_instance/subexpression_nested_instance.tla",
+    ) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: an instanced module selects from its own instance (`B!Op!2`, `B!Op!3!(1)`) (TLC: 1 distinct state, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_violate_subexpression_positional_conjunct() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_violate/subexpression_positional_conjunct.tla")
+    {
+        match result {
+            CheckResult::InvariantViolation(cex, _) => {
+                let last = cex.trace.last().and_then(|state| state.values.first());
+                assert_eq!(cex.trace.len(), 3, "inference engine: {inference}");
+                assert_eq!(last, Some(&Value::Int(2)), "inference engine: {inference}");
+            }
+            other => panic!(
+                "inference engine: {inference}: `TypeOK!2` is `x < 2`, which TLC finds violated at x = 2 after 3 states, got: {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn test_should_error_subexpression_positional_misuse() {
+    assert_rejected_definitions(
+        "subexpression_positional_misuse",
+        &[
+            (
+                "OutOfRange",
+                "nonexistent operand specified by `argument selector 3`",
+                11,
+                15,
+            ),
+            (
+                "Zero",
+                "nonexistent operand specified by `argument selector 0`",
+                12,
+                9,
+            ),
+            ("OfVariable", "cannot take subexpression of `y`", 13, 15),
+            (
+                "OfLiteral",
+                "selecting subexpression of expression that has none",
+                14,
+                14,
+            ),
+            ("OfOther", "selecting OTHER in a CASE statement", 15, 12),
+            (
+                "OfExcept",
+                "selecting subexpression of an EXCEPT is not supported",
+                16,
+                13,
+            ),
+            ("NoLabel", "cannot find label `missing`", 17, 12),
+            (
+                "BoundCount",
+                "selector with 2 argument(s) used for quantifier with 1 bound identifier(s)",
+                18,
+                15,
+            ),
+            (
+                "NoArguments",
+                "the operator Param requires 1 arguments",
+                19,
+                16,
+            ),
+            (
+                "OfNestedCase",
+                "nonexistent operand specified by `argument selector 3`",
+                21,
+                17,
+            ),
+            (
+                "ThirdOfTrio",
+                "nonexistent operand specified by `>>`",
+                25,
+                16,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn test_should_error_subexpression_imported_misuse() {
+    let path = Path::new(
+        "test_cases/should_error/subexpression_imported_misuse/subexpression_imported_misuse.tla",
+    );
+    let input = fs::read_to_string(path).expect("fixture read");
+    let mut spec = parse(&input).expect("the fixture parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path)
+        .expect("the extended module loads");
+    for (name, message, line, column) in [
+        (
+            "Inv!3",
+            "nonexistent operand specified by `argument selector 3`",
+            3,
+            12,
+        ),
+        ("y!1", "cannot take subexpression of `y`", 4, 15),
+        ("Foo!1", "unknown operator `Foo`", 5, 12),
+    ] {
+        let unparsed = spec
+            .unparsed_definition(name)
+            .unwrap_or_else(|| panic!("{name} must not select a subexpression, as in SANY"));
+        assert!(unparsed.message.contains(message), "{name}: {unparsed:?}");
+        assert_eq!((unparsed.line, unparsed.column), (line, column), "{name}");
+    }
+}
+
 /// The definitions of a `test_cases/should_error` fixture that SANY rejects, each
 /// with the message and the line and column tla-rs reports it at, are recorded as
 /// unparsed, and the fixture's cfg invariant, which uses only the definitions

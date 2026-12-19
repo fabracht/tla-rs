@@ -626,7 +626,8 @@ pub fn unimported_standard_operator(
         .collect();
     let mut pending: Vec<Arc<str>> = spec.extends.clone();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
+        .with_selections(spec.selections.keys().cloned().collect());
     while let Some(module) = pending.pop() {
         if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
             continue;
@@ -877,7 +878,8 @@ pub fn resolve_spec_instances(
     spec_path: &std::path::Path,
     quiet: bool,
 ) -> Result<Result<crate::modules::InstanceResolution, ModuleError>, PrepareSpecError> {
-    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
+        .with_selections(spec.selections.keys().cloned().collect());
     let mut loaded: BTreeSet<Arc<str>> = BTreeSet::new();
     let mut pending: VecDeque<(InstanceDecl, Vec<Arc<str>>)> = spec
         .instances
@@ -956,7 +958,8 @@ pub fn prepare_spec(
     let mut extended_defs: Definitions = BTreeMap::new();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spec_path) = spec_path {
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
+            .with_selections(spec.selections.keys().cloned().collect());
         let mut ancestors: Vec<Arc<str>> = Vec::new();
         for module in &spec.extends {
             if stdlib::is_stdlib_module(module) {
@@ -4908,6 +4911,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5012,6 +5016,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5063,6 +5068,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5120,6 +5126,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         }
@@ -5237,6 +5244,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5284,6 +5292,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5324,6 +5333,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5381,6 +5391,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5436,6 +5447,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5504,6 +5516,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5553,6 +5566,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5604,6 +5618,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5673,6 +5688,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5731,6 +5747,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
