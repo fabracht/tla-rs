@@ -97,6 +97,22 @@
   "reason": "evaluation error where TLC passes: next_error: `f` is used as a whole value in its own definition"
  },
  {
+  "id": "CMP80Net",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "precedence of SUBSET, UNION and DOMAIN changed in TLC 2026.12 (documented difference)",
+  "reason": "precedence of SUBSET, UNION and DOMAIN changed in TLC 2026.12 (documented difference): the spec writes `UNION {...} \\cup UNION {...}` on line 23, which TLC 2026.10 (the recorded run) reads with the old range 10-13 of SUBSET and UNION; SANY since tlaplus/tlaplus#892 (TLC 2026.12) gives SUBSET and UNION 8-8, which overlaps the operator, so current TLC rejects it as a precedence conflict, as tla-rs does",
+  "issue": 505
+ },
+ {
+  "id": "CMP80Seq",
+  "tlc": "violation property",
+  "observed": "error",
+  "group": "precedence of SUBSET, UNION and DOMAIN changed in TLC 2026.12 (documented difference)",
+  "reason": "precedence of SUBSET, UNION and DOMAIN changed in TLC 2026.12 (documented difference): the spec writes `SUBSET Keys \\ {{}}` on line 21, which TLC 2026.10 (the recorded run) reads with the old range 10-13 of SUBSET and UNION; SANY since tlaplus/tlaplus#892 (TLC 2026.12) gives SUBSET and UNION 8-8, which overlaps the operator, so current TLC rejects it as a precedence conflict, as tla-rs does",
+  "issue": 505
+ },
+ {
   "id": "CMP81Fold",
   "tlc": "violation property",
   "observed": "timeout",

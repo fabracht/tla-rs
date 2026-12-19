@@ -34,13 +34,13 @@ fn bounded_integer_warning_count(args: &[&str]) -> usize {
         .output()
         .unwrap_or_else(|e| panic!("failed to run tla {args:?}: {e}"));
     String::from_utf8_lossy(&output.stderr)
-        .matches("1000 \\in Nat was FALSE only because Nat is bounded")
+        .matches("Nat was enumerated as 0..100")
         .count()
 }
 
 #[test]
 fn bounded_nat_warning_is_printed_once_with_and_without_json() {
-    let spec = "test_cases/bounded_integers/bounded_nat_membership.tla";
+    let spec = "test_cases/bounded_integers/bounded_nat_quantifier.tla";
     assert_eq!(bounded_integer_warning_count(&[spec]), 1);
     assert_eq!(bounded_integer_warning_count(&[spec, "--json"]), 1);
     assert_eq!(

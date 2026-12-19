@@ -120,9 +120,13 @@ pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
 
 /// `value \in set` for an enumerated set. On a miss, TLC's error only when
 /// `value` cannot be compared with any member: a member it is unequal to decides
-/// FALSE, whatever order the members are searched in.
+/// FALSE, whatever order the members are searched in. The bounded `Nat` and
+/// `Int` of the run are tested as the infinite sets they stand for.
 pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
-    if super::bounded_integers::contains_member(set, value) {
+    if let Some(domain) = super::bounded_integers::unbounded_domain(set) {
+        return infinite_set_contains(domain, value);
+    }
+    if set.contains(value) {
         return Ok(true);
     }
     let below = set.range::<Value, _>(..value).next_back();
