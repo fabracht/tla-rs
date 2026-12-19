@@ -732,6 +732,56 @@ pub struct Spec {
     /// How the module uses and defines `/`, which decides across the modules of
     /// a spec whether a `/` without a definition is integer division or an error.
     pub slash_uses: SlashUses,
+    /// The subexpressions the module names of definitions it does not define
+    /// itself (`Inv!2` of an extended `Inv`, `I!Op!1` of an instanced `Op`),
+    /// each with the line and column of its first use: it refers to each as the
+    /// definition [`Selection::name`], which the module defining the base adds
+    /// when it is parsed with the selection requested.
+    pub selections: BTreeMap<Selection, (usize, usize)>,
+}
+
+/// One step of a subexpression name after `Op`, as SANY reads it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Selector {
+    /// `!n`, `!<<` (the first) or `!>>` (the second): the `n`th operand.
+    Operand(usize),
+    /// `!(e1, ..., ek)`: the body of a construct binding `k` names, with the
+    /// arguments for them.
+    Bound(usize),
+    /// `!lab` or `!lab(e1, ..., ek)`: the expression labeled `lab`, with the
+    /// arguments for the label's parameters.
+    Label(Arc<str>, usize),
+}
+
+/// A subexpression name `base!s1!s2...`, without the arguments it is applied to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Selection {
+    pub base: Arc<str>,
+    pub selectors: Vec<Selector>,
+    /// Whether the base is an operator of an instance (`I!Op!1`), defined in
+    /// the instanced module, rather than one the module itself sees.
+    pub qualified: bool,
+}
+
+impl Selection {
+    /// The name of the definition the subexpression stands for, which takes the
+    /// base's parameters followed by one per argument of its selectors:
+    /// `Inv!2`, `Q!(_)!1`, `Op!lab(_, _)`.
+    pub fn name(&self) -> Arc<str> {
+        let holes = |count: usize| vec!["_"; count].join(", ");
+        let mut name = self.base.to_string();
+        for selector in &self.selectors {
+            match selector {
+                Selector::Operand(index) => name.push_str(&format!("!{index}")),
+                Selector::Bound(count) => name.push_str(&format!("!({})", holes(*count))),
+                Selector::Label(label, 0) => name.push_str(&format!("!{label}")),
+                Selector::Label(label, count) => {
+                    name.push_str(&format!("!{label}({})", holes(*count)))
+                }
+            }
+        }
+        name.into()
+    }
 }
 
 /// Where an `ASSUME` is written: the module, when it has a name, and the line

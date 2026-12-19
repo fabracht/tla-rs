@@ -851,13 +851,6 @@
   "flaky": true
  },
  {
-  "id": "SX1",
-  "tlc": "pass 3",
-  "observed": "error",
-  "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: Warning: failed to parse operator 'Q': unexpected `::` --> SX1.tla:9:43 Warning: failed to parse operator 'Nest': unexpected `::` --> SX1.tla:19:53 Warning: failed to parse operator 'Inv': unexpected "
- },
- {
   "id": "SYMVFRecBag",
   "tlc": "pass 1162",
   "observed": "pass 872",

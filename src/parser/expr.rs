@@ -1342,6 +1342,11 @@ impl Parser {
     }
 
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
+        if let Expr::QualifiedCall(instance, operator, arguments) = &expr
+            && self.at_selector(false)
+        {
+            return self.select_instance_subexpression(instance, operator, arguments);
+        }
         if *self.peek_n(1) == Token::Colon {
             self.check_selected_operator(self.pos)?;
             self.advance();

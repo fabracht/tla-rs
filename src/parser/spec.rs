@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Spec,
+    CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection, Spec,
     TlcExtOperator, UnparsedDefinition,
 };
 use crate::lexer::{NestedModuleBound, Token};
@@ -9,6 +9,7 @@ use crate::span::Span;
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
+use super::subexpression::DefinitionBody;
 
 enum Definition {
     Operator {
@@ -304,6 +305,8 @@ impl Parser {
             }
         }
 
+        self.define_requested_selections();
+
         if self.slash_defined
             && let Some(use_span) = self.integer_slash
         {
@@ -430,12 +433,47 @@ impl Parser {
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),
+            selections: self.selection_requests.clone(),
             specification_init: None,
             slash_uses: crate::ast::SlashUses {
                 integer_division: self.integer_slash,
                 defined: self.slash_defined,
             },
         })
+    }
+
+    /// Defines each requested subexpression name whose base the module defines,
+    /// as [`Selection::name`]: a definition that fails with why SANY rejects the
+    /// name when it does not select a subexpression.
+    fn define_requested_selections(&mut self) {
+        let requested: Vec<Selection> = self.requested_selections.iter().cloned().collect();
+        for selection in requested {
+            let name = selection.name();
+            if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
+                continue;
+            }
+            let Some(defined) = self.selection_definition(&selection) else {
+                continue;
+            };
+            let (params, body) = match defined {
+                Ok(defined) => defined,
+                Err(error) => {
+                    let span = self
+                        .definition_bodies
+                        .get(&selection.base)
+                        .and_then(|body| self.tokens.get(body.start))
+                        .map_or(Span::empty(), |token| token.span);
+                    let label = format!("subexpression '{name}'");
+                    let body = self.unparsed(&name, &label, span, error);
+                    (Vec::new(), body)
+                }
+            };
+            if params.is_empty() {
+                self.definitions.insert(name, body);
+            } else {
+                self.fn_definitions.insert(name, (params, body));
+            }
+        }
     }
 
     /// Drops the theorems named like `declared`, constants or variables a module
@@ -516,6 +554,14 @@ impl Parser {
         let body = self.parse_definition_body(column);
         self.infix_params = enclosing;
         let body = body?;
+        self.definition_bodies.insert(
+            name.clone(),
+            DefinitionBody {
+                params: params.clone().unwrap_or_default(),
+                start,
+                end: self.pos,
+            },
+        );
         if params.is_none() {
             let arguments = self.written_argument_count(start, self.pos, &body);
             self.operator_arities.insert(name.clone(), arguments);

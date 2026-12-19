@@ -6,6 +6,7 @@ use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
+use super::subexpression::DefinitionBody;
 
 type LetBindings = Vec<(Arc<str>, Expr)>;
 
@@ -164,6 +165,9 @@ impl Parser {
             }
             Token::Ident(name) => {
                 self.advance();
+                if self.at_selector(self.selects_by_label(&name)) {
+                    return self.select_subexpression(name, span, Vec::new());
+                }
                 let overridden = self.overrides_here(&name);
                 if *self.peek() == Token::LParen {
                     self.advance();
@@ -177,6 +181,9 @@ impl Parser {
                     }
                     self.expect(Token::RParen)?;
                     self.call_arguments = Some((self.pos, args.len()));
+                    if self.at_selector(self.selects_by_label(&name)) {
+                        return self.select_subexpression(name, span, args);
+                    }
                     match self.let_instance_alias(&name) {
                         Some(alias) if *self.peek() == Token::Bang => Ok(Expr::FnCall(alias, args)),
                         _ if overridden => Ok(Expr::FnCall(name, args)),
@@ -359,7 +366,7 @@ impl Parser {
     /// parameter whose name occurs in another argument is renamed first, so its
     /// `LET` cannot capture that occurrence (`Pair(a, b) == <<a, b>>` called as
     /// `Pair(b, 1)`); otherwise the call keeps the shape that names its action.
-    fn inline_call(&self, params: &[Arc<str>], body: &Expr, args: Vec<Expr>) -> Expr {
+    pub(super) fn inline_call(&self, params: &[Arc<str>], body: &Expr, args: Vec<Expr>) -> Expr {
         let no_defs = crate::eval::Definitions::new();
         let primes = |param: &Arc<str>| {
             crate::eval::primes_parameter(body, std::slice::from_ref(param), &no_defs)
@@ -1069,11 +1076,13 @@ impl Parser {
         let scope_start = self.let_scope.len();
         let instances_start = self.let_instances.len();
         let arities_start = self.let_arities.len();
+        let bodies_start = self.let_bodies.len();
         let infix_symbols = self.user_infix_ops.clone();
         let parsed = self.parse_let_parts();
         self.let_scope.truncate(scope_start);
         self.let_instances.truncate(instances_start);
         self.let_arities.truncate(arities_start);
+        self.let_bodies.truncate(bodies_start);
         self.user_infix_ops = infix_symbols;
         let (mut bindings, mut body) = parsed?;
 
@@ -1196,7 +1205,16 @@ impl Parser {
                 if *self.peek() == Token::Instance {
                     self.parse_let_instance(var, params)?;
                 } else {
+                    let start = self.pos;
                     let body = self.parse_expr()?;
+                    self.let_bodies.push((
+                        var.clone(),
+                        DefinitionBody {
+                            params: params.clone(),
+                            start,
+                            end: self.pos,
+                        },
+                    ));
                     let fn_val = Expr::TupleLit(params.into_iter().map(Expr::Var).collect());
                     self.let_scope.push(var.clone());
                     bindings.push((
@@ -1209,7 +1227,16 @@ impl Parser {
                 self.parse_let_instance(var, Vec::new())?;
             } else {
                 self.expect(Token::EqEq)?;
+                let start = self.pos;
                 let binding = self.parse_expr()?;
+                self.let_bodies.push((
+                    var.clone(),
+                    DefinitionBody {
+                        params: Vec::new(),
+                        start,
+                        end: self.pos,
+                    },
+                ));
                 self.let_scope.push(var.clone());
                 bindings.push((var, binding));
             }

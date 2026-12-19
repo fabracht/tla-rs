@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::{
-    DefinitionMap, Expr, InstanceDecl, SlashUses, Spec, UnparsedDefinition, instance_key,
+    DefinitionMap, Expr, InstanceDecl, Selection, SlashUses, Spec, UnparsedDefinition, instance_key,
 };
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
@@ -137,6 +137,7 @@ struct ParsedSource {
     source: String,
     overrides: parser::OperatorOverrides,
     symbols: BTreeSet<Arc<str>>,
+    selections: BTreeSet<Selection>,
     parsed: Result<Spec, parser::ParseError>,
 }
 
@@ -192,9 +193,10 @@ fn parse_module_source(
     source: &str,
     overrides: &parser::OperatorOverrides,
     symbols: &BTreeSet<Arc<str>>,
+    selections: &BTreeSet<Selection>,
 ) -> Result<Spec, parser::ParseError> {
     let parse =
-        || parser::parse_with_infix_symbols(source, overrides, symbols).map(|(spec, _)| spec);
+        || parser::parse_module(source, overrides, symbols, selections).map(|(spec, _)| spec);
     if SHARING_SCOPES.with(Cell::get) == 0 {
         return parse();
     }
@@ -203,7 +205,10 @@ fn parse_module_source(
             .borrow()
             .iter()
             .find(|entry| {
-                entry.source == source && entry.overrides == *overrides && entry.symbols == *symbols
+                entry.source == source
+                    && entry.overrides == *overrides
+                    && entry.symbols == *symbols
+                    && entry.selections == *selections
             })
             .map(|entry| entry.parsed.clone())
     });
@@ -220,6 +225,7 @@ fn parse_module_source(
             source: source.to_string(),
             overrides: overrides.clone(),
             symbols: symbols.clone(),
+            selections: selections.clone(),
             parsed: parsed.clone(),
         });
     });
@@ -271,6 +277,7 @@ pub struct ModuleRegistry {
     modules: BTreeMap<Arc<str>, Spec>,
     search_paths: Vec<PathBuf>,
     overrides: parser::OperatorOverrides,
+    selections: BTreeSet<Selection>,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
 }
 
@@ -298,8 +305,23 @@ impl ModuleRegistry {
             modules: BTreeMap::new(),
             search_paths: Vec::new(),
             overrides,
+            selections: BTreeSet::new(),
             written: BTreeMap::new(),
         }
+    }
+
+    /// This registry, parsing each module with the subexpression names that
+    /// `selections` request of the definitions it defines.
+    pub fn with_selections(self, selections: BTreeSet<Selection>) -> Self {
+        Self { selections, ..self }
+    }
+
+    /// The subexpression names the loaded modules request of definitions they
+    /// do not define.
+    fn requested_selections(&self) -> impl Iterator<Item = (&Selection, &(usize, usize))> {
+        self.modules
+            .values()
+            .flat_map(|module| module.selections.iter())
     }
 
     pub fn add_search_path(&mut self, path: PathBuf) {
@@ -318,19 +340,23 @@ impl ModuleRegistry {
             .map_err(|e| ModuleError::IoError(format!("{}: {}", file_path.display(), e)))?;
 
         let file: Arc<str> = file_path.display().to_string().into();
-        let parsed =
-            parse_module_source(&content, &self.overrides, &BTreeSet::new()).map_err(|e| {
-                let location = match e.span {
-                    Some(span) => {
-                        let (line, column) =
-                            crate::source::Source::new(name.clone(), content.as_str())
-                                .line_char_col(span.start);
-                        format!("{file}:{line}:{column}")
-                    }
-                    None => file.to_string(),
-                };
-                ModuleError::ParseError(format!("{location}: {e}"))
-            });
+        let parsed = parse_module_source(
+            &content,
+            &self.overrides,
+            &BTreeSet::new(),
+            &self.selections,
+        )
+        .map_err(|e| {
+            let location = match e.span {
+                Some(span) => {
+                    let (line, column) = crate::source::Source::new(name.clone(), content.as_str())
+                        .line_char_col(span.start);
+                    format!("{file}:{line}:{column}")
+                }
+                None => file.to_string(),
+            };
+            ModuleError::ParseError(format!("{location}: {e}"))
+        });
 
         let mut spec = parsed?;
         locate_unparsed(&mut spec, &file);
@@ -380,8 +406,14 @@ impl ModuleRegistry {
             .modules
             .get(name)
             .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(name))?;
-        let reparsed =
-            reparse_with_infix_symbols(module, &self.overrides, base_path, &source_path, symbols)?;
+        let reparsed = reparse_with_infix_symbols(
+            module,
+            &self.overrides,
+            &self.selections,
+            base_path,
+            &source_path,
+            symbols,
+        )?;
         self.modules.insert(name.clone(), reparsed);
         self.modules
             .get(name)
@@ -403,6 +435,9 @@ impl ModuleRegistry {
             return Ok(());
         };
         module.operator_overrides = overrides;
+        for selection in &self.selections {
+            module.selections.entry(selection.clone()).or_insert((0, 0));
+        }
         merge_module_declarations(module, base_path, &source_path)?;
         self.record_written(name, base_path, &source_path)
     }
@@ -438,8 +473,9 @@ impl ModuleRegistry {
             .collect();
         let content = read_module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut written = parse_module_source(&content, &uses_only, &BTreeSet::new())
-            .map_err(|error| format!("{}: {error}", source_path.display()))?;
+        let mut written =
+            parse_module_source(&content, &uses_only, &BTreeSet::new(), &self.selections)
+                .map_err(|error| format!("{}: {error}", source_path.display()))?;
         written.operator_overrides = uses_only;
         merge_module_declarations(&mut written, base_path, source_path)?;
         let mut modules = SpecModules::unlisted(base_path);
@@ -546,8 +582,51 @@ impl Default for ModuleRegistry {
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
+    define_unselectable(spec);
     spec.forget_behavior_without_variables();
     Ok(())
+}
+
+/// Defines each subexpression name the spec uses that does not select one, as
+/// a definition failing at its first use with why, as SANY reports it: the
+/// selectors name no part of the base's body, the base is a variable, a
+/// constant or a definition without a body to select from, or nothing the
+/// spec defines.
+fn define_unselectable(spec: &mut Spec) {
+    let unselectable: Vec<(Arc<str>, (usize, usize), String)> = spec
+        .selections
+        .iter()
+        .filter(|(selection, _)| !selection.qualified)
+        .filter_map(|(selection, site)| {
+            let name = selection.name();
+            let base = &selection.base;
+            let message = match spec.definitions.get(&name).map(|(_, body)| body.as_ref()) {
+                Some(Expr::Unparsed(unparsed)) => unparsed.message.clone(),
+                Some(_) => return None,
+                None if spec.vars.contains(base)
+                    || spec.constants.contains(base)
+                    || spec.definitions.contains_key(base) =>
+                {
+                    format!("cannot take subexpression of `{base}`")
+                }
+                None => format!("unknown operator `{base}`"),
+            };
+            Some((name, *site, message))
+        })
+        .collect();
+    for (name, (line, column), message) in unselectable {
+        let unparsed = UnparsedDefinition {
+            name: name.clone(),
+            file: None,
+            line,
+            column,
+            message,
+        };
+        spec.definitions.insert(
+            name,
+            (Vec::new(), Arc::new(Expr::Unparsed(Arc::new(unparsed)))),
+        );
+    }
 }
 
 /// The `warnings` of the root's parse that still hold for `spec` once
@@ -581,6 +660,7 @@ fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
 fn reparse_with_infix_symbols(
     spec: &Spec,
     overrides: &parser::OperatorOverrides,
+    selections: &BTreeSet<Selection>,
     spec_path: &Path,
     source_path: &Path,
     symbols: BTreeSet<Arc<str>>,
@@ -588,9 +668,15 @@ fn reparse_with_infix_symbols(
     let file: Arc<str> = source_path.display().to_string().into();
     let content = read_module_source(source_path).map_err(|e| format!("{file}: {e}"))?;
     let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
-    let mut reparsed =
-        parse_module_source(&content, overrides, &symbols).map_err(|e| format!("{file}: {e}"))?;
+    let mut reparsed = parse_module_source(&content, overrides, &symbols, selections)
+        .map_err(|e| format!("{file}: {e}"))?;
     reparsed.operator_overrides = spec.operator_overrides.clone();
+    for (selection, site) in &spec.selections {
+        reparsed
+            .selections
+            .entry(selection.clone())
+            .or_insert(*site);
+    }
     if source_path != spec_path {
         locate_unparsed(&mut reparsed, &file);
     }
@@ -679,13 +765,27 @@ fn merge_module_declarations(
     spec_path: &Path,
     source_path: &Path,
 ) -> Result<(), String> {
-    let mut resolver = InstanceResolver::new(spec_path, spec.operator_overrides.clone());
+    let mut resolver = InstanceResolver::new(
+        spec_path,
+        spec.operator_overrides.clone(),
+        spec.selections.keys().cloned().collect(),
+    );
     let mut visited = Vec::new();
     let mut declarations = Declarations::default();
     for module in &spec.extends {
         collect_declarations(module, &mut resolver, &mut visited, &mut declarations)?;
     }
     let imports = resolver.imports(&spec.instances, &mut Vec::new())?;
+    let requested: Vec<(Selection, (usize, usize))> = resolver
+        .registry
+        .requested_selections()
+        .filter(|(selection, _)| !spec.selections.contains_key(*selection))
+        .map(|(selection, site)| (selection.clone(), *site))
+        .collect();
+    if !requested.is_empty() {
+        spec.selections.extend(requested);
+        return merge_module_declarations(spec, spec_path, source_path);
+    }
     declarations.import(&imports, imports.links.iter());
     declarations
         .instances
@@ -703,6 +803,7 @@ fn merge_module_declarations(
         *spec = reparse_with_infix_symbols(
             spec,
             &spec.operator_overrides,
+            &BTreeSet::new(),
             spec_path,
             source_path,
             inherited,
@@ -1522,9 +1623,13 @@ struct InstanceResolver {
 }
 
 impl InstanceResolver {
-    fn new(spec_path: &Path, overrides: parser::OperatorOverrides) -> Self {
+    fn new(
+        spec_path: &Path,
+        overrides: parser::OperatorOverrides,
+        selections: BTreeSet<Selection>,
+    ) -> Self {
         Self {
-            registry: ModuleRegistry::with_overrides(overrides),
+            registry: ModuleRegistry::with_overrides(overrides).with_selections(selections),
             spec_path: spec_path.to_path_buf(),
             deferred_modules: Vec::new(),
         }
@@ -2608,6 +2713,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2656,6 +2762,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
