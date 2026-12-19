@@ -4424,17 +4424,20 @@ fn assert_one_bounded_integer_warning(warnings: &[String], expected: &str) {
     );
 }
 
+/// `1000 \in Nat` is TRUE although the run bounds `Nat` to `0..100`: membership
+/// is decided exactly, as in TLC (1 distinct state, no error), without a warning
+/// (#600).
 #[test]
-fn test_bounded_nat_membership_warns_once() {
+fn test_bounded_nat_membership_is_exact() {
     let (result, warnings) = bounded_integer_warnings_after(
         "test_cases/bounded_integers/bounded_nat_membership.tla",
         false,
     );
     assert!(
-        matches!(result, CheckResult::InvariantViolation(..)),
-        "got: {result:?}"
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+        "TLC finds 1 distinct state, got: {result:?}"
     );
-    assert_one_bounded_integer_warning(&warnings, "1000 \\in Nat was FALSE");
+    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
 #[test]
@@ -4498,35 +4501,77 @@ fn test_lazy_set_membership_reports_errors_tlc_reports() {
     }
 }
 
+/// `x \in Counter` with `Counter == Nat` holds at `x = 150`, as in TLC (4
+/// distinct states, no error) (#600).
 #[test]
-fn test_bounded_nat_reached_through_a_definition_warns_once() {
+fn test_bounded_nat_reached_through_a_definition_is_exact() {
     let (result, warnings) = bounded_integer_warnings_after(
         "test_cases/bounded_integers/bounded_nat_through_definition.tla",
         false,
     );
     assert!(
-        matches!(result, CheckResult::InvariantViolation(..)),
-        "got: {result:?}"
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 4),
+        "TLC finds 4 distinct states, got: {result:?}"
     );
-    assert_one_bounded_integer_warning(&warnings, "150 \\in Nat was FALSE");
+    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
+/// The last state of a violation of `bounded_int_notin.tla` or
+/// `bounded_nat_subseteq.tla`.
+fn violating_x(result: &CheckResult) -> Option<&Value> {
+    match result {
+        CheckResult::InvariantViolation(cex, _) => {
+            cex.trace.last().and_then(|state| state.values.first())
+        }
+        _ => None,
+    }
+}
+
+/// `-120 \notin Int` is FALSE, so `InvOutside` is violated at `x = -120`, as in
+/// TLC (3 distinct states) (#600).
 #[test]
-fn test_bounded_int_notin_warns_once() {
+fn test_bounded_int_notin_is_exact() {
     let (result, warnings) =
         bounded_integer_warnings_after("test_cases/bounded_integers/bounded_int_notin.tla", false);
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
-    assert_one_bounded_integer_warning(&warnings, "-120 \\in Int was FALSE");
+    assert_eq!(
+        violating_x(&result),
+        Some(&Value::Int(-120)),
+        "got: {result:?}"
+    );
+    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
+/// `{200, 1} \subseteq Nat` is TRUE, so `InvLarge` is violated at `x = 200`, as
+/// in TLC (3 distinct states) (#600).
 #[test]
-fn test_bounded_nat_subseteq_warns_once() {
+fn test_bounded_nat_subseteq_is_exact() {
     let (result, warnings) = bounded_integer_warnings_after(
         "test_cases/bounded_integers/bounded_nat_subseteq.tla",
         false,
     );
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
-    assert_one_bounded_integer_warning(&warnings, "200 \\in Nat was FALSE");
+    assert_eq!(
+        violating_x(&result),
+        Some(&Value::Int(200)),
+        "got: {result:?}"
+    );
+    assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
+/// Membership of integers outside `0..100` in `Nat` and `Int` is exact in `Init`,
+/// `Next`, invariants and properties: `\in`, `\notin`, through a definition,
+/// `\subseteq`, `SUBSET Nat`, `[a : Nat]`, `[{1} -> Nat]`, `Seq(Nat)`,
+/// `Nat \X Nat`, `Nat \ {0}`, `Nat \cup {-1}`, `{n \in Nat : n > 5}` and
+/// `Int \ Nat`. TLC: 3 distinct states, no error (#600).
+#[test]
+fn test_should_pass_exact_integer_membership() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/exact_integer_membership.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -4552,7 +4597,7 @@ fn test_in_bound_and_non_integer_membership_does_not_warn() {
 #[test]
 fn test_bounded_integer_warning_does_not_carry_into_the_next_run() {
     let (_, first) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_membership.tla",
+        "test_cases/bounded_integers/bounded_nat_quantifier.tla",
         false,
     );
     assert_eq!(first.len(), 1, "got: {first:?}");
@@ -8213,6 +8258,9 @@ fn test_should_error_precedence_conflicts() {
         ("times_negative", "`*` and `-`", 4),
         ("cup_then_cap", "`\\cup` and `\\cap`", 3),
         ("range_chain", "`..` and `..`", 4),
+        ("subset_then_cup", "`SUBSET` and `\\cup`", 3),
+        ("union_then_minus", "`UNION` and `\\`", 3),
+        ("domain_then_range", "`DOMAIN` and `..`", 4),
         ("and_list_continued_by_or_then_and", "`\\/` and `/\\`", 10),
         ("or_operand_list_then_or_and", "`\\/` and `/\\`", 11),
         (
@@ -8262,7 +8310,10 @@ fn test_should_pass_precedence_accepted() {
 /// nests by its SANY precedence range: `1..2 \cup 4..5` is `(1..2) \cup (4..5)`,
 /// `{<<1, 1>>} \cup {2} \X {3}` takes the product first, `7 % 2 * 3` is
 /// `7 % (2 * 3)`, and user-defined `\prec`, `\star`, `\uplus` and `^^` rank as in
-/// SANY (#500); a module may define `$`, at SANY's 9-13. TLC: 4, 2 and 3 distinct
+/// SANY (#500); a module may define `$`, at SANY's 9-13. `SUBSET` and `UNION`
+/// take the operators above 8 and `DOMAIN` those above 9, as in SANY since
+/// tlaplus 417491e: `SUBSET {1} \X {2}` is `SUBSET ({1} \X {2})` and
+/// `SUBSET 1 .. 3` is `SUBSET (1 .. 3)` (#505). TLC: 4, 2, 3 and 1 distinct
 /// states.
 #[test]
 fn test_should_pass_operator_precedence_ranges() {
@@ -8270,6 +8321,7 @@ fn test_should_pass_operator_precedence_ranges() {
         ("range_operands", 4),
         ("operator_ranges", 2),
         ("dollar_infix", 3),
+        ("prefix_set_ranges", 1),
     ] {
         let path = format!("test_cases/should_pass/precedence_accepted/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -10188,8 +10240,9 @@ fn test_should_error_fairness_reached_let() {
 /// `DOMAIN` of a function constructor or a function definition over a set TLC
 /// enumerates builds the function, as TLC does, so an error in one of its values
 /// is raised (#521): a deferred `LET` definition read only by the values, and a
-/// value out of a tuple's bounds directly or through a definition. TLC reports
-/// the error in the initial state.
+/// value out of a tuple's bounds directly or through a definition, and a `LET`
+/// function that reads no state but reads a bound variable, built again for each
+/// value of it. TLC reports the error in the initial state.
 #[test]
 fn test_should_error_domain_evaluates_values() {
     for (name, error) in [
@@ -10199,6 +10252,7 @@ fn test_should_error_domain_evaluates_values() {
         ),
         ("DomainOfConstructor", "sequence index 5 out of bounds"),
         ("DomainOfDefinition", "sequence index 5 out of bounds"),
+        ("DomainOfLetPerBinding", "division by zero"),
     ] {
         let path = format!("test_cases/should_error/domain_evaluates_values/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {

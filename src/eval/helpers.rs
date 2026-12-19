@@ -131,7 +131,11 @@ pub(crate) fn is_symbolic_set_expr(expr: &Expr, env: &mut Env, defs: &Definition
         Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
             Ok(found || is_symbolic_set_expr(set, env, defs)?)
         })?,
-        Expr::Var(_) => matches!(eval(expr, env, defs)?, Value::IntSet(_)),
+        Expr::Var(_) => match eval(expr, env, defs)? {
+            Value::IntSet(_) => true,
+            Value::Set(set) => super::bounded_integers::unbounded_domain(&set).is_some(),
+            _ => false,
+        },
         _ => false,
     })
 }

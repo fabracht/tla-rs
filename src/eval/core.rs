@@ -1732,7 +1732,12 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             let constant = super::global_state::constant_function(&key, || {
                 !super::ast_utils::references_state(body, &vars, defs)
             });
-            constant.then_some(key)
+            let read: Vec<Value> = env
+                .iter()
+                .filter(|(bound, _)| super::ast_utils::expr_references(body, bound))
+                .map(|(_, value)| value.clone())
+                .collect();
+            constant.then_some((key, read))
         }),
         _ => None,
     };
