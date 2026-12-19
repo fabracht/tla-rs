@@ -98,7 +98,14 @@ impl EvalError {
         }
     }
 
+    /// The error of reading `name` (or `name'`) unbound: the error a deferred
+    /// operator argument or `LET` definition holds under that name
+    /// ([`super::global_state::with_deferred_errors`]), otherwise an undefined
+    /// variable.
     pub fn undefined_var(name: Arc<str>) -> Self {
+        if let Some(held) = super::global_state::deferred_error(name.trim_end_matches('\'')) {
+            return held;
+        }
         Self::UndefinedVar {
             name,
             suggestion: None,
@@ -106,7 +113,11 @@ impl EvalError {
         }
     }
 
+    /// [`Self::undefined_var`], suggesting a similar name bound in `env` or `defs`.
     pub fn undefined_var_with_env(name: Arc<str>, env: &Env, defs: &Definitions) -> Self {
+        if let Some(held) = super::global_state::deferred_error(name.trim_end_matches('\'')) {
+            return held;
+        }
         let candidates = env
             .keys()
             .map(|s| s.as_ref())

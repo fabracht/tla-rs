@@ -99,7 +99,7 @@ The infix operators that bind tighter than the relations (`@@` through `^`), bui
 | `f[x \in S] == e`, `f[x \in S, y \in T] == e` | | Function definition at the top level or in a `LET`, recursion included; applying it evaluates only the points it needs, so `f[n \in Nat]` works |
 | `f[x]` | | Function application |
 | `f[a, b]` | | Application to several arguments, `f[<<a, b>>]`; `[f EXCEPT ![a, b] = e]` likewise |
-| `DOMAIN f` | | Function domain |
+| `DOMAIN f` | | Function domain. As in TLC, `DOMAIN` of a function constructor or definition builds the function, so an error in one of its values is raised (`DOMAIN [y \in {0} \|-> <<1>>[5]]` fails); the values are not evaluated for a recursive function definition or over `Nat`, `Int` or another set TLC does not enumerate |
 | `[f EXCEPT ![a] = b]` | | Function update |
 | `@` | | Self-reference in EXCEPT |
 | `[S -> T]` | | Function set |

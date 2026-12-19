@@ -894,10 +894,7 @@ fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value
             None => eval(body, env, defs),
         };
     }
-    match super::global_state::deferred_error(name) {
-        Some(error) => Err(error),
-        None => Err(EvalError::undefined_var_with_env(name.clone(), env, defs)),
-    }
+    Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
 }
 
 fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -924,10 +921,7 @@ fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Val
     {
         return Ok(value.clone());
     }
-    match super::global_state::deferred_error(name) {
-        Some(error) => Err(error),
-        None => Err(EvalError::undefined_var_with_env(primed, env, defs)),
-    }
+    Err(EvalError::undefined_var_with_env(primed, env, defs))
 }
 
 fn and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -1712,13 +1706,24 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
         .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
 }
 
+/// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
+/// taken without evaluating its values only for a recursive function definition
+/// and over a domain that cannot be enumerated (`[n \in Nat |-> e]`); otherwise
+/// the function is built, so an error in one of its values is raised.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let definition = match f {
-        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs),
-        Expr::FnDef(..) => FunctionDefinition::of(f),
+        Expr::Var(name) if !env.contains_key(name) => {
+            function_definition(name, defs).map(|definition| {
+                let recursive = super::ast_utils::expr_references(definition.body, name);
+                (definition, recursive)
+            })
+        }
+        Expr::FnDef(..) => FunctionDefinition::of(f).map(|definition| (definition, false)),
         _ => None,
     };
-    if let Some(definition) = definition {
+    if let Some((definition, recursive)) = definition
+        && (recursive || is_infinite_in_tlc(definition.domain, env, defs)?)
+    {
         return eval(definition.domain, env, defs);
     }
     let fv = eval(f, env, defs)?;
@@ -1741,6 +1746,24 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
             "DOMAIN",
         )),
     }
+}
+
+/// Whether TLC finds the set `expr` infinite, so it never enumerates it: one
+/// built from `Nat` or `Int` (which the search bounds) or that `eval_set` cannot
+/// enumerate (`Seq(S)`).
+fn is_infinite_in_tlc(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    Ok(match expr {
+        Expr::Var(_) => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
+        Expr::Union(l, r) => is_infinite_in_tlc(l, env, defs)? || is_infinite_in_tlc(r, env, defs)?,
+        Expr::Intersect(l, r) => {
+            is_infinite_in_tlc(l, env, defs)? && is_infinite_in_tlc(r, env, defs)?
+        }
+        Expr::SetMinus(l, _) => is_infinite_in_tlc(l, env, defs)?,
+        Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
+            Ok(found || is_infinite_in_tlc(set, env, defs)?)
+        })?,
+        _ => super::helpers::is_non_enumerable_set_expr(expr, env, defs)?,
+    })
 }
 
 fn function_set_value(

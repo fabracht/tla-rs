@@ -9996,21 +9996,92 @@ fn test_should_pass_fairness_unreached_let() {
 /// A `LET` definition the fairness action reaches still fails, in the state where
 /// it is reached (#521): `WF_x(A)` with `A` guarded by `x = 1` reads
 /// `f[1, "Stationary"]`, as in TLC, not `f[0, "Stationary"]` in the state where the
-/// guard is false.
+/// guard is false, also when only `DOMAIN` of a function constructor reads it
+/// (TLC reports an error in the state `x = 1`, without its message).
 #[test]
 fn test_should_error_fairness_reached_let() {
-    let path = "test_cases/should_error/fairness_unreached_let/ReachedLetWeak.tla";
-    for (engines, result) in check_on_every_engine(path) {
+    for path in [
+        "test_cases/should_error/fairness_unreached_let/ReachedLetWeak.tla",
+        "test_cases/should_error/fairness_unreached_let/ReachedDomainWeak.tla",
+    ] {
+        for (engines, result) in check_on_every_engine(path) {
+            match result {
+                CheckResult::LivenessError(error, _) => assert!(
+                    error
+                        .error
+                        .to_string()
+                        .contains(r#"key <<1, "Stationary">> not in function domain"#),
+                    "{path} {engines}: TLC applies f to <<1, \"Stationary\">>, got: {}",
+                    error.error
+                ),
+                other => panic!("{path} {engines}: TLC reports an error, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `DOMAIN` of a function constructor or a function definition over a set TLC
+/// enumerates builds the function, as TLC does, so an error in one of its values
+/// is raised (#521): a deferred `LET` definition read only by the values, and a
+/// value out of a tuple's bounds directly or through a definition. TLC reports
+/// the error in the initial state.
+#[test]
+fn test_should_error_domain_evaluates_values() {
+    for (name, error) in [
+        (
+            "DomainOfDeferred",
+            r#"key <<0, "Stationary">> not in function domain"#,
+        ),
+        ("DomainOfConstructor", "sequence index 5 out of bounds"),
+        ("DomainOfDefinition", "sequence index 5 out of bounds"),
+    ] {
+        let path = format!("test_cases/should_error/domain_evaluates_values/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::InvariantError(e, trace, ..) => {
+                    assert!(
+                        e.to_string().contains(error),
+                        "{name} inference={inference}: TLC reports {error}, got: {e}"
+                    );
+                    assert_eq!(trace.len(), 1, "{name} inference={inference}");
+                }
+                other => {
+                    panic!("{name} inference={inference}: TLC reports an error, got: {other:?}")
+                }
+            }
+        }
+    }
+}
+
+/// `DOMAIN` of a function over `Nat` and of a recursive function definition is
+/// taken without evaluating the values, as in TLC (#521): no error, 2 distinct
+/// states, although every value fails.
+#[test]
+fn test_should_pass_domain_without_values() {
+    for name in ["DomainOverNat", "DomainOfRecursive"] {
+        let path = format!("test_cases/should_pass/domain_evaluates_values/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 2),
+                "{name} inference={inference}: TLC finds 2 distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A deferred `LET` definition read inside a function constructor raises its own
+/// error, as TLC does, not an undefined name (#521).
+#[test]
+fn test_should_error_deferred_let_in_function_constructor() {
+    let path = "test_cases/should_error/fairness_unreached_let/DeferredInConstructor.tla";
+    for (inference, result) in check_on_both_engines(path) {
         match result {
-            CheckResult::LivenessError(error, _) => assert!(
-                error
-                    .error
-                    .to_string()
-                    .contains(r#"key <<1, "Stationary">> not in function domain"#),
-                "{engines}: TLC applies f to <<1, \"Stationary\">>, got: {}",
-                error.error
+            CheckResult::InvariantError(e, ..) => assert!(
+                e.to_string()
+                    .contains(r#"key <<0, "Stationary">> not in function domain"#),
+                "inference={inference}: TLC applies f to <<0, \"Stationary\">>, got: {e}"
             ),
-            other => panic!("{engines}: TLC reports an error, got: {other:?}"),
+            other => panic!("inference={inference}: TLC reports an error, got: {other:?}"),
         }
     }
 }
