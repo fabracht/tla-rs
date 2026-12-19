@@ -496,12 +496,15 @@ fn module_header_offset(input: &str) -> usize {
 }
 
 /// Where TLC reads module `name` in the text of a file holding other modules:
-/// from the first line after the file's own header line that is a header
-/// `---- MODULE name ----`, wherever it stands (after the file's module, inside
-/// another module, inside a comment), to the end of the next line that starts
-/// with `====`, or to the end of the text. TLC finds such a module by scanning
-/// the lines, not by parsing the file, so the bounds are taken the same way.
+/// from the first line after the file's own header that is exactly a header
+/// `---- MODULE name ----` (at least four dashes, then `MODULE` and the name,
+/// then at least three dashes ending the line), wherever it stands (after the
+/// file's module, inside another module, inside a comment), to the end of the
+/// next line that starts with `====` in its first column, or to the end of the
+/// text. TLC finds such a module by matching whole lines, not by parsing the
+/// file, so the bounds are taken the same way.
 pub fn module_text_bounds(input: &str, name: &str) -> Option<(usize, usize)> {
+    let root_header = module_header_offset(input);
     let mut lines = input
         .split_inclusive('\n')
         .scan(0, |offset, line| {
@@ -509,30 +512,36 @@ pub fn module_text_bounds(input: &str, name: &str) -> Option<(usize, usize)> {
             *offset += line.len();
             Some((start, line))
         })
-        .skip_while(|(_, line)| header_name(line).is_none())
-        .skip(1);
+        .skip_while(|(start, _)| *start <= root_header);
     let start = lines
         .find(|(_, line)| header_name(line) == Some(name))
         .map(|(start, _)| start)?;
     let end = lines
-        .find(|(_, line)| line.trim_start().starts_with("===="))
+        .find(|(_, line)| line.starts_with("===="))
         .map_or(input.len(), |(start, line)| start + line.len());
     Some((start, end))
 }
 
-/// The module a line declares when it is a module header, `----` dashes then
-/// `MODULE Name ----` after blanks.
+/// The module a whole line declares as a module header, as TLC matches it:
+/// `-----*\s*MODULE\s+Name\s*----*`, from the first column to the end of the
+/// line, a trailing carriage return aside.
 fn header_name(line: &str) -> Option<&str> {
-    let content = line.trim_start();
-    let rest = content.trim_start_matches('-');
-    if content.len() - rest.len() < 4 {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.trim_start_matches('-');
+    if line.len() - rest.len() < 4 {
         return None;
     }
-    header_end(rest)?;
-    rest.trim_start()
-        .strip_prefix("MODULE")?
-        .split(|c: char| c == '-' || c.is_whitespace())
-        .find(|word| !word.is_empty())
+    let after_keyword = rest.trim_start().strip_prefix("MODULE")?;
+    let name = after_keyword.trim_start();
+    if name.len() == after_keyword.len() {
+        return None;
+    }
+    let after_name = name.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let name = &name[..name.len() - after_name.len()];
+    let dashes = after_name.trim_start();
+    let after_dashes = dashes.trim_start_matches('-');
+    (!name.is_empty() && after_dashes.is_empty() && dashes.len() >= 3).then_some(name)
 }
 
 /// The length of a module header's rest after its opening dashes,
@@ -1409,7 +1418,9 @@ mod tests {
         let input = "---- MODULE M ----\n====\n\
                      ---- MODULE A ----\n---- MODULE B ----\nV == 1\n====\nAV == 0\n====\n\
                      (*\n------ MODULE C ------\nW == \"====\n====\n*)\n\
-                     ---- MODULE B ----\nV == 2\n====\n";
+                     ---- MODULE B ----\nV == 2\n====\n\
+                     \x20 ---- MODULE D ----\n---- MODULE E ---- \n\
+                     ---- MODULE F ----\r\nX == 1\n  ====\n====\n";
         let text = |name| module_text_bounds(input, name).map(|(start, end)| &input[start..end]);
         assert_eq!(text("B"), Some("---- MODULE B ----\nV == 1\n====\n"));
         assert_eq!(
@@ -1420,8 +1431,13 @@ mod tests {
             text("C"),
             Some("------ MODULE C ------\nW == \"====\n====\n")
         );
+        assert_eq!(
+            text("F"),
+            Some("---- MODULE F ----\r\nX == 1\n  ====\n====\n")
+        );
         assert_eq!(text("M"), None);
         assert_eq!(text("D"), None);
+        assert_eq!(text("E"), None);
     }
 
     #[test]

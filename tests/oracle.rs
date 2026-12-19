@@ -10117,7 +10117,8 @@ fn test_should_error_enabled_assigns_primed_argument() {
 /// another trailing module and a module of another file, after a file of the
 /// same name, whatever text lies between the modules or an earlier module that
 /// does not lex, and also when its header stands in a comment, as TLC resolves
-/// it (#599).
+/// it; a header or `====` line that does not start in the first column, as in
+/// an indented comment, is not one, as in TLC (#599).
 #[test]
 fn test_should_pass_trailing_modules() {
     for (spec, states) in [
@@ -10132,6 +10133,8 @@ fn test_should_pass_trailing_modules() {
         ("trailing_from_file", 4),
         ("trailing_unterminated_string", 2),
         ("trailing_in_comment", 2),
+        ("trailing_indented_header", 2),
+        ("trailing_indented_closing", 2),
     ] {
         let path = format!("test_cases/should_pass/trailing_modules/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
