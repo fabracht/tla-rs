@@ -362,7 +362,7 @@ fn closed_over(expr: &Expr, env: &Env) -> Expr {
 /// reading it fails, as in TLC; otherwise the state variables are taken to be the
 /// names the environment holds a next-state value for.
 fn in_next_state(
-    name: &Arc<str>,
+    name: &dyn std::fmt::Display,
     env: &mut Env,
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
@@ -872,7 +872,8 @@ fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Val
                 function_value_anew(Some(name), &definition, env, defs)
             });
         }
-        return in_next_state(name, env, |env| eval(body, env, defs));
+        let shown = crate::substitution::PrimedName { name, body };
+        return in_next_state(&shown, env, |env| eval(body, env, defs));
     }
     if let Some(value) = env.get(name)
         && super::global_state::is_rigid_name(name)

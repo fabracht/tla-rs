@@ -25,6 +25,16 @@ pub(crate) fn fresh_name(base: &Arc<str>, clashes: impl Fn(&Arc<str>) -> bool) -
 /// renamed to a fresh name that clashes with nothing in scope. Returns the
 /// (possibly renamed) bound variable and the substituted body.
 fn substitute_bound(var: &Arc<str>, body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Arc<str>, Expr) {
+    with_bound(std::slice::from_ref(var), || {
+        substitute_bound_body(var, body, subs)
+    })
+}
+
+fn substitute_bound_body(
+    var: &Arc<str>,
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+) -> (Arc<str>, Expr) {
     if !subs.iter().any(|(_, repl)| expr_references(repl, var)) {
         return (var.clone(), substitute_expr(body, subs));
     }
@@ -83,6 +93,14 @@ fn substitute_operator(
     body: &Expr,
     subs: &[(Arc<str>, Expr)],
 ) -> (Vec<Arc<str>>, Expr) {
+    with_bound(params, || substitute_operator_body(params, body, subs))
+}
+
+fn substitute_operator_body(
+    params: &[Arc<str>],
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+) -> (Vec<Arc<str>>, Expr) {
     let free: Vec<(Arc<str>, Expr)> = subs
         .iter()
         .filter(|(target, _)| !params.contains(target))
@@ -127,7 +145,8 @@ pub struct InstanceAbstraction {
     fresh: Vec<(Arc<str>, Arc<str>)>,
     renames: Vec<(Arc<str>, Expr)>,
     expands_fairness: bool,
-    let_instance_definitions: std::collections::BTreeSet<Arc<str>>,
+    let_instance_copies: std::collections::BTreeSet<Arc<str>>,
+    bound: Vec<Arc<str>>,
 }
 
 /// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
@@ -222,6 +241,28 @@ fn without_abstraction<T>(body: impl FnOnce() -> T) -> T {
     with_abstraction_in_scope(None, body)
 }
 
+/// `body` run with `names` bound around it: the abstraction in scope, if any,
+/// leaves them out of the renames it applies under `ENABLED` and fairness, as an
+/// operator parameter or quantified name shadows the definition named alike.
+fn with_bound<T>(names: &[Arc<str>], body: impl FnOnce() -> T) -> T {
+    let outer = ABSTRACTION.with(|cell| {
+        cell.borrow_mut().as_mut().map(|abstraction| {
+            let outer = abstraction.bound.len();
+            abstraction.bound.extend(names.iter().cloned());
+            outer
+        })
+    });
+    let result = body();
+    if let Some(outer) = outer {
+        ABSTRACTION.with(|cell| {
+            if let Some(abstraction) = cell.borrow_mut().as_mut() {
+                abstraction.bound.truncate(outer);
+            }
+        });
+    }
+    result
+}
+
 /// A name an instanced module's definitions use for a definition, the key of
 /// that definition, and its body when it takes no parameter.
 pub type AbstractedDefinition = (Arc<str>, Arc<str>, Option<Arc<Expr>>);
@@ -313,7 +354,8 @@ impl InstanceAbstraction {
             fresh,
             renames,
             expands_fairness: !renaming,
-            let_instance_definitions: std::collections::BTreeSet::new(),
+            let_instance_copies: std::collections::BTreeSet::new(),
+            bound: Vec::new(),
         })
     }
 
@@ -324,26 +366,45 @@ impl InstanceAbstraction {
     /// refers to one, directly or through `definitions`, is left with the
     /// substitutions applied first, as before `ENABLED` was abstracted.
     pub fn with_definitions(self, definitions: &crate::eval::Definitions) -> Self {
-        let let_instance_definitions = definitions
+        let let_instance_copies = self
+            .renames
             .iter()
-            .filter(|(_, (_, body))| crate::eval::refers_to_let_instance(body, definitions))
-            .map(|(name, _)| name.clone())
+            .filter_map(|(name, renamed)| match (renamed, definitions.get(name)) {
+                (Expr::Var(copy), Some((_, body)))
+                    if crate::eval::refers_to_let_instance(body, definitions) =>
+                {
+                    Some(copy.clone())
+                }
+                _ => None,
+            })
             .collect();
         Self {
-            let_instance_definitions,
+            let_instance_copies,
             ..self
         }
     }
 
     /// Whether `action` refers to an instance a `LET` declares, directly or
     /// through a definition [`InstanceAbstraction::with_definitions`] found to
-    /// refer to one.
+    /// refer to one. A name bound where `action` is written, or inside it, is
+    /// not that definition.
     fn refers_to_let_instance(&self, action: &Expr) -> bool {
-        crate::eval::refers_through_definitions(action, &crate::eval::Definitions::new(), &|e| {
+        let renamed = without_abstraction(|| substitute_expr(action, &self.renames_in_scope()));
+        crate::eval::refers_through_definitions(&renamed, &crate::eval::Definitions::new(), &|e| {
             crate::eval::names_let_instance(e)
                 || matches!(e, Expr::Var(name) | Expr::FnCall(name, _)
-                    if self.let_instance_definitions.contains(name))
+                    if self.let_instance_copies.contains(name))
         })
+    }
+
+    /// The renames of the module's variables and definitions, without those of
+    /// the names bound where they apply.
+    fn renames_in_scope(&self) -> Vec<(Arc<str>, Expr)> {
+        self.renames
+            .iter()
+            .filter(|(name, _)| !self.bound.contains(name))
+            .cloned()
+            .collect()
     }
 
     /// Whether substituting into `body` meets what this abstraction rewrites: an
@@ -463,7 +524,7 @@ impl InstanceAbstraction {
             .collect();
         let action = without_abstraction(|| {
             substitute_expr(
-                &substitute_expr(action, &self.renames),
+                &substitute_expr(action, &self.renames_in_scope()),
                 &self.of_other_names(subs),
             )
         });
@@ -496,6 +557,46 @@ impl InstanceAbstraction {
 
 /// The name [`primed_application`] binds its operator to.
 const PRIMED: &str = "$primed";
+
+/// How `name'` is shown in a message, where `name` is defined by `body`: the
+/// operator call [`primed_application`] binds to its internal name, or `name`.
+pub(crate) struct PrimedName<'a> {
+    pub name: &'a str,
+    pub body: &'a Expr,
+}
+
+impl std::fmt::Display for PrimedName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let call = match self.body {
+            Expr::Let(_, _, call) => call,
+            other => other,
+        };
+        let arguments = |args: &[Expr]| match args {
+            [] => String::new(),
+            args => format!(
+                "({})",
+                args.iter()
+                    .map(crate::eval::format_expr_brief)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let instance = |instance: &Expr| match instance {
+            Expr::Var(alias) => crate::ast::instance_display(alias),
+            Expr::FnCall(alias, args) => {
+                format!("{}{}", crate::ast::instance_display(alias), arguments(args))
+            }
+            other => crate::eval::format_expr_brief(other),
+        };
+        match call {
+            Expr::QualifiedCall(alias, op, args) if self.name == PRIMED => {
+                write!(f, "{}!{op}{}", instance(alias), arguments(args))
+            }
+            Expr::FnCall(op, args) if self.name == PRIMED => write!(f, "{op}{}", arguments(args)),
+            _ => f.write_str(self.name),
+        }
+    }
+}
 
 /// `Op(args)'` (or `I!Op(args)'`) as `LET $primed == Op(args) IN $primed'`: priming an operator with
 /// no parameters evaluates its body in the next state, the arguments and every
@@ -1113,10 +1214,8 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             } else {
                 substitute_expr(body, &renames)
             };
-            Expr::Lambda(
-                new_params,
-                Box::new(substitute_expr(&renamed, &filtered_subs)),
-            )
+            let body = with_bound(params, || substitute_expr(&renamed, &filtered_subs));
+            Expr::Lambda(new_params, Box::new(body))
         }
         Expr::FnMerge(l, r) => Expr::FnMerge(
             Box::new(substitute_expr(l, subs)),
@@ -1230,7 +1329,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             if matches!(binding, Expr::Lambda(_, _)) {
                 let mut with_operator = filtered_subs;
                 with_operator.push((var.clone(), binding));
-                return substitute_expr(body, &with_operator);
+                return with_bound(std::slice::from_ref(var), || {
+                    substitute_expr(body, &with_operator)
+                });
             }
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::Let(nvar, Box::new(binding), Box::new(nbody))
@@ -1423,6 +1524,7 @@ mod tests {
         assert_eq!(crate::ast::definition_display("I.prec"), "prec");
         assert_eq!(crate::ast::definition_display(".."), "..");
         assert_eq!(crate::ast::instance_display("I!J$abstract"), "I!J");
+        assert_eq!(crate::ast::instance_display("Outer!I#0"), "Outer!I");
     }
 
     fn var(name: &str) -> Arc<str> {

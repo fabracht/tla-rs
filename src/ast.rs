@@ -626,7 +626,7 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')
-        .map(|part| part.split('@').next().unwrap_or(part))
+        .map(|part| part.split(['@', '#']).next().unwrap_or(part))
         .map(crate::substitution::InstanceAbstraction::written_key)
         .collect::<Vec<_>>()
         .join("!")

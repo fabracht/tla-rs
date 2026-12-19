@@ -8136,7 +8136,10 @@ fn test_should_pass_fairness_of_an_instance_mapping_variables_to_expressions() {
 
 /// The fairness of the abstract spec is enabled over its own variables but never
 /// taken, or (`RefinementStrongFairness`) enabled infinitely often and never
-/// taken: TLC reports `Refinement` violated (#533).
+/// taken: TLC reports `Refinement` violated (#533). In `RefinementShadowedLet*`
+/// the action names an operator parameter, a quantified name or a `LET` name
+/// `Foo`, which shadows the module's definition `Foo` of an instance a `LET`
+/// declares, so the fairness is not over that instance.
 #[test]
 fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions() {
     let cases = [
@@ -8145,6 +8148,10 @@ fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions(
         "RefinementRecord",
         "RefinementStrongFairness",
         "RefinementParameterizedConstant",
+        "RefinementShadowedLetParameter",
+        "RefinementShadowedLetQuantifier",
+        "RefinementShadowedLetLet",
+        "RefinementShadowedLetUnnamed",
     ];
     for name in cases {
         let path = format!("test_cases/should_violate/refinement_instance/{name}.tla");
@@ -8161,8 +8168,11 @@ fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions(
 /// argument, binds the module's own variables (#533), also in an infix
 /// operator's definition (`EnabledInfix`), and leaves a constant named like an
 /// infix operator of the module to its substitution
-/// (`EnabledConstantNamedLikeOperator`, `CONSTANT prec` with `a \prec b`). TLC
-/// finds no error, with these distinct states.
+/// (`EnabledConstantNamedLikeOperator`, `CONSTANT prec` with `a \prec b`), and
+/// an operator parameter, quantified name or `LET` name to its binder where the
+/// module defines that name later, as an instance a `LET` declares or otherwise
+/// (`EnabledBoundNamedLikeDefinition`). TLC finds no error, with these distinct
+/// states.
 #[test]
 fn test_should_pass_enabled_over_the_variables_of_an_instance() {
     for (name, states) in [
@@ -8171,6 +8181,7 @@ fn test_should_pass_enabled_over_the_variables_of_an_instance() {
         ("PrimedArgument", 4),
         ("EnabledInfix", 3),
         ("EnabledConstantNamedLikeOperator", 3),
+        ("EnabledBoundNamedLikeDefinition", 3),
     ] {
         let path = format!("test_cases/should_pass/instance_enabled/{name}.tla");
         match check_spec_file(Path::new(&path)) {
@@ -8296,21 +8307,30 @@ fn test_should_error_enabled_of_an_instance_naming_the_written_variable() {
 
 /// An operator missing from an instance the instanced module declares, used
 /// inside `ENABLED` (TLC rejects the spec), is reported with the instance named
-/// as written, not by the twin `ENABLED` reaches it through.
+/// as written, not by the twin `ENABLED` reaches it through, and a primed one
+/// (`J!w'`) as written, not by the name its prime is evaluated through.
 #[test]
 fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance() {
-    let path =
-        "test_cases/should_error/instance_enabled_missing_operator/EnabledMissingOperator.tla";
-    match check_spec_file(Path::new(path)) {
-        CheckResult::InvariantError(error, ..) => {
-            let message = tla_checker::checker::format_eval_error(&error);
-            assert!(
-                message.contains("operator Missing not found in instance I!J"),
-                "{message}"
-            );
-            assert!(!message.contains('$'), "{message}");
+    for (name, expected) in [
+        (
+            "EnabledMissingOperator",
+            "operator Missing not found in instance I!J",
+        ),
+        (
+            "EnabledMissingPrimedOperator",
+            "cannot evaluate `I!J!w'`: x has no next-state value here (operator w not found in \
+             instance I!J)",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/instance_enabled_missing_operator/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantError(error, ..) => {
+                let message = tla_checker::checker::format_eval_error(&error);
+                assert!(message.contains(expected), "{name}: {message}");
+                assert!(!message.contains('$'), "{name}: {message}");
+            }
+            other => panic!("{name}: TLC reports an error, got: {other:?}"),
         }
-        other => panic!("TLC reports an error, got: {other:?}"),
     }
 }
 
