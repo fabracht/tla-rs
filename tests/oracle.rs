@@ -8138,8 +8138,10 @@ fn test_should_pass_fairness_of_an_instance_mapping_variables_to_expressions() {
 /// taken, or (`RefinementStrongFairness`) enabled infinitely often and never
 /// taken: TLC reports `Refinement` violated (#533). In `RefinementShadowedLet*`
 /// the action names an operator parameter, a quantified name or a `LET` name
-/// `Foo`, which shadows the module's definition `Foo` of an instance a `LET`
-/// declares, so the fairness is not over that instance.
+/// `Foo`, also of a `RECURSIVE` operator the action calls, which shadows the
+/// module's definition `Foo` of an instance a `LET` declares, so the fairness
+/// is not over that instance. In `RefinementInfix` the action applies an infix
+/// operator of the module.
 #[test]
 fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions() {
     let cases = [
@@ -8152,6 +8154,8 @@ fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions(
         "RefinementShadowedLetQuantifier",
         "RefinementShadowedLetLet",
         "RefinementShadowedLetUnnamed",
+        "RefinementShadowedLetRecursive",
+        "RefinementInfix",
     ];
     for name in cases {
         let path = format!("test_cases/should_violate/refinement_instance/{name}.tla");
@@ -8339,7 +8343,8 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
 /// a constant, in a `PROPERTY`: TLC evaluates such an instance differently
 /// along different evaluation paths, so tla-rs refuses the property rather than
 /// guess (TLC finds no error in `LetEnabledProperty` and reports `Ref` violated
-/// in the other two).
+/// in the others). In `LetInfixFairnessProperty` the instance is reached
+/// through an infix operator of the module.
 #[test]
 fn test_should_error_property_through_a_let_instance_of_an_instance() {
     let expected =
@@ -8369,14 +8374,16 @@ fn test_should_error_property_through_a_let_instance_of_an_instance() {
         };
         assert!(message.contains(expected), "{name}: {message}");
     }
-    let path = "test_cases/should_error/instance_let_enabled/LetFairnessProperty.tla";
-    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
-        CheckResult::LivenessError(error, _) => {
-            let message = tla_checker::checker::format_eval_error(&error.error);
-            assert!(message.contains(expected), "{message}");
-            assert_eq!(error.property.as_deref(), Some("Ref"));
+    for name in ["LetFairnessProperty", "LetInfixFairnessProperty"] {
+        let path = format!("test_cases/should_error/instance_let_enabled/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::LivenessError(error, _) => {
+                let message = tla_checker::checker::format_eval_error(&error.error);
+                assert!(message.contains(expected), "{name}: {message}");
+                assert_eq!(error.property.as_deref(), Some("Ref"), "{name}");
+            }
+            other => panic!("{name} must be refused, got: {other:?}"),
         }
-        other => panic!("LetFairnessProperty must be refused, got: {other:?}"),
     }
 }
 

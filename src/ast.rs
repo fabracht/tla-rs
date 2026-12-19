@@ -1364,8 +1364,9 @@ impl Normalizer<'_> {
             .filter_map(|key| {
                 let name = key.strip_prefix(&*prefix)?;
                 let call = Expr::QualifiedCall(instance.clone(), name.into(), Vec::new());
-                Some((key.clone(), call))
+                Some([(key.clone(), call.clone()), (infix_key(key), call)])
             })
+            .flatten()
             .collect();
         let body = crate::substitution::substitute_expr(body, &qualified);
         let arguments: Vec<(Arc<str>, Expr)> =

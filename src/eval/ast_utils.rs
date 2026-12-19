@@ -799,10 +799,31 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
-/// Whether `expr`, or a definition of `defs` it uses, refers to an instance a
-/// `LET` declares ([`crate::ast::is_let_instance_alias`]).
+/// Whether `expr`, or a definition of `defs` it uses, as an identifier or an
+/// infix operator, refers to an instance a `LET` declares
+/// ([`crate::ast::is_let_instance_alias`]).
 pub(crate) fn refers_to_let_instance(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &names_let_instance)
+    let entered = RefCell::new(BTreeSet::new());
+    refers_to_let_instance_from(expr, defs, &entered)
+}
+
+fn refers_to_let_instance_from(
+    expr: &Expr,
+    defs: &Definitions,
+    entered: &RefCell<BTreeSet<Arc<str>>>,
+) -> bool {
+    refers_through_definitions(expr, defs, &|e| {
+        names_let_instance(e)
+            || match e {
+                Expr::CustomOp(name, ..) => match defs.get(name) {
+                    Some((_, body)) if entered.borrow_mut().insert(name.clone()) => {
+                        refers_to_let_instance_from(body, defs, entered)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+    })
 }
 
 /// Whether `expr` names an instance a `LET` declares, or calls an operator of
