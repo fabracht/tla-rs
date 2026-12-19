@@ -10219,12 +10219,20 @@ fn test_should_error_domain_evaluates_values() {
 }
 
 /// `DOMAIN` of a function over `Nat`, over a filter of `Nat` or `Int` (directly or
-/// through a definition), and of a recursive function definition is taken
-/// without evaluating the values, as in TLC (#521): no error, 2 distinct states,
-/// although every value fails.
+/// through a definition), over `Nat` reached through `IF`, `CHOOSE`, `CASE` or an
+/// instance's definition, over a constant the cfg substitutes by a filter of
+/// `Nat`, and of a recursive function definition is taken without evaluating the
+/// values, as in TLC (#521): no error, 2 distinct states, although every value
+/// fails.
 #[test]
 fn test_should_pass_domain_without_values() {
-    for name in ["DomainOverNat", "DomainOverFilter", "DomainOfRecursive"] {
+    for name in [
+        "DomainOverNat",
+        "DomainOverFilter",
+        "DomainOfRecursive",
+        "DomainOverReachedNat",
+        "DomainOverSubstitutedConstant",
+    ] {
         let path = format!("test_cases/should_pass/domain_evaluates_values/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
             assert!(

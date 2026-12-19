@@ -1739,7 +1739,7 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let checked = built_once
         .as_ref()
         .is_some_and(super::global_state::constant_function_built);
-    if checked || recursive || is_infinite_in_tlc(definition.domain, env, defs)? {
+    if checked || recursive || is_unenumerated_domain(definition.domain, env, defs)? {
         return eval(definition.domain, env, defs);
     }
     let domain = domain_of_value(eval(f, env, defs)?)?;
@@ -1772,11 +1772,27 @@ fn domain_of_value(fv: Value) -> Result<Value> {
     }
 }
 
+/// Whether `DOMAIN` of a function over `domain` takes the domain without its
+/// values, as TLC does for a set it does not enumerate: one written as such
+/// ([`is_infinite_in_tlc`]), or whose value is `Nat` or `Int` however it is
+/// reached (an `IF`, a `CHOOSE`, an instance's definition).
+fn is_unenumerated_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    if is_infinite_in_tlc(domain, env, defs)?
+        || super::helpers::is_non_enumerable_set_expr(domain, env, defs)?
+    {
+        return Ok(true);
+    }
+    Ok(super::bounded_integers::is_nat_or_int(&eval(
+        domain, env, defs,
+    )?))
+}
+
 /// Whether TLC finds the set `expr` infinite, so `DOMAIN` of a function over it
 /// does not enumerate it: `Nat`, `Int` (which the search bounds) or `STRING`,
 /// `Seq(S)`, or a set built from one by a filter, `SUBSET`, a union, a
-/// difference, a product or an intersection of two, directly or through a
-/// definition that names it. TLC enumerates a map, a function set and a record
+/// difference, a product or an intersection of two, directly, through a
+/// definition that names it, a constant the cfg substitutes by one (`S <- Pos`),
+/// or a branch of an `IF` or `CASE`. TLC enumerates a map, a function set and a record
 /// set, and fails over an infinite one, so those are not counted.
 fn is_infinite_in_tlc(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
     let any = |sets: &[&Expr], env: &mut Env| -> Result<bool> {
@@ -1792,8 +1808,18 @@ fn is_infinite_in_tlc(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<
             Some((params, body)) if params.is_empty() => is_infinite_in_tlc(body, env, defs)?,
             _ => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
         },
-        Expr::Var(_) => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
+        Expr::Var(name) => match super::global_state::substituted_constant(name)
+            .and_then(|target| defs.get(&target).cloned())
+        {
+            Some((params, body)) if params.is_empty() => is_infinite_in_tlc(&body, env, defs)?,
+            _ => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
+        },
         Expr::SeqSet(_) => true,
+        Expr::If(_, then, otherwise) => any(&[then, otherwise], env)?,
+        Expr::Case(branches) => any(
+            &branches.iter().map(|(_, set)| set).collect::<Vec<_>>(),
+            env,
+        )?,
         Expr::SetFilter(_, domain, _) | Expr::Powerset(domain) => {
             is_infinite_in_tlc(domain, env, defs)?
         }

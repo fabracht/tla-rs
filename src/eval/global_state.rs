@@ -337,6 +337,21 @@ struct ConstantFunction {
 }
 
 thread_local! {
+    static SUBSTITUTED_CONSTANTS: RefCell<BTreeMap<Arc<str>, Arc<str>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Records the constants the cfg substitutes by a definition (`S <- Pos`) for
+/// the run, by name and the definition's name.
+pub fn set_substituted_constants(substituted: BTreeMap<Arc<str>, Arc<str>>) {
+    SUBSTITUTED_CONSTANTS.with(|known| *known.borrow_mut() = substituted);
+}
+
+/// The definition the cfg substitutes for the constant `name`, if any.
+pub(crate) fn substituted_constant(name: &Arc<str>) -> Option<Arc<str>> {
+    SUBSTITUTED_CONSTANTS.with(|known| known.borrow().get(name).cloned())
+}
+
+thread_local! {
     static CONSTANT_FUNCTIONS: RefCell<BTreeMap<FunctionKey, ConstantFunction>> = const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -514,6 +529,7 @@ pub fn set_random_seed(seed: u64) {
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
     CONSTANT_FUNCTIONS.with(|known| known.borrow_mut().clear());
+    SUBSTITUTED_CONSTANTS.with(|known| known.borrow_mut().clear());
 }
 
 pub fn update_checker_stats(stats: CheckerStats) {
