@@ -311,14 +311,17 @@ fn print_spec_header(spec_path: &str, spec: &Spec) {
                 .join(", ")
         );
     }
-    println!(
-        "  Variables: {}",
-        spec.vars
-            .iter()
-            .map(|s| s.as_ref())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    match spec.vars.is_empty() {
+        true => println!("  Variables: none"),
+        false => println!(
+            "  Variables: {}",
+            spec.vars
+                .iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
     if !spec.constants.is_empty() {
         println!(
             "  Constants: {}",
@@ -893,9 +896,12 @@ fn main() -> ExitCode {
     };
 
     let module_parses = tla_checker::modules::SharedModuleParses::begin();
-    let merged =
-        tla_checker::modules::merge_extended_declarations(&mut spec, Path::new(&spec_path));
-    for warning in &tla_checker::modules::merged_warnings(&spec, parse_warnings) {
+    let (warnings, merged) = tla_checker::modules::merge_root_declarations(
+        &mut spec,
+        Path::new(&spec_path),
+        parse_warnings,
+    );
+    for warning in &warnings {
         eprintln!("  Warning: {}", warning.value);
         if warning.span != tla_checker::span::Span::default() {
             let (line, column) = source.line_char_col(warning.span.start);
@@ -1024,11 +1030,10 @@ fn main() -> ExitCode {
         let mut config_issue = false;
         let mut parse_issue = false;
 
-        if spec.vars.is_empty() && !tla_checker::checker::checks_only_assumptions(&spec, &config) {
-            eprintln!("  Warning: no VARIABLES declared");
-            config_issue = true;
-        } else if spec.vars.is_empty() {
-            println!("  Variables: none (a constant module, checked by its ASSUMEs)");
+        if spec.vars.is_empty() {
+            println!(
+                "  Variables: none (a module without variables, checked as TLC checks one: its ASSUMEs and the cfg conditions it evaluates as constants)"
+            );
         } else {
             println!("  Variables: {} declared", spec.vars.len());
         }
@@ -1122,14 +1127,19 @@ fn main() -> ExitCode {
         }
         println!();
 
-        let (env, defs) =
-            match prepare_spec(&spec, &domains, Some(&PathBuf::from(&spec_path)), false) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    report_prepare_error(&error, &source, &colors);
-                    return exit_with(error.exit_status());
-                }
-            };
+        let (env, defs) = match prepare_spec(
+            &spec,
+            &domains,
+            !config.allow_deadlock,
+            Some(&PathBuf::from(&spec_path)),
+            false,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                report_prepare_error(&error, &spec, &source, &colors);
+                return exit_with(error.exit_status());
+            }
+        };
         match execute_scenario_with(&spec, &scenario, &env, &defs) {
             Ok(result) => {
                 let vars_of_interest: Vec<&str> = spec.vars.iter().map(|s| s.as_ref()).collect();
@@ -1151,7 +1161,13 @@ fn main() -> ExitCode {
 
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(ref replay_file) = replay_path {
-        match run_interactive_replay(&spec, &domains, &spec_path, replay_file) {
+        match run_interactive_replay(
+            &spec,
+            &domains,
+            !config.allow_deadlock,
+            &spec_path,
+            replay_file,
+        ) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("replay mode error: {}", e);
@@ -1162,7 +1178,7 @@ fn main() -> ExitCode {
 
     #[cfg(not(target_arch = "wasm32"))]
     if interactive_mode {
-        match run_interactive(&spec, &domains, &spec_path) {
+        match run_interactive(&spec, &domains, !config.allow_deadlock, &spec_path) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("interactive mode error: {}", e);
@@ -1660,7 +1676,7 @@ fn main() -> ExitCode {
             }
             eprintln!("{}", diag.render_colored(&source, &colors));
         }
-        CheckResult::PrepareError(error) => report_prepare_error(&error, &source, &colors),
+        CheckResult::PrepareError(error) => report_prepare_error(&error, &spec, &source, &colors),
     }
     exit_with(status)
 }
@@ -1704,7 +1720,12 @@ fn print_violations_before_end(stats: &CheckStats) {
     print_violation_breakdown(stats);
 }
 
-fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &ColorConfig) {
+fn report_prepare_error(
+    error: &PrepareSpecError,
+    spec: &Spec,
+    source: &Source,
+    colors: &ColorConfig,
+) {
     match error {
         PrepareSpecError::InstanceError(e) => {
             let diag =
@@ -1723,17 +1744,18 @@ fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &Colo
             eprintln!("{}", diag.render_colored(source, colors));
         }
         PrepareSpecError::AssumeViolation(idx) => {
+            let assume = spec.describe_assume(*idx);
             let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
                 .with_note(format!(
-                    "ASSUME constraint {} is not satisfied by current constant values",
-                    idx
+                    "{assume} is not satisfied by current constant values"
                 ))
                 .with_help("check that --constant values satisfy all ASSUME constraints");
             eprintln!("{}", diag.render_colored(source, colors));
         }
         PrepareSpecError::AssumeError(idx, e) => {
+            let assume = spec.describe_assume(*idx);
             let diag = eval_error_to_diagnostic(e)
-                .with_note(format!("error occurred while evaluating ASSUME {}", idx));
+                .with_note(format!("error occurred while evaluating {assume}"));
             eprintln!("{}", diag.render_colored(source, colors));
         }
         PrepareSpecError::InvalidSymmetry(name, reason) => {
@@ -1760,7 +1782,8 @@ fn report_prepare_error(error: &PrepareSpecError, source: &Source, colors: &Colo
         PrepareSpecError::RefinementConfigError(message)
         | PrepareSpecError::ModuleParse(message)
         | PrepareSpecError::LivenessProperty(message)
-        | PrepareSpecError::ConstantSubstitution(message) => {
+        | PrepareSpecError::ConstantSubstitution(message)
+        | PrepareSpecError::FalseConstant(message) => {
             eprintln!(
                 "{}",
                 Diagnostic::error(message).render_colored(source, colors)

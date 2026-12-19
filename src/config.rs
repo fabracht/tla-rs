@@ -1593,6 +1593,11 @@ fn apply_parsed_config(
     }
 
     if let Some(ref init_name) = cfg.init {
+        if spec.vars.is_empty() {
+            return Err(format!(
+                "the initial predicate {init_name} cannot be a constant"
+            ));
+        }
         match cfg_definition(&spec.definitions, &spec.theorem_names, init_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 spec.init = Some((**expr).clone());
@@ -1610,6 +1615,11 @@ fn apply_parsed_config(
     }
 
     if let Some(ref next_name) = cfg.next {
+        if spec.vars.is_empty() {
+            return Err(format!(
+                "the next state action {next_name} cannot be a constant"
+            ));
+        }
         match cfg_definition(&spec.definitions, &spec.theorem_names, next_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 spec.next = Some((**expr).clone());
@@ -1773,6 +1783,7 @@ fn apply_parsed_config(
         match cfg_definition(&spec.definitions, &spec.theorem_names, c.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.state_constraints.push((**expr).clone());
+                checker_config.state_constraint_names.push(Some(c.clone()));
             }
             Some(_) => {
                 return Err(format!(
@@ -1790,6 +1801,7 @@ fn apply_parsed_config(
         match spec.definitions.get(c.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
                 checker_config.action_constraints.push((**expr).clone());
+                checker_config.action_constraint_names.push(Some(c.clone()));
             }
             Some(_) => {
                 return Err(format!(
@@ -1807,6 +1819,11 @@ fn apply_parsed_config(
     if let Some(view_name) = &cfg.view {
         match cfg_definition(&spec.definitions, &spec.theorem_names, view_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => {
+                if spec.vars.is_empty() && !is_written_value(expr) {
+                    return Err(format!(
+                        "the view function {view_name} cannot be a constant"
+                    ));
+                }
                 checker_config.view = Some((**expr).clone());
             }
             Some(_) => {
@@ -1827,6 +1844,13 @@ fn apply_parsed_config(
     }
 
     Ok(warnings)
+}
+
+/// Whether `expr` is a number or a string as written: in a module without
+/// variables, TLC evaluates every other definition once, as a constant, and
+/// rejects the result as a view.
+fn is_written_value(expr: &Expr) -> bool {
+    matches!(expr, Expr::Lit(Value::Int(_) | Value::Str(_)))
 }
 
 /// The next-state relations of the `[][Next]_v` conjuncts of a `SPECIFICATION`
@@ -1854,6 +1878,54 @@ fn collect_init(expr: &Expr) -> Option<Expr> {
         other if crate::ast::has_temporal_operator(other) => None,
         other => Some(other.clone()),
     }
+}
+
+/// The conjuncts of `body`, the definition `name` of a `SPECIFICATION` or one
+/// it names, its temporal definitions inlined, that form its initial
+/// predicate, each with the name it is written as (`Spec::written_conjuncts`):
+/// one written as the name of a definition with a temporal operator stands for
+/// that definition's conjuncts, as TLC reads a `SPECIFICATION`. Where the
+/// written conjuncts are not known, the parts without a temporal operator are
+/// one conjunct, without a name.
+fn named_init_conjuncts(
+    name: Option<&Arc<str>>,
+    body: &Expr,
+    written: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+) -> Vec<(Option<Arc<str>>, Expr)> {
+    let unnamed = |expr: &Expr| collect_init(expr).map(|init| (None, init));
+    let names = name.and_then(|name| written.get(name));
+    let leaves = names.and_then(|names| conjunction_leaves(body, names.len()));
+    match names.zip(leaves) {
+        Some((names, leaves)) => names
+            .iter()
+            .zip(leaves)
+            .flat_map(|(name, leaf)| match name {
+                Some(_) if crate::ast::has_temporal_operator(leaf) => {
+                    named_init_conjuncts(name.as_ref(), leaf, written)
+                }
+                Some(name) => vec![(Some(name.clone()), leaf.clone())],
+                None => unnamed(leaf).into_iter().collect(),
+            })
+            .collect(),
+        None => unnamed(body).into_iter().collect(),
+    }
+}
+
+/// The `count` conjuncts of `body` as the parser joins written conjuncts, each
+/// to the conjunction of those before it; `None` when `body` has fewer.
+fn conjunction_leaves(body: &Expr, count: usize) -> Option<Vec<&Expr>> {
+    let mut leaves = Vec::with_capacity(count);
+    let mut rest = body;
+    for _ in 1..count {
+        let Expr::And(earlier, last) = rest else {
+            return None;
+        };
+        leaves.push(last.as_ref());
+        rest = earlier;
+    }
+    leaves.push(rest);
+    leaves.reverse();
+    Some(leaves)
 }
 
 /// Route a classified `PROPERTY` into the checks that run it. Its `[]P` conjuncts
@@ -1991,11 +2063,12 @@ fn resolve_specification(
     checks_liveness: bool,
     engine: LivenessEngine,
 ) -> Result<Vec<String>, String> {
-    let expr_clone =
+    let (expr_clone, written_name) =
         match cfg_definition(&spec.definitions, &spec.theorem_names, spec_name.as_ref()) {
-            Some((params, expr)) if params.is_empty() => {
-                referenced_definition(expr, &spec.definitions)
-            }
+            Some((params, expr)) if params.is_empty() => (
+                referenced_definition(expr, &spec.definitions),
+                (!matches!(expr.as_ref(), Expr::Var(_))).then_some(spec_name),
+            ),
             Some(_) => {
                 return Err(format!(
                     "SPECIFICATION definition '{}' must have zero parameters",
@@ -2023,12 +2096,14 @@ fn resolve_specification(
     }
     if let Some(next_expr) = next_relations.pop() {
         spec.init = match collect_init(&inlined) {
-            Some(Expr::Lit(Value::Bool(false))) => None,
-            Some(Expr::Lit(Value::Bool(true))) | None => {
-                spec.vars.is_empty().then_some(Expr::Lit(Value::Bool(true)))
-            }
+            init if spec.vars.is_empty() => init,
+            Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
+        spec.specification_init = spec
+            .vars
+            .is_empty()
+            .then(|| named_init_conjuncts(written_name, &inlined, &spec.written_conjuncts));
         spec.next = Some(next_expr);
         let mut assumptions = Vec::new();
         let mut warnings = Vec::new();
@@ -2269,7 +2344,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let (domains, _) = crate::checker::prepare_spec(&spec, &domains, None, true).unwrap();
+        let (domains, _) = crate::checker::prepare_spec(&spec, &domains, true, None, true).unwrap();
         assert_eq!(domains.get(&Arc::from("Limit")), Some(&Value::Int(3)));
     }
 
@@ -2291,7 +2366,7 @@ mod tests {
         for (name, value) in caller {
             domains.insert(Arc::from(*name), value.clone());
         }
-        crate::checker::prepare_spec(&spec, &domains, None, true)
+        crate::checker::prepare_spec(&spec, &domains, true, None, true)
             .unwrap()
             .0
     }
@@ -2681,6 +2756,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2694,6 +2770,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
         spec.definitions.insert(
@@ -2743,6 +2821,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2756,6 +2835,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
@@ -2805,6 +2886,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2818,6 +2900,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
@@ -2869,6 +2953,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2882,6 +2967,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
@@ -2935,6 +3022,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -2948,6 +3036,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
@@ -3047,6 +3137,7 @@ mod tests {
             extends: vec![],
             fairness: vec![],
             assumes: vec![],
+            assume_sites: vec![],
             quantified_fairness: vec![],
             liveness_properties: vec![],
             safety_properties: vec![],
@@ -3060,6 +3151,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 

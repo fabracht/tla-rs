@@ -493,7 +493,7 @@ mod tests {
         fn new() -> Self {
             let spec = parse(WALK).expect("fixture parses");
             let (constants, defs) =
-                prepare_spec(&spec, &Env::new(), None, true).expect("fixture prepares");
+                prepare_spec(&spec, &Env::new(), true, None, true).expect("fixture prepares");
             Self {
                 vars: spec.vars.clone(),
                 constants,

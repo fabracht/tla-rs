@@ -693,6 +693,8 @@ pub struct Spec {
     pub extends: Vec<Arc<str>>,
     pub definitions: DefinitionMap,
     pub assumes: Vec<Expr>,
+    /// Where each of `assumes` is written, in the same order.
+    pub assume_sites: Vec<AssumeSite>,
     pub instances: Vec<InstanceDecl>,
     pub init: Option<Expr>,
     pub next: Option<Expr>,
@@ -736,9 +738,39 @@ pub struct Spec {
     /// TLC applies no `SYMMETRY` whose count is at least its number of
     /// permutations. `None` for a body that is a `LET`, which applies no operator.
     pub operator_arities: BTreeMap<Arc<str>, Option<usize>>,
+    /// For each zero-parameter definition with a top-level conjunct written as a
+    /// name (`Init`, a constant, `TRUE`), the names its conjuncts are written as,
+    /// in order, `None` for one written otherwise: the parser inlines the
+    /// definitions those names stand for, and TLC reports a conjunct of a
+    /// `SPECIFICATION` by its name.
+    pub written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    /// For a module without variables, the conjuncts of the initial predicate of
+    /// its cfg `SPECIFICATION`, each with the name it is written as, if any: TLC
+    /// evaluates a named one as a constant. `None` without a `SPECIFICATION`.
+    pub specification_init: Option<Vec<(Option<Arc<str>>, Expr)>>,
     /// How the module uses and defines `/`, which decides across the modules of
     /// a spec whether a `/` without a definition is integer division or an error.
     pub slash_uses: SlashUses,
+}
+
+/// Where an `ASSUME` is written: the module, when it has a name, and the line
+/// and column its expression starts at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssumeSite {
+    pub module: Option<Arc<str>>,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl std::fmt::Display for AssumeSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (line, column) = (self.line, self.column);
+        write!(f, "line {line}, col {column}")?;
+        match &self.module {
+            Some(module) => write!(f, " of module {module}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Whether a module parsed a `/` as integer division, where no definition of
@@ -784,6 +816,25 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// Forgets the `Init` and `Next` found by their names when the spec declares
+    /// no variable, even through what it extends: such a module has no behavior,
+    /// as in TLC, which checks it by its assumptions.
+    pub fn forget_behavior_without_variables(&mut self) {
+        if self.vars.is_empty() {
+            self.init = None;
+            self.next = None;
+        }
+    }
+
+    /// The `ASSUME` at `index` of `assumes`, as an error names it: where it is
+    /// written, or its index when that is unknown.
+    pub fn describe_assume(&self, index: usize) -> String {
+        match self.assume_sites.get(index) {
+            Some(site) => format!("the ASSUME at {site}"),
+            None => format!("ASSUME {index}"),
+        }
+    }
+
     /// Why the definition `name` did not parse, when it did not.
     pub fn unparsed_definition(&self, name: &str) -> Option<&UnparsedDefinition> {
         unparsed_definition(&self.definitions, name)

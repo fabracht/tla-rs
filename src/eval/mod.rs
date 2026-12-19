@@ -35,7 +35,7 @@ pub struct ParameterizedInstance {
 pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
 
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
-pub use self::context::{eval_with_context, eval_with_instances};
+pub use self::context::eval_with_context;
 pub use self::core::eval;
 
 /// [`eval`] with comparisons of values of different kinds FALSE instead of TLC's
@@ -71,15 +71,18 @@ pub use self::state::{
 pub(crate) use self::ast_utils::{
     calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref, defines_temporal,
     evaluation_is_observable, expr_contains, expr_references, format_expr_brief, mentions_enabled,
-    names_let_instance, parameterized_let_op, primes_parameter, reaches_temporal, references_state,
-    refers_through_definitions, refers_to_let_instance, uses_run_dependent_builtin,
+    names_let_instance, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
+    references_state, refers_through_definitions, refers_to_let_instance,
+    uses_run_dependent_builtin,
 };
 pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
     evaluate_trace_at, loads_tlcext, track_trace, with_state_vars,
 };
-pub(crate) use self::global_state::{spec_mentions_enabled, with_enabled_in_run};
+pub(crate) use self::global_state::{
+    set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run, without_effects,
+};
 pub(crate) use self::helpers::eval_set;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};

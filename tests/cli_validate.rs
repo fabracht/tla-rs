@@ -59,21 +59,6 @@ fn validate_reports_a_finite_sets_operator_used_without_extends_finitesets() {
 }
 
 #[test]
-fn validate_warns_on_a_constant_module_that_check_rejects() {
-    let output = validate(
-        "test_cases/should_error/constant_module_user_bags",
-        "constant_module_user_bags.tla",
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success(),
-        "the user's Bags.tla makes it a user module: stdout: {stdout}\nstderr: {stderr}"
-    );
-    assert!(stderr.contains("no VARIABLES declared"), "stderr: {stderr}");
-}
-
-#[test]
 fn validate_accepts_a_constant_module_that_check_passes() {
     let output = validate(
         "test_cases/should_pass/constant_module",
@@ -82,7 +67,7 @@ fn validate_accepts_a_constant_module_that_check_passes() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "stdout: {stdout}");
     assert!(
-        stdout.contains("Variables: none (a constant module, checked by its ASSUMEs)"),
+        stdout.contains("Variables: none (a module without variables, checked as TLC checks one: its ASSUMEs and the cfg conditions it evaluates as constants)"),
         "stdout: {stdout}"
     );
 }
@@ -217,5 +202,23 @@ fn validate_counts_the_definitions_an_unnamed_instance_declares_once() {
     assert!(
         stdout.contains("Definitions: 9 declared"),
         "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_does_not_warn_about_an_infix_symbol_the_spec_extends() {
+    let output = validate(
+        "test_cases/should_pass/circ_and_ampersand",
+        "ampersand_extends.tla",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Warning"),
+        "`|` is defined by the extended AmpersandBase, so `Init` parses: {stderr}"
     );
 }

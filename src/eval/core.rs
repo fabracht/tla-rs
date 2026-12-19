@@ -11,7 +11,7 @@ use super::global_state::PROFILING_STATS;
 use super::global_state::{
     CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, current_trace,
     effects_silenced, is_named_register, note_effect, note_register_read, note_stats_read,
-    tlc_get_or_default,
+    tlc_config_record, tlc_get_or_default,
 };
 use super::helpers::{
     Sequence, apply_fn_value, cartesian_product_records, eval_bool, eval_fn, eval_int, eval_record,
@@ -2066,6 +2066,7 @@ fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
                 })
             })
         }
+        Value::Str(s) if s.as_ref() == "config" => Ok(tlc_config_record()),
         Value::Str(s) => CHECKER_STATS.with(|stats| {
             note_stats_read();
             let stats = stats.borrow();

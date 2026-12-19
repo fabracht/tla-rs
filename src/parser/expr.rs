@@ -7,32 +7,36 @@ use super::error::{ParseError, Result};
 use super::lexing::Parser;
 use super::precedence::{self, Fixity, OperatorSegment, OperatorUse};
 
-#[derive(Clone, Copy, PartialEq)]
-enum InfixLevel {
-    Relation,
-    Merge,
-    MapsTo,
-    Range,
-    Additive,
-    Sum,
-    Difference,
-    Product,
-    Power,
+/// How an infix operator that binds tighter than the relations combines its
+/// operands.
+enum TermOperator {
+    User(Arc<str>),
+    Cartesian,
+    Builtin(fn(Box<Expr>, Box<Expr>) -> Expr),
 }
 
-impl InfixLevel {
-    fn of(name: &str) -> Self {
-        match name {
-            "|-" | "-|" | "|=" | "=|" | "::=" | ":=" => Self::Relation,
-            "@@" => Self::Merge,
-            ":>" | "<:" => Self::MapsTo,
-            "..." => Self::Range,
-            "++" | "oplus" => Self::Sum,
-            "--" | "ominus" => Self::Difference,
-            "**" | "/" | "//" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
-            "^^" => Self::Power,
-            _ => Self::Additive,
-        }
+impl TermOperator {
+    fn builtin(token: &Token) -> Option<Self> {
+        Some(Self::Builtin(match token {
+            Token::AtAt => Expr::FnMerge,
+            Token::ColonGt => Expr::SingleFn,
+            Token::SetMinus => Expr::SetMinus,
+            Token::Intersect => Expr::Intersect,
+            Token::Union => Expr::Union,
+            Token::DotDot => Expr::SetRange,
+            Token::Plus => Expr::Add,
+            Token::Minus => Expr::Sub,
+            Token::Concat => Expr::Concat,
+            Token::BagAdd => Expr::BagAdd,
+            Token::BagSub => Expr::BagSub,
+            Token::Star => Expr::Mul,
+            Token::Slash | Token::Div => Expr::Div,
+            Token::Mod => Expr::Mod,
+            Token::Ampersand => Expr::BitwiseAnd,
+            Token::Caret => Expr::Exp,
+            Token::Times => return Some(Self::Cartesian),
+            _ => return None,
+        }))
     }
 }
 
@@ -49,7 +53,7 @@ impl Parser {
     }
 
     pub(super) fn parse_bound_domain(&mut self) -> Result<Expr> {
-        self.in_own_segment(Self::parse_range)
+        self.in_own_segment(Self::parse_term)
     }
 
     fn advance_operator(&mut self, fixity: Fixity) -> Result<Token> {
@@ -568,84 +572,43 @@ impl Parser {
             let expr = self.parse_comparison()?;
             return Ok(Expr::Not(Box::new(expr)));
         }
-        let left = self.parse_fn_merge()?;
-        if let Some(name) = self.peek_infix(InfixLevel::Relation) {
+        let left = self.parse_term()?;
+        if let Some((name, _)) = self
+            .peek_user_infix()
+            .filter(|(_, operator)| operator.is_relation())
+        {
             self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_fn_merge()?;
+            let right = self.parse_term()?;
             return Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)));
         }
-        match self.peek() {
-            Token::Eq => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Eq(Box::new(left), Box::new(right)))
-            }
-            Token::Neq => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Neq(Box::new(left), Box::new(right)))
-            }
-            Token::Lt => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Lt(Box::new(left), Box::new(right)))
-            }
-            Token::Le => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Le(Box::new(left), Box::new(right)))
-            }
-            Token::Gt => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Gt(Box::new(left), Box::new(right)))
-            }
-            Token::Ge => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Ge(Box::new(left), Box::new(right)))
-            }
-            Token::In => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::In(Box::new(left), Box::new(right)))
-            }
-            Token::NotIn => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::NotIn(Box::new(left), Box::new(right)))
-            }
-            Token::Subseteq => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Subset(Box::new(left), Box::new(right)))
-            }
-            Token::ProperSubset => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::ProperSubset(Box::new(left), Box::new(right)))
-            }
-            Token::Supseteq => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::Subset(Box::new(right), Box::new(left)))
-            }
-            Token::ProperSupset => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::ProperSubset(Box::new(right), Box::new(left)))
-            }
-            Token::SqSubseteq => {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_fn_merge()?;
-                Ok(Expr::SqSubseteq(Box::new(left), Box::new(right)))
-            }
-            _ => Ok(left),
-        }
+        let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek() {
+            Token::Eq => Expr::Eq,
+            Token::Neq => Expr::Neq,
+            Token::Lt => Expr::Lt,
+            Token::Le => Expr::Le,
+            Token::Gt => Expr::Gt,
+            Token::Ge => Expr::Ge,
+            Token::In => Expr::In,
+            Token::NotIn => Expr::NotIn,
+            Token::Subseteq => Expr::Subset,
+            Token::ProperSubset => Expr::ProperSubset,
+            Token::Supseteq => |left, right| Expr::Subset(right, left),
+            Token::ProperSupset => |left, right| Expr::ProperSubset(right, left),
+            Token::SqSubseteq => Expr::SqSubseteq,
+            _ => return Ok(left),
+        };
+        self.advance_operator(Fixity::Infix)?;
+        let right = self.parse_term()?;
+        Ok(combine(Box::new(left), Box::new(right)))
     }
 
-    fn peek_infix(&self, level: InfixLevel) -> Option<Arc<str>> {
-        let name = match self.peek() {
+    /// The user-definable infix operator at the current token, with its SANY
+    /// precedence: a symbol only TLA+ users define (`++`, `\prec`), or a
+    /// built-in one (`\o`, `:>`, `/`...) that a definition, an operator
+    /// parameter or a constant of the module redefines.
+    fn peek_user_infix(&self) -> Option<(Arc<str>, precedence::Operator)> {
+        let token = self.peek();
+        let name = match token {
             Token::CustomOp(name) => name.clone(),
             token => Self::infix_op_name(token).filter(|name| {
                 self.user_infix_ops.contains(name)
@@ -653,241 +616,92 @@ impl Parser {
                     || self.infix_constants.contains(name)
             })?,
         };
-        if InfixLevel::of(&name) != level {
-            return None;
-        }
-        Some(
-            if self.infix_params.contains(&name) || self.infix_constants.contains(&name) {
-                crate::ast::infix_key(&name)
-            } else {
-                name
-            },
-        )
-    }
-
-    pub(super) fn parse_fn_merge(&mut self) -> Result<Expr> {
-        let mut left = self.parse_maps_to()?;
-        loop {
-            let user = self.peek_infix(InfixLevel::Merge);
-            if user.is_none() && *self.peek() != Token::AtAt {
-                return Ok(left);
-            }
-            self.advance_operator(Fixity::Infix)?;
-            let right = Box::new(self.parse_maps_to()?);
-            left = match user {
-                Some(name) => Expr::CustomOp(name, Box::new(left), right),
-                None => Expr::FnMerge(Box::new(left), right),
-            };
-        }
-    }
-
-    fn parse_maps_to(&mut self) -> Result<Expr> {
-        let left = self.parse_range()?;
-        if let Some(name) = self.peek_infix(InfixLevel::MapsTo) {
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_range()?;
-            Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)))
-        } else if *self.peek() == Token::ColonGt {
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_range()?;
-            Ok(Expr::SingleFn(Box::new(left), Box::new(right)))
+        let operator = precedence::operator(token, Fixity::Infix)?;
+        let name = if self.infix_params.contains(&name) || self.infix_constants.contains(&name) {
+            crate::ast::infix_key(&name)
         } else {
-            Ok(left)
-        }
+            name
+        };
+        Some((name, operator))
     }
 
-    pub(super) fn parse_range(&mut self) -> Result<Expr> {
-        let left = self.parse_additive()?;
-        if let Some(name) = self.peek_infix(InfixLevel::Range) {
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_additive()?;
-            Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)))
-        } else if *self.peek() == Token::DotDot {
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_additive()?;
-            Ok(Expr::SetRange(Box::new(left), Box::new(right)))
-        } else {
-            Ok(left)
+    fn peek_term_operator(&self) -> Option<(precedence::Operator, TermOperator)> {
+        if let Some((name, operator)) = self.peek_user_infix() {
+            return operator
+                .joins_terms()
+                .then_some((operator, TermOperator::User(name)));
         }
+        let combine = TermOperator::builtin(self.peek())?;
+        let operator = precedence::operator(self.peek(), Fixity::Infix)?;
+        Some((operator, combine))
     }
 
-    pub(super) fn parse_additive(&mut self) -> Result<Expr> {
-        let mut left = self.parse_difference(false)?;
+    /// A term: the operands of a relation, joined by the infix operators that
+    /// bind tighter than the relations (`@@` through `^`). The operators nest by
+    /// their SANY precedence ranges, so `1..2 \cup 4..5` is `(1..2) \cup (4..5)`
+    /// and `7 % 2 * 3` is `7 % (2 * 3)`; combinations SANY rejects as
+    /// precedence conflicts are reported by the operator segment.
+    pub(super) fn parse_term(&mut self) -> Result<Expr> {
+        self.parse_term_within(None)
+    }
+
+    /// The operand of `enclosing`, or a whole term without one: it takes the
+    /// infix operators that bind tighter than `enclosing` and leaves the rest
+    /// to the caller.
+    fn parse_term_within(&mut self, enclosing: Option<precedence::Operator>) -> Result<Expr> {
+        let mut left = self.parse_term_operand()?;
         let mut in_product = false;
-        loop {
-            let user = [InfixLevel::Sum, InfixLevel::Additive]
-                .into_iter()
-                .find_map(|level| self.peek_infix(level).map(|name| (level, name)));
-            if let Some((level, name)) = user {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_difference(level == InfixLevel::Sum)?;
-                left = Expr::CustomOp(name, Box::new(left), Box::new(right));
-                in_product = false;
-                continue;
+        while let Some((operator, combine)) = self.peek_term_operator() {
+            if enclosing.is_some_and(|outer| !outer.shifts_before(operator)) {
+                break;
             }
-            match self.peek() {
-                Token::Plus => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::Add(Box::new(left), Box::new(right));
-                }
-                Token::Minus => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::Sub(Box::new(left), Box::new(right));
-                }
-                Token::Union => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::Union(Box::new(left), Box::new(right));
-                }
-                Token::Intersect => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::Intersect(Box::new(left), Box::new(right));
-                }
-                Token::SetMinus => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::SetMinus(Box::new(left), Box::new(right));
-                }
-                Token::Times => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = match left {
-                        Expr::Cartesian(mut sets) if in_product => {
-                            sets.push(right);
-                            Expr::Cartesian(sets)
-                        }
-                        other => Expr::Cartesian(vec![other, right]),
-                    };
-                    in_product = true;
-                    continue;
-                }
-                Token::Concat => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::Concat(Box::new(left), Box::new(right));
-                }
-                Token::BagAdd => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::BagAdd(Box::new(left), Box::new(right));
-                }
-                Token::BagSub => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_difference(false)?;
-                    left = Expr::BagSub(Box::new(left), Box::new(right));
-                }
-                _ => break,
+            if *self.peek() == Token::Slash
+                && matches!(combine, TermOperator::Builtin(_))
+                && self.integer_slash.is_none()
+            {
+                let span = self.current_span();
+                self.integer_slash = Some(span);
+                self.warnings.push(crate::span::Spanned::new(
+                    super::SLASH_DIVISION_WARNING.to_string(),
+                    span,
+                ));
             }
-            in_product = false;
+            self.advance_operator(Fixity::Infix)?;
+            let right = self.parse_term_within(Some(operator))?;
+            let continues_product = matches!(combine, TermOperator::Cartesian);
+            left = match combine {
+                TermOperator::User(name) => Expr::CustomOp(name, Box::new(left), Box::new(right)),
+                TermOperator::Builtin(combine) => combine(Box::new(left), Box::new(right)),
+                TermOperator::Cartesian => match left {
+                    Expr::Cartesian(mut sets) if in_product => {
+                        sets.push(right);
+                        Expr::Cartesian(sets)
+                    }
+                    other => Expr::Cartesian(vec![other, right]),
+                },
+            };
+            in_product = continues_product;
         }
         Ok(left)
     }
 
-    fn parse_difference(&mut self, takes_minus: bool) -> Result<Expr> {
-        let mut left = self.parse_multiplicative()?;
-        loop {
-            if let Some(name) = self.peek_infix(InfixLevel::Difference) {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_multiplicative()?;
-                left = Expr::CustomOp(name, Box::new(left), Box::new(right));
-            } else if takes_minus && *self.peek() == Token::Minus {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_multiplicative()?;
-                left = Expr::Sub(Box::new(left), Box::new(right));
-            } else {
-                return Ok(left);
-            }
-        }
-    }
-
-    fn parse_multiplicative(&mut self) -> Result<Expr> {
-        let first = match self.peek() {
-            Token::Minus => {
-                self.advance_operator(Fixity::Prefix)?;
-                self.parse_negated_product()?
-            }
-            _ => self.parse_exponential()?,
+    /// An operand of a term: a prefix `-`, `SUBSET`, `UNION` or `DOMAIN` takes
+    /// the infix operators that bind tighter than it (`-a * b` is `-(a * b)`,
+    /// `SUBSET a ^ b` is `SUBSET (a ^ b)`).
+    fn parse_term_operand(&mut self) -> Result<Expr> {
+        let apply: fn(Box<Expr>) -> Expr = match self.peek() {
+            Token::Minus if !self.at_infix_operator_call() => Expr::Neg,
+            Token::Subset => Expr::Powerset,
+            Token::BigUnion => Expr::BigUnion,
+            Token::Domain => Expr::Domain,
+            _ => return self.parse_unary(),
         };
-        self.parse_product_tail(first, true)
-    }
-
-    fn parse_negated_product(&mut self) -> Result<Expr> {
-        let operand = match self.peek() {
-            Token::Minus => {
-                self.advance_operator(Fixity::Prefix)?;
-                self.parse_negated_product()?
-            }
-            _ => {
-                let first = self.parse_exponential()?;
-                self.parse_product_tail(first, false)?
-            }
+        let Some(operator) = precedence::operator(self.peek(), Fixity::Prefix) else {
+            return self.parse_unary();
         };
-        Ok(Expr::Neg(Box::new(operand)))
-    }
-
-    fn parse_product_tail(&mut self, first: Expr, with_mod: bool) -> Result<Expr> {
-        let mut left = first;
-        loop {
-            if let Some(name) = self.peek_infix(InfixLevel::Product) {
-                self.advance_operator(Fixity::Infix)?;
-                let right = self.parse_exponential()?;
-                left = Expr::CustomOp(name, Box::new(left), Box::new(right));
-                continue;
-            }
-            match self.peek() {
-                Token::Star => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_exponential()?;
-                    left = Expr::Mul(Box::new(left), Box::new(right));
-                }
-                Token::Slash if self.integer_slash.is_none() => {
-                    let span = self.current_span();
-                    self.integer_slash = Some(span);
-                    self.warnings.push(crate::span::Spanned::new(
-                        super::SLASH_DIVISION_WARNING.to_string(),
-                        span,
-                    ));
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_exponential()?;
-                    left = Expr::Div(Box::new(left), Box::new(right));
-                }
-                Token::Div | Token::Slash => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_exponential()?;
-                    left = Expr::Div(Box::new(left), Box::new(right));
-                }
-                Token::Mod if with_mod => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_exponential()?;
-                    left = Expr::Mod(Box::new(left), Box::new(right));
-                }
-                Token::Ampersand => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_exponential()?;
-                    left = Expr::BitwiseAnd(Box::new(left), Box::new(right));
-                }
-                _ => break,
-            }
-        }
-        Ok(left)
-    }
-
-    fn parse_exponential(&mut self) -> Result<Expr> {
-        let base = self.parse_unary()?;
-        if let Some(name) = self.peek_infix(InfixLevel::Power) {
-            self.advance_operator(Fixity::Infix)?;
-            let exp = self.parse_exponential()?;
-            Ok(Expr::CustomOp(name, Box::new(base), Box::new(exp)))
-        } else if matches!(self.peek(), Token::Caret) {
-            self.advance_operator(Fixity::Infix)?;
-            let exp = self.parse_exponential()?;
-            Ok(Expr::Exp(Box::new(base), Box::new(exp)))
-        } else {
-            Ok(base)
-        }
+        self.advance_operator(Fixity::Prefix)?;
+        let operand = self.parse_term_within(Some(operator))?;
+        Ok(apply(Box::new(operand)))
     }
 
     pub(super) fn parse_unary(&mut self) -> Result<Expr> {
@@ -918,7 +732,7 @@ impl Parser {
                 let expr = self.parse_unary()?;
                 Ok(Expr::Not(Box::new(expr)))
             }
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Neg(Box::new(expr)))
@@ -1341,6 +1155,29 @@ impl Parser {
         Ok(expr)
     }
 
+    /// The name `I!op` gives an infix operator of the standard modules that a
+    /// module cannot define in tla-rs (`+` of Naturals, `\sqsubseteq` of Bags):
+    /// the instance resolves it to the standard operator when its module imports
+    /// that standard module.
+    fn standard_module_infix(token: &Token) -> Option<Arc<str>> {
+        let name = match token {
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Caret => "^",
+            Token::Lt => "<",
+            Token::Gt => ">",
+            Token::Le => "leq",
+            Token::Ge => "geq",
+            Token::Mod => "%",
+            Token::Div => "div",
+            Token::DotDot => "..",
+            Token::SqSubseteq => "sqsubseteq",
+            _ => return None,
+        };
+        Some(Arc::from(name))
+    }
+
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
         if *self.peek_n(1) == Token::Colon {
             self.check_selected_operator(self.pos)?;
@@ -1349,7 +1186,15 @@ impl Parser {
             return Ok(expr);
         }
         self.expect(Token::Bang)?;
-        let op_name = self.expect_ident()?;
+        let symbol =
+            Self::infix_op_name(self.peek()).or_else(|| Self::standard_module_infix(self.peek()));
+        let op_name = match symbol {
+            Some(symbol) => {
+                self.advance();
+                symbol
+            }
+            None => self.expect_ident()?,
+        };
         let mut args = Vec::new();
         if *self.peek() == Token::LParen {
             self.advance();

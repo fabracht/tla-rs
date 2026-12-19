@@ -31,6 +31,9 @@ impl Parser {
             Token::BagAdd => Some(Arc::from("oplus")),
             Token::BagSub => Some(Arc::from("ominus")),
             Token::Concat => Some(Arc::from("o")),
+            Token::Ampersand => Some(Arc::from("&")),
+            Token::Pipe => Some(Arc::from("|")),
+            Token::Dollar => Some(Arc::from("$")),
             Token::ColonGt => Some(Arc::from(":>")),
             Token::AtAt => Some(Arc::from("@@")),
             Token::Slash => Some(Arc::from("/")),
@@ -108,25 +111,33 @@ impl Parser {
                     self.forget_theorems(&declared);
                     self.constants.extend(declared);
                 }
-                Token::Assume => {
-                    self.advance();
-                    if let Token::Ident(name) = self.peek().clone()
-                        && *self.peek_n(1) == Token::EqEq
-                    {
-                        self.advance();
-                        self.advance();
-                        let expr = self.parse_expr()?;
-                        if self.constants.contains(&name) || self.variables.contains(&name) {
-                            self.assumes.push(expr);
-                            continue;
+                Token::Assume | Token::Axiom => {
+                    let assumed = self.advance() == Token::Assume;
+                    let named = match self.peek().clone() {
+                        Token::Ident(name) if *self.peek_n(1) == Token::EqEq => {
+                            self.advance();
+                            self.advance();
+                            Some(name)
                         }
+                        _ => None,
+                    };
+                    let (line, column) = self.source.line_col(self.current_span().start);
+                    let expr = self.parse_expr()?;
+                    if let Some(name) = named
+                        && !self.constants.contains(&name)
+                        && !self.variables.contains(&name)
+                    {
                         self.theorem_names.insert(name.clone());
                         self.definitions.insert(name, expr.clone());
-                        self.assumes.push(expr);
-                        continue;
                     }
-                    let expr = self.parse_expr()?;
-                    self.assumes.push(expr);
+                    if assumed {
+                        self.assumes.push(expr);
+                        self.assume_sites.push(crate::ast::AssumeSite {
+                            module: self.module_name.clone(),
+                            line,
+                            column,
+                        });
+                    }
                 }
                 Token::Theorem | Token::Lemma => {
                     self.advance();
@@ -402,6 +413,7 @@ impl Parser {
             extends,
             definitions: all_defs,
             assumes: self.assumes.clone(),
+            assume_sites: self.assume_sites.clone(),
             instances,
             init,
             next,
@@ -420,6 +432,8 @@ impl Parser {
             local_infix_symbols: self.local_infix_ops.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
+            written_conjuncts: self.written_conjuncts.clone(),
+            specification_init: None,
             slash_uses: crate::ast::SlashUses {
                 integer_division: self.integer_slash,
                 defined: self.slash_defined,
@@ -508,6 +522,12 @@ impl Parser {
         if params.is_none() {
             let arguments = self.written_argument_count(start, self.pos, &body);
             self.operator_arities.insert(name.clone(), arguments);
+            match self.written_conjunct_names(start, self.pos) {
+                Some(names) if names.iter().any(Option::is_some) => {
+                    self.written_conjuncts.insert(name.clone(), names)
+                }
+                _ => self.written_conjuncts.remove(name),
+            };
         }
         Ok(Definition::Operator { params, body })
     }
@@ -537,6 +557,85 @@ impl Parser {
             Some(Token::Let) => None,
             _ => Some(sany_argument_count(body)),
         }
+    }
+
+    /// The names the top-level conjuncts of the definition body held by the
+    /// tokens from `start` to `end` are written as, in order: a conjunct written
+    /// as a name (of a definition or a constant), possibly in parentheses, or as
+    /// `TRUE` or `FALSE`, has it, any other `None`. TLC names a conjunct of a
+    /// `SPECIFICATION` so, and the parser inlines the definitions those names
+    /// stand for. A body that is no conjunction is its one conjunct. `None` when
+    /// the conjuncts cannot be told from the tokens: a bulleted list with a token
+    /// left of its bullets, or `/\` outside brackets next to a looser operator,
+    /// a binder or a keyword expression.
+    fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<Option<Arc<str>>>> {
+        let (start, end) = self.without_enclosing_parens(start, end);
+        let column = |index: usize| self.column_of(self.tokens[index].span.start);
+        let bullet = (self.tokens.get(start)?.value == Token::And).then(|| column(start));
+        let mut separators = Vec::new();
+        let mut loose = false;
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().take(end).skip(start) {
+            let outside = depth == 0;
+            match token.value {
+                Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
+                Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
+                    depth = depth.checked_sub(1)?
+                }
+                _ => {}
+            }
+            if !outside {
+                continue;
+            }
+            match (&token.value, bullet) {
+                (Token::And, Some(bullet)) if column(index) == bullet => separators.push(index),
+                (_, Some(bullet)) if column(index) <= bullet => return None,
+                (Token::And, None) => separators.push(index),
+                (
+                    Token::Or
+                    | Token::Implies
+                    | Token::Equiv
+                    | Token::LeadsTo
+                    | Token::Forall
+                    | Token::Exists
+                    | Token::Choose
+                    | Token::Let
+                    | Token::If
+                    | Token::Case
+                    | Token::Colon
+                    | Token::ActionCompose,
+                    None,
+                ) => loose = true,
+                _ => {}
+            }
+        }
+        if loose && !separators.is_empty() {
+            return None;
+        }
+        let item_starts = match bullet {
+            Some(_) => separators.iter().map(|separator| separator + 1).collect(),
+            None => std::iter::once(start)
+                .chain(separators.iter().map(|separator| separator + 1))
+                .collect::<Vec<_>>(),
+        };
+        let item_ends = match bullet {
+            Some(_) => separators.iter().skip(1).copied().chain([end]).collect(),
+            None => separators.iter().copied().chain([end]).collect::<Vec<_>>(),
+        };
+        item_starts
+            .into_iter()
+            .zip(item_ends)
+            .map(|(from, to)| {
+                let (from, to) = self.without_enclosing_parens(from, to);
+                match (to.checked_sub(from)?, &self.tokens[from].value) {
+                    (1, Token::Ident(name)) => Some(Some(name.clone())),
+                    (1, Token::True) => Some(Some(Arc::from("TRUE"))),
+                    (1, Token::False) => Some(Some(Arc::from("FALSE"))),
+                    (0, _) => None,
+                    _ => Some(None),
+                }
+            })
+            .collect()
     }
 
     fn without_enclosing_parens(&self, start: usize, end: usize) -> (usize, usize) {
@@ -573,13 +672,29 @@ impl Parser {
             .any(|token| *token == wanted)
     }
 
-    /// The number of comma-separated items from `start` to `end`.
+    /// The number of comma-separated items from `start` to `end`. A comma
+    /// between a quantifier, `CHOOSE` or `LAMBDA` and its `:` separates the names
+    /// it binds (`\A a, b \in S : P`), not items.
     pub(super) fn top_level_items(&self, start: usize, end: usize) -> usize {
         match end > start {
             true => {
                 1 + self
                     .top_level_tokens(start, end)
-                    .filter(|token| **token == Token::Comma)
+                    .scan(0usize, |open_binders, token| {
+                        let separates = *open_binders == 0 && *token == Token::Comma;
+                        match token {
+                            Token::Forall | Token::Exists | Token::Choose | Token::Lambda => {
+                                *open_binders += 1
+                            }
+                            Token::CustomOp(name) if matches!(name.as_ref(), "AA" | "EE") => {
+                                *open_binders += 1
+                            }
+                            Token::Colon => *open_binders = open_binders.saturating_sub(1),
+                            _ => {}
+                        }
+                        Some(separates)
+                    })
+                    .filter(|separates| *separates)
                     .count()
             }
             false => 0,
