@@ -229,7 +229,7 @@ A recursive-descent parser. Expression precedence, lowest to highest (`parser/ex
 2. `\/` (aligned bullet lists and labels `l :: e`)
 3. `/\` (aligned bullet lists)
 4. relations (`parse_comparison`): `=`, `#`, `<`, `<=`, `>`, `>=`, `\in`, `\notin`, `\subseteq`, …, and user-defined relations such as `\prec`
-5. terms (`parse_term`): every infix operator from `@@` to `^`, built-in or user-defined, nested by its SANY precedence range from `parser/precedence.rs` (an operand of `P` takes `Q` only when `P`'s range lies below `Q`'s, so `..` binds tighter than `\cup` and `*` tighter than `%`); a combination SANY rejects is a precedence conflict reported by the operator segment. A term's operands (`parse_term_operand`) include the prefix `-`, `DOMAIN`, `SUBSET` and `UNION`, which take only the infix operators above their own SANY range (`-a * b` is `-(a * b)`)
+5. terms (`parse_term`): every infix operator from `@@` to `^`, built-in or user-defined, nested by its SANY precedence range from `parser/precedence.rs` (an operand of `P` takes `Q` only when `P`'s range lies below `Q`'s, so `..` binds tighter than `\cup` and `*` tighter than `%`); a combination SANY rejects is a precedence conflict reported by the operator segment. A term's operands (`parse_term_operand`) include the prefix `-`, `DOMAIN`, `SUBSET` and `UNION`, which take only the infix operators above their own SANY range (`-a * b` is `-(a * b)`; `SUBSET` and `UNION` are 8-8 and `DOMAIN` 9-9, as in SANY since tlaplus/tlaplus#892, so `SUBSET S \X T` is `SUBSET (S \X T)`)
 6. other prefix operators: `~`, `ENABLED`, `[]`, `<>`, …
 7. postfix: `'`, `[...]`, `.field`, `^+`, `^*`, `!`
 
@@ -246,7 +246,7 @@ Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 
 - `/\` and `\/` short-circuit; quantifiers stop at the first witness or counterexample.
 - `\div` and `%` use floored division (the result of `%` has the sign of the divisor).
-- `Nat` is `0..100` and `Int` is `-100..100` unless symbolic integers are on (`--symbolic-integers` or cfg `SYMBOLIC_INTEGERS TRUE`), in which case they are `IntSet` values: membership works, enumeration is an error.
+- `Nat` is `0..100` and `Int` is `-100..100` unless symbolic integers are on (`--symbolic-integers` or cfg `SYMBOLIC_INTEGERS TRUE`), in which case they are `IntSet` values: membership works, enumeration is an error. The bound applies only to enumeration: `eval::bounded_integers` identifies the two bounded sets by their allocation, `compare::set_contains` and `\subseteq` test membership in them as in `Nat` and `Int`, and `helpers::is_symbolic_set_expr` treats them as symbolic, so membership in sets built from them (`Nat \X Nat`, `{n \in Nat : P}`) is not enumerated either.
 - Membership in `SUBSET S`, `[S -> T]`, `Seq(S)`, record sets and set operations over them is decided symbolically without enumerating the set (`helpers::in_set_symbolic`).
 - `SUBSET`, `Permutations` and `SubBag` refuse to enumerate past configurable caps (`--max-powerset`, `--max-permutations`, `--max-subbag`).
 - An unbounded `CHOOSE` (`CHOOSE x : P`) is an error, as in TLC. A definition such as `NoVal == CHOOSE v : v \notin S` is replaced in the cfg by a model value (`CONSTANT NoVal = NoVal`).

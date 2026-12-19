@@ -83,9 +83,9 @@ fn prefix_operator(token: &Token) -> Option<Operator> {
         Token::Eventually => prefix("<>", 4, 15),
         Token::Enabled => prefix("ENABLED", 4, 15),
         Token::Unchanged => prefix("UNCHANGED", 4, 15),
-        Token::Subset => prefix("SUBSET", 10, 13),
-        Token::BigUnion => prefix("UNION", 10, 13),
-        Token::Domain => prefix("DOMAIN", 10, 13),
+        Token::Subset => prefix("SUBSET", 8, 8),
+        Token::BigUnion => prefix("UNION", 8, 8),
+        Token::Domain => prefix("DOMAIN", 9, 9),
         Token::Minus => PREFIX_MINUS,
         _ => return None,
     })
@@ -315,6 +315,31 @@ mod tests {
         );
         assert_eq!(
             conflicts(&[(Token::Not, Prefix), (Token::Minus, Prefix)]),
+            None
+        );
+    }
+
+    #[test]
+    fn subset_union_and_domain_have_the_ranges_of_current_sany() {
+        use Fixity::{Infix, Prefix};
+        assert_eq!(
+            conflicts(&[(Token::Subset, Prefix), (Token::Union, Infix)]),
+            Some(("SUBSET", "\\cup"))
+        );
+        assert_eq!(
+            conflicts(&[(Token::BigUnion, Prefix), (Token::SetMinus, Infix)]),
+            Some(("UNION", "\\"))
+        );
+        assert_eq!(
+            conflicts(&[(Token::Domain, Prefix), (Token::DotDot, Infix)]),
+            Some(("DOMAIN", ".."))
+        );
+        assert_eq!(
+            conflicts(&[(Token::Subset, Prefix), (Token::Times, Infix)]),
+            None
+        );
+        assert_eq!(
+            conflicts(&[(Token::Domain, Prefix), (Token::SetMinus, Infix)]),
             None
         );
     }

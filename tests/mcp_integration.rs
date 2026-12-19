@@ -368,7 +368,7 @@ fn check_spec_warns_about_misnamed_invariant_alongside_a_checked_one() {
 
 fn bounded_integer_warnings(symbolic_integers: Option<bool>) -> Vec<String> {
     let input = CheckSpecInput {
-        spec_path: "test_cases/bounded_integers/bounded_nat_membership.tla".to_string(),
+        spec_path: "test_cases/bounded_integers/bounded_nat_quantifier.tla".to_string(),
         max_states: 100,
         max_depth: 50,
         max_seconds: 30,
@@ -392,11 +392,11 @@ fn bounded_integer_warnings(symbolic_integers: Option<bool>) -> Vec<String> {
 }
 
 #[test]
-fn check_spec_warns_once_when_membership_in_nat_fails_only_by_the_bound() {
+fn check_spec_warns_once_when_nat_is_enumerated_over_the_bound() {
     let warnings = bounded_integer_warnings(None);
     assert_eq!(warnings.len(), 1, "got: {warnings:?}");
     assert!(
-        warnings[0].contains("1000 \\in Nat was FALSE"),
+        warnings[0].contains("Nat was enumerated as 0..100"),
         "got: {warnings:?}"
     );
 }
