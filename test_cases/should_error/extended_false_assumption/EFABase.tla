@@ -1,0 +1,6 @@
+---- MODULE EFABase ----
+EXTENDS Naturals
+CONSTANT N
+AXIOM N > 5
+ASSUMPTION N > 6
+====

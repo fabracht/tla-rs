@@ -28,10 +28,16 @@ use self::input::{AppContext, run_app, run_replay_app};
 use self::serialize::json_to_state;
 use self::state::ExplorerState;
 
-pub fn run_interactive(spec: &Spec, domains: &Env, spec_path: &str) -> io::Result<()> {
+pub fn run_interactive(
+    spec: &Spec,
+    domains: &Env,
+    checks_deadlock: bool,
+    spec_path: &str,
+) -> io::Result<()> {
     let spec_path_buf = PathBuf::from(spec_path);
-    let (mut env, defs) = checker::prepare_spec(spec, domains, Some(&spec_path_buf), false)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
+    let (mut env, defs) =
+        checker::prepare_spec(spec, domains, checks_deadlock, Some(&spec_path_buf), false)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.describe(spec)))?;
 
     let init_expr = spec.init.as_ref().ok_or_else(|| {
         io::Error::new(
@@ -147,6 +153,7 @@ pub fn run_interactive(spec: &Spec, domains: &Env, spec_path: &str) -> io::Resul
 pub fn run_interactive_replay(
     spec: &Spec,
     domains: &Env,
+    checks_deadlock: bool,
     spec_path: &str,
     replay_file: &Path,
 ) -> io::Result<()> {
@@ -191,8 +198,9 @@ pub fn run_interactive_replay(
     }
 
     let spec_path_buf = PathBuf::from(spec_path);
-    let (mut env, defs) = checker::prepare_spec(spec, domains, Some(&spec_path_buf), false)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
+    let (mut env, defs) =
+        checker::prepare_spec(spec, domains, checks_deadlock, Some(&spec_path_buf), false)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.describe(spec)))?;
 
     let next_expr = spec.next.as_ref().ok_or_else(|| {
         io::Error::new(

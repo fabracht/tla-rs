@@ -112,12 +112,6 @@ fn shipped_module_sources() -> impl Iterator<Item = &'static (&'static str, &'st
         .chain(COMMUNITY_MODULE_SOURCES.iter())
 }
 
-/// Whether tla-rs ships `module` as TLA+ text, served when no file of that name
-/// is found.
-pub fn ships_standard_module(module: &str) -> bool {
-    shipped_module_sources().any(|(name, _)| *name == module)
-}
-
 fn standard_module_source(path: &Path) -> Option<&'static str> {
     if path.parent() != Some(Path::new(STANDARD_MODULE_DIR)) {
         return None;
@@ -528,10 +522,13 @@ impl Default for ModuleRegistry {
     }
 }
 
-/// Adds the `VARIABLES`, `CONSTANTS` and definitions of the user modules `spec`
-/// extends, transitively, as in the module TLC builds from the `EXTENDS` chain:
-/// variables and constants ahead of its own, definitions under its own (a module's
-/// definition overrides one it extends, the root's override all). A state is
+/// Adds the `VARIABLES`, `CONSTANTS`, `ASSUME`s and definitions of the user modules
+/// `spec` extends, transitively, as in the module TLC builds from the `EXTENDS`
+/// chain: variables, constants and assumptions ahead of its own, definitions under
+/// its own (a module's definition overrides one it extends, the root's override
+/// all). A spec that declares no variable, even through what it extends, has no
+/// behavior: an `Init` or `Next` found by its name does not define one, as in TLC,
+/// which checks such a module by its assumptions. A state is
 /// indexed by `spec.vars`, and the cfg names definitions, so both must be complete
 /// before the cfg is applied and the spec is checked. A module that does not parse is an error, so it is reported
 /// before the cfg names a definition it was to provide; a module that cannot be
@@ -551,7 +548,9 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
-    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))
+    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
+    spec.forget_behavior_without_variables();
+    Ok(())
 }
 
 /// [`merge_extended_declarations`] of the root `spec`, whose parse gave
@@ -770,13 +769,25 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         &spec.constant_operators,
         &spec.definitions,
         &spec.operator_arities,
+        &spec.written_conjuncts,
     );
     spec.vars = declarations.vars;
     spec.constants = declarations.constants;
     spec.constant_operators = declarations.constant_operators;
+    spec.assumes = declarations
+        .assumes
+        .into_iter()
+        .chain(spec.assumes.drain(..))
+        .collect();
+    spec.assume_sites = declarations
+        .assume_sites
+        .into_iter()
+        .chain(spec.assume_sites.drain(..))
+        .collect();
     spec.definitions = declarations.definitions;
     replace_held_copies(spec, source_path);
     spec.operator_arities = declarations.operator_arities;
+    spec.written_conjuncts = declarations.written_conjuncts;
     spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
         if !spec.instances.iter().any(|own| own.alias == inst.alias) {
@@ -1313,8 +1324,11 @@ struct Declarations {
     constant_operators: BTreeMap<Arc<str>, usize>,
     definitions: DefinitionMap,
     operator_arities: BTreeMap<Arc<str>, Option<usize>>,
+    written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
     instances: Vec<InstanceDecl>,
     theorem_names: std::collections::BTreeSet<Arc<str>>,
+    assumes: Vec<Expr>,
+    assume_sites: Vec<crate::ast::AssumeSite>,
 }
 
 impl Declarations {
@@ -1325,6 +1339,7 @@ impl Declarations {
         constant_operators: &BTreeMap<Arc<str>, usize>,
         definitions: &DefinitionMap,
         operator_arities: &BTreeMap<Arc<str>, Option<usize>>,
+        written_conjuncts: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
     ) {
         for (name, definition) in definitions {
             self.theorem_names.remove(name);
@@ -1332,6 +1347,10 @@ impl Declarations {
             match operator_arities.get(name) {
                 Some(arguments) => self.operator_arities.insert(name.clone(), *arguments),
                 None => self.operator_arities.remove(name),
+            };
+            match written_conjuncts.get(name) {
+                Some(names) => self.written_conjuncts.insert(name.clone(), names.clone()),
+                None => self.written_conjuncts.remove(name),
             };
         }
         for var in vars {
@@ -1358,6 +1377,7 @@ impl Declarations {
         for link in visible {
             if let Some(definition) = imports.scoped.get(&link.key) {
                 self.operator_arities.remove(&link.name);
+                self.written_conjuncts.remove(&link.name);
                 self.definitions
                     .insert(link.name.clone(), definition.clone());
                 if link.theorem {
@@ -1533,25 +1553,48 @@ fn collect_declarations(
     visited: &mut Vec<Arc<str>>,
     declarations: &mut Declarations,
 ) -> Result<(), String> {
-    if crate::stdlib::is_stdlib_module(name) || visited.contains(name) {
+    if visited.contains(name) {
         return Ok(());
     }
     visited.push(name.clone());
+    if crate::stdlib::is_stdlib_module(name) {
+        if let Some(shadowing) = shadowing_module(name, resolver) {
+            let ShadowingModule {
+                constants,
+                constant_operators,
+                assumes,
+                assume_sites,
+            } = shadowing;
+            declarations.add(
+                &[],
+                &constants,
+                &constant_operators,
+                &DefinitionMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            );
+            declarations.assumes.extend(assumes);
+            declarations.assume_sites.extend(assume_sites);
+        }
+        return Ok(());
+    }
     let module = match resolver.registry.load(name, &resolver.spec_path) {
         Ok(module) => module,
         Err(error @ ModuleError::ParseError(_)) => return Err(error.describe(name)),
         Err(_) => return Ok(()),
     };
-    let (extends, instances, vars, constants, definitions, theorem_names, infix_symbols) = (
+    let (extends, instances, vars, constants, theorem_names, infix_symbols) = (
         module.extends.clone(),
         module.instances.clone(),
         module.vars.clone(),
         module.constants.clone(),
-        module.definitions.clone(),
         module.theorem_names.clone(),
         module.infix_symbols.clone(),
     );
+    let assume_sites = module.assume_sites.clone();
+    let written = (module.definitions.clone(), module.assumes.clone());
     let operator_arities = module.operator_arities.clone();
+    let written_conjuncts = module.written_conjuncts.clone();
     let constant_operators = module.constant_operators.clone();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
@@ -1564,13 +1607,16 @@ fn collect_declarations(
     .difference(&infix_symbols)
     .cloned()
     .collect();
-    let definitions = match inherited.is_empty() {
-        true => definitions,
-        false => resolver
-            .registry
-            .reparse_with_infix_symbols(name, &resolver.spec_path, inherited)?
-            .definitions
-            .clone(),
+    let (definitions, assumes) = match inherited.is_empty() {
+        true => written,
+        false => {
+            let reparsed = resolver.registry.reparse_with_infix_symbols(
+                name,
+                &resolver.spec_path,
+                inherited,
+            )?;
+            (reparsed.definitions.clone(), reparsed.assumes.clone())
+        }
     };
     let imports = resolver.imports(&instances, &mut Vec::new())?;
     let imported = imported_definitions(&imports, imports.links.iter(), &definitions);
@@ -1589,13 +1635,21 @@ fn collect_declarations(
         .extend(imports.instances.iter().cloned());
 
     let local_links: Vec<&Link> = imports.links.iter().filter(|link| link.local).collect();
+    let local_renamings = renamings(&definitions, local_links.into_iter());
     declarations.add(
         &vars,
         &constants,
         &constant_operators,
-        &rename(&definitions, local_links.into_iter()),
+        &substitute_definitions(&definitions, &local_renamings),
         &operator_arities,
+        &written_conjuncts,
     );
+    declarations.assumes.extend(
+        assumes
+            .iter()
+            .map(|assume| substitute_expr(assume, &local_renamings)),
+    );
+    declarations.assume_sites.extend(assume_sites);
     declarations.theorem_names.extend(theorem_names);
     Ok(())
 }
@@ -2090,8 +2144,42 @@ fn scoped_instance(
     }
 }
 
-fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>) -> DefinitionMap {
-    let renamings: Vec<(Arc<str>, Expr)> = links
+/// The constants, constant operators, `ASSUME`s and where each is written, of a
+/// module.
+struct ShadowingModule {
+    constants: Vec<Arc<str>>,
+    constant_operators: BTreeMap<Arc<str>, usize>,
+    assumes: Vec<Expr>,
+    assume_sites: Vec<crate::ast::AssumeSite>,
+}
+
+/// The constants and assumptions of a module file next to the spec named like
+/// the standard module `name`, which TLC loads in place of the standard one:
+/// tla-rs keeps its own definitions of the standard module, and declares the
+/// file's constants and checks its assumptions. `None` when there is no such
+/// file, or it cannot be loaded.
+fn shadowing_module(name: &str, resolver: &mut InstanceResolver) -> Option<ShadowingModule> {
+    resolver
+        .spec_path
+        .with_file_name(format!("{name}.tla"))
+        .exists()
+        .then(|| resolver.registry.load(name, &resolver.spec_path).ok())
+        .flatten()
+        .map(|module| ShadowingModule {
+            constants: module.constants.clone(),
+            constant_operators: module.constant_operators.clone(),
+            assumes: module.assumes.clone(),
+            assume_sites: module.assume_sites.clone(),
+        })
+}
+
+/// The names of `links` that `definitions` does not define, each with the key of
+/// the definition it stands for.
+fn renamings<'a>(
+    definitions: &DefinitionMap,
+    links: impl Iterator<Item = &'a Link>,
+) -> Vec<(Arc<str>, Expr)> {
+    links
         .filter(|link| !definitions.contains_key(&link.name))
         .flat_map(|link| {
             let identifier = (link.name.clone(), Expr::Var(link.key.clone()));
@@ -2103,8 +2191,7 @@ fn rename<'a>(definitions: &DefinitionMap, links: impl Iterator<Item = &'a Link>
             });
             std::iter::once(identifier).chain(infix)
         })
-        .collect();
-    substitute_definitions(definitions, &renamings)
+        .collect()
 }
 
 /// `definitions` with `substitutions` applied to each body, except for the names
@@ -2763,6 +2850,7 @@ mod tests {
             extends: vec![],
             definitions: module_defs,
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![],
             init: None,
             next: None,
@@ -2781,6 +2869,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 
@@ -2793,6 +2883,7 @@ mod tests {
             extends: vec![],
             definitions: BTreeMap::new(),
             assumes: vec![],
+            assume_sites: vec![],
             instances: vec![
                 InstanceDecl {
                     alias: Some(Arc::from("S")),
@@ -2826,6 +2917,8 @@ mod tests {
             local_infix_symbols: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
+            written_conjuncts: Default::default(),
+            specification_init: None,
             slash_uses: Default::default(),
         };
 

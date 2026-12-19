@@ -97,6 +97,15 @@
   "reason": "evaluation error where TLC passes: next_error: `f` is used as a whole value in its own definition"
  },
  {
+  "id": "CMP81Fold",
+  "tlc": "violation property",
+  "observed": "timeout",
+  "group": "no result within the time limit",
+  "reason": "no result within the time limit: the fold of a record in Rot depends on TLC's value order (documented difference: TLC orders the fields by first use, tla-rs by name), so Rot is enabled in the initial state for tla-rs and not for TLC; tla-rs finds 53393 distinct states before Order fails, TLC 2028, which takes about 20 s in a debug build and passes the 60 s cap on some CI runs",
+  "issue": 623,
+  "flaky": true
+ },
+ {
   "id": "CS91B",
   "tlc": "pass 1501",
   "observed": "violation property",
@@ -963,22 +972,6 @@
   "observed": "error",
   "group": "evaluation error where TLC passes",
   "reason": "evaluation error where TLC passes: invariant_error: undefined variable `z'` help: did you mean `z`?"
- },
- {
-  "id": "TSRNoInit",
-  "tlc": "pass 0",
-  "observed": "pass 1",
-  "group": "state count differs",
-  "reason": "state count differs: ok:",
-  "issue": 443
- },
- {
-  "id": "TSRNoInitTrue",
-  "tlc": "error",
-  "observed": "pass 1",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 438
  },
  {
   "id": "TSRPropForallInv",
