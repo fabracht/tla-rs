@@ -99,11 +99,17 @@ fn run_variant(manifest_dir: &Path, beat: &Beat, name: &str, variant: &Variant) 
     let (env, defs) = match prepare_spec(
         &prepared.spec,
         &prepared.domains,
+        !prepared.checker_config.allow_deadlock,
         Some(&prepared.spec_path),
         true,
     ) {
         Ok(pair) => pair,
-        Err(e) => return fail(format!("prepare spec failed: {:?}", e)),
+        Err(e) => {
+            return fail(format!(
+                "prepare spec failed: {}",
+                e.describe(&prepared.spec)
+            ));
+        }
     };
 
     let vars = prepared.spec.vars.clone();

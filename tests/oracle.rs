@@ -506,6 +506,122 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
     }
 }
 
+/// `\circ` is `\o`: on sequences and strings, at its precedence, in prefix form,
+/// defined under either name and used under the other, and as an operator
+/// parameter. `&`, `&&` and `|` are user-definable infix operators with SANY's
+/// precedence and associativity, defined at the top level, `LOCAL`, in a `LET`,
+/// in an extended or instanced module, applied in prefix form `&(a, b)` and
+/// `I!&(a, b)`, and as an operator parameter. In prefix form `-(a, b)` is
+/// `a - b`, and an argument may bind names (`=(\A a, b \in S : P, TRUE)`);
+/// `I!+(a, b)` and `I!\o(a, b)` apply the standard operators the instanced
+/// module extends (#523), and `I!\prec(a, b)`, `P(0)!\prec(a, b)` and
+/// `I!**(a, b)` the module's infix definitions (#476) (TLC: no error, distinct
+/// states as listed), under both engines.
+#[test]
+fn test_should_pass_circ_and_ampersand_on_both_engines() {
+    for (fixture, distinct) in [
+        ("circ_sequences", 3),
+        ("circ_defined", 1),
+        ("o_defined_used_as_circ", 1),
+        ("circ_operator_parameter", 1),
+        ("ampersand_infix", 3),
+        ("ampersand_let_local", 1),
+        ("ampersand_extends", 1),
+        ("ampersand_instance", 1),
+        ("prefix_form_arguments", 1),
+        ("qualified_standard_infix", 1),
+        ("qualified_custom_infix", 1),
+    ] {
+        let path = format!("test_cases/should_pass/circ_and_ampersand/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == distinct),
+                "{fixture} (inference engine: {inference}): TLC finds {distinct} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `Op!+(a, b)` where `Op` is not an instance, `I!+(a, b)` where the module of
+/// `I` does not import Naturals, and `I!op(a, b)` where it has `op` only from a
+/// `LOCAL INSTANCE` or a `LOCAL` definition, are errors, as in SANY ("Unknown
+/// operator: `Nope!+'", "Cannot find label `+'", "Unknown operator: `I!\o'"),
+/// under both engines; the module's own uses of
+/// its `LOCAL` operators still apply them (TLC: 1 distinct state).
+#[test]
+fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
+    let fixture = |name: &str| format!("test_cases/should_error/qualified_symbol/{name}.tla");
+    for (name, message) in [
+        ("undeclared_instance", "instance Nope not found"),
+        ("record_prefix", "qualified call requires instance name"),
+        (
+            "local_instance_symbol",
+            "operator o not found in instance I",
+        ),
+        (
+            "local_infix_definition",
+            "operator prec not found in instance I",
+        ),
+        (
+            "local_symbol_parameterized",
+            "operator o not found in instance I",
+        ),
+        (
+            "standard_module_not_imported",
+            "operator + not found in instance I",
+        ),
+    ] {
+        for (inference, result) in check_on_both_engines(&fixture(name)) {
+            assert!(
+                matches!(&result, CheckResult::InvariantError(error, ..) if error.to_string().contains(message)),
+                "{name} (inference engine: {inference}): SANY rejects it, expected `{message}`, got: {result:?}"
+            );
+        }
+    }
+    for (inference, result) in check_on_both_engines(&fixture("local_definitions_used_inside")) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: TLC finds 1 distinct state, got: {result:?}"
+        );
+    }
+}
+
+/// A root that uses `|` defined by the module it extends fails to parse until
+/// it is parsed again knowing `|`: no warning of the first parse survives.
+#[test]
+fn test_no_warning_for_an_infix_symbol_the_spec_extends() {
+    let prepared = tla_checker::load::prepare_from_path(
+        Path::new("test_cases/should_pass/circ_and_ampersand/ampersand_extends.tla"),
+        None,
+        &[],
+    )
+    .expect("the spec loads");
+    let warnings: Vec<&str> = prepared
+        .warnings
+        .iter()
+        .map(|warning| warning.value.as_str())
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// `&` and `|` defined as infix operators conflict in precedence with `*` and `+`
+/// as in SANY ("Precedence conflict between ops & ... and *").
+#[test]
+fn test_should_error_infix_symbol_precedence_conflict() {
+    assert_rejected_definitions(
+        "infix_symbol_precedence_conflict",
+        &[
+            (
+                "AmpersandTimes",
+                "precedence conflict between `&` and `*`",
+                6,
+                21,
+            ),
+            ("PlusPipe", "precedence conflict between `+` and `|`", 7, 15),
+        ],
+    );
+}
+
 /// A `LET` infix operator `\o` and an operator `o(p, q)` of the same `LET` or of
 /// the module are different operators (TLC: no error), under both engines.
 #[test]
@@ -5382,61 +5498,390 @@ fn test_should_error_constant_module_false_assume() {
     );
 }
 
-/// A constant module with a cfg INVARIANT is not passed on its ASSUMEs alone
-/// (#215): TLC evaluates the invariant, which is false here.
-#[test]
-fn test_should_error_constant_module_invariant() {
-    let path = Path::new(
-        "test_cases/should_error/constant_module_invariant/constant_module_invariant.tla",
-    );
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "INVARIANT Limit is false for N = 4, got: {result:?}"
-    );
+/// The error applying the cfg of the fixture `path` gives, if any.
+fn cfg_error(path: &Path) -> Option<String> {
+    let input = fs::read_to_string(path).expect("failed to read spec file");
+    let mut spec = parse(&input).expect("the fixture parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg_input = fs::read_to_string(path.with_extension("cfg")).expect("failed to read cfg");
+    let tlc_cfg = parse_cfg(&cfg_input).expect("failed to parse cfg");
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    apply_config(
+        &tlc_cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    )
+    .err()
 }
 
-/// A constant module that extends a user module is not passed on its own
-/// ASSUMEs: the extended module's ASSUMEs, which TLC evaluates, are not checked
-/// (#215).
-#[test]
-fn test_should_error_constant_module_extending_user_module() {
-    let path =
-        Path::new("test_cases/should_error/constant_module_extends/constant_module_extends.tla");
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "CMExtended's ASSUME 1 = 2 is false, got: {result:?}"
-    );
+/// Whether `result` is the error TLC reports (exit 151) for a condition of a
+/// module without variables that is not TRUE, with `message`.
+fn is_false_constant(result: &CheckResult, message: &str) -> bool {
+    matches!(result, CheckResult::PrepareError(_))
+        && result.exit_status(false) == tla_checker::exit_status::ExitStatus::ErrorConfigParse
+        && format!("{result:?}").contains(message)
 }
 
-/// A user module named like a standard one (`Bags.tla` next to the spec) is a
-/// user module: a constant module extending it is not passed on its own
-/// ASSUMEs, since TLC also checks `Bags`'s false one (#215).
+/// A module without variables that passes, under both engines: TLC checks its
+/// ASSUMEs, finds no initial state and passes with 0 states.
 #[test]
-fn test_should_error_constant_module_user_bags() {
-    let path = Path::new(
-        "test_cases/should_error/constant_module_user_bags/constant_module_user_bags.tla",
-    );
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "the user's Bags.tla has ASSUME 1 = 2, got: {result:?}"
-    );
+fn test_should_pass_constant_modules_with_no_state() {
+    for (fixture, what) in [
+        (
+            "constant_module_extends_user",
+            "a constant module extending a user module (#520)",
+        ),
+        (
+            "constant_module_cfg_directives",
+            "a cfg INVARIANT, CONSTRAINT, ACTION_CONSTRAINT, state-predicate PROPERTY and SYMMETRY, all TRUE (#580)",
+        ),
+        (
+            "constant_module_init_name",
+            "a definition named Init that the cfg does not name (#334)",
+        ),
+        (
+            "constant_module_init_next_names",
+            "definitions named Init and Next that the cfg does not name (#334)",
+        ),
+        (
+            "constant_module_specification",
+            "a cfg SPECIFICATION whose initial predicate is TRUE",
+        ),
+    ] {
+        let path = format!("test_cases/should_pass/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.states_explored, 0, "{what}, inference: {inference}")
+                }
+                other => panic!(
+                    "{what} passes with 0 states (TLC), inference: {inference}, got: {other:?}"
+                ),
+            }
+        }
+    }
 }
 
-/// A constant module with an ACTION_CONSTRAINT is not passed on its ASSUMEs
-/// alone: TLC evaluates the constraint, which is FALSE here (#215).
+/// A condition of a constant module TLC evaluates once is FALSE: TLC reports
+/// it (exit 151), under both engines.
 #[test]
-fn test_should_error_constant_module_action_constraint() {
+fn test_should_error_constant_module_false_conditions() {
+    for (fixture, expected) in [
+        (
+            "constant_module_invariant",
+            "the invariant Limit is equal to FALSE",
+        ),
+        (
+            "constant_module_action_constraint",
+            "the action constraint AC is equal to FALSE",
+        ),
+        (
+            "constant_module_false_constraint",
+            "the constraint Fails is equal to FALSE",
+        ),
+        (
+            "constant_module_false_property",
+            "the property Fails is equal to FALSE",
+        ),
+        (
+            "constant_module_false_specification",
+            "the spec is trivially false because FALSE is false",
+        ),
+        (
+            "constant_module_named_false_init",
+            "the spec is trivially false because Init is false",
+        ),
+        (
+            "constant_module_value_init",
+            "the operator Num, which equals 7, cannot be used as a spec",
+        ),
+        (
+            "constant_module_value_invariant",
+            "the invariant Foo is equal to 4",
+        ),
+        (
+            "constant_module_init_written_name",
+            "the spec is trivially false because Zeta is false",
+        ),
+        (
+            "constant_module_init_equal_bodies",
+            "the operator Zed, which equals 7, cannot be used as a spec",
+        ),
+        (
+            "constant_module_init_through_definition",
+            "the spec is trivially false because Zeta is false",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                is_false_constant(&result, expected),
+                "{fixture}, inference: {inference}: expected {expected:?}, got {result:?}"
+            );
+        }
+    }
+}
+
+/// An invariant of a constant module that is not a constant (it uses
+/// `ENABLED`) or fails to evaluate, a `PROPERTY` that is not a Boolean, or a
+/// temporal `PROPERTY` (`<>Holds`, without a `SPECIFICATION` or with one whose
+/// only initial conjunct is the name of a TRUE definition, which TLC drops), is
+/// kept by TLC for states the module never has, so the run lacks an initial
+/// predicate (TLC: "did not specify the initial state predicate", exit 151),
+/// under both engines.
+#[test]
+fn test_should_error_constant_module_kept_conditions() {
+    for fixture in [
+        "constant_module_enabled_invariant",
+        "constant_module_failing_invariant",
+        "constant_module_value_property",
+        "constant_module_temporal_property",
+        "constant_module_named_init_temporal_property",
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(
+                    result,
+                    CheckResult::PrepareError(PrepareSpecError::MissingInit)
+                ),
+                "{fixture}, inference: {inference}: got {result:?}"
+            );
+        }
+    }
+}
+
+/// A `SPECIFICATION` of a constant module whose initial predicate has a
+/// conjunct written as an expression, not a name, is searched as TLC does: the
+/// conjunct is evaluated in the initial state, so a FALSE one gives no state
+/// and the run passes (TLC: 0 distinct states), and a TRUE one gives the empty
+/// state, whose next-state relation is evaluated (TLC: 1 distinct state), under
+/// both engines. `N > 5` written inline is such a conjunct though a definition
+/// `Big == N > 5` has the same body, and temporal `PROPERTY`s are checked on
+/// the states of the run: `<>Holds` holds on the empty state, and `<>(1 = 2)`
+/// and `[](1 = 2)` hold where there is no state.
+#[test]
+fn test_should_pass_constant_module_inline_init() {
+    for (fixture, distinct) in [
+        ("constant_module_inline_init_false", 0),
+        ("constant_module_inline_init", 1),
+        ("constant_module_inline_init_like_definition", 0),
+        ("constant_module_temporal_property_holds", 1),
+        ("constant_module_temporal_property_no_state", 0),
+    ] {
+        let path = format!("test_cases/should_pass/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == distinct),
+                "{fixture}, inference: {inference}: TLC finds {distinct} distinct states, got {result:?}"
+            );
+        }
+    }
+}
+
+/// A temporal `PROPERTY` of a constant module whose `SPECIFICATION` keeps an
+/// initial conjunct written as an expression (`1 = 1`) is checked on the empty
+/// state, as in TLC: `<>(1 = 2)` is a temporal property violation (exit 13) and
+/// `[](1 = 2)` an invariant violation by the initial state (exit 12), under
+/// both engines.
+#[test]
+fn test_should_violate_constant_module_temporal_properties() {
+    let liveness = "test_cases/should_violate/constant_module_temporal_property_violated/constant_module_temporal_property_violated.tla";
+    for (inference, result) in check_on_both_engines(liveness) {
+        assert!(
+            matches!(&result, CheckResult::LivenessViolation(violation, _) if violation.property.contains("Live")),
+            "inference: {inference}: TLC reports Live violated, got {result:?}"
+        );
+    }
+    let invariant = "test_cases/should_violate/constant_module_box_property_violated/constant_module_box_property_violated.tla";
+    for (inference, result) in check_on_both_engines(invariant) {
+        assert!(
+            matches!(&result, CheckResult::InvariantViolation(..)),
+            "inference: {inference}: TLC reports invariant Safe violated, got {result:?}"
+        );
+    }
+}
+
+/// A `CONSTRAINT` or `ACTION_CONSTRAINT` of a constant module that is not a
+/// Boolean or fails to evaluate is ignored, as in TLC (0 states, no error),
+/// under both engines.
+#[test]
+fn test_should_pass_constant_module_ignored_constraints() {
+    let path = "test_cases/should_pass/constant_module_ignored_constraints/constant_module_ignored_constraints.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 0),
+            "inference: {inference}: TLC passes with 0 states, got {result:?}"
+        );
+    }
+}
+
+/// A run of a constant module with no initial state still reports the
+/// `--count-satisfying` statistics, over its 0 states, and the DOT export it
+/// asks for.
+#[test]
+fn test_should_pass_constant_module_counts_and_exports() {
     let path = Path::new(
-        "test_cases/should_error/constant_module_action_constraint/constant_module_action_constraint.tla",
+        "test_cases/should_pass/constant_module_cfg_directives/constant_module_cfg_directives.tla",
     );
-    let result = check_spec_file(path);
-    assert!(
-        !matches!(result, CheckResult::Ok(_)),
-        "ACTION_CONSTRAINT AC is FALSE, got: {result:?}"
-    );
+    let config = CheckerConfig {
+        count_properties: vec![Arc::from("Holds")],
+        export_dot_string: true,
+        ..Default::default()
+    };
+    match check_loaded(path, config) {
+        CheckResult::Ok(stats) => {
+            assert!(stats.dot_graph.is_some(), "no DOT export: {stats:?}");
+            let counted: Vec<_> = stats
+                .property_stats
+                .iter()
+                .map(|counted| (counted.name.as_ref(), counted.satisfied, counted.violated))
+                .collect();
+            assert_eq!(counted, [("Holds", 0, 0)], "{stats:?}");
+        }
+        other => panic!("expected a pass with 0 states, got {other:?}"),
+    }
+}
+
+/// An `ASSUME` of an extended module, or of a file named like a standard
+/// module that TLC loads in its place, is named by where it is written.
+#[test]
+fn test_assume_sites_name_their_module_and_line() {
+    for (fixture, site) in [
+        (
+            "extended_false_assumption",
+            "the ASSUME at line 5, col 12 of module EFABase",
+        ),
+        (
+            "constant_module_user_bags",
+            "the ASSUME at line 2, col 8 of module Bags",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        let input = fs::read_to_string(&path).expect("failed to read spec file");
+        let mut spec = parse(&input).expect("the fixture parses");
+        tla_checker::modules::merge_extended_declarations(&mut spec, Path::new(&path))
+            .expect("modules load");
+        assert_eq!(spec.describe_assume(0), site, "{fixture}");
+    }
+}
+
+/// `TLCGet("config")` has TLC's `mode`, `worker` and `deadlock` fields for a
+/// single-worker breadth-first search, `deadlock` following `CHECK_DEADLOCK`
+/// (TLC: no error, 0 states), under both engines.
+#[test]
+fn test_should_pass_tlcget_config() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/tlcget_config/tlcget_config.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 0),
+            "inference: {inference}: got {result:?}"
+        );
+    }
+}
+
+/// A file next to the spec named like a standard module, which TLC loads in its
+/// place, declares its constants: one the cfg does not assign is reported
+/// missing, as TLC does ("The constant parameter Lim is not assigned a value"),
+/// under both engines.
+#[test]
+fn test_should_error_constant_module_shadowing_unassigned() {
+    let path = "test_cases/should_error/constant_module_shadowing_unassigned/constant_module_shadowing_unassigned.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(
+                &result,
+                CheckResult::PrepareError(PrepareSpecError::MissingConstants(missing))
+                    if missing.iter().any(|name| name.as_ref() == "Lim")
+            ),
+            "inference: {inference}: expected Lim reported missing, got {result:?}"
+        );
+    }
+}
+
+/// ASSUMEs are evaluated with `Nat` and `Int` infinite, as in TLC, though the
+/// search bounds them: `N \in Nat` with `N = 500` in an extended module, and
+/// `1000 \in Nat`, `-1000 \in Int`, `{500} \subseteq Nat`, `{500} \in SUBSET
+/// Nat`, `500 \in Nat \ {0}` and `[a |-> 500] \in [a : Nat]` in the root, hold.
+/// An `AXIOM`, named or not, in the root or an extended module, is not
+/// evaluated, as in TLC. Both specs find TLC's 3 distinct states, under both
+/// engines.
+#[test]
+fn test_should_pass_assumptions_tlc_evaluates() {
+    for fixture in ["assume_unbounded_integers", "axiom_not_evaluated"] {
+        let path = format!("test_cases/should_pass/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+                "{fixture}, inference: {inference}: TLC finds 3 distinct states, got {result:?}"
+            );
+        }
+    }
+}
+
+/// The ASSUMEs of the modules a spec extends are checked, as TLC does (exit
+/// 10): those of a user module, and of a file next to the spec named like a
+/// standard module, which TLC loads in its place with the constants it
+/// declares. An `AXIOM` is not evaluated, so the false `ASSUMPTION` after one
+/// is the first assumption.
+#[test]
+fn test_should_error_constant_module_extended_false_assume() {
+    for fixture in [
+        "constant_module_extends",
+        "constant_module_user_bags",
+        "constant_module_extends_false_assume",
+        "constant_module_shadowing_constant",
+        "extended_false_assumption",
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(
+                    result,
+                    CheckResult::PrepareError(PrepareSpecError::AssumeViolation(0))
+                ),
+                "{fixture}, inference: {inference}: the extended module's ASSUME is false, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A cfg directive a module without variables cannot have is rejected, as in
+/// TLC (exit 151): INIT and NEXT name constants, and a VIEW other than a number
+/// or string is a constant.
+#[test]
+fn test_should_error_constant_module_cfg_directives() {
+    for (fixture, expected) in [
+        (
+            "constant_module_cfg_init",
+            "the initial predicate Init cannot be a constant",
+        ),
+        (
+            "constant_module_cfg_next",
+            "the next state action Next cannot be a constant",
+        ),
+        (
+            "constant_module_view",
+            "the view function View cannot be a constant",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
+        let error = cfg_error(Path::new(&path));
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{fixture}: expected {expected:?}, got {error:?}"
+        );
+    }
 }
 
 /// `Cardinality` without `EXTENDS FiniteSets` is an unknown operator, as in SANY
@@ -9118,6 +9563,11 @@ fn test_should_error_constant_operator_arity() {
     }
 }
 
+/// A constant operator, `CONSTANT F(_)`, that the cfg does not assign is
+/// reported missing, as TLC reports it ("The constant parameter F is not
+/// assigned a value by the configuration file"), though a module the spec
+/// extends defines a `LOCAL F`, which the spec does not see, under both
+/// engines.
 #[test]
 fn test_should_error_constant_operator_unassigned() {
     let path =

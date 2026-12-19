@@ -542,6 +542,23 @@ fn validate_spec_surfaces_parser_warnings() {
 }
 
 #[test]
+fn validate_spec_does_not_warn_about_an_infix_symbol_the_spec_extends() {
+    let input = ValidateSpecInput {
+        spec_path: pass_spec("circ_and_ampersand/ampersand_extends"),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    };
+    let out = runner::validate_spec(&input);
+    assert!(matches!(out.status, ValidationStatus::Ok));
+    assert!(
+        out.warnings.is_empty(),
+        "`|` is defined by the extended AmpersandBase, so `Init` parses: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
 fn a_definition_that_fails_to_parse_is_a_warning_until_it_is_used() {
     let path = std::env::temp_dir().join("tla_mcp_bad_definition_spec.tla");
     std::fs::write(
@@ -1618,6 +1635,31 @@ fn validate_demo_passes_and_includes_traces() {
     assert!(compare_beat.passed);
     assert!(out.beats[0].runs[0].trace.len() >= 2);
     assert!(out.beats[0].runs[0].assertions.iter().all(|a| a.passed));
+}
+
+/// `validate_demo` evaluates the ASSUMEs with `TLCGet("config").deadlock` read
+/// from each variant's cfg, as TLC does: under `CHECK_DEADLOCK FALSE` the
+/// ASSUME `TLCGet("config").deadlock = FALSE` holds, and without it the ASSUME
+/// is reported by where it is written.
+#[test]
+fn validate_demo_reads_check_deadlock_in_tlcget_config() {
+    let out = runner::validate_demo(&ValidateDemoInput {
+        manifest_path: "test_cases/should_pass/assume_effects/assume_config_deadlock.demo.json"
+            .to_string(),
+    });
+    let failure = |index: usize| {
+        out.beats[index]
+            .runs
+            .first()
+            .and_then(|run| run.failure.clone())
+    };
+    assert!(out.beats[0].passed, "{:?}", failure(0));
+    assert_eq!(
+        failure(1).as_deref(),
+        Some(
+            "prepare spec failed: the ASSUME at line 4, col 8 of module assume_config_deadlock evaluated to FALSE"
+        ),
+    );
 }
 
 #[test]

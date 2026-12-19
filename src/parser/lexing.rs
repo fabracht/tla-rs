@@ -22,6 +22,7 @@ pub struct Parser {
     pub(super) constants: Vec<Arc<str>>,
     pub(super) extends: Vec<Arc<str>>,
     pub(super) assumes: Vec<Expr>,
+    pub(super) assume_sites: Vec<crate::ast::AssumeSite>,
     pub(super) instances: Vec<InstanceDecl>,
     pub(super) fairness: Vec<FairnessConstraint>,
     pub(super) liveness_properties: Vec<LivenessProperty>,
@@ -86,6 +87,7 @@ pub struct Parser {
     pub(super) module_name: Option<Arc<str>>,
     pub(super) operator_segments: Vec<super::precedence::OperatorSegment>,
     pub(super) operator_arities: BTreeMap<Arc<str>, Option<usize>>,
+    pub(super) written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
 }
 
 impl Parser {
@@ -147,6 +149,7 @@ impl Parser {
             constants: Vec::new(),
             extends: Vec::new(),
             assumes: Vec::new(),
+            assume_sites: Vec::new(),
             instances: Vec::new(),
             fairness: Vec::new(),
             liveness_properties: Vec::new(),
@@ -175,6 +178,7 @@ impl Parser {
             module_name: super::module_name(input),
             operator_segments: Vec::new(),
             operator_arities: BTreeMap::new(),
+            written_conjuncts: BTreeMap::new(),
         })
     }
 
@@ -454,6 +458,7 @@ impl Parser {
                 | Token::Variables
                 | Token::Constants
                 | Token::Theorem
+                | Token::Axiom
                 | Token::Lemma
                 | Token::ProofStep
                 | Token::Qed
@@ -487,6 +492,7 @@ impl Parser {
             | Token::Variables
             | Token::Constants
             | Token::Assume
+            | Token::Axiom
             | Token::Theorem
             | Token::Recursive
             | Token::Local

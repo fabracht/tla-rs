@@ -76,8 +76,9 @@ pub fn prepare(
             .and_then(|s| (!s.is_empty()).then(|| SourceSpan::from_span(s, &source)));
         StructuredError::parse(err.message.clone(), span)
     })?;
-    let merged = crate::modules::merge_extended_declarations(&mut spec, &path);
-    let mut warnings: Vec<ParseWarning> = crate::modules::merged_warnings(&spec, parser_warnings)
+    let (merged_warnings, merged) =
+        crate::modules::merge_root_declarations(&mut spec, &path, parser_warnings);
+    let mut warnings: Vec<ParseWarning> = merged_warnings
         .iter()
         .map(|w| ParseWarning::from_spanned(w, &source))
         .collect();
@@ -291,12 +292,15 @@ fn replay_scenario_of_one_check(input: &ReplayScenarioInput) -> ReplayScenarioOu
     let (env, defs) = match crate::checker::prepare_spec(
         &loaded.spec,
         &loaded.domains,
+        !loaded.checker_config.allow_deadlock,
         Some(&loaded.spec_path),
         true,
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            return ReplayScenarioOutput::error(prepare_error_parts(error, &loaded.source).1);
+            return ReplayScenarioOutput::error(
+                prepare_error_parts(error, &loaded.spec, &loaded.source).1,
+            );
         }
     };
     match execute_scenario_with(&loaded.spec, &scenario, &env, &defs) {
@@ -386,7 +390,10 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
 
     if let Some(constraint_src) = &input.state_constraint {
         match parse_expr(constraint_src) {
-            Ok(expr) => loaded.checker_config.state_constraints.push(expr),
+            Ok(expr) => {
+                loaded.checker_config.state_constraints.push(expr);
+                loaded.checker_config.state_constraint_names.push(None);
+            }
             Err(err) => {
                 let constraint_source =
                     Source::new("<state_constraint>".to_string(), constraint_src.clone());
@@ -604,7 +611,7 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             error: StructuredError::internal("no initial states found"),
             partial_stats: None,
         },
-        CheckResult::PrepareError(err) => map_prepare_error(err, source),
+        CheckResult::PrepareError(err) => map_prepare_error(err, spec, source),
     }
 }
 
@@ -629,8 +636,8 @@ fn map_liveness_violation(
     }
 }
 
-fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
-    let (phase, error) = prepare_error_parts(err, source);
+fn map_prepare_error(err: PrepareSpecError, spec: &Spec, source: &Source) -> CheckOutcome {
+    let (phase, error) = prepare_error_parts(err, spec, source);
     CheckOutcome::Error {
         phase,
         error,
@@ -638,7 +645,11 @@ fn map_prepare_error(err: PrepareSpecError, source: &Source) -> CheckOutcome {
     }
 }
 
-fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, StructuredError) {
+fn prepare_error_parts(
+    err: PrepareSpecError,
+    spec: &Spec,
+    source: &Source,
+) -> (ErrorPhase, StructuredError) {
     match err {
         PrepareSpecError::InstanceError(eval_err) => (
             ErrorPhase::Config,
@@ -657,11 +668,11 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
         ),
         PrepareSpecError::AssumeViolation(idx) => (
             ErrorPhase::Init,
-            StructuredError::internal(format!("ASSUME #{} evaluated to FALSE", idx)),
+            StructuredError::internal(format!("{} evaluated to FALSE", spec.describe_assume(idx))),
         ),
         PrepareSpecError::AssumeError(idx, eval_err) => {
             let mut err = StructuredError::from_eval(&eval_err, Some(source));
-            err.message = format!("ASSUME #{}: {}", idx, err.message);
+            err.message = format!("{}: {}", spec.describe_assume(idx), err.message);
             (ErrorPhase::Init, err)
         }
         PrepareSpecError::NonModelValueSymmetry(name, members) => (
@@ -686,7 +697,8 @@ fn prepare_error_parts(err: PrepareSpecError, source: &Source) -> (ErrorPhase, S
             (ErrorPhase::Parse, StructuredError::parse(message, None))
         }
         PrepareSpecError::LivenessProperty(message)
-        | PrepareSpecError::ConstantSubstitution(message) => {
+        | PrepareSpecError::ConstantSubstitution(message)
+        | PrepareSpecError::FalseConstant(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
         PrepareSpecError::MissingInit => (

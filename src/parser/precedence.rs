@@ -193,7 +193,6 @@ fn custom_infix_operator(name: &str) -> Option<Operator> {
         "bigcirc" => infix("\\bigcirc", 13, 13, true),
         "bullet" => infix("\\bullet", 13, 13, true),
         "star" => infix("\\star", 13, 13, true),
-        "circ" => infix("\\o", 13, 13, true),
         "^^" => infix("^^", 14, 14, false),
         _ => return None,
     })
