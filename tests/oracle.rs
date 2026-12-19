@@ -185,6 +185,30 @@ fn test_should_pass_subexpression_operators() {
 }
 
 #[test]
+fn test_should_pass_subexpression_scope() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/subexpression_scope/subexpression_scope.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: a chain of `\\X` is one operator, the arms after a nested `CASE` are its own, and the selected part keeps the scope of its definition, which later definitions `k`, `a`, `y` do not capture (TLC: 1 distinct state, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn test_should_pass_subexpression_nested_instance() {
+    for (inference, result) in check_on_both_engines(
+        "test_cases/should_pass/subexpression_nested_instance/subexpression_nested_instance.tla",
+    ) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: an instanced module selects from its own instance (`B!Op!2`, `B!Op!3!(1)`) (TLC: 1 distinct state, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn test_should_violate_subexpression_positional_conjunct() {
     for (inference, result) in
         check_on_both_engines("test_cases/should_violate/subexpression_positional_conjunct.tla")
@@ -244,6 +268,18 @@ fn test_should_error_subexpression_positional_misuse() {
                 "NoArguments",
                 "the operator Param requires 1 arguments",
                 19,
+                16,
+            ),
+            (
+                "OfNestedCase",
+                "nonexistent operand specified by `argument selector 3`",
+                21,
+                17,
+            ),
+            (
+                "ThirdOfTrio",
+                "nonexistent operand specified by `>>`",
+                25,
                 16,
             ),
         ],

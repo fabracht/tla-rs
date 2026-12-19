@@ -17,7 +17,13 @@ OfExcept == Over!2
 NoLabel == Pair!missing
 BoundCount == Bound!(1, 2)
 NoArguments == Param!1
-Valid == Pair!2 /\ Arms!2!2 = 30 /\ Over!1 = <<1, 2>> /\ Bound!(1) /\ Param(1)!1 = 1
+Deep == CASE c = 1 -> 5 [] c = 2 -> CASE FALSE -> 6 [] TRUE -> 7 [] OTHER -> 8
+OfNestedCase == Deep!3!1
+Trio == /\ c = 2
+        /\ c > 1
+        /\ c < 3
+ThirdOfTrio == Trio!>>
+Valid == Pair!2 /\ Deep!2!2 = 7 /\ Arms!2!2 = 30 /\ Over!1 = <<1, 2>> /\ Bound!(1) /\ Param(1)!1 = 1
 Init == y = 0
 Next == y' = y
 ====

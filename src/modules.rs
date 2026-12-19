@@ -832,12 +832,21 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .cloned()
         .collect();
     let imports = resolver.imports(&spec.instances, &scope_vars, &mut Vec::new())?;
-    let requested: Vec<(Selection, (usize, usize))> = resolver
+    let mut requested: Vec<(Selection, (usize, usize))> = resolver
         .registry
         .requested_selections()
         .filter(|(selection, _)| !spec.selections.contains_key(*selection))
         .map(|(selection, site)| (selection.clone(), *site))
         .collect();
+    module_closure(spec, &mut resolver);
+    requested.extend(
+        resolver
+            .registry
+            .requested_selections()
+            .filter(|(selection, _)| selection.qualified)
+            .filter(|(selection, _)| !spec.selections.contains_key(*selection))
+            .map(|(selection, site)| (selection.clone(), *site)),
+    );
     if !requested.is_empty() {
         spec.selections.extend(requested);
         return Ok(MergePass::Selected);

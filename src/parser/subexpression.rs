@@ -101,7 +101,9 @@ enum Element {
 enum Tree {
     Operand(Range),
     Prefix(usize, Box<Tree>),
-    Infix(Box<Tree>, Box<Tree>),
+    /// An infix operator at the token given and its operands: two, or every
+    /// factor of a chain of `\X`, which SANY reads as one operator.
+    Infix(usize, Vec<Tree>),
 }
 
 impl Tree {
@@ -109,7 +111,10 @@ impl Tree {
         match self {
             Tree::Operand(range) => *range,
             Tree::Prefix(at, operand) => Range::new(*at, operand.range().end),
-            Tree::Infix(left, right) => Range::new(left.range().start, right.range().end),
+            Tree::Infix(at, operands) => Range::new(
+                operands.first().map_or(*at, |first| first.range().start),
+                operands.last().map_or(*at + 1, |last| last.range().end),
+            ),
         }
     }
 }
@@ -178,7 +183,7 @@ impl Parser {
                     Vec::new(),
                 ),
                 Token::LAngle => (Selector::Operand(1), Vec::new()),
-                Token::RAngle => (Selector::Operand(2), Vec::new()),
+                Token::RAngle => (Selector::Second, Vec::new()),
                 Token::LParen => {
                     let arguments = self.parse_selector_arguments()?;
                     (Selector::Bound(arguments.len()), arguments)
@@ -325,6 +330,9 @@ impl Parser {
         Some(self.selected_definition(&body, &selection.selectors, true))
     }
 
+    /// The part of `body` that `selectors` name, read in the scope of the
+    /// definition it belongs to: a definition written after it does not capture
+    /// its parameters or bound names, as it does not in SANY.
     fn selected_definition(
         &mut self,
         body: &DefinitionBody,
@@ -332,7 +340,24 @@ impl Parser {
         top_level: bool,
     ) -> Result<(Vec<Arc<str>>, Expr)> {
         let selected = self.select(Range::new(body.start, body.end), selectors)?;
-        let expr = self.parse_selected(&selected, top_level)?;
+        let later: Vec<Arc<str>> = self
+            .definition_bodies
+            .iter()
+            .filter(|(_, later)| later.start > body.start)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let hidden_definitions: Vec<_> = later
+            .iter()
+            .filter_map(|name| self.definitions.remove_entry(name))
+            .collect();
+        let hidden_functions: Vec<_> = later
+            .iter()
+            .filter_map(|name| self.fn_definitions.remove_entry(name))
+            .collect();
+        let expr = self.parse_selected(&selected, top_level);
+        self.definitions.extend(hidden_definitions);
+        self.fn_definitions.extend(hidden_functions);
+        let expr = expr?;
         let params = body.params.iter().cloned().chain(selected.names).collect();
         Ok((params, expr))
     }
@@ -345,8 +370,12 @@ impl Parser {
         };
         for selector in selectors {
             match selector {
-                Selector::Operand(index) => {
-                    if matches!(selected.operand, Operand::Arm(None, _)) && *index == 1 {
+                Selector::Operand(_) | Selector::Second => {
+                    let (index, written) = match selector {
+                        Selector::Operand(index) => (*index, format!("argument selector {index}")),
+                        _ => (2, ">>".to_string()),
+                    };
+                    if matches!(selected.operand, Operand::Arm(None, _)) && index == 1 {
                         return Err(ParseError::new("selecting OTHER in a CASE statement"));
                     }
                     let node = self.operand_node(&selected.operand)?;
@@ -355,15 +384,16 @@ impl Parser {
                             "selecting subexpression of expression that has none",
                         ));
                     }
-                    if node.except && *index > 1 {
+                    if node.except && index > 1 {
                         return Err(ParseError::new(
                             "selecting subexpression of an EXCEPT is not supported, as in SANY",
                         ));
                     }
                     let operand = index
                         .checked_sub(1)
+                        .filter(|_| *selector != Selector::Second || node.operands.len() == 2)
                         .and_then(|position| node.operands.get(position))
-                        .ok_or_else(|| nonexistent(&format!("argument selector {index}")))?;
+                        .ok_or_else(|| nonexistent(&written))?;
                     selected.definitions.extend(node.definitions);
                     selected.operand = operand.clone();
                 }
@@ -574,7 +604,7 @@ impl Parser {
         match tree {
             Tree::Operand(range) => self.operand_expression_node(range),
             Tree::Prefix(_, operand) => Ok(Node::tokens([operand.range()])),
-            Tree::Infix(left, right) => Ok(Node::tokens([left.range(), right.range()])),
+            Tree::Infix(_, operands) => Ok(Node::tokens(operands.iter().map(Tree::range))),
         }
     }
 
@@ -642,7 +672,15 @@ impl Parser {
             }
             *position += 1;
             let right = self.climb(elements, position, operator.binding() + 1)?;
-            left = Tree::Infix(Box::new(left), Box::new(right));
+            left = match left {
+                Tree::Infix(product, mut factors)
+                    if *self.token(*at) == Token::Times && *self.token(product) == Token::Times =>
+                {
+                    factors.push(right);
+                    Tree::Infix(product, factors)
+                }
+                left => Tree::Infix(*at, vec![left, right]),
+            };
         }
         Ok(left)
     }
@@ -991,8 +1029,8 @@ impl Parser {
         self.comma_separated(range).len()
     }
 
-    /// The names and the domains of binders `x \in S, y, z \in T`; `None` when
-    /// `range` holds no binders.
+    /// The names and the domains of binders `x \in S, y, z \in T, <<p, q>> \in U`;
+    /// `None` when `range` holds no binders.
     fn bound_groups(&self, range: Range) -> Option<(Vec<Arc<str>>, Vec<Range>)> {
         let mut names = Vec::new();
         let mut domains = Vec::new();
@@ -1006,6 +1044,18 @@ impl Parser {
             };
             match (declared.end - declared.start, self.token(declared.start)) {
                 (1, Token::Ident(name)) => names.push(name.clone()),
+                (_, Token::LAngle)
+                    if self.closing_bracket(declared.start) == Some(declared.end - 1) =>
+                {
+                    for part in
+                        self.comma_separated(Range::new(declared.start + 1, declared.end - 1))
+                    {
+                        match (part.end - part.start, self.token(part.start)) {
+                            (1, Token::Ident(name)) => names.push(name.clone()),
+                            _ => return None,
+                        }
+                    }
+                }
                 _ => return None,
             }
             domains.extend(domain);
@@ -1102,9 +1152,13 @@ impl Parser {
         Err(failed())
     }
 
+    /// The arms of the `CASE` in `range`; the arms after an arm whose value is
+    /// another `CASE` written without parentheses are that `CASE`'s, as SANY
+    /// reads them.
     fn case_node(&self, range: Range) -> Result<Node> {
         let separators: Vec<usize> = self
             .top_level(Range::new(range.start + 1, range.end))
+            .take_while(|at| *self.token(*at) != Token::Case)
             .filter(|at| *self.token(*at) == Token::Always)
             .collect();
         let arms = std::iter::once(range.start + 1)

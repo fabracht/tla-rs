@@ -762,8 +762,10 @@ pub struct Spec {
 /// One step of a subexpression name after `Op`, as SANY reads it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Selector {
-    /// `!n`, `!<<` (the first) or `!>>` (the second): the `n`th operand.
+    /// `!n` or `!<<` (the first): the `n`th operand.
     Operand(usize),
+    /// `!>>`: the second operand of an operator that has exactly two.
+    Second,
     /// `!(e1, ..., ek)`: the body of a construct binding `k` names, with the
     /// arguments for them.
     Bound(usize),
@@ -792,6 +794,7 @@ impl Selection {
         for selector in &self.selectors {
             match selector {
                 Selector::Operand(index) => name.push_str(&format!("!{index}")),
+                Selector::Second => name.push_str("!>>"),
                 Selector::Bound(count) => name.push_str(&format!("!({})", holes(*count))),
                 Selector::Label(label, 0) => name.push_str(&format!("!{label}")),
                 Selector::Label(label, count) => {
