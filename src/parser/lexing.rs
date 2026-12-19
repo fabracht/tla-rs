@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{Expr, FairnessConstraint, InstanceDecl, LivenessProperty};
+use crate::ast::{Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection};
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
@@ -88,6 +88,16 @@ pub struct Parser {
     pub(super) operator_segments: Vec<super::precedence::OperatorSegment>,
     pub(super) operator_arities: BTreeMap<Arc<str>, Option<usize>>,
     pub(super) written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    /// Where the body of each top-level operator definition is written, which a
+    /// subexpression name selects from.
+    pub(super) definition_bodies: BTreeMap<Arc<str>, super::subexpression::DefinitionBody>,
+    /// Where the body of each operator defined by an enclosing `LET` is written.
+    pub(super) let_bodies: Vec<(Arc<str>, super::subexpression::DefinitionBody)>,
+    /// The subexpression names of definitions the module does not define.
+    pub(super) selection_requests: BTreeMap<Selection, (usize, usize)>,
+    /// The subexpression names, requested by the modules using this one, that it
+    /// defines when it defines their base.
+    pub(super) requested_selections: BTreeSet<Selection>,
 }
 
 impl Parser {
@@ -179,6 +189,10 @@ impl Parser {
             operator_segments: Vec::new(),
             operator_arities: BTreeMap::new(),
             written_conjuncts: BTreeMap::new(),
+            definition_bodies: BTreeMap::new(),
+            let_bodies: Vec::new(),
+            selection_requests: BTreeMap::new(),
+            requested_selections: BTreeSet::new(),
         })
     }
 

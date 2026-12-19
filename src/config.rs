@@ -2771,6 +2771,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2836,6 +2837,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2901,6 +2903,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2968,6 +2971,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3037,6 +3041,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3152,6 +3157,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };

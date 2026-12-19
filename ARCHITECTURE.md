@@ -76,6 +76,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `spec.rs` | Module-level units: `MODULE`, `EXTENDS`, `VARIABLES`, `CONSTANTS`, `ASSUME`, definitions, `INSTANCE`, proofs (skipped) |
 | `expr.rs` | Expression precedence chain, aligned `/\` / `\/` bullet lists |
 | `primary.rs` | Primary expressions: literals, sets, functions, records, tuples, quantifiers, `LET`, `IF`, `CASE`, `UNCHANGED`, etc. |
+| `subexpression.rs` | Subexpression names `Op!2`, `Op!<<`, `Q!(e)`, `Op!lab`: the operands SANY numbers are read from the tokens of the definition body selected from, and the selected part is parsed on its own; a name of a definition from another module (`Inv!2` of an extended `Inv`, `I!Op!1`) is a call of the definition `Spec::selections` requests, which that module's parse adds |
 | `error.rs` | `ParseError` with span, expected/found and help text |
 
 ### Evaluator (`src/eval/`)
