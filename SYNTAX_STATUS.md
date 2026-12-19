@@ -219,6 +219,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Label::` | Action labels (consumed by parser, used for action naming) |
 
 Library modules (modules without Init/Next) are supported for use as instance targets.
+Modules written after the root module's closing `====` in the same file can be extended and instanced, as in TLC, when no file of that name is next to the spec or on a search path and no standard module has that name; those written after the module of another file are not visible, as in TLC.
 Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE`.
 
 ### Standard Library Modules
