@@ -974,22 +974,6 @@
   "reason": "evaluation error where TLC passes: invariant_error: undefined variable `z'` help: did you mean `z`?"
  },
  {
-  "id": "TSRNoInit",
-  "tlc": "pass 0",
-  "observed": "pass 1",
-  "group": "state count differs",
-  "reason": "state count differs: ok:",
-  "issue": 443
- },
- {
-  "id": "TSRNoInitTrue",
-  "tlc": "error",
-  "observed": "pass 1",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 438
- },
- {
   "id": "TSRPropForallInv",
   "tlc": "violation property",
   "observed": "error",

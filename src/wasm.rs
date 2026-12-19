@@ -100,6 +100,14 @@ impl WasmCheckResult {
     }
 }
 
+/// The spec `source` defines, as the CLI reads a root module: one without
+/// variables has no behavior.
+fn parse_root(source: &str) -> crate::parser::Result<Spec> {
+    let mut spec = parse(source)?;
+    spec.forget_behavior_without_variables();
+    Ok(spec)
+}
+
 struct WasmInputs {
     spec: Spec,
     domains: Env,
@@ -109,7 +117,7 @@ struct WasmInputs {
 
 #[wasm_bindgen]
 pub fn check_spec(spec_source: &str, constants_json: &str) -> String {
-    let spec = match parse(spec_source) {
+    let spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -135,7 +143,7 @@ pub fn check_spec_with_config(
     allow_deadlock: bool,
     export_dot: bool,
 ) -> String {
-    let spec = match parse(spec_source) {
+    let spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -162,7 +170,7 @@ pub fn check_spec_with_cfg(
     allow_deadlock: bool,
     export_dot: bool,
 ) -> String {
-    let spec = match parse(spec_source) {
+    let spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -217,7 +225,7 @@ pub fn check_spec_with_options(spec_source: &str, options_json: &str) -> String 
         Err(e) => return wasm_error("OptionsError", format!("Invalid options JSON: {e}")),
     };
 
-    let mut spec = match parse(spec_source) {
+    let mut spec = match parse_root(spec_source) {
         Ok(s) => s,
         Err(e) => return wasm_error("ParseError", format!("{e:?}")),
     };
@@ -538,9 +546,10 @@ fn result_to_wasm(
         CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message)) => {
             WasmCheckResult::err("LivenessPropertyError", message, warnings)
         }
-        CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) => {
-            WasmCheckResult::err("ConfigError", message, warnings)
-        }
+        CheckResult::PrepareError(
+            PrepareSpecError::ConstantSubstitution(message)
+            | PrepareSpecError::FalseConstant(message),
+        ) => WasmCheckResult::err("ConfigError", message, warnings),
         CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
             WasmCheckResult::err("ParseError", message, warnings)
         }
@@ -562,7 +571,7 @@ fn prepare_explorer(
     constants_json: &str,
 ) -> Result<(Spec, Env, Definitions), String> {
     crate::intern::clear();
-    let mut spec = parse(spec_source).map_err(|e| format!("{e:?}"))?;
+    let mut spec = parse_root(spec_source).map_err(|e| format!("{e:?}"))?;
 
     let mut domains = Env::new();
     let mut config = CheckerConfig::default();
@@ -580,11 +589,12 @@ fn prepare_explorer(
     apply_constants_json(&mut domains, constants_json);
 
     #[cfg(target_arch = "wasm32")]
-    let prepared = crate::checker::prepare_spec(&spec, &domains);
+    let prepared = crate::checker::prepare_spec(&spec, &domains, !config.allow_deadlock);
     #[cfg(not(target_arch = "wasm32"))]
-    let prepared = crate::checker::prepare_spec(&spec, &domains, None, true);
+    let prepared =
+        crate::checker::prepare_spec(&spec, &domains, !config.allow_deadlock, None, true);
 
-    let (env, defs) = prepared.map_err(|e| format!("{e:?}"))?;
+    let (env, defs) = prepared.map_err(|e| e.describe(&spec))?;
     Ok((spec, env, defs))
 }
 
@@ -1051,6 +1061,18 @@ Next == x' = x
         assert_eq!(result.error_type.as_deref(), Some("AssumeViolation"));
     }
 
+    /// A module without variables has no behavior, so its `Init` found by name is
+    /// not an initial predicate: the run passes with no state, as in TLC.
+    #[test]
+    fn test_module_without_variables_ignores_named_init() {
+        let spec = "---- MODULE W ----\nInit == 1 = 2\nNext == TRUE\nASSUME TRUE\n====\n";
+        let result = parse_result(&check_spec_with_cfg(
+            spec, "", "{}", 1000, 100, false, false,
+        ));
+        assert!(result.success, "{:?}", result.error_message);
+        assert_eq!(result.states_explored, 0);
+    }
+
     #[test]
     fn test_assume_error() {
         let spec = "\
@@ -1079,6 +1101,19 @@ Next == x' = x
         assert_eq!(out["states"].as_array().unwrap().len(), 1);
         assert_eq!(out["states"][0]["json"]["count"], 0);
         assert_eq!(out["states"][0]["display"]["count"], "0");
+    }
+
+    /// The explorer evaluates the ASSUMEs with `TLCGet("config").deadlock` read
+    /// from the cfg's `CHECK_DEADLOCK`, as TLC does.
+    #[test]
+    fn explore_init_reads_check_deadlock_in_tlcget_config() {
+        let spec = "---- MODULE D ----\nEXTENDS TLC\nVARIABLE x\nASSUME TLCGet(\"config\").deadlock = FALSE\nInit == x = 0\nNext == x' = x\n====\n";
+        let out = json(&explore_init(
+            spec,
+            "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+            "{}",
+        ));
+        assert_eq!(out["ok"], true, "{out}");
     }
 
     #[test]

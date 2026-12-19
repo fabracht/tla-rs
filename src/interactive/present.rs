@@ -296,10 +296,11 @@ fn prepare_variant(dir: &Path, beat: &Beat, variant: &Variant) -> Result<Prepare
     let (env, defs) = prepare_spec(
         &prepared.spec,
         &prepared.domains,
+        !prepared.checker_config.allow_deadlock,
         Some(&prepared.spec_path),
         true,
     )
-    .map_err(|e| format!("prepare spec failed: {:?}", e))?;
+    .map_err(|e| format!("prepare spec failed: {}", e.describe(&prepared.spec)))?;
     let vars = prepared.spec.vars.clone();
     let trace = build_trace(beat, dir, &prepared.spec, &env, &defs, &vars)?;
     if trace.is_empty() {

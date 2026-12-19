@@ -149,8 +149,14 @@ fn validate(
     let prepared = prepare(case, engine);
     let cfg_text = fs::read_to_string(&case.cfg).map_err(|e| e.to_string())?;
     let cfg = parse_cfg(&cfg_text)?;
-    let (constants, defs) = prepare_spec(&prepared.spec, &prepared.domains, Some(&case.spec), true)
-        .map_err(|e| format!("prepare_spec failed: {e:?}"))?;
+    let (constants, defs) = prepare_spec(
+        &prepared.spec,
+        &prepared.domains,
+        !prepared.checker_config.allow_deadlock,
+        Some(&case.spec),
+        true,
+    )
+    .map_err(|e| format!("prepare_spec failed: {e:?}"))?;
     let init = prepared.spec.init.clone().ok_or("spec has no Init")?;
     let next = prepared.spec.next.clone().ok_or("spec has no Next")?;
     let property_name = cfg.properties.first().ok_or("cfg has no PROPERTY")?;

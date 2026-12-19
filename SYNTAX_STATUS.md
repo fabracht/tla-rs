@@ -165,7 +165,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Any` | Special constant where `v \in Any` for all v |
 | `TLCEval(v)` | Force eager evaluation (no-op in tla-rs) |
 
-**TLCGet String Keys:** `"distinct"`, `"level"`, `"diameter"`, `"queue"`, `"duration"`, `"generated"`. Any other key, including `"config"`, `"stats"`, `"action"` and `"spec"`, which TLC supports, fails with `TLCGet: unknown key`. `TLCGet` in a temporal property is rejected before the search (`liveness_property_error`).
+**TLCGet String Keys:** `"distinct"`, `"level"`, `"diameter"`, `"queue"`, `"duration"`, `"generated"`, and `"config"`, a record with TLC's `mode` (`"bfs"`), `worker` (`1`) and `deadlock` (whether the run checks for deadlock); TLC's `install`, `seed` and `fingerprint` fields, which depend on its installation and run, are absent. Any other key, including `"stats"`, `"action"` and `"spec"`, which TLC supports, fails with `TLCGet: unknown key`. `TLCGet` in a temporal property is rejected before the search (`liveness_property_error`).
 
 ### Bags Operators
 | ASCII | Unicode | Description |
@@ -201,7 +201,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `EXTENDS` | Import module |
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
-| `ASSUME` | Evaluated at startup; aborts if any constraint is FALSE. `ASSUME Name == e` also defines `Name` |
+| `ASSUME` | Evaluated at startup, the ASSUMEs of the modules the spec extends first (also those of a file next to the spec named like a standard module, which TLC loads in its place, with the constants it declares), as in TLC; aborts if any constraint is FALSE, naming its module, line and column. `ASSUME Name == e` also defines `Name`. `Nat` and `Int` are infinite there, so membership in them is exact, as in TLC; an ASSUME that then fails to evaluate (it enumerates `Nat`) is evaluated over the bounded sets. `ASSUMPTION` is a synonym; an `AXIOM` is not evaluated, as in TLC, and `AXIOM Name == e` only defines `Name`. A module without variables is checked by its ASSUMEs and, as in TLC, by the cfg conditions that are constants, each evaluated once: an `INVARIANT` must be TRUE; a FALSE `CONSTRAINT`, `ACTION_CONSTRAINT` or state-predicate `PROPERTY` is an error, a constraint that is not a constant Boolean is ignored, and an invariant or property that is not (it fails to evaluate, uses `ENABLED`, or is a property that is not a Boolean), or a temporal `PROPERTY`, is checked on the states of the run and needs an initial predicate. A conjunct of a `SPECIFICATION`'s initial predicate written as the name of a definition or constant, or as `TRUE` or `FALSE`, must not be FALSE (the error names it as written) and is dropped when TRUE; one written as an expression is evaluated in the initial state (0 states when FALSE, the empty state and its successors when TRUE). Without such a conjunct the run passes with 0 states, or fails for want of an initial predicate when a condition was kept. A cfg `INIT`, `NEXT` or `VIEW` (other than a number or string) is a cfg error; a definition named `Init` or `Next` does not define a behavior there |
 | `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`), at the top level or anywhere in a `LET`; in a `LET`, a name defined or declared twice, or declared and not defined with the declared arguments, is an error, as in SANY |
 | `Op(F(_, _), _ \oplus _, x) == e` | Operator parameters, also infix ones named by a symbol a module may define (`_ \oplus _`, `_ \prec _`, `_ ** _`); the argument for one is an operator name, a `LAMBDA`, or an infix operator written alone (`Op(\cup, +, 1)`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
@@ -380,9 +380,9 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 
 Everything listed under **Fully Implemented** above parses and evaluates, with these exceptions, each described in its row or section:
 
-- `JavaTime` is not supported, and `TLCGet` supports only six string keys.
+- `JavaTime` is not supported, and `TLCGet` supports only seven string keys.
 - `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
-- `Nat` and `Int` are bounded unless symbolic integers are enabled; a run warns when the bound changes a membership test or `Nat`/`Int` is enumerated.
+- `Nat` and `Int` are bounded unless symbolic integers are enabled, except in ASSUMEs; a run warns when the bound changes a membership test or `Nat`/`Int` is enumerated.
 - `Seq(S)` and `STRING` support membership only.
 - The temporal operators cannot be evaluated as actions.
 - The constructs listed under **Not Implemented** and the Unicode forms under **Not Supported** are not available.
@@ -403,7 +403,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 | A set whose members TLC cannot order, such as `{[a \|-> 1], <<2>>}` | Built and compared like any other set | Error when it orders the members: "Attempted to compare integer with non-integer: "a"" |
 | `Nat = {1}`, `Int = S` | FALSE (unequal sets) | Error: comparing `Nat` or `Int` with a set that is not overridden |
 | `TLA_ENGINE=inference`: a comparison or membership test of values of different kinds in `Init` or `Next`, such as `Init == x = 0 /\ x # "a"`, `Init == y = "a" /\ y = <<1>>`, `Init == x = 0 /\ (1 = "a") = FALSE` or `Init == x = 0 /\ ~("a" \in Nat)` | FALSE, wherever it appears in `Init` or `Next` (directly, through an operator parameter or a LET), since the engine tests every candidate value against the whole predicate and cannot tell an assignment from a comparison: the first, third and fourth `Init` pass silently, the second has no initial state. An error from evaluating an operand, such as the set `F["a"]` in `3 \in F["a"]` with `DOMAIN F = {1, 2}`, is still raised. Invariants and the default engine raise the error | Error: equality of a value with one of another kind |
-| `TLCGet("config")`, `"stats"`, `"action"`, `"spec"` | Error: unknown key | Supported |
+| `TLCGet("stats")`, `"action"`, `"spec"` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
 | cfg `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
 | Liveness under `SYMMETRY` | Checked on the graph expanded by the symmetry group (TLC's verdict without `SYMMETRY`) | Unsound for liveness (TLC warns) |
@@ -416,7 +416,7 @@ Numbers are from the 0.24.4 CLI on the specs in `test_cases/official/`, with the
 
 | Spec | Status | Notes |
 |------|--------|-------|
-| CarTalkPuzzle | ✓ | Constant module (no variables): `--validate` with `N=40`, `P=4` parses and evaluates it, reporting only that no `VARIABLES` are declared |
+| CarTalkPuzzle | ✓ | Constant module (no variables), `N=40`, `P=4`: checked by its ASSUMEs, 0 states (TLC: 0) |
 | DieHard | ✓ | Finds the solution: `NotSolved` violated after 14 states explored, 7-state trace |
 | EWD840 | ✓ | Termination detection, `N=2`, `--allow-deadlock`: 54 states (TLC: 54) |
 | Hanoi | ✓ | `D=3`, `N=3`: finds the solution, `NotSolved` violated with an 8-state trace |

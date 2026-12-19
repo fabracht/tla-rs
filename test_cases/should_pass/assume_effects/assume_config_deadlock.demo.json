@@ -1,0 +1,12 @@
+{
+  "schema_version": "1",
+  "title": "TLCGet config deadlock",
+  "variants": {
+    "off": {"spec": "assume_config_deadlock.tla", "config": "assume_config_deadlock.cfg"},
+    "on": {"spec": "assume_config_deadlock.tla", "config": "assume_config_deadlock_on.cfg"}
+  },
+  "beats": [
+    {"title": "deadlock off", "variant": "off", "scenario": ["step: x' = x"], "expect": ["final: x = 0"]},
+    {"title": "deadlock on", "variant": "on", "scenario": ["step: x' = x"], "expect": ["final: x = 0"]}
+  ]
+}
