@@ -148,22 +148,21 @@ fn root_file(path: &Path) -> &Path {
         .unwrap_or(path)
 }
 
-/// The text of the root file `root_path` with everything before the header of
-/// module `name`, written after the root module, blanked byte for byte and line
-/// for line; `None` when the file holds no such module.
+/// The text of module `name` as TLC reads it from the root file `root_path`
+/// ([`crate::lexer::module_text_bounds`]), with everything before its header
+/// blanked byte for byte and line for line, so that its spans and error lines
+/// are those of the file; `None` when the file holds no such module.
 fn trailing_module_source(name: &str, root_path: &Path) -> Option<String> {
     let content = std::fs::read_to_string(root_path).ok()?;
-    let (_, header) = crate::lexer::trailing_modules(&content)
-        .into_iter()
-        .find(|(module, _)| &**module == name)?;
-    let blanked: String = content[..header]
+    let (start, end) = crate::lexer::module_text_bounds(&content, name)?;
+    let blanked: String = content[..start]
         .bytes()
         .map(|byte| match byte {
             b'\n' => '\n',
             _ => ' ',
         })
         .collect();
-    Some(blanked + &content[header..])
+    Some(blanked + &content[start..end])
 }
 
 /// A module's text parsed with the cfg's operator substitutions and the infix

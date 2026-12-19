@@ -10115,8 +10115,9 @@ fn test_should_error_enabled_assigns_primed_argument() {
 /// A module written after the root module's `====` in the same file resolves for
 /// `INSTANCE` (named, unnamed, parameterized), `EXTENDS`, a cfg `PROPERTY`,
 /// another trailing module and a module of another file, after a file of the
-/// same name and whatever text lies between the modules, as TLC resolves it
-/// (#599).
+/// same name, whatever text lies between the modules or an earlier module that
+/// does not lex, and also when its header stands in a comment, as TLC resolves
+/// it (#599).
 #[test]
 fn test_should_pass_trailing_modules() {
     for (spec, states) in [
@@ -10129,6 +10130,8 @@ fn test_should_pass_trailing_modules() {
         ("trailing_text_between", 3),
         ("trailing_property", 2),
         ("trailing_from_file", 4),
+        ("trailing_unterminated_string", 2),
+        ("trailing_in_comment", 2),
     ] {
         let path = format!("test_cases/should_pass/trailing_modules/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -10143,8 +10146,9 @@ fn test_should_pass_trailing_modules() {
     }
 }
 
-/// A parse error in a module written after the root module is reported at its
-/// line in the root's file, as TLC reports the parse error (#599).
+/// A parse error in a module written after the root module is an error, as in
+/// TLC, reported at its line in the root's file, where TLC gives the line in the
+/// module (#599).
 #[test]
 fn test_should_error_trailing_module_parse_error() {
     let path = "test_cases/should_error/trailing_modules/trailing_parse_error.tla";
@@ -10154,5 +10158,22 @@ fn test_should_error_trailing_module_parse_error() {
             message.contains("trailing_parse_error.tla/Broken.tla:10:"),
             "inference engine: {inference}: expected the parse error at line 10, got: {message}"
         );
+    }
+}
+
+/// TLC reads a module written in the root's file from the first header that
+/// declares it, here one nested in an earlier trailing module (`V == 1`), not
+/// the later top-level module (`V == 2`), so `I!V = 2` is violated in the
+/// initial state (#599).
+#[test]
+fn test_should_violate_trailing_module_first_header() {
+    let path = "test_cases/should_violate/trailing_modules/trailing_first_header.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantViolation(cex, _) => {
+                assert_eq!(cex.trace.len(), 1, "inference={inference}")
+            }
+            other => panic!("{path} should violate Inv, inference={inference}, got: {other:?}"),
+        }
     }
 }

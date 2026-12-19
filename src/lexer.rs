@@ -495,45 +495,44 @@ fn module_header_offset(input: &str) -> usize {
     0
 }
 
-/// The modules written after the first module of `input` closes, each by the
-/// name its header declares and the offset of its header line, in the order of
-/// the text. Text between them that opens no module is skipped, as TLC skips
-/// it; the search stops at a module whose text does not lex to its `====`.
-pub fn trailing_modules(input: &str) -> Vec<(Arc<str>, usize)> {
-    let mut modules = Vec::new();
-    let mut lexer = Lexer::new(input);
-    while lexer.tokenize_spanned().is_ok() && lexer.module_ended {
-        let after = lexer.pos;
-        let Some((name, header)) = next_module_header(&input[after..]) else {
-            break;
-        };
-        modules.push((name, after + header));
-        lexer = Lexer {
-            pos: after + header,
-            ..Lexer::new(input)
-        };
-    }
-    modules
+/// Where TLC reads module `name` in the text of a file holding other modules:
+/// from the first line after the file's own header line that is a header
+/// `---- MODULE name ----`, wherever it stands (after the file's module, inside
+/// another module, inside a comment), to the end of the next line that starts
+/// with `====`, or to the end of the text. TLC finds such a module by scanning
+/// the lines, not by parsing the file, so the bounds are taken the same way.
+pub fn module_text_bounds(input: &str, name: &str) -> Option<(usize, usize)> {
+    let mut lines = input
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .skip_while(|(_, line)| header_name(line).is_none())
+        .skip(1);
+    let start = lines
+        .find(|(_, line)| header_name(line) == Some(name))
+        .map(|(start, _)| start)?;
+    let end = lines
+        .find(|(_, line)| line.trim_start().starts_with("===="))
+        .map_or(input.len(), |(start, line)| start + line.len());
+    Some((start, end))
 }
 
-/// The name and offset of the first line of `input` that is a module header,
-/// `----` dashes then `MODULE Name ----` after blanks.
-fn next_module_header(input: &str) -> Option<(Arc<str>, usize)> {
-    let mut offset = 0;
-    for line in input.split_inclusive('\n') {
-        let content = line.trim_start();
-        let rest = content.trim_start_matches('-');
-        if content.len() - rest.len() >= 4 && header_end(rest).is_some() {
-            let name = rest
-                .trim_start()
-                .strip_prefix("MODULE")?
-                .split(|c: char| c == '-' || c.is_whitespace())
-                .find(|word| !word.is_empty())?;
-            return Some((name.into(), offset + line.len() - content.len()));
-        }
-        offset += line.len();
+/// The module a line declares when it is a module header, `----` dashes then
+/// `MODULE Name ----` after blanks.
+fn header_name(line: &str) -> Option<&str> {
+    let content = line.trim_start();
+    let rest = content.trim_start_matches('-');
+    if content.len() - rest.len() < 4 {
+        return None;
     }
-    None
+    header_end(rest)?;
+    rest.trim_start()
+        .strip_prefix("MODULE")?
+        .split(|c: char| c == '-' || c.is_whitespace())
+        .find(|word| !word.is_empty())
 }
 
 /// The length of a module header's rest after its opening dashes,
@@ -1406,19 +1405,23 @@ mod tests {
     }
 
     #[test]
-    fn the_modules_after_the_first_are_found_past_nested_modules_and_text() {
-        let input = "---- MODULE M ----\n---- MODULE Inner ----\n====\n====\n\
-                     text ---- MODULE NotAHeader ----\n\
-                     ---- MODULE A ----\nx == \"====\"\n====\n\
-                     (* ---- MODULE InComment ---- *)\n\
-                     ------ MODULE B ------\n====\n";
-        let found: Vec<(String, usize)> = trailing_modules(input)
-            .into_iter()
-            .map(|(name, offset)| (name.to_string(), offset))
-            .collect();
-        let a = input.find("---- MODULE A").unwrap_or(0);
-        let b = input.find("------ MODULE B").unwrap_or(0);
-        assert_eq!(found, [("A".to_string(), a), ("B".to_string(), b)]);
+    fn a_module_is_read_from_its_first_header_to_the_next_closing_line() {
+        let input = "---- MODULE M ----\n====\n\
+                     ---- MODULE A ----\n---- MODULE B ----\nV == 1\n====\nAV == 0\n====\n\
+                     (*\n------ MODULE C ------\nW == \"====\n====\n*)\n\
+                     ---- MODULE B ----\nV == 2\n====\n";
+        let text = |name| module_text_bounds(input, name).map(|(start, end)| &input[start..end]);
+        assert_eq!(text("B"), Some("---- MODULE B ----\nV == 1\n====\n"));
+        assert_eq!(
+            text("A"),
+            Some("---- MODULE A ----\n---- MODULE B ----\nV == 1\n====\n")
+        );
+        assert_eq!(
+            text("C"),
+            Some("------ MODULE C ------\nW == \"====\n====\n")
+        );
+        assert_eq!(text("M"), None);
+        assert_eq!(text("D"), None);
     }
 
     #[test]
