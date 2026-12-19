@@ -99,7 +99,7 @@ The infix operators that bind tighter than the relations (`@@` through `^`), bui
 | `f[x \in S] == e`, `f[x \in S, y \in T] == e` | | Function definition at the top level or in a `LET`, recursion included; applying it evaluates only the points it needs, so `f[n \in Nat]` works |
 | `f[x]` | | Function application |
 | `f[a, b]` | | Application to several arguments, `f[<<a, b>>]`; `[f EXCEPT ![a, b] = e]` likewise |
-| `DOMAIN f` | | Function domain |
+| `DOMAIN f` | | Function domain. As in TLC, `DOMAIN` of a function constructor or definition builds the function, so an error in one of its values is raised (`DOMAIN [y \in {0} \|-> <<1>>[5]]` fails); the values are not evaluated for a recursive function definition or over a set TLC does not enumerate (`Nat`, `Int`, `STRING`, `Seq(S)`, or a filter, `SUBSET`, union, difference, product or intersection built from them, also through a definition, an `IF` or `CASE` branch, a `CHOOSE`, an instance or a cfg `S <- Def`); a function definition that reads no state is built once per run |
 | `[f EXCEPT ![a] = b]` | | Function update |
 | `@` | | Self-reference in EXCEPT |
 | `[S -> T]` | | Function set |
@@ -137,7 +137,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 |-------|-------------|
 | `IF P THEN e1 ELSE e2` | Conditional |
 | `CASE p1 -> e1 [] p2 -> e2` | Case expression |
-| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`) or an infix operator (`a \succ b == e`, `a ** b == e`) |
+| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`) or an infix operator (`a \succ b == e`, `a ** b == e`). A definition, or an operator argument, that fails to evaluate is an error only where the body reaches it, as in TLC, wherever the expression is evaluated: an action in the search or under `WF`/`SF`, `ENABLED`, an invariant or a property |
 
 ### State Operators
 | ASCII | Description |
@@ -305,7 +305,7 @@ With `--check-liveness`, a liveness property is checked against fair behaviors v
 
 The liveness graph models the implicit stuttering that `[][Next]_vars` always permits — every state gets a stutter self-loop, and weak/strong fairness rules out the cycles it would otherwise create. An agent that may stall forever therefore needs no explicit `\/ UNCHANGED vars` disjunct to be considered.
 
-Fairness follows TLC. `WF_v(A)` and `SF_v(A)` count only `A` steps that change the subscript `v`, so `WF_x(A)` is vacuous for an `A` that never changes `x`. Whether `A` is enabled in a state is decided from the action itself, as in TLC, so `A` can be enabled where the specification's next-state relation never takes it. A strongly connected set of states that enables `A` but never takes it can still contain a cycle that is fair to `SF_v(A)` by avoiding every `A`-enabled state; such cycles are found and checked. When a cfg defines the behavior with `SPECIFICATION` or `INIT`/`NEXT`, fairness comes only from the named `SPECIFICATION` (none with `INIT`/`NEXT`), never from other `*Spec` definitions in the module.
+Fairness follows TLC. `WF_v(A)` and `SF_v(A)` count only `A` steps that change the subscript `v`, so `WF_x(A)` is vacuous for an `A` that never changes `x`. Whether `A` is enabled in a state is decided from the action itself, as in TLC, so `A` can be enabled where the specification's next-state relation never takes it. Enabledness and the steps that take `A` evaluate `A` in its own order, as TLC does, so a `LET` definition or an operator argument of `A` that fails (`LET g == f[x, "Stationary"] IN x = 5 /\ g = 0 /\ ...` with `"Stationary"` outside `f`'s domain) is an error only in a state where `A` reaches it. A strongly connected set of states that enables `A` but never takes it can still contain a cycle that is fair to `SF_v(A)` by avoiding every `A`-enabled state; such cycles are found and checked. When a cfg defines the behavior with `SPECIFICATION` or `INIT`/`NEXT`, fairness comes only from the named `SPECIFICATION` (none with `INIT`/`NEXT`), never from other `*Spec` definitions in the module.
 
 ### Quantified Temporal Properties (legacy engine)
 

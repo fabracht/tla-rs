@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
@@ -325,6 +325,118 @@ pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
     VALUE_BOUND_NAMES.with(|names| names.borrow().contains(name))
 }
 
+/// A function definition, by name and the address of its body.
+pub(crate) type FunctionKey = (Arc<str>, usize);
+
+/// A function definition that reads no state, with the values of the names it
+/// reads from the environment (constants, and the bound variables and operator
+/// parameters around a `LET` definition).
+pub(crate) type BuiltFunction = (FunctionKey, Vec<Value>);
+
+thread_local! {
+    static SUBSTITUTED_CONSTANTS: RefCell<BTreeMap<Arc<str>, Arc<str>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Records the constants the cfg substitutes by a definition (`S <- Pos`) for
+/// the run, by name and the definition's name.
+pub fn set_substituted_constants(substituted: BTreeMap<Arc<str>, Arc<str>>) {
+    SUBSTITUTED_CONSTANTS.with(|known| *known.borrow_mut() = substituted);
+}
+
+/// The definition the cfg substitutes for the constant `name`, if any.
+pub(crate) fn substituted_constant(name: &Arc<str>) -> Option<Arc<str>> {
+    SUBSTITUTED_CONSTANTS.with(|known| known.borrow().get(name).cloned())
+}
+
+thread_local! {
+    static CONSTANT_FUNCTIONS: RefCell<BTreeMap<FunctionKey, bool>> = const { RefCell::new(BTreeMap::new()) };
+    static BUILT_FUNCTIONS: RefCell<BTreeSet<BuiltFunction>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// Whether the function definition `key` reads no state, decided by `reads_no_state`
+/// the first time it is asked in a run.
+pub(crate) fn constant_function(key: &FunctionKey, reads_no_state: impl FnOnce() -> bool) -> bool {
+    if let Some(constant) = CONSTANT_FUNCTIONS.with(|known| known.borrow().get(key).copied()) {
+        return constant;
+    }
+    let constant = reads_no_state();
+    CONSTANT_FUNCTIONS.with(|known| known.borrow_mut().insert(key.clone(), constant));
+    constant
+}
+
+/// Whether `DOMAIN` built the constant function `built` without an error in this run.
+pub(crate) fn constant_function_built(built: &BuiltFunction) -> bool {
+    BUILT_FUNCTIONS.with(|known| known.borrow().contains(built))
+}
+
+/// Records that `DOMAIN` built the constant function `built` without an error.
+pub(crate) fn note_constant_function_built(built: BuiltFunction) {
+    BUILT_FUNCTIONS.with(|known| known.borrow_mut().insert(built));
+}
+
+thread_local! {
+    static DEFERRED_ERRORS: RefCell<Vec<(Arc<str>, EvalError)>> = const { RefCell::new(Vec::new()) };
+    static DEFERRED_ERRORS_MADE: Cell<u64> = const { Cell::new(0) };
+}
+
+const DEFERRED_ERROR_MARK: &str = "$failed";
+
+/// A name derived from `base` that no other deferred error and no source
+/// identifier has, since a source identifier cannot contain `$`.
+pub(crate) fn deferred_error_name(base: &str) -> Arc<str> {
+    let made = DEFERRED_ERRORS_MADE.with(|made| {
+        let next = made.get().wrapping_add(1);
+        made.set(next);
+        next
+    });
+    Arc::from(format!("{base}{DEFERRED_ERROR_MARK}{made}"))
+}
+
+struct TruncateDeferredErrors(usize);
+
+impl Drop for TruncateDeferredErrors {
+    fn drop(&mut self) {
+        DEFERRED_ERRORS.with(|errors| errors.borrow_mut().truncate(self.0));
+    }
+}
+
+/// `body` run with each error of `errors` held under its name, which then
+/// evaluates to that error ([`deferred_error`]), so an operator argument or a
+/// `LET` definition that failed is an error only where `body` uses it, as in TLC.
+pub(crate) fn with_deferred_errors<T>(
+    errors: Vec<(Arc<str>, EvalError)>,
+    body: impl FnOnce() -> T,
+) -> T {
+    if errors.is_empty() {
+        return body();
+    }
+    let held = DEFERRED_ERRORS.with(|held| {
+        let mut held = held.borrow_mut();
+        let len = held.len();
+        held.extend(errors);
+        len
+    });
+    let truncate = TruncateDeferredErrors(held);
+    let result = body();
+    drop(truncate);
+    result
+}
+
+/// The error held under `name` by an enclosing [`with_deferred_errors`].
+pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
+    if !name.contains(DEFERRED_ERROR_MARK) {
+        return None;
+    }
+    DEFERRED_ERRORS.with(|errors| {
+        errors
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(held, _)| held.as_ref() == name)
+            .map(|(_, error)| error.clone())
+    })
+}
+
 thread_local! {
     static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
     static CHECKS_DEADLOCK: Cell<bool> = const { Cell::new(true) };
@@ -402,6 +514,9 @@ pub fn set_random_seed(seed: u64) {
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
+    CONSTANT_FUNCTIONS.with(|known| known.borrow_mut().clear());
+    BUILT_FUNCTIONS.with(|known| known.borrow_mut().clear());
+    SUBSTITUTED_CONSTANTS.with(|known| known.borrow_mut().clear());
 }
 
 pub fn update_checker_stats(stats: CheckerStats) {

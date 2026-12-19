@@ -67,6 +67,16 @@ fn bounded_set_kind(set: &Arc<BTreeSet<Value>>) -> Option<BoundedSet> {
     }
 }
 
+/// Whether `value` is `Nat` or `Int`: the bounded set the search uses for it,
+/// or the infinite set under `--symbolic-integers`.
+pub(crate) fn is_nat_or_int(value: &Value) -> bool {
+    match value {
+        Value::IntSet(_) => true,
+        Value::Set(set) => bounded_set_kind(set).is_some(),
+        _ => false,
+    }
+}
+
 fn may_be_bounded(set: &BTreeSet<Value>) -> bool {
     let len = set.len() as i64;
     len == BOUND + 1 || len == 2 * BOUND + 1
