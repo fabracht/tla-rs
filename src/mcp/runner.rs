@@ -818,7 +818,7 @@ fn summarize_spec(spec: &Spec, domains: &Env) -> SpecSummary {
         definition_count: spec
             .definitions
             .keys()
-            .filter(|name| !crate::config::is_value_definition(name))
+            .filter(|name| crate::config::is_declared_definition(name))
             .count(),
     }
 }

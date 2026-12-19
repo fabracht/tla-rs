@@ -362,7 +362,7 @@ fn closed_over(expr: &Expr, env: &Env) -> Expr {
 /// reading it fails, as in TLC; otherwise the state variables are taken to be the
 /// names the environment holds a next-state value for.
 fn in_next_state(
-    name: &Arc<str>,
+    name: &dyn std::fmt::Display,
     env: &mut Env,
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
@@ -732,6 +732,9 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         }
 
         Expr::EnabledOp(action) => enabled_op_value(action, env, defs),
+        Expr::InstanceEnabled(bindings, action) => {
+            instance_enabled_value(bindings, action, env, defs)
+        }
 
         Expr::QualifiedCall(instance_expr, op, args) => match instance_expr.as_ref() {
             Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|inst_ref| {
@@ -869,7 +872,8 @@ fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Val
                 function_value_anew(Some(name), &definition, env, defs)
             });
         }
-        return in_next_state(name, env, |env| eval(body, env, defs));
+        let shown = crate::substitution::PrimedName { name, body };
+        return in_next_state(&shown, env, |env| eval(body, env, defs));
     }
     if let Some(value) = env.get(name)
         && super::global_state::is_rigid_name(name)
@@ -1599,7 +1603,7 @@ fn custom_op_value(
         if params.len() != 2 {
             return Err(EvalError::domain_error(format!(
                 "infix operator {} is defined with {} parameters, expected 2",
-                crate::ast::infix_display(name),
+                crate::ast::infix_display(crate::ast::definition_display(name)),
                 params.len()
             )));
         }
@@ -2494,28 +2498,77 @@ fn diamond_action_value(
 }
 
 fn enabled_op_value(action: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let Some(vars) = super::global_state::state_vars_in_scope() else {
-        return Err(EvalError::domain_error(
+    let vars = enabled_state_vars()?;
+    let current = current_state(&vars, env, defs)?;
+    action_enabled(action, &current, &vars, env, defs)
+}
+
+/// The state variables `ENABLED` reads, or an error outside a check.
+fn enabled_state_vars() -> Result<Vec<Arc<str>>> {
+    super::global_state::state_vars_in_scope().ok_or_else(|| {
+        EvalError::domain_error(
             "ENABLED can be evaluated only in an invariant, a PROPERTY, or a liveness \
              check, not while generating states",
-        ));
-    };
-    let mut values = Vec::with_capacity(vars.len());
-    for var in &vars {
-        values.push(
+        )
+    })
+}
+
+/// The values `env` gives `vars`.
+fn current_state(vars: &[Arc<str>], env: &Env, defs: &Definitions) -> Result<crate::ast::State> {
+    let values = vars
+        .iter()
+        .map(|var| {
             env.get(var)
                 .cloned()
-                .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))?,
-        );
-    }
-    let current = crate::ast::State { values };
+                .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))
+        })
+        .collect::<Result<Vec<Value>>>()?;
+    Ok(crate::ast::State { values })
+}
+
+fn action_enabled(
+    action: &Expr,
+    current: &crate::ast::State,
+    vars: &[Arc<str>],
+    env: &Env,
+    defs: &Definitions,
+) -> Result<Value> {
     let enabled = match action {
         Expr::DiamondAction(action, subscript) => {
-            super::state::is_angle_action_enabled(action, subscript, &current, &vars, env, defs)?
+            super::state::is_angle_action_enabled(action, subscript, current, vars, env, defs)?
         }
-        _ => super::state::is_action_enabled(action, &current, &vars, env, defs)?,
+        _ => super::state::is_action_enabled(action, current, vars, env, defs)?,
     };
     Ok(Value::Bool(enabled))
+}
+
+/// [`Expr::InstanceEnabled`]: `ENABLED` of `action` over the state variables in
+/// scope and the instanced module's variables `bindings` names, each holding the
+/// value of its expression in the current state. A module variable named like a
+/// state variable is that variable, as `ENABLED` binds primed variables by name
+/// in TLC: its prime in an argument is the module variable's.
+fn instance_enabled_value(
+    bindings: &[(Arc<str>, Expr)],
+    action: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let state_vars = enabled_state_vars()?;
+    let mut current = current_state(&state_vars, env, defs)?;
+    let mut vars = state_vars;
+    for (name, value) in bindings {
+        let value = eval(value, env, defs)?;
+        match vars.iter().position(|var| var == name) {
+            Some(index) => current.values[index] = value,
+            None => {
+                current.values.push(value);
+                vars.push(name.clone());
+            }
+        }
+    }
+    super::global_state::with_state_vars(&vars, || {
+        action_enabled(action, &current, &vars, env, defs)
+    })
 }
 
 /// The argument of a function application: an expression to evaluate, or a

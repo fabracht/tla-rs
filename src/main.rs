@@ -1058,7 +1058,7 @@ fn main() -> ExitCode {
             "  Definitions: {} declared",
             spec.definitions
                 .keys()
-                .filter(|name| !tla_checker::config::is_value_definition(name))
+                .filter(|name| tla_checker::config::is_declared_definition(name))
                 .count()
         );
 

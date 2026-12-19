@@ -29,6 +29,7 @@ pub struct ParameterizedInstance {
     pub params: Vec<Arc<str>>,
     pub module_defs: Definitions,
     pub substitutions: Vec<(Arc<str>, Expr)>,
+    pub abstraction: Option<crate::substitution::InstanceAbstraction>,
 }
 
 pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
@@ -69,9 +70,10 @@ pub use self::state::{
 
 pub(crate) use self::ast_utils::{
     calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref, defines_temporal,
-    evaluation_is_observable, expr_contains, expr_references, mentions_enabled,
-    parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
-    refers_through_definitions, uses_run_dependent_builtin,
+    evaluation_is_observable, expr_contains, expr_references, format_expr_brief, mentions_enabled,
+    names_let_instance, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
+    references_state, refers_through_definitions, refers_to_let_instance,
+    uses_run_dependent_builtin,
 };
 pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
@@ -134,7 +136,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
     param_inst: &ParameterizedInstance,
     inst_arg_exprs: Vec<Expr>,
 ) -> Definitions {
-    use crate::substitution::{apply_substitutions, substitute_expr};
+    use crate::substitution::{apply_instance_substitutions, substitute_expr};
 
     let param_subs: Vec<(Arc<str>, Expr)> = param_inst
         .params
@@ -151,7 +153,11 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
 
     let mut all_subs = param_subs;
     all_subs.extend(substituted_subs);
-    apply_substitutions(&param_inst.module_defs, &all_subs)
+    apply_instance_substitutions(
+        &param_inst.module_defs,
+        &all_subs,
+        param_inst.abstraction.as_ref(),
+    )
 }
 
 #[cfg(test)]
