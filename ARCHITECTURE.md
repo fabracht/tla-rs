@@ -229,8 +229,8 @@ A recursive-descent parser. Expression precedence, lowest to highest (`parser/ex
 2. `\/` (aligned bullet lists and labels `l :: e`)
 3. `/\` (aligned bullet lists)
 4. relations (`parse_comparison`): `=`, `#`, `<`, `<=`, `>`, `>=`, `\in`, `\notin`, `\subseteq`, …, and user-defined relations such as `\prec`
-5. terms (`parse_term`): every infix operator from `@@` to `^`, built-in or user-defined, nested by its SANY precedence range from `parser/precedence.rs` (an operand of `P` takes `Q` only when `P`'s range lies below `Q`'s, so `..` binds tighter than `\cup` and `*` tighter than `%`); a combination SANY rejects is a precedence conflict reported by the operator segment
-6. prefix: `~`, `-`, `DOMAIN`, `SUBSET`, `UNION`, `ENABLED`, `[]`, `<>`, …
+5. terms (`parse_term`): every infix operator from `@@` to `^`, built-in or user-defined, nested by its SANY precedence range from `parser/precedence.rs` (an operand of `P` takes `Q` only when `P`'s range lies below `Q`'s, so `..` binds tighter than `\cup` and `*` tighter than `%`); a combination SANY rejects is a precedence conflict reported by the operator segment. A term's operands (`parse_term_operand`) include the prefix `-`, `DOMAIN`, `SUBSET` and `UNION`, which take only the infix operators above their own SANY range (`-a * b` is `-(a * b)`)
+6. other prefix operators: `~`, `ENABLED`, `[]`, `<>`, …
 7. postfix: `'`, `[...]`, `.field`, `^+`, `^*`, `!`
 
 Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
