@@ -34,7 +34,7 @@ pub struct ParameterizedInstance {
 pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
 
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
-pub use self::context::{eval_with_context, eval_with_instances};
+pub use self::context::eval_with_context;
 pub use self::core::eval;
 
 /// [`eval`] with comparisons of values of different kinds FALSE instead of TLC's

@@ -31,6 +31,8 @@ impl Parser {
             Token::BagAdd => Some(Arc::from("oplus")),
             Token::BagSub => Some(Arc::from("ominus")),
             Token::Concat => Some(Arc::from("o")),
+            Token::Ampersand => Some(Arc::from("&")),
+            Token::Pipe => Some(Arc::from("|")),
             Token::ColonGt => Some(Arc::from(":>")),
             Token::AtAt => Some(Arc::from("@@")),
             Token::Slash => Some(Arc::from("/")),
@@ -669,13 +671,29 @@ impl Parser {
             .any(|token| *token == wanted)
     }
 
-    /// The number of comma-separated items from `start` to `end`.
+    /// The number of comma-separated items from `start` to `end`. A comma
+    /// between a quantifier, `CHOOSE` or `LAMBDA` and its `:` separates the names
+    /// it binds (`\A a, b \in S : P`), not items.
     pub(super) fn top_level_items(&self, start: usize, end: usize) -> usize {
         match end > start {
             true => {
                 1 + self
                     .top_level_tokens(start, end)
-                    .filter(|token| **token == Token::Comma)
+                    .scan(0usize, |open_binders, token| {
+                        let separates = *open_binders == 0 && *token == Token::Comma;
+                        match token {
+                            Token::Forall | Token::Exists | Token::Choose | Token::Lambda => {
+                                *open_binders += 1
+                            }
+                            Token::CustomOp(name) if matches!(name.as_ref(), "AA" | "EE") => {
+                                *open_binders += 1
+                            }
+                            Token::Colon => *open_binders = open_binders.saturating_sub(1),
+                            _ => {}
+                        }
+                        Some(separates)
+                    })
+                    .filter(|separates| *separates)
                     .count()
             }
             false => 0,

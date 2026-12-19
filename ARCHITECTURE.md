@@ -87,7 +87,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `walk.rs` | Default successor/initial-state engine: continuation-passing walk of `Init`/`Next` (a port of TLC's `getNextStates`); also the `ENABLED` walk |
 | `enumerate.rs`, `candidates.rs`, `init.rs` | Legacy candidate-inference engine (selected with `TLA_ENGINE=inference`), dispatch to the walker, guard extraction for the interactive mode |
 | `state.rs` | `next_states`, `next_states_with_guards`, `is_action_enabled`, `is_angle_action_enabled`, `angle_action_enabled_in` |
-| `context.rs` | `eval_with_context` (evaluation with state variables in scope), `eval_with_instances` |
+| `context.rs` | `eval_with_context` (evaluation with state variables in scope) |
 | `recursive.rs` | Recursive function definitions, memoized through a thread-local stack of active functions |
 | `global_state.rs` | Thread-locals: resolved and parameterized instances, TLCGet/TLCSet state, checker statistics, RNG seed, state variables in scope, `SYMBOLIC_INTEGERS`, enumeration caps |
 | `combinatorics.rs` | Permutations, k-combinations, sub-bag enumeration, `SUBSET` with cardinality constraints |

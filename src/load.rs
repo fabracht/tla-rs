@@ -62,13 +62,12 @@ pub fn prepare_from_path_with_engine(
             span: err.span,
         })?;
     let module_parses = crate::modules::SharedModuleParses::begin();
-    crate::modules::merge_extended_declarations(&mut spec, spec_path).map_err(|message| {
-        PrepareError::Parse {
-            message,
-            span: None,
-        }
+    let (mut warnings, merged) =
+        crate::modules::merge_root_declarations(&mut spec, spec_path, parse_warnings);
+    merged.map_err(|message| PrepareError::Parse {
+        message,
+        span: None,
     })?;
-    let mut warnings = crate::modules::merged_warnings(&spec, parse_warnings);
     warnings.extend(
         spec.unparsed_extended_definitions()
             .map(|unparsed| Spanned::new(unparsed.to_string(), Span::default())),

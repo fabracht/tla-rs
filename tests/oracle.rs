@@ -506,6 +506,122 @@ fn test_should_pass_let_infix_definitions_on_both_engines() {
     }
 }
 
+/// `\circ` is `\o`: on sequences and strings, at its precedence, in prefix form,
+/// defined under either name and used under the other, and as an operator
+/// parameter. `&`, `&&` and `|` are user-definable infix operators with SANY's
+/// precedence and associativity, defined at the top level, `LOCAL`, in a `LET`,
+/// in an extended or instanced module, applied in prefix form `&(a, b)` and
+/// `I!&(a, b)`, and as an operator parameter. In prefix form `-(a, b)` is
+/// `a - b`, and an argument may bind names (`=(\A a, b \in S : P, TRUE)`);
+/// `I!+(a, b)` and `I!\o(a, b)` apply the standard operators the instanced
+/// module extends (#523), and `I!\prec(a, b)`, `P(0)!\prec(a, b)` and
+/// `I!**(a, b)` the module's infix definitions (#476) (TLC: no error, distinct
+/// states as listed), under both engines.
+#[test]
+fn test_should_pass_circ_and_ampersand_on_both_engines() {
+    for (fixture, distinct) in [
+        ("circ_sequences", 3),
+        ("circ_defined", 1),
+        ("o_defined_used_as_circ", 1),
+        ("circ_operator_parameter", 1),
+        ("ampersand_infix", 3),
+        ("ampersand_let_local", 1),
+        ("ampersand_extends", 1),
+        ("ampersand_instance", 1),
+        ("prefix_form_arguments", 1),
+        ("qualified_standard_infix", 1),
+        ("qualified_custom_infix", 1),
+    ] {
+        let path = format!("test_cases/should_pass/circ_and_ampersand/{fixture}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.states_explored == distinct),
+                "{fixture} (inference engine: {inference}): TLC finds {distinct} distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `Op!+(a, b)` where `Op` is not an instance, `I!+(a, b)` where the module of
+/// `I` does not import Naturals, and `I!op(a, b)` where it has `op` only from a
+/// `LOCAL INSTANCE` or a `LOCAL` definition, are errors, as in SANY ("Unknown
+/// operator: `Nope!+'", "Cannot find label `+'", "Unknown operator: `I!\o'"),
+/// under both engines; the module's own uses of
+/// its `LOCAL` operators still apply them (TLC: 1 distinct state).
+#[test]
+fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
+    let fixture = |name: &str| format!("test_cases/should_error/qualified_symbol/{name}.tla");
+    for (name, message) in [
+        ("undeclared_instance", "instance Nope not found"),
+        ("record_prefix", "qualified call requires instance name"),
+        (
+            "local_instance_symbol",
+            "operator o not found in instance I",
+        ),
+        (
+            "local_infix_definition",
+            "operator prec not found in instance I",
+        ),
+        (
+            "local_symbol_parameterized",
+            "operator o not found in instance I",
+        ),
+        (
+            "standard_module_not_imported",
+            "operator + not found in instance I",
+        ),
+    ] {
+        for (inference, result) in check_on_both_engines(&fixture(name)) {
+            assert!(
+                matches!(&result, CheckResult::InvariantError(error, ..) if error.to_string().contains(message)),
+                "{name} (inference engine: {inference}): SANY rejects it, expected `{message}`, got: {result:?}"
+            );
+        }
+    }
+    for (inference, result) in check_on_both_engines(&fixture("local_definitions_used_inside")) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "inference engine: {inference}: TLC finds 1 distinct state, got: {result:?}"
+        );
+    }
+}
+
+/// A root that uses `|` defined by the module it extends fails to parse until
+/// it is parsed again knowing `|`: no warning of the first parse survives.
+#[test]
+fn test_no_warning_for_an_infix_symbol_the_spec_extends() {
+    let prepared = tla_checker::load::prepare_from_path(
+        Path::new("test_cases/should_pass/circ_and_ampersand/ampersand_extends.tla"),
+        None,
+        &[],
+    )
+    .expect("the spec loads");
+    let warnings: Vec<&str> = prepared
+        .warnings
+        .iter()
+        .map(|warning| warning.value.as_str())
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// `&` and `|` defined as infix operators conflict in precedence with `*` and `+`
+/// as in SANY ("Precedence conflict between ops & ... and *").
+#[test]
+fn test_should_error_infix_symbol_precedence_conflict() {
+    assert_rejected_definitions(
+        "infix_symbol_precedence_conflict",
+        &[
+            (
+                "AmpersandTimes",
+                "precedence conflict between `&` and `*`",
+                6,
+                21,
+            ),
+            ("PlusPipe", "precedence conflict between `+` and `|`", 7, 15),
+        ],
+    );
+}
+
 /// A `LET` infix operator `\o` and an operator `o(p, q)` of the same `LET` or of
 /// the module are different operators (TLC: no error), under both engines.
 #[test]

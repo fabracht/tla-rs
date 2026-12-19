@@ -29,7 +29,7 @@ impl InfixLevel {
             "..." => Self::Range,
             "++" | "oplus" => Self::Sum,
             "--" | "ominus" => Self::Difference,
-            "**" | "/" | "//" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
+            "**" | "/" | "//" | "&" | "&&" | "odot" | "oslash" | "otimes" => Self::Product,
             "^^" => Self::Power,
             _ => Self::Additive,
         }
@@ -805,7 +805,7 @@ impl Parser {
 
     fn parse_multiplicative(&mut self) -> Result<Expr> {
         let first = match self.peek() {
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 self.parse_negated_product()?
             }
@@ -816,7 +816,7 @@ impl Parser {
 
     fn parse_negated_product(&mut self) -> Result<Expr> {
         let operand = match self.peek() {
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 self.parse_negated_product()?
             }
@@ -918,7 +918,7 @@ impl Parser {
                 let expr = self.parse_unary()?;
                 Ok(Expr::Not(Box::new(expr)))
             }
-            Token::Minus => {
+            Token::Minus if !self.at_infix_operator_call() => {
                 self.advance_operator(Fixity::Prefix)?;
                 let expr = self.parse_unary()?;
                 Ok(Expr::Neg(Box::new(expr)))
@@ -1341,6 +1341,29 @@ impl Parser {
         Ok(expr)
     }
 
+    /// The name `I!op` gives an infix operator of the standard modules that a
+    /// module cannot define in tla-rs (`+` of Naturals, `\sqsubseteq` of Bags):
+    /// the instance resolves it to the standard operator when its module imports
+    /// that standard module.
+    fn standard_module_infix(token: &Token) -> Option<Arc<str>> {
+        let name = match token {
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Caret => "^",
+            Token::Lt => "<",
+            Token::Gt => ">",
+            Token::Le => "leq",
+            Token::Ge => "geq",
+            Token::Mod => "%",
+            Token::Div => "div",
+            Token::DotDot => "..",
+            Token::SqSubseteq => "sqsubseteq",
+            _ => return None,
+        };
+        Some(Arc::from(name))
+    }
+
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {
         if *self.peek_n(1) == Token::Colon {
             self.check_selected_operator(self.pos)?;
@@ -1349,7 +1372,15 @@ impl Parser {
             return Ok(expr);
         }
         self.expect(Token::Bang)?;
-        let op_name = self.expect_ident()?;
+        let symbol =
+            Self::infix_op_name(self.peek()).or_else(|| Self::standard_module_infix(self.peek()));
+        let op_name = match symbol {
+            Some(symbol) => {
+                self.advance();
+                symbol
+            }
+            None => self.expect_ident()?,
+        };
         let mut args = Vec::new();
         if *self.peek() == Token::LParen {
             self.advance();
