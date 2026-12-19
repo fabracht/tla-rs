@@ -192,6 +192,20 @@ fn validate_reports_unparsed_definitions_in_definition_order() {
 }
 
 #[test]
+fn validate_counts_the_definitions_an_unnamed_instance_declares_once() {
+    let output = validate(
+        "test_cases/should_pass/nested_instance_enabled",
+        "EnabledUnnamed.tla",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Definitions: 9 declared"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn validate_does_not_warn_about_an_infix_symbol_the_spec_extends() {
     let output = validate(
         "test_cases/should_pass/circ_and_ampersand",

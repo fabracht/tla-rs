@@ -451,6 +451,13 @@ pub enum Expr {
     BoxAction(Box<Expr>, Box<Expr>),
     DiamondAction(Box<Expr>, Box<Expr>),
     EnabledOp(Box<Expr>),
+    /// `ENABLED A` written in an instanced module: as in TLA+, `ENABLED` binds
+    /// the instanced module's own variables, not those of the expressions the
+    /// instance maps them to. Each pair names one of them, by a fresh name or by
+    /// the name of the state variable it shares its name with, and the
+    /// expression giving its value in the current state; `A` refers to these
+    /// names, and its steps may give them any next value.
+    InstanceEnabled(Vec<(Arc<str>, Expr)>, Box<Expr>),
 
     QualifiedCall(Box<Expr>, Arc<str>, Vec<Expr>),
 
@@ -619,9 +626,21 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')
-        .map(|part| part.split('@').next().unwrap_or(part))
+        .map(|part| part.split(['@', '#']).next().unwrap_or(part))
+        .map(crate::substitution::InstanceAbstraction::written_key)
         .collect::<Vec<_>>()
         .join("!")
+}
+
+/// The name the definition under `key` is written by: `key` without the
+/// instance of an [`instance_key`] and without the suffix of an abstract copy
+/// ([`crate::substitution::InstanceAbstraction::abstract_key`]).
+pub fn definition_display(key: &str) -> &str {
+    let key = crate::substitution::InstanceAbstraction::written_key(key);
+    match key.split_once('.') {
+        Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
+        _ => key,
+    }
 }
 
 /// The name under which a substitution renames the infix operator `\name`,
@@ -1418,19 +1437,23 @@ impl Normalizer<'_> {
             let message = || {
                 format!(
                     "`{name}!{op}` has a fairness condition or ENABLED over the variables of an \
-                     instance that maps them to expressions rather than to distinct variables; \
-                     TLA+ evaluates ENABLED there over the instance's variables, which tla-rs \
-                     does not support yet"
+                     instance that maps them to expressions rather than to distinct variables, \
+                     through an instance a LET declares, which tla-rs does not support yet"
                 )
             };
             let refers = |pred: &dyn Fn(&Expr) -> bool| {
                 crate::eval::refers_through_definitions(body, &merged, pred)
             };
-            if refers(&|e| matches!(e, Expr::EnabledOp(_))) {
+            let through_let_instance =
+                |action: &Expr| crate::eval::refers_to_let_instance(action, &merged);
+            if refers(&|e| matches!(e, Expr::EnabledOp(action) if through_let_instance(action))) {
                 self.unsupported.borrow_mut().get_or_insert_with(message);
                 return call.clone();
             }
-            if refers(&|e| matches!(e, Expr::WeakFairness(..) | Expr::StrongFairness(..))) {
+            if refers(&|e| {
+                matches!(e, Expr::WeakFairness(_, action) | Expr::StrongFairness(_, action)
+                    if through_let_instance(action))
+            }) {
                 self.unsupported_liveness
                     .borrow_mut()
                     .get_or_insert_with(message);
@@ -1442,8 +1465,9 @@ impl Normalizer<'_> {
             .filter_map(|key| {
                 let name = key.strip_prefix(&*prefix)?;
                 let call = Expr::QualifiedCall(instance.clone(), name.into(), Vec::new());
-                Some((key.clone(), call))
+                Some([(key.clone(), call.clone()), (infix_key(key), call)])
             })
+            .flatten()
             .collect();
         let body = crate::substitution::substitute_expr(body, &qualified);
         let arguments: Vec<(Arc<str>, Expr)> =

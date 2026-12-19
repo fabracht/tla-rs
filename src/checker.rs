@@ -913,7 +913,7 @@ pub fn resolve_spec_instances(
                 .chain(std::iter::once(inst.module_name.clone()))
                 .collect();
             pending.extend(
-                declared_instances(&inst, module, &registry)
+                declared_instances(&inst, module, &registry, &spec.vars)
                     .into_iter()
                     .map(|nested| (nested, within.clone())),
             );
@@ -922,7 +922,12 @@ pub fn resolve_spec_instances(
     }
     let interfaces =
         crate::modules::instance_interfaces(&instances, spec_path, &spec.operator_overrides);
-    Ok(resolve_instance_list(&instances, &registry, &interfaces))
+    Ok(resolve_instance_list(
+        &instances,
+        &spec.vars,
+        &registry,
+        &interfaces,
+    ))
 }
 
 /// The constants and definitions of `spec` once its modules are loaded and its
@@ -996,7 +1001,15 @@ pub fn prepare_spec(
     {
         match resolve_spec_instances(spec, spec_path, quiet)? {
             Ok((static_instances, param_instances, instance_vars)) => {
-                let total = static_instances.len() + param_instances.len();
+                let total = static_instances
+                    .keys()
+                    .chain(param_instances.keys())
+                    .filter(|alias| {
+                        !alias
+                            .split('!')
+                            .any(crate::substitution::InstanceAbstraction::is_abstract_key)
+                    })
+                    .count();
                 if total > 0 && !quiet {
                     eprintln!("  Resolved {} instance(s)", total);
                 }
@@ -4173,7 +4186,10 @@ pub fn format_eval_error(err: &EvalError) -> String {
             var, source, var
         ),
         EvalError::UndefinedVar { name, suggestion, .. } => {
-            let mut msg = format!("undefined variable `{}`", name);
+            let mut msg = format!(
+                "undefined variable `{}`",
+                crate::substitution::InstanceAbstraction::written_variable(name)
+            );
             if let Some(s) = suggestion {
                 msg.push_str(&format!("\n  help: did you mean `{}`?", s));
             }
@@ -4225,7 +4241,10 @@ pub fn eval_error_to_diagnostic(err: &EvalError) -> crate::diagnostic::Diagnosti
         EvalError::UndefinedVar {
             name, suggestion, ..
         } => {
-            let mut diag = Diagnostic::error(format!("undefined variable `{}`", name));
+            let mut diag = Diagnostic::error(format!(
+                "undefined variable `{}`",
+                crate::substitution::InstanceAbstraction::written_variable(name)
+            ));
             if let Some(s) = suggestion {
                 diag = diag.with_help(format!("did you mean `{}`?", s));
             }

@@ -8712,22 +8712,321 @@ fn test_qualified_name_as_action_subscript() {
     }
 }
 
+/// `ENABLED` and fairness written in an instanced module bind the module's own
+/// variables, also when the `WITH` maps them to expressions (#533): TLC finds no
+/// error in each of these refinements, with 4 distinct states.
 #[test]
-fn test_should_error_fairness_of_an_instance_mapping_variables_to_expressions() {
-    let path = "test_cases/should_error/refinement_instance/RefinementMappedFairness.tla";
-    match check_with_engine(path, tla_checker::checker::LivenessEngine::Tableau) {
-        CheckResult::LivenessError(error, _) => {
-            let message = tla_checker::checker::format_eval_error(&error.error);
-            assert!(
-                message.contains("over the instance's variables"),
-                "{message}"
-            );
-            assert_eq!(error.property.as_deref(), Some("Refinement"));
+fn test_should_pass_fairness_of_an_instance_mapping_variables_to_expressions() {
+    let cases = [
+        "RefinementExprFair",
+        "RefinementTuple",
+        "RefinementWeakFairness",
+        "RefinementParameterizedExpr",
+    ];
+    for name in cases {
+        let path = format!("test_cases/should_pass/refinement_instance/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4, "{name}"),
+            other => panic!("{name}: TLC finds no error, got: {other:?}"),
         }
-        other => panic!(
-            "TLC reports Refinement violated by stuttering, which needs ENABLED over the instance's variables, got: {other:?}"
-        ),
     }
+}
+
+/// The fairness of the abstract spec is enabled over its own variables but never
+/// taken, or (`RefinementStrongFairness`) enabled infinitely often and never
+/// taken: TLC reports `Refinement` violated (#533). In `RefinementShadowedLet*`
+/// the action names an operator parameter, a quantified name or a `LET` name
+/// `Foo`, also of a `RECURSIVE` operator the action calls, which shadows the
+/// module's definition `Foo` of an instance a `LET` declares, so the fairness
+/// is not over that instance. In `RefinementInfix` the action applies an infix
+/// operator of the module.
+#[test]
+fn test_should_violate_fairness_of_an_instance_mapping_variables_to_expressions() {
+    let cases = [
+        "RefinementMappedFairness",
+        "RefinementUnnamed",
+        "RefinementRecord",
+        "RefinementStrongFairness",
+        "RefinementParameterizedConstant",
+        "RefinementShadowedLetParameter",
+        "RefinementShadowedLetQuantifier",
+        "RefinementShadowedLetLet",
+        "RefinementShadowedLetUnnamed",
+        "RefinementShadowedLetRecursive",
+        "RefinementInfix",
+    ];
+    for name in cases {
+        let path = format!("test_cases/should_violate/refinement_instance/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::LivenessViolation(violation, _) => {
+                assert_eq!(violation.property, "Refinement", "{name}")
+            }
+            other => panic!("{name}: TLC reports Refinement violated, got: {other:?}"),
+        }
+    }
+}
+
+/// `ENABLED` in an instanced module, read through an invariant or an operator
+/// argument, binds the module's own variables (#533), also in an infix
+/// operator's definition (`EnabledInfix`), and leaves a constant named like an
+/// infix operator of the module to its substitution
+/// (`EnabledConstantNamedLikeOperator`, `CONSTANT prec` with `a \prec b`), and
+/// an operator parameter, quantified name or `LET` name to its binder where the
+/// module defines that name later, as an instance a `LET` declares or otherwise
+/// (`EnabledBoundNamedLikeDefinition`). TLC finds no error, with these distinct
+/// states.
+#[test]
+fn test_should_pass_enabled_over_the_variables_of_an_instance() {
+    for (name, states) in [
+        ("EnabledFunction", 3),
+        ("EnabledConstant", 3),
+        ("PrimedArgument", 4),
+        ("EnabledInfix", 3),
+        ("EnabledConstantNamedLikeOperator", 3),
+        ("EnabledBoundNamedLikeDefinition", 3),
+    ] {
+        let path = format!("test_cases/should_pass/instance_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}: TLC finds no error, got: {other:?}"),
+        }
+    }
+}
+
+/// TLC reports the invariant violated by a trace of this length: `ENABLED` in
+/// the instanced module is true where its variables may take any next value
+/// (#533), except over an instance a `LET` declares, where the `WITH`
+/// substitutions are applied first, so that `EnabledLetInstanceOutside` asks
+/// whether `0' = 0 + 1` can hold, and `EnabledLetInstanceInside`, with the
+/// `LET` inside the `ENABLED`, whether `0' = 0 + 1 /\ ~ENABLED (0' = 0 + 1)`
+/// can.
+#[test]
+fn test_should_violate_enabled_over_the_variables_of_an_instance() {
+    for (name, trace) in [
+        ("EnabledMappedToConstant", 1),
+        ("EnabledNested", 2),
+        ("EnabledLetInstanceOutside", 1),
+        ("EnabledLetInstanceInside", 1),
+    ] {
+        let path = format!("test_cases/should_violate/instance_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantViolation(counterexample, _) => {
+                assert_eq!(counterexample.trace.len(), trace, "{name}")
+            }
+            other => panic!("{name}: TLC reports the invariant violated, got: {other:?}"),
+        }
+    }
+}
+
+/// `ENABLED` written in an instanced module whose action is that of an instance
+/// the module itself declares (`ENABLED J!ANext` with `J == INSTANCE AbsT WITH
+/// y <- q, w <- r`) binds the module's variables `q` and `r`, not the
+/// expressions the root maps them to: TLC finds no error, with 2 distinct
+/// states, in each of these (`J!ANext` enabled, `J!ANext /\ r' = r` not), for a
+/// named, unnamed, `LET` and parameterized instance of the module, a `WITH`
+/// through a definition, a path `J!K`, an instance declared in an extended
+/// module, also with the `ENABLED` written there (`EnabledExtendedDefinition`),
+/// a parameterized `J`, and a module variable named like the root's.
+#[test]
+fn test_should_pass_enabled_of_an_instance_declared_in_an_instanced_module() {
+    for name in [
+        "EnabledNamed",
+        "EnabledUnnamed",
+        "EnabledLet",
+        "EnabledParameterized",
+        "EnabledPath",
+        "EnabledPathUnnamed",
+        "EnabledExtends",
+        "EnabledExtendsUnnamed",
+        "EnabledNestedParameterized",
+        "EnabledNestedParameterizedUnnamed",
+        "EnabledSameName",
+        "EnabledExtendedDefinition",
+    ] {
+        let path = format!("test_cases/should_pass/nested_instance_enabled/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2, "{name}"),
+            other => panic!("{name}: TLC finds no error, got: {other:?}"),
+        }
+    }
+}
+
+/// `WF_<<q, r>>(J!ANext)` written in an instanced module, with `J` an instance
+/// the module declares and `q` mapped to a constant: TLC finds no error, with 3
+/// distinct states, when the implementation is fair, for a named, parameterized
+/// and unnamed instance.
+#[test]
+fn test_should_pass_fairness_of_an_instance_declared_in_an_instanced_module() {
+    for name in ["FairnessNamed", "FairnessParameterized", "FairnessUnnamed"] {
+        let path = format!("test_cases/should_pass/nested_instance_enabled/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3, "{name}"),
+            other => panic!("{name}: TLC finds no error, got: {other:?}"),
+        }
+    }
+}
+
+/// The same fairness enabled over the module's own variables but never taken
+/// (the implementation stutters, or maps every variable to a constant): TLC
+/// reports `Ref` violated.
+#[test]
+fn test_should_violate_fairness_of_an_instance_declared_in_an_instanced_module() {
+    for name in [
+        "FairnessConstant",
+        "FairnessConstantUnnamed",
+        "FairnessNamedStutter",
+        "FairnessParameterizedStutter",
+        "FairnessUnnamedStutter",
+    ] {
+        let path = format!("test_cases/should_violate/nested_instance_fairness/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::LivenessViolation(violation, _) => {
+                assert_eq!(violation.property, "Ref", "{name}")
+            }
+            other => panic!("{name}: TLC reports Ref violated, got: {other:?}"),
+        }
+    }
+}
+
+/// An error inside `ENABLED` written in an instanced module (TLC also reports
+/// one) names the module's variable `w` as written, not the name `ENABLED`
+/// binds it by, and suggests none of those names (`EnabledSuggestion`, where
+/// `y'` is bound when `w'` is read).
+#[test]
+fn test_should_error_enabled_of_an_instance_naming_the_written_variable() {
+    for name in ["EnabledUnbound", "EnabledSubscript", "EnabledSuggestion"] {
+        let path = format!("test_cases/should_error/instance_enabled_written_name/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantError(error, ..) => {
+                let message = tla_checker::checker::format_eval_error(&error);
+                assert!(message.contains("variable `w") || message.contains("variable 'w"));
+                assert!(!message.contains('$'), "{name}: {message}");
+            }
+            other => panic!("{name}: TLC reports an error, got: {other:?}"),
+        }
+    }
+}
+
+/// An operator missing from an instance the instanced module declares, used
+/// inside `ENABLED` (TLC rejects the spec), is reported with the instance named
+/// as written, not by the twin `ENABLED` reaches it through, and a primed one
+/// (`J!w'`) as written, not by the name its prime is evaluated through.
+#[test]
+fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance() {
+    for (name, expected) in [
+        (
+            "EnabledMissingOperator",
+            "operator Missing not found in instance I!J",
+        ),
+        (
+            "EnabledMissingPrimedOperator",
+            "cannot evaluate `I!J!w'`: x has no next-state value here (operator w not found in \
+             instance I!J)",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/instance_enabled_missing_operator/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::InvariantError(error, ..) => {
+                let message = tla_checker::checker::format_eval_error(&error);
+                assert!(message.contains(expected), "{name}: {message}");
+                assert!(!message.contains('$'), "{name}: {message}");
+            }
+            other => panic!("{name}: TLC reports an error, got: {other:?}"),
+        }
+    }
+}
+
+/// `ENABLED` or fairness written in an instanced module whose action is that
+/// of an instance a `LET` declares, under an instance that maps a variable to
+/// a constant, in a `PROPERTY`: TLC evaluates such an instance differently
+/// along different evaluation paths, so tla-rs refuses the property rather than
+/// guess (TLC finds no error in `LetEnabledProperty` and reports `Ref` violated
+/// in the others). In `LetInfixFairnessProperty` the instance is reached
+/// through an infix operator of the module.
+#[test]
+fn test_should_error_property_through_a_let_instance_of_an_instance() {
+    let expected =
+        "has a fairness condition or ENABLED over the variables of an instance that maps them";
+    for name in ["LetEnabledProperty", "LetTemporalProperty"] {
+        let path = format!("test_cases/should_error/instance_let_enabled/{name}.tla");
+        let path = Path::new(&path);
+        let input = fs::read_to_string(path).unwrap();
+        let mut spec = parse(&input).expect("spec parses");
+        tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+        let cfg = parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap())
+            .expect("cfg parses");
+        let mut config = CheckerConfig {
+            spec_path: Some(path.to_path_buf()),
+            ..Default::default()
+        };
+        let Err(message) = apply_config(
+            &cfg,
+            &mut spec,
+            &mut Env::new(),
+            &mut config,
+            &[],
+            &[],
+            false,
+        ) else {
+            panic!("{name}: the property must be refused");
+        };
+        assert!(message.contains(expected), "{name}: {message}");
+    }
+    for name in ["LetFairnessProperty", "LetInfixFairnessProperty"] {
+        let path = format!("test_cases/should_error/instance_let_enabled/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::LivenessError(error, _) => {
+                let message = tla_checker::checker::format_eval_error(&error.error);
+                assert!(message.contains(expected), "{name}: {message}");
+                assert_eq!(error.property.as_deref(), Some("Ref"), "{name}");
+            }
+            other => panic!("{name} must be refused, got: {other:?}"),
+        }
+    }
+}
+
+/// A `SPECIFICATION` whose `WF` comes from an instance that maps a variable to
+/// a constant has that fairness evaluated over the instance's own variables,
+/// which the legacy engine cannot apply: it refuses the spec rather than
+/// report the liveness violation the fairness excludes (TLC finds no error);
+/// the tableau engine applies it and finds no error, with 2 distinct states.
+#[test]
+fn test_should_error_legacy_specification_fairness_of_an_instance() {
+    let path = Path::new(
+        "test_cases/should_error/instance_specification_fairness/SpecificationFairness.tla",
+    );
+    match check_with_engine(
+        &path.to_string_lossy(),
+        tla_checker::checker::LivenessEngine::Tableau,
+    ) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
+        other => panic!("TLC finds no error, got: {other:?}"),
+    }
+    let input = fs::read_to_string(path).unwrap();
+    let mut spec = parse(&input).expect("spec parses");
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg =
+        parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap()).expect("cfg parses");
+    let mut config = CheckerConfig {
+        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
+        spec_path: Some(path.to_path_buf()),
+        ..Default::default()
+    };
+    let Err(message) = apply_config(
+        &cfg,
+        &mut spec,
+        &mut Env::new(),
+        &mut config,
+        &[],
+        &[],
+        false,
+    ) else {
+        panic!("the legacy engine must refuse the fairness it cannot apply");
+    };
+    assert!(
+        message.contains("the legacy liveness engine does not support"),
+        "{message}"
+    );
 }
 
 #[test]

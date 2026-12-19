@@ -281,13 +281,6 @@
   "issue": 434
  },
  {
-  "id": "LF11",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: init_error: temporal operator WF_vars (weak fairness) reached eval — it should be inside the spec body (e.g., `Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)`) referenced by cfg SPECIFICATION, where "
- },
- {
   "id": "LF3",
   "tlc": "error",
   "observed": "pass 3",
@@ -950,21 +943,6 @@
   "observed": "error",
   "group": "evaluation error where TLC passes",
   "reason": "evaluation error where TLC passes: init_error: parameterized instance C not found"
- },
- {
-  "id": "TSREnabledInst",
-  "tlc": "pass 2",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: invariant_violation: Invariant (ENABLED inside the instance is evaluated over the root module's variables, so I!F is FALSE)",
-  "issue": 533
- },
- {
-  "id": "TSREnabledInstExpr",
-  "tlc": "pass 12",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: undefined variable `z'` help: did you mean `z`?"
  },
  {
   "id": "TSRPropForallInv",

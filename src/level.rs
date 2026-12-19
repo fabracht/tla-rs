@@ -77,7 +77,7 @@ impl<'a> LevelAnalysis<'a> {
     fn levels_in(&mut self, expr: &Expr, locals: &mut Vec<(Arc<str>, Local)>) -> Levels {
         match expr {
             Expr::Prime(_) | Expr::Unchanged(_) => Levels::both(Level::Action),
-            Expr::EnabledOp(_) => Levels::both(Level::State),
+            Expr::EnabledOp(_) | Expr::InstanceEnabled(..) => Levels::both(Level::State),
             Expr::Always(_)
             | Expr::Eventually(_)
             | Expr::LeadsTo(_, _)
