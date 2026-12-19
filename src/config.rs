@@ -750,6 +750,13 @@ pub fn is_value_definition(name: &str) -> bool {
     name.ends_with(VALUE_DEFINITION_SUFFIX)
 }
 
+/// Whether `name` is a definition the spec declares, rather than one made for
+/// a cfg value ([`is_value_definition`]) or an abstract copy of an instance's
+/// definition ([`crate::substitution::InstanceAbstraction::abstract_key`]).
+pub fn is_declared_definition(name: &str) -> bool {
+    !is_value_definition(name) && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
+}
+
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
@@ -2110,6 +2117,19 @@ fn resolve_specification(
         collect_assumptions(&inlined, &mut spec.temporal_assumptions);
         if engine == LivenessEngine::Tableau {
             return Ok(Vec::new());
+        }
+        let instance_fairness = spec.temporal_assumptions.iter().any(|assumption| {
+            crate::eval::refers_through_definitions(assumption, &spec.definitions, &|e| {
+                matches!(e, Expr::InstanceEnabled(..))
+            })
+        });
+        if checks_liveness && instance_fairness {
+            return Err(format!(
+                "SPECIFICATION '{spec_name}': its fairness is written in an instance that maps \
+                 variables to expressions, so it is evaluated over the instance's own \
+                 variables, which the legacy liveness engine does not support; use \
+                 --liveness-engine tableau"
+            ));
         }
         if checks_liveness && !assumptions.is_empty() {
             warnings.push(format!(

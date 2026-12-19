@@ -1029,6 +1029,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Always(_)
         | Expr::Eventually(_)
         | Expr::EnabledOp(_)
+        | Expr::InstanceEnabled(..)
         | Expr::Unchanged(_)
         | Expr::SetFilter(..)
         | Expr::SetMap(..)

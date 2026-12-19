@@ -199,7 +199,10 @@ pub(crate) fn angle_action_enabled_in(
             if unassigned.is_empty() {
                 return error;
             }
-            let names: Vec<&str> = unassigned.iter().map(|&i| vars[i].as_ref()).collect();
+            let names: Vec<std::borrow::Cow<'_, str>> = unassigned
+                .iter()
+                .map(|&i| crate::substitution::InstanceAbstraction::written_variable(&vars[i]))
+                .collect();
             EvalError::domain_error(format!(
                 "the action of ENABLED <<A>>_v (or of WF_v(A) / SF_v(A)) leaves {} unassigned, \
                  but the subscript v depends on it: {error}",
