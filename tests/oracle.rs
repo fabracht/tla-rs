@@ -9647,3 +9647,71 @@ fn test_should_error_enabled_assigns_primed_argument() {
         }
     }
 }
+
+/// Every combination of the state search engine (walker, inference) and the
+/// liveness engine (tableau, legacy) a fairness fixture is checked under.
+fn check_on_every_engine(path: &str) -> Vec<(String, CheckResult)> {
+    [false, true]
+        .into_iter()
+        .flat_map(|use_inference_engine| {
+            BOTH_LIVENESS_ENGINES.map(|liveness_engine| {
+                let config = CheckerConfig {
+                    use_inference_engine,
+                    liveness_engine,
+                    ..Default::default()
+                };
+                (
+                    format!("inference={use_inference_engine} {liveness_engine:?}"),
+                    check_loaded(Path::new(path), config),
+                )
+            })
+        })
+        .collect()
+}
+
+/// A `LET` definition or an operator argument that fails to evaluate is an error
+/// only where the action or invariant reaches it, as in TLC, also when the
+/// fairness constraints evaluate the action on a step (#521): `f[x, "Stationary"]`
+/// is outside `f`'s domain, but `x = 5` is false first, under `WF`, `SF`,
+/// quantified fairness `\A p \in S : WF_x(A(p))`, as the argument of `WF_x(A(...))`
+/// and in an invariant. TLC finds 2 distinct states and no error in each.
+#[test]
+fn test_should_pass_fairness_unreached_let() {
+    for name in [
+        "UnreachedLetWeak",
+        "UnreachedLetStrong",
+        "UnreachedLetQuantified",
+        "UnreachedArgument",
+        "UnreachedLetInvariant",
+    ] {
+        let path = format!("test_cases/should_pass/fairness_unreached_let/{name}.tla");
+        for (engines, result) in check_on_every_engine(&path) {
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 2),
+                "{name} {engines}: TLC finds 2 distinct states, got: {result:?}"
+            );
+        }
+    }
+}
+
+/// A `LET` definition the fairness action reaches still fails, in the state where
+/// it is reached (#521): `WF_x(A)` with `A` guarded by `x = 1` reads
+/// `f[1, "Stationary"]`, as in TLC, not `f[0, "Stationary"]` in the state where the
+/// guard is false.
+#[test]
+fn test_should_error_fairness_reached_let() {
+    let path = "test_cases/should_error/fairness_unreached_let/ReachedLetWeak.tla";
+    for (engines, result) in check_on_every_engine(path) {
+        match result {
+            CheckResult::LivenessError(error, _) => assert!(
+                error
+                    .error
+                    .to_string()
+                    .contains(r#"key <<1, "Stationary">> not in function domain"#),
+                "{engines}: TLC applies f to <<1, \"Stationary\">>, got: {}",
+                error.error
+            ),
+            other => panic!("{engines}: TLC reports an error, got: {other:?}"),
+        }
+    }
+}

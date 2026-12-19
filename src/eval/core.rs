@@ -213,9 +213,9 @@ fn eval_substituted(
 }
 
 /// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
-/// environment. An argument that fails to evaluate is put in place of its
-/// parameter ([`deferred_argument`]), so its error is raised only where the body
-/// uses it, as in TLC; the others are bound to their values, each evaluated once.
+/// environment. An argument that fails to evaluate is deferred
+/// ([`deferred_argument`]), so its error is raised only where the body uses it, as
+/// in TLC; the others are bound to their values, each evaluated once.
 fn eval_call<A: std::borrow::Borrow<Expr>>(
     body: &Expr,
     params: &[Arc<str>],
@@ -249,19 +249,24 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
     }
     let deferred_body;
     let deferred_defs;
-    let (body, body_defs) = if deferred.is_empty() {
-        (body, body_defs)
+    let (body, body_defs, errors) = if deferred.is_empty() {
+        (body, body_defs, Vec::new())
     } else {
-        let (renamed, defs) = with_deferred_definitions(body, deferred, env, body_defs);
-        deferred_body = renamed;
+        let DeferredBody { body, defs, errors } =
+            with_deferred_definitions(body, deferred, env, body_defs);
+        deferred_body = body;
         deferred_defs = defs;
-        (&deferred_body, deferred_defs.as_ref().unwrap_or(body_defs))
+        (
+            &deferred_body,
+            deferred_defs.as_ref().unwrap_or(body_defs),
+            errors,
+        )
     };
     let mut prevs = Vec::with_capacity(arg_vals.len());
     for (param, val) in arg_vals {
         prevs.push((param.clone(), env.insert(param, val)));
     }
-    let result = eval(body, env, body_defs);
+    let result = super::global_state::with_deferred_errors(errors, || eval(body, env, body_defs));
     for (param, prev) in prevs {
         match prev {
             Some(old) => {
@@ -275,23 +280,42 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
     result
 }
 
-/// `body` with each deferred parameter renamed to a fresh zero-parameter
-/// definition holding its deferred expression, and `defs` with those definitions:
-/// the expression is shared by every use. A deferred expression that is already
-/// a name (the previous level's definition, through recursion) is used as it is,
+/// How an operator argument or a `LET` definition that failed to evaluate takes
+/// the place of its parameter.
+enum Deferred {
+    /// The expression, evaluated where the body uses it.
+    Expression(Expr),
+    /// The error, raised where the body uses it.
+    Error(EvalError),
+}
+
+/// A body whose deferred parameters are renamed to fresh names: `defs`, when a
+/// new deferred expression needed it, extends the definitions with one
+/// zero-parameter definition per such expression, and `errors` holds each
+/// deferred error under its name, for [`super::global_state::with_deferred_errors`].
+struct DeferredBody {
+    body: Expr,
+    defs: Option<Definitions>,
+    errors: Vec<(Arc<str>, EvalError)>,
+}
+
+/// `body` with each deferred parameter renamed to a fresh name: a deferred
+/// expression is shared by every use. A deferred expression that is already a
+/// name (the previous level's definition, through recursion) is used as it is,
 /// so `defs` is extended only for a new expression.
 fn with_deferred_definitions(
     body: &Expr,
-    deferred: Vec<(Arc<str>, Expr)>,
+    deferred: Vec<(Arc<str>, Deferred)>,
     env: &Env,
     defs: &Definitions,
-) -> (Expr, Option<Definitions>) {
+) -> DeferredBody {
     let mut extended: Option<Definitions> = None;
+    let mut errors = Vec::new();
     let mut renames = Vec::with_capacity(deferred.len());
-    for (param, expr) in deferred {
-        let name = match expr {
-            Expr::Var(name) => name,
-            expr => {
+    for (param, deferral) in deferred {
+        let name = match deferral {
+            Deferred::Expression(Expr::Var(name)) => name,
+            Deferred::Expression(expr) => {
                 let extended = extended.get_or_insert_with(|| defs.clone());
                 let base = super::ast_utils::deferred_definition_base(&param);
                 let fresh = crate::substitution::fresh_name(&base, |name| {
@@ -300,36 +324,50 @@ fn with_deferred_definitions(
                 extended.insert(fresh.clone(), (Vec::new(), Arc::new(expr)));
                 fresh
             }
+            Deferred::Error(error) => {
+                let fresh = super::global_state::deferred_error_name(&param);
+                errors.push((fresh.clone(), error));
+                fresh
+            }
         };
         renames.push((param, Expr::Var(name)));
     }
-    (substitute_expr(body, &renames), extended)
+    DeferredBody {
+        body: substitute_expr(body, &renames),
+        defs: extended,
+        errors,
+    }
 }
 
 /// The unprimed operator argument or `LET` definition `expr`, which raised
-/// `error`, as an expression to put in place of its parameter, so it is evaluated
-/// only where it is used, as in TLC. Every name the environment binds is replaced
-/// by its value, so no binder of the body can capture it. `None`, to raise the
-/// error now, for an undefined name other than a primed or state variable (SANY
-/// rejects it wherever it is), for `expr` reading `@` (it would refer to an
-/// `EXCEPT` of the body), and for `expr` calling a definition (a caller's `LET`
-/// operator is looked up by name and reads names when called, so the body could
-/// shadow or rebind them). A failing primed argument is substituted as before
-/// ([`eval_call`]).
+/// `error`, deferred so it is an error only where it is used, as in TLC.
+///
+/// It is deferred as an expression, evaluated where it is used, when it reads no
+/// `@` and calls no definition: every name the environment binds is replaced by
+/// its value, so no binder of the body can capture it, and a state variable
+/// without a value yet keeps its name. Otherwise the error itself is deferred:
+/// `@` would refer to an `EXCEPT` of the body, and a definition it calls is
+/// looked up by name and reads names when called, which the body could shadow or
+/// rebind; evaluated where it was written, the expression fails as it did here.
+///
+/// `None`, to raise the error now, for an undefined name other than a primed or
+/// state variable (SANY rejects it wherever it is), and for a primed or state
+/// variable without a value that the expression cannot wait for. A failing
+/// primed argument is substituted as before ([`eval_call`]).
 fn deferred_argument(
     error: &EvalError,
     expr: &Expr,
     env: &Env,
     defs: &Definitions,
-) -> Option<Expr> {
+) -> Option<Deferred> {
     let state_vars = super::global_state::state_vars_in_scope();
     let undefined_name = match error {
-        EvalError::UndefinedVar { name, .. } => {
-            !name.ends_with('\'') && !state_vars.as_ref().is_some_and(|vars| vars.contains(name))
-        }
-        _ => false,
+        EvalError::UndefinedVar { name, .. } => Some(
+            !name.ends_with('\'') && !state_vars.as_ref().is_some_and(|vars| vars.contains(name)),
+        ),
+        _ => None,
     };
-    if undefined_name || super::ast_utils::expr_contains(expr, &Expr::OldValue) {
+    if undefined_name == Some(true) {
         return None;
     }
     let closed = closed_over(expr, env);
@@ -338,10 +376,13 @@ fn deferred_argument(
         Expr::QualifiedCall(..) | Expr::CustomOp(..) => true,
         _ => false,
     };
-    if super::ast_utils::refers_through_definitions(&closed, defs, &calls_definition) {
-        return None;
+    let must_evaluate_here = super::ast_utils::expr_contains(expr, &Expr::OldValue)
+        || super::ast_utils::refers_through_definitions(&closed, defs, &calls_definition);
+    match (must_evaluate_here, undefined_name) {
+        (false, _) => Some(Deferred::Expression(closed)),
+        (true, None) => Some(Deferred::Error(error.clone())),
+        (true, Some(_)) => None,
     }
-    Some(closed)
 }
 
 /// `expr` with every unprimed name the environment binds replaced by its value.
@@ -850,7 +891,10 @@ fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value
             None => eval(body, env, defs),
         };
     }
-    Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
+    match super::global_state::deferred_error(name) {
+        Some(error) => Err(error),
+        None => Err(EvalError::undefined_var_with_env(name.clone(), env, defs)),
+    }
 }
 
 fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -876,7 +920,10 @@ fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Val
     {
         return Ok(value.clone());
     }
-    Err(EvalError::undefined_var_with_env(primed, env, defs))
+    match super::global_state::deferred_error(name) {
+        Some(error) => Err(error),
+        None => Err(EvalError::undefined_var_with_env(primed, env, defs)),
+    }
 }
 
 fn and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2430,9 +2477,14 @@ fn let_value(
             }
             Err(e) => match deferred_argument(&e, binding, env, defs) {
                 Some(lazy) => {
-                    let (renamed, extended) =
-                        with_deferred_definitions(body, vec![(var.clone(), lazy)], env, defs);
-                    return eval(&renamed, env, extended.as_ref().unwrap_or(defs));
+                    let DeferredBody {
+                        body,
+                        defs: extended,
+                        errors,
+                    } = with_deferred_definitions(body, vec![(var.clone(), lazy)], env, defs);
+                    return super::global_state::with_deferred_errors(errors, || {
+                        eval(&body, env, extended.as_ref().unwrap_or(defs))
+                    });
                 }
                 None => return Err(e),
             },

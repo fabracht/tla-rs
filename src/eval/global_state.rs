@@ -326,6 +326,69 @@ pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
 }
 
 thread_local! {
+    static DEFERRED_ERRORS: RefCell<Vec<(Arc<str>, EvalError)>> = const { RefCell::new(Vec::new()) };
+    static DEFERRED_ERRORS_MADE: Cell<u64> = const { Cell::new(0) };
+}
+
+const DEFERRED_ERROR_MARK: &str = "$failed";
+
+/// A name derived from `base` that no other deferred error and no source
+/// identifier has, since a source identifier cannot contain `$`.
+pub(crate) fn deferred_error_name(base: &str) -> Arc<str> {
+    let made = DEFERRED_ERRORS_MADE.with(|made| {
+        let next = made.get().wrapping_add(1);
+        made.set(next);
+        next
+    });
+    Arc::from(format!("{base}{DEFERRED_ERROR_MARK}{made}"))
+}
+
+struct TruncateDeferredErrors(usize);
+
+impl Drop for TruncateDeferredErrors {
+    fn drop(&mut self) {
+        DEFERRED_ERRORS.with(|errors| errors.borrow_mut().truncate(self.0));
+    }
+}
+
+/// `body` run with each error of `errors` held under its name, which then
+/// evaluates to that error ([`deferred_error`]), so an operator argument or a
+/// `LET` definition that failed is an error only where `body` uses it, as in TLC.
+pub(crate) fn with_deferred_errors<T>(
+    errors: Vec<(Arc<str>, EvalError)>,
+    body: impl FnOnce() -> T,
+) -> T {
+    if errors.is_empty() {
+        return body();
+    }
+    let held = DEFERRED_ERRORS.with(|held| {
+        let mut held = held.borrow_mut();
+        let len = held.len();
+        held.extend(errors);
+        len
+    });
+    let truncate = TruncateDeferredErrors(held);
+    let result = body();
+    drop(truncate);
+    result
+}
+
+/// The error held under `name` by an enclosing [`with_deferred_errors`].
+pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
+    if !name.contains(DEFERRED_ERROR_MARK) {
+        return None;
+    }
+    DEFERRED_ERRORS.with(|errors| {
+        errors
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(held, _)| held.as_ref() == name)
+            .map(|(_, error)| error.clone())
+    })
+}
+
+thread_local! {
     static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
     static CHECKS_DEADLOCK: Cell<bool> = const { Cell::new(true) };
 }
