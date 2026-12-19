@@ -76,10 +76,11 @@ first created them (cfg, then module tokens, then run-time strings in evaluation
 tla-rs orders them by value. TLA+ allows either pick, and reproducing TLC's order would
 tie tla-rs to TLC's evaluation order. They stay listed and are not raid work.
 
-The same order decides `CMP81Fold`'s state space: `FoldFunction` over a record folds its
-fields in TLC's order, so tla-rs explores 26 times as many states before the violation as
-TLC. It agrees with TLC, but in a debug build it runs close to the 60 s cap, so its entry
-is `flaky` (#623).
+The same order decides `CMP81Fold`'s state space: each checker folds a record's fields in
+its own order, so an action guarded by such a fold is enabled in tla-rs and not in TLC,
+and tla-rs finds 26 times as many distinct states before the violation. It agrees with
+TLC, but its debug build takes about 20 s locally and passes the 60 s cap on some CI runs,
+which run four cases at once, so its entry is `flaky` (#623).
 
 The case in the group "TLC computes TLCExt!Trace wrong in a CONSTRAINT" passes in TLC
 because, in a `CONSTRAINT`, TLC 2026.10 gives `Trace` a path of two or three states past
