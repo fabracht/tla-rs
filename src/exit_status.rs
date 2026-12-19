@@ -118,6 +118,7 @@ impl PrepareSpecError {
             | PrepareSpecError::RefinementConfigError(_)
             | PrepareSpecError::LivenessProperty(_)
             | PrepareSpecError::ConstantSubstitution(_)
+            | PrepareSpecError::FalseConstant(_)
             | PrepareSpecError::MissingInit => ExitStatus::ErrorConfigParse,
             PrepareSpecError::InvalidSymmetry(..) | PrepareSpecError::NonModelValueSymmetry(..) => {
                 ExitStatus::Error
