@@ -4,6 +4,7 @@ pub(crate) mod lexing;
 mod precedence;
 mod primary;
 mod spec;
+mod subexpression;
 
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
@@ -144,9 +145,22 @@ pub fn parse_with_infix_symbols(
     overrides: &OperatorOverrides,
     symbols: &BTreeSet<Arc<str>>,
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
+    parse_module(input, overrides, symbols, &BTreeSet::new())
+}
+
+/// [`parse_with_infix_symbols`] for a module that also defines each of the
+/// subexpression names in `selections` whose base it defines, as
+/// [`crate::ast::Selection::name`].
+pub fn parse_module(
+    input: &str,
+    overrides: &OperatorOverrides,
+    symbols: &BTreeSet<Arc<str>>,
+    selections: &BTreeSet<crate::ast::Selection>,
+) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
     parser.user_infix_ops.extend(symbols.iter().cloned());
+    parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
     if let Some(unclosed) = parser.unclosed_module.take() {

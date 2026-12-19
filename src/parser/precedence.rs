@@ -28,6 +28,11 @@ impl Operator {
         }
     }
 
+    /// How tightly the operator binds its operands: the low end of its range.
+    pub(super) fn binding(self) -> u8 {
+        self.low
+    }
+
     fn reduces_before(self, incoming: Operator) -> bool {
         self.low > incoming.high || (self == incoming && self.left_associative)
     }
