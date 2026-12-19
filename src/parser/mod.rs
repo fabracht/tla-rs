@@ -134,8 +134,8 @@ pub const SLASH_OUT_OF_SCOPE: &str = "could not find a definition of `/` where i
 /// Infix symbols a module can define although they are built in. A module that
 /// extends one defining them must be parsed knowing it, since a use of a built-in
 /// symbol parses to the built-in operator.
-pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 8] =
-    ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|"];
+pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
+    ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|", "$"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
 /// `symbols` refer to definitions it extends.

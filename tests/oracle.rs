@@ -8097,10 +8097,15 @@ fn test_should_pass_precedence_accepted() {
 /// nests by its SANY precedence range: `1..2 \cup 4..5` is `(1..2) \cup (4..5)`,
 /// `{<<1, 1>>} \cup {2} \X {3}` takes the product first, `7 % 2 * 3` is
 /// `7 % (2 * 3)`, and user-defined `\prec`, `\star`, `\uplus` and `^^` rank as in
-/// SANY (#500). TLC: 4 and 2 distinct states.
+/// SANY (#500); a module may define `$`, at SANY's 9-13. TLC: 4, 2 and 3 distinct
+/// states.
 #[test]
 fn test_should_pass_operator_precedence_ranges() {
-    for (name, states) in [("range_operands", 4), ("operator_ranges", 2)] {
+    for (name, states) in [
+        ("range_operands", 4),
+        ("operator_ranges", 2),
+        ("dollar_infix", 3),
+    ] {
         let path = format!("test_cases/should_pass/precedence_accepted/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
             assert!(
