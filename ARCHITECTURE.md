@@ -88,7 +88,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `walk.rs` | Default successor/initial-state engine: continuation-passing walk of `Init`/`Next` (a port of TLC's `getNextStates`); also the `ENABLED` walk |
 | `enumerate.rs`, `candidates.rs`, `init.rs` | Legacy candidate-inference engine (selected with `TLA_ENGINE=inference`), dispatch to the walker, guard extraction for the interactive mode |
 | `state.rs` | `next_states`, `next_states_with_guards`, `is_action_enabled`, `is_angle_action_enabled`, `angle_action_enabled_in` |
-| `context.rs` | `eval_with_context` (evaluation with state variables in scope), `eval_with_instances` |
+| `context.rs` | `eval_with_context` (evaluation with state variables in scope) |
 | `recursive.rs` | Recursive function definitions, memoized through a thread-local stack of active functions |
 | `global_state.rs` | Thread-locals: resolved and parameterized instances, TLCGet/TLCSet state, checker statistics, RNG seed, state variables in scope, `SYMBOLIC_INTEGERS`, enumeration caps |
 | `combinatorics.rs` | Permutations, k-combinations, sub-bag enumeration, `SUBSET` with cardinality constraints |
@@ -229,15 +229,10 @@ A recursive-descent parser. Expression precedence, lowest to highest (`parser/ex
 1. `=>`, `<=>`, `~>`
 2. `\/` (aligned bullet lists and labels `l :: e`)
 3. `/\` (aligned bullet lists)
-4. comparisons: `=`, `#`, `<`, `<=`, `>`, `>=`, `\in`, `\notin`, `\subseteq`, …
-5. `@@`
-6. `:>`
-7. `..`
-8. additive: `+`, `-`, `\union`, `\intersect`, `\`, `\times`, `\o`, bag `(+)` / `(-)`, backslash infix operators (`CustomOp`)
-9. multiplicative: `*`, `/`, `\div`, `%`, `&`
-10. `^`
-11. prefix: `~`, `-`, `DOMAIN`, `SUBSET`, `UNION`, `ENABLED`, `[]`, `<>`, …
-12. postfix: `'`, `[...]`, `.field`, `^+`, `^*`, `!`
+4. relations (`parse_comparison`): `=`, `#`, `<`, `<=`, `>`, `>=`, `\in`, `\notin`, `\subseteq`, …, and user-defined relations such as `\prec`
+5. terms (`parse_term`): every infix operator from `@@` to `^`, built-in or user-defined, nested by its SANY precedence range from `parser/precedence.rs` (an operand of `P` takes `Q` only when `P`'s range lies below `Q`'s, so `..` binds tighter than `\cup` and `*` tighter than `%`); a combination SANY rejects is a precedence conflict reported by the operator segment. A term's operands (`parse_term_operand`) include the prefix `-`, `DOMAIN`, `SUBSET` and `UNION`, which take only the infix operators above their own SANY range (`-a * b` is `-(a * b)`)
+6. other prefix operators: `~`, `ENABLED`, `[]`, `<>`, …
+7. postfix: `'`, `[...]`, `.field`, `^+`, `^*`, `!`
 
 Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 

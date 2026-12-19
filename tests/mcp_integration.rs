@@ -542,6 +542,23 @@ fn validate_spec_surfaces_parser_warnings() {
 }
 
 #[test]
+fn validate_spec_does_not_warn_about_an_infix_symbol_the_spec_extends() {
+    let input = ValidateSpecInput {
+        spec_path: pass_spec("circ_and_ampersand/ampersand_extends"),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    };
+    let out = runner::validate_spec(&input);
+    assert!(matches!(out.status, ValidationStatus::Ok));
+    assert!(
+        out.warnings.is_empty(),
+        "`|` is defined by the extended AmpersandBase, so `Init` parses: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
 fn a_definition_that_fails_to_parse_is_a_warning_until_it_is_used() {
     let path = std::env::temp_dir().join("tla_mcp_bad_definition_spec.tla");
     std::fs::write(

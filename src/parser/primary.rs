@@ -122,6 +122,9 @@ impl Parser {
             let labeled = self.parse_expr()?;
             return Ok(super::expr::wrap_with_label(labeled, Some(label)));
         }
+        if let Some(call) = self.parse_infix_operator_call()? {
+            return Ok(call);
+        }
         let span = self.current_span();
         match self.peek().clone() {
             Token::Int(n) => {
@@ -263,6 +266,40 @@ impl Parser {
                 .with_span(span)
                 .with_context("expression", format!("{other}"))),
         }
+    }
+
+    /// Whether the current token is an infix operator applied in prefix form to
+    /// two arguments, `&(a, b)` for `a & b`, as SANY accepts it. `-(a, b)` is
+    /// `a - b`, and `-(a)` is the prefix minus.
+    pub(super) fn at_infix_operator_call(&self) -> bool {
+        let junction = matches!(self.peek(), Token::And | Token::Or);
+        let infix = super::precedence::operator(self.peek(), super::precedence::Fixity::Infix);
+        if junction || infix.is_none() || *self.peek_n(1) != Token::LParen {
+            return false;
+        }
+        let open = self.pos + 1;
+        self.closing_bracket(open)
+            .is_some_and(|close| self.top_level_items(open + 1, close) == 2)
+    }
+
+    /// The infix operator applied in prefix form at the current token, or `None`
+    /// when the current token does not start one (see [`Self::at_infix_operator_call`]).
+    pub(super) fn parse_infix_operator_call(&mut self) -> Result<Option<Expr>> {
+        if !self.at_infix_operator_call() {
+            return Ok(None);
+        }
+        let Some(Expr::Lambda(params, body)) = self.operator_as_lambda() else {
+            return Ok(None);
+        };
+        self.expect(Token::LParen)?;
+        let left = self.parse_argument()?;
+        self.expect(Token::Comma)?;
+        let right = self.parse_argument()?;
+        self.expect(Token::RParen)?;
+        let arguments: Vec<(Arc<str>, Expr)> = params.into_iter().zip([left, right]).collect();
+        Ok(Some(crate::substitution::substitute_expr(
+            &body, &arguments,
+        )))
     }
 
     pub(super) fn parse_argument(&mut self) -> Result<Expr> {
