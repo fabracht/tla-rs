@@ -10218,12 +10218,13 @@ fn test_should_error_domain_evaluates_values() {
     }
 }
 
-/// `DOMAIN` of a function over `Nat` and of a recursive function definition is
-/// taken without evaluating the values, as in TLC (#521): no error, 2 distinct
-/// states, although every value fails.
+/// `DOMAIN` of a function over `Nat`, over a filter of `Nat` or `Int` (directly or
+/// through a definition), and of a recursive function definition is taken
+/// without evaluating the values, as in TLC (#521): no error, 2 distinct states,
+/// although every value fails.
 #[test]
 fn test_should_pass_domain_without_values() {
-    for name in ["DomainOverNat", "DomainOfRecursive"] {
+    for name in ["DomainOverNat", "DomainOverFilter", "DomainOfRecursive"] {
         let path = format!("test_cases/should_pass/domain_evaluates_values/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
             assert!(
@@ -10248,5 +10249,21 @@ fn test_should_error_deferred_let_in_function_constructor() {
             ),
             other => panic!("inference={inference}: TLC reports an error, got: {other:?}"),
         }
+    }
+}
+
+/// A failing `LET` definition of `Next` that the action never reads (`x = 5` is
+/// false first) is no error on either engine, as in TLC (#521): the inference
+/// engine collects the candidates of `x'` from the body with the error deferred,
+/// where it stopped on the error or left `x'` without candidates. TLC finds 2
+/// distinct states.
+#[test]
+fn test_should_pass_unreached_let_in_next() {
+    let path = "test_cases/should_pass/fairness_unreached_let/UnreachedLetInNext.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 2),
+            "inference={inference}: TLC finds 2 distinct states, got: {result:?}"
+        );
     }
 }

@@ -539,6 +539,16 @@ fn collect_candidates_impl<T: CandidateTarget>(
             {
                 collect_candidates_impl(body, env, defs, target, expanding, reached)?;
             }
+            Err(error) if !matches!(error, EvalError::UndefinedVar { .. }) => {
+                let held = super::global_state::deferred_error_name(bound);
+                let deferred = crate::substitution::substitute_expr(
+                    body,
+                    &[(bound.clone(), Expr::Var(held.clone()))],
+                );
+                super::global_state::with_deferred_errors(vec![(held, error)], || {
+                    collect_candidates_impl(&deferred, env, defs, target, expanding, reached)
+                })?;
+            }
             Err(_) => {}
         },
 

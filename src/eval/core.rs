@@ -1709,7 +1709,8 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
 /// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
 /// taken without evaluating its values only for a recursive function definition
 /// and over a domain that cannot be enumerated (`[n \in Nat |-> e]`); otherwise
-/// the function is built, so an error in one of its values is raised.
+/// the function is built, so an error in one of its values is raised. A function
+/// definition that reads no state is built once per run.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let definition = match f {
         Expr::Var(name) if !env.contains_key(name) => {
@@ -1721,12 +1722,35 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
         Expr::FnDef(..) => FunctionDefinition::of(f).map(|definition| (definition, false)),
         _ => None,
     };
-    if let Some((definition, recursive)) = definition
-        && (recursive || is_infinite_in_tlc(definition.domain, env, defs)?)
-    {
+    let Some((definition, recursive)) = definition else {
+        return domain_of_value(eval(f, env, defs)?);
+    };
+    let built_once = match f {
+        Expr::Var(name) => defs.get(name).and_then(|(_, body)| {
+            let vars = super::global_state::state_vars_in_scope()?;
+            let key = (name.clone(), Arc::as_ptr(body) as usize);
+            let constant = super::global_state::constant_function(&key, || {
+                !super::ast_utils::references_state(body, &vars, defs)
+            });
+            constant.then_some(key)
+        }),
+        _ => None,
+    };
+    let checked = built_once
+        .as_ref()
+        .is_some_and(super::global_state::constant_function_built);
+    if checked || recursive || is_infinite_in_tlc(definition.domain, env, defs)? {
         return eval(definition.domain, env, defs);
     }
-    let fv = eval(f, env, defs)?;
+    let domain = domain_of_value(eval(f, env, defs)?)?;
+    if let Some(key) = built_once {
+        super::global_state::note_constant_function_built(key);
+    }
+    Ok(domain)
+}
+
+/// The domain of the function, sequence or record `fv`.
+fn domain_of_value(fv: Value) -> Result<Value> {
     match fv {
         Value::Fn(fmap) => {
             let dom: BTreeSet<Value> = fmap.keys().cloned().collect();
@@ -1748,21 +1772,38 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     }
 }
 
-/// Whether TLC finds the set `expr` infinite, so it never enumerates it: one
-/// built from `Nat` or `Int` (which the search bounds) or that `eval_set` cannot
-/// enumerate (`Seq(S)`).
+/// Whether TLC finds the set `expr` infinite, so `DOMAIN` of a function over it
+/// does not enumerate it: `Nat`, `Int` (which the search bounds) or `STRING`,
+/// `Seq(S)`, or a set built from one by a filter, `SUBSET`, a union, a
+/// difference, a product or an intersection of two, directly or through a
+/// definition that names it. TLC enumerates a map, a function set and a record
+/// set, and fails over an infinite one, so those are not counted.
 fn is_infinite_in_tlc(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    let any = |sets: &[&Expr], env: &mut Env| -> Result<bool> {
+        for set in sets {
+            if is_infinite_in_tlc(set, env, defs)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
     Ok(match expr {
+        Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
+            Some((params, body)) if params.is_empty() => is_infinite_in_tlc(body, env, defs)?,
+            _ => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
+        },
         Expr::Var(_) => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
-        Expr::Union(l, r) => is_infinite_in_tlc(l, env, defs)? || is_infinite_in_tlc(r, env, defs)?,
+        Expr::SeqSet(_) => true,
+        Expr::SetFilter(_, domain, _) | Expr::Powerset(domain) => {
+            is_infinite_in_tlc(domain, env, defs)?
+        }
+        Expr::SetMinus(l, _) => is_infinite_in_tlc(l, env, defs)?,
         Expr::Intersect(l, r) => {
             is_infinite_in_tlc(l, env, defs)? && is_infinite_in_tlc(r, env, defs)?
         }
-        Expr::SetMinus(l, _) => is_infinite_in_tlc(l, env, defs)?,
-        Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
-            Ok(found || is_infinite_in_tlc(set, env, defs)?)
-        })?,
-        _ => super::helpers::is_non_enumerable_set_expr(expr, env, defs)?,
+        Expr::Union(l, r) => any(&[l, r], env)?,
+        Expr::Cartesian(sets) => any(&sets.iter().collect::<Vec<_>>(), env)?,
+        _ => false,
     })
 }
 

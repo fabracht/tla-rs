@@ -325,6 +325,54 @@ pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
     VALUE_BOUND_NAMES.with(|names| names.borrow().contains(name))
 }
 
+/// A function definition, by name and the address of its body.
+pub(crate) type FunctionKey = (Arc<str>, usize);
+
+/// Per function definition: whether it reads no state, and whether `DOMAIN` has
+/// built it without an error since the run started.
+#[derive(Clone, Copy)]
+struct ConstantFunction {
+    constant: bool,
+    built: bool,
+}
+
+thread_local! {
+    static CONSTANT_FUNCTIONS: RefCell<BTreeMap<FunctionKey, ConstantFunction>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Whether the function definition `key` reads no state, decided by `reads_no_state`
+/// the first time it is asked in a run.
+pub(crate) fn constant_function(key: &FunctionKey, reads_no_state: impl FnOnce() -> bool) -> bool {
+    if let Some(known) = CONSTANT_FUNCTIONS.with(|known| known.borrow().get(key).copied()) {
+        return known.constant;
+    }
+    let constant = reads_no_state();
+    CONSTANT_FUNCTIONS.with(|known| {
+        known.borrow_mut().insert(
+            key.clone(),
+            ConstantFunction {
+                constant,
+                built: false,
+            },
+        )
+    });
+    constant
+}
+
+/// Whether the constant function definition `key` was built in this run.
+pub(crate) fn constant_function_built(key: &FunctionKey) -> bool {
+    CONSTANT_FUNCTIONS.with(|known| known.borrow().get(key).is_some_and(|known| known.built))
+}
+
+/// Records that the constant function definition `key` was built without an error.
+pub(crate) fn note_constant_function_built(key: FunctionKey) {
+    CONSTANT_FUNCTIONS.with(|known| {
+        if let Some(known) = known.borrow_mut().get_mut(&key) {
+            known.built = true;
+        }
+    });
+}
+
 thread_local! {
     static DEFERRED_ERRORS: RefCell<Vec<(Arc<str>, EvalError)>> = const { RefCell::new(Vec::new()) };
     static DEFERRED_ERRORS_MADE: Cell<u64> = const { Cell::new(0) };
@@ -465,6 +513,7 @@ pub fn set_random_seed(seed: u64) {
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
+    CONSTANT_FUNCTIONS.with(|known| known.borrow_mut().clear());
 }
 
 pub fn update_checker_stats(stats: CheckerStats) {
