@@ -122,13 +122,48 @@ fn standard_module_source(path: &Path) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
-/// The text of the module at `path`: a file, or a standard module that
-/// [`ModuleRegistry::find_module`] resolved to its source.
+/// The text of the module at `path`: a file, a standard module, or a module
+/// written after the root module, that [`ModuleRegistry::find_module`]
+/// resolved to its source.
 fn read_module_source(path: &Path) -> std::io::Result<String> {
-    match standard_module_source(path) {
-        Some(source) => Ok(source.to_string()),
-        None => std::fs::read_to_string(path),
+    if let Some(source) = standard_module_source(path) {
+        return Ok(source.to_string());
     }
+    let root = root_file(path);
+    if root == path {
+        return std::fs::read_to_string(path);
+    }
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|name| trailing_module_source(name, root))
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+}
+
+/// The root file of a module path: the file itself, or for a module written
+/// after the root module, named by the root's path followed by `Name.tla`, the
+/// root's path.
+fn root_file(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| parent.is_file())
+        .unwrap_or(path)
+}
+
+/// The text of the root file `root_path` with everything before the header of
+/// module `name`, written after the root module, blanked byte for byte and line
+/// for line; `None` when the file holds no such module.
+fn trailing_module_source(name: &str, root_path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(root_path).ok()?;
+    let (_, header) = crate::lexer::trailing_modules(&content)
+        .into_iter()
+        .find(|(module, _)| &**module == name)?;
+    let blanked: String = content[..header]
+        .bytes()
+        .map(|byte| match byte {
+            b'\n' => '\n',
+            _ => ' ',
+        })
+        .collect();
+    Some(blanked + &content[header..])
 }
 
 /// A module's text parsed with the cfg's operator substitutions and the infix
@@ -367,9 +402,15 @@ impl ModuleRegistry {
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
     }
 
+    /// Where module `name` is written: a file `name.tla` next to the root
+    /// module `base_path` or on a search path, then a standard module, then a
+    /// module written after the root module in the root's file, the order in
+    /// which TLC resolves a name. The last is named by the root's path followed
+    /// by `name.tla`, which [`read_module_source`] reads.
     fn find_module(&self, name: &str, base_path: &Path) -> Result<PathBuf, ModuleError> {
         let filename = format!("{}.tla", name);
-        let base_dir = base_path.parent().unwrap_or(Path::new("."));
+        let root = root_file(base_path);
+        let base_dir = root.parent().unwrap_or(Path::new("."));
         let candidate = base_dir.join(&filename);
         if candidate.exists() {
             return Ok(candidate);
@@ -387,7 +428,9 @@ impl ModuleRegistry {
             return Ok(standard);
         }
 
-        Err(ModuleError::NotFound(name.into()))
+        trailing_module_source(name, root)
+            .map(|_| root.join(&filename))
+            .ok_or_else(|| ModuleError::NotFound(name.into()))
     }
 
     pub fn get(&self, name: &str) -> Option<&Spec> {

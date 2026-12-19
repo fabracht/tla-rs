@@ -10111,3 +10111,48 @@ fn test_should_error_enabled_assigns_primed_argument() {
         }
     }
 }
+
+/// A module written after the root module's `====` in the same file resolves for
+/// `INSTANCE` (named, unnamed, parameterized), `EXTENDS`, a cfg `PROPERTY`,
+/// another trailing module and a module of another file, after a file of the
+/// same name and whatever text lies between the modules, as TLC resolves it
+/// (#599).
+#[test]
+fn test_should_pass_trailing_modules() {
+    for (spec, states) in [
+        ("trailing_named_instance", 2),
+        ("trailing_unnamed_instance", 3),
+        ("trailing_parameterized_instance", 5),
+        ("trailing_extends", 4),
+        ("trailing_chain", 3),
+        ("trailing_file_wins", 6),
+        ("trailing_text_between", 3),
+        ("trailing_property", 2),
+        ("trailing_from_file", 4),
+    ] {
+        let path = format!("test_cases/should_pass/trailing_modules/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}: TLC finds {states} distinct states"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A parse error in a module written after the root module is reported at its
+/// line in the root's file, as TLC reports the parse error (#599).
+#[test]
+fn test_should_error_trailing_module_parse_error() {
+    let path = "test_cases/should_error/trailing_modules/trailing_parse_error.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("trailing_parse_error.tla/Broken.tla:10:"),
+            "inference engine: {inference}: expected the parse error at line 10, got: {message}"
+        );
+    }
+}
