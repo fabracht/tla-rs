@@ -594,6 +594,7 @@ impl Parser {
             }
             let end = match token {
                 _ if self.label_at(at).is_some() => range.end,
+                _ if self.infix_call_at(at, range.end) => self.closing(at + 1, range.end)? + 1,
                 Token::And | Token::Or => self.list_end(at, range.end),
                 _ if precedence::operator(token, Fixity::Prefix).is_some() => {
                     elements.push(Element::Prefix(at));
@@ -752,11 +753,13 @@ impl Parser {
             Token::Ident(name) if name.starts_with("WF_") || name.starts_with("SF_") => {
                 self.call_end(at + 1, end)?
             }
+            _ if self.infix_call_at(at, end) => self.closing(at + 1, end)? + 1,
             Token::Ident(_) => {
                 let mut next = self.call_end(at + 1, end)?;
                 while *self.token(next) == Token::Bang && next + 1 < end {
                     next = match self.token(next + 1) {
                         Token::Ident(_) => self.call_end(next + 2, end)?,
+                        _ if self.infix_call_at(next + 1, end) => self.closing(next + 2, end)? + 1,
                         Token::LParen => self.closing(next + 1, end)? + 1,
                         Token::Int(_)
                         | Token::LAngle
@@ -862,9 +865,15 @@ impl Parser {
                     Operand::Tokens(inner(open, close)),
                 ]))
             }
-            Token::Ident(_) if *self.token(range.start + 1) == Token::Bang => Err(ParseError::new(
-                "selecting from a subexpression name is not supported",
-            )),
+            _ if self.infix_call_at(range.start, range.end) => self.call_node(range),
+            Token::Ident(name) if *self.token(range.start + 1) == Token::Bang => {
+                match self.instance_call_start(name, range) {
+                    Some(call) => self.call_node(Range::new(call, range.end)),
+                    None => Err(ParseError::new(
+                        "selecting from a subexpression name is not supported",
+                    )),
+                }
+            }
             Token::Ident(_) => self.call_node(range),
             token if crate::lexer::builtin_operator(token).is_some() => self.call_node(range),
             Token::Int(_) | Token::Str(_) | Token::True | Token::False | Token::At => Ok(Node {
@@ -895,6 +904,46 @@ impl Parser {
                 })
             }
             _ => Err(failed()),
+        }
+    }
+
+    /// Whether an infix operator applied in prefix form to two arguments,
+    /// `&(a, b)` for `a & b`, starts at `at`, as the parser reads it.
+    fn infix_call_at(&self, at: usize, end: usize) -> bool {
+        let junction = matches!(self.token(at), Token::And | Token::Or);
+        let infix = precedence::operator(self.token(at), Fixity::Infix);
+        if junction || infix.is_none() || *self.token(at + 1) != Token::LParen {
+            return false;
+        }
+        self.closing_bracket(at + 1)
+            .is_some_and(|close| close < end && self.top_level_items(at + 2, close) == 2)
+    }
+
+    /// Where the operator called through the instance `name` starts in
+    /// `name!Op(a, b)` or `name!+(a, b)` (also through instances of the
+    /// instance, `name!J!Op`), whose operands are the call's arguments; `None`
+    /// when `name` is no instance of the module.
+    fn instance_call_start(&self, name: &Arc<str>, range: Range) -> Option<usize> {
+        let instance = self
+            .instances
+            .iter()
+            .any(|inst| inst.alias.as_ref() == Some(name) && inst.params.is_empty());
+        if !instance {
+            return None;
+        }
+        let mut operator = range.start + 2;
+        loop {
+            if self.infix_call_at(operator, range.end) {
+                return Some(operator);
+            }
+            let Token::Ident(_) = self.token(operator) else {
+                return None;
+            };
+            let after = self.call_end(operator + 1, range.end).ok()?;
+            match *self.token(after) == Token::Bang && after < range.end {
+                true => operator = after + 1,
+                false => return Some(operator),
+            }
         }
     }
 

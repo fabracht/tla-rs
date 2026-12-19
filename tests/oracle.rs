@@ -173,6 +173,18 @@ fn test_should_pass_subexpression_imported() {
 }
 
 #[test]
+fn test_should_pass_subexpression_operators() {
+    for (inference, result) in check_on_both_engines(
+        "test_cases/should_pass/subexpression_operators/subexpression_operators.tla",
+    ) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {inference}: `Op!n` numbers operands by SANY's precedence ranges, through user `&`, `|`, `$`, `\\circ`, the prefix form `&(a, b)` and qualified calls `I!+(a, b)` (TLC: 2 distinct states, no error), got: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn test_should_violate_subexpression_positional_conjunct() {
     for (inference, result) in
         check_on_both_engines("test_cases/should_violate/subexpression_positional_conjunct.tla")
