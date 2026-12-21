@@ -24,11 +24,12 @@ that applies:
    domain, `1 \div 0`, an integer compared with a string): follow TLC's error, because it
    usually exposes a mistake in the spec. This holds even if the whole formula is true
    whatever that value is, such as `(1 \div 0 = 1) \/ TRUE`. If TLC raises no error, tla-rs
-   raises none either: `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an
-   expression that is never needed raises no error. In the initial predicate and the
-   next-state action TLC explores every disjunct. `EXCEPT` with a key outside the domain is
-   specified and returns the function unchanged, but a key that cannot be compared with the
-   domain's elements is an error.
+   raises none either, unless only the order in which a set is visited decides it (case 3):
+   `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an expression that is
+   never needed raises no error. In the initial predicate and the next-state action TLC can
+   also explore the disjuncts after a true one, so check those with a TLC run. `EXCEPT` with
+   a key outside the domain is specified and returns the function unchanged, but a key that
+   cannot be compared with the domain's elements is an error.
 2. **TLA+ or its grammar settles it:** give that answer, whether or not TLC does. This
    includes an operator that TLC implements in Java but a module defines in TLA+, and
    whether a spec satisfies a property: `SYMMETRY`, which only reduces the search, must not
@@ -157,8 +158,9 @@ which run four cases at once, so its entry is `flaky` (#623).
 The case in the group "TLC computes TLCExt!Trace wrong in a CONSTRAINT" passes in TLC
 because, in a `CONSTRAINT`, TLC 2026.10 gives `Trace` a path of two or three states past
 the second step (TLC also leaves states out in the invariants of a state outside the
-`CONSTRAINT`). tla-rs gives the whole path from an initial state. A run on the latest TLC
-release is still missing.
+`CONSTRAINT`). tla-rs gives the whole path from an initial state. TLC removed
+`TLCExt!Trace` on 2026-12-12 (tlaplus/tlaplus commit 3ebc60ced), so v1.8.0 rejects the spec
+and there is nothing to report.
 
 Cases in the group "runs without INIT or NEXT in the cfg" are errors in TLC because the
 cfg names no initial predicate or next-state relation; tla-rs takes the definitions named
