@@ -10334,9 +10334,12 @@ fn test_should_pass_unreached_let_in_next() {
 /// `INSTANCE` (named, unnamed, parameterized), `EXTENDS`, a cfg `PROPERTY`,
 /// another trailing module and a module of another file, after a file of the
 /// same name, whatever text lies between the modules or an earlier module that
-/// does not lex, and also when its header stands in a comment, as TLC resolves
-/// it; a header or `====` line that does not start in the first column, as in
-/// an indented comment, is not one, as in TLC (#599).
+/// does not lex, as if each module were in a file of its own (#599): a `====`
+/// inside a comment does not end it, a module commented out or nested in another
+/// module does not shadow a later top-level one, and an indented header opens a
+/// module as it would in its own file. The counts are TLC's on the same modules
+/// split into files; TLC's extractor on the single file matches lines instead
+/// and differs for the nested, commented and indented cases.
 #[test]
 fn test_should_pass_trailing_modules() {
     for (spec, states) in [
@@ -10350,9 +10353,10 @@ fn test_should_pass_trailing_modules() {
         ("trailing_property", 2),
         ("trailing_from_file", 4),
         ("trailing_unterminated_string", 2),
-        ("trailing_in_comment", 2),
+        ("trailing_nested_not_top_level", 2),
+        ("trailing_comment_closing", 2),
+        ("trailing_commented_between", 2),
         ("trailing_indented_header", 2),
-        ("trailing_indented_closing", 2),
     ] {
         let path = format!("test_cases/should_pass/trailing_modules/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -10382,19 +10386,18 @@ fn test_should_error_trailing_module_parse_error() {
     }
 }
 
-/// TLC reads a module written in the root's file from the first header that
-/// declares it, here one nested in an earlier trailing module (`V == 1`), not
-/// the later top-level module (`V == 2`), so `I!V = 2` is violated in the
-/// initial state (#599).
+/// A module written only inside a comment is not found: `INSTANCE Lib` fails
+/// as with no file `Lib.tla`. TLA+ does not define modules after the root, and
+/// tla-rs chose to ignore headers in comments, where TLC loads the commented-out
+/// text (open discussion in tlaplus/tlaplus#1104) (#599).
 #[test]
-fn test_should_violate_trailing_module_first_header() {
-    let path = "test_cases/should_violate/trailing_modules/trailing_first_header.tla";
+fn test_should_error_trailing_module_commented_out() {
+    let path = "test_cases/should_error/trailing_modules/trailing_commented_out.tla";
     for (inference, result) in check_on_both_engines(path) {
-        match result {
-            CheckResult::InvariantViolation(cex, _) => {
-                assert_eq!(cex.trace.len(), 1, "inference={inference}")
-            }
-            other => panic!("{path} should violate Inv, inference={inference}, got: {other:?}"),
-        }
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("not found"),
+            "inference engine: {inference}: expected Lib not found, got: {message}"
+        );
     }
 }

@@ -219,7 +219,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Label::` | Action labels (consumed by parser, used for action naming) |
 
 Library modules (modules without Init/Next) are supported for use as instance targets.
-Modules written after the root module's closing `====` in the same file can be extended and instanced, as in TLC, when no file of that name is next to the spec or on a search path and no standard module has that name; those written after the module of another file are not visible, as in TLC.
+Modules written after the root module's closing `====` in the same file can be extended and instanced, as in TLC, when no file of that name is next to the spec or on a search path and no standard module has that name; those written after the module of another file are not visible, as in TLC. Each reads as it would from a file of its own (a `====` inside a comment does not end it, a module nested in another one is not a top-level module). Differs from TLC by choice: TLA+ does not define this feature, and tla-rs ignores a module header or closing line inside a comment or a string, also between modules, so a module written only inside a comment is not found, where TLC loads it (open discussion in [tlaplus/tlaplus#1104](https://github.com/tlaplus/tlaplus/issues/1104)).
 Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE`.
 
 ### Standard Library Modules

@@ -1,4 +1,4 @@
----- MODULE trailing_first_header ----
+---- MODULE trailing_nested_not_top_level ----
 EXTENDS Naturals
 VARIABLE x
 I == INSTANCE B

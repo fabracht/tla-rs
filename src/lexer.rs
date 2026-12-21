@@ -495,53 +495,81 @@ fn module_header_offset(input: &str) -> usize {
     0
 }
 
-/// Where TLC reads module `name` in the text of a file holding other modules:
-/// from the first line after the file's own header that is exactly a header
-/// `---- MODULE name ----` (at least four dashes, then `MODULE` and the name,
-/// then at least three dashes ending the line), wherever it stands (after the
-/// file's module, inside another module, inside a comment), to the end of the
-/// next line that starts with `====` in its first column, or to the end of the
-/// text. TLC finds such a module by matching whole lines, not by parsing the
-/// file, so the bounds are taken the same way.
-pub fn module_text_bounds(input: &str, name: &str) -> Option<(usize, usize)> {
-    let root_header = module_header_offset(input);
-    let mut lines = input
-        .split_inclusive('\n')
-        .scan(0, |offset, line| {
-            let start = *offset;
-            *offset += line.len();
-            Some((start, line))
-        })
-        .skip_while(|(start, _)| *start <= root_header);
-    let start = lines
-        .find(|(_, line)| header_name(line) == Some(name))
-        .map(|(start, _)| start)?;
-    let end = lines
-        .find(|(_, line)| line.starts_with("===="))
-        .map_or(input.len(), |(start, line)| start + line.len());
-    Some((start, end))
+const UNTERMINATED_COMMENT: &str = "unterminated comment";
+
+/// The top-level modules written after the first module of `input` closes,
+/// each by its name and the offset of its header, in the order of the text, as
+/// the parser reads each of them from a file of its own: a header or `====`
+/// line inside a comment or a string is text, a module nested in another one
+/// belongs to it, and text between modules that opens no module is skipped,
+/// comments in it included. A line that does not lex, such as one with an
+/// unterminated string, is skipped so the modules after it are still found; an
+/// unterminated comment runs to the end of the text, so it hides them.
+pub fn trailing_modules(input: &str) -> Vec<(Arc<str>, usize)> {
+    let mut modules = Vec::new();
+    let mut lexer = Lexer::new(input);
+    while let Some(after) = lexer.module_end() {
+        let Some((name, header)) = next_module_header(input, after) else {
+            break;
+        };
+        modules.push((name, header));
+        lexer = Lexer {
+            pos: header,
+            ..Lexer::new(input)
+        };
+    }
+    modules
 }
 
-/// The module a whole line declares as a module header, as TLC matches it:
-/// `-----*\s*MODULE\s+Name\s*----*`, from the first column to the end of the
-/// line, a trailing carriage return aside.
-fn header_name(line: &str) -> Option<&str> {
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let rest = line.trim_start_matches('-');
-    if line.len() - rest.len() < 4 {
+/// The first module header at or after `from` that is not inside a comment,
+/// by its name and the offset of its dashes: a line whose first non-blank text
+/// is four or more dashes followed by `MODULE` and the name, as the lexer opens
+/// a module.
+fn next_module_header(input: &str, from: usize) -> Option<(Arc<str>, usize)> {
+    let mut depth = 0usize;
+    let mut offset = from;
+    for line in input[from..].split_inclusive('\n') {
+        let content = line.trim_start();
+        if depth == 0
+            && let Some(name) = header_line_name(content)
+        {
+            return Some((name.into(), offset + line.len() - content.len()));
+        }
+        let mut rest = line;
+        while !rest.is_empty() {
+            if depth == 0 && rest.starts_with("\\*") {
+                break;
+            }
+            if rest.starts_with("(*") {
+                depth += 1;
+                rest = &rest[2..];
+            } else if depth > 0 && rest.starts_with("*)") {
+                depth -= 1;
+                rest = &rest[2..];
+            } else {
+                let skipped = rest.chars().next().map_or(1, char::len_utf8);
+                rest = &rest[skipped..];
+            }
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// The module a line opens when it starts with four or more dashes followed by
+/// `MODULE` and a name, the form the lexer opens a module on.
+fn header_line_name(content: &str) -> Option<&str> {
+    let rest = content.trim_start_matches('-');
+    if content.len() - rest.len() < 4 {
         return None;
     }
-    let after_keyword = rest.trim_start().strip_prefix("MODULE")?;
-    let name = after_keyword.trim_start();
-    if name.len() == after_keyword.len() {
-        return None;
-    }
-    let after_name = name.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
-    let name = &name[..name.len() - after_name.len()];
-    let dashes = after_name.trim_start();
-    let after_dashes = dashes.trim_start_matches('-');
-    (!name.is_empty() && after_dashes.is_empty() && dashes.len() >= 3).then_some(name)
+    let mut words = rest
+        .lines()
+        .next()?
+        .split(|c: char| c == '-' || c.is_whitespace())
+        .filter(|word| !word.is_empty());
+    (words.next()? == "MODULE").then_some(())?;
+    words.next()
 }
 
 /// The length of a module header's rest after its opening dashes,
@@ -678,7 +706,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                 }
                 if depth > 0 {
-                    return Err(LexError::new("unterminated comment", opener));
+                    return Err(LexError::new(UNTERMINATED_COMMENT, opener));
                 }
             } else if self.starts_with("----") {
                 let line_start = self.at_line_start();
@@ -817,6 +845,26 @@ impl<'a> Lexer<'a> {
             true
         } else {
             false
+        }
+    }
+
+    /// Where the module the lexer is in closes, past its `====`: `None` when the
+    /// text ends first, or an unterminated comment runs to its end. A lexing
+    /// error on a line is skipped to the next line, so a module holding a line
+    /// that does not lex still ends where its own file would.
+    fn module_end(&mut self) -> Option<usize> {
+        loop {
+            match self.next_token_spanned() {
+                Ok(_) if self.module_ended => return Some(self.pos),
+                Ok(token) if token.value == Token::Eof => return None,
+                Ok(_) => {}
+                Err(error) if error.message == UNTERMINATED_COMMENT => return None,
+                Err(error) => {
+                    self.pos = self.input[error.offset..]
+                        .find('\n')
+                        .map_or(self.input.len(), |end| error.offset + end + 1);
+                }
+            }
         }
     }
 
@@ -1414,30 +1462,23 @@ mod tests {
     }
 
     #[test]
-    fn a_module_is_read_from_its_first_header_to_the_next_closing_line() {
-        let input = "---- MODULE M ----\n====\n\
+    fn the_modules_after_the_first_are_those_its_own_file_would_hold() {
+        let input = "---- MODULE M ----\n(*\n---- MODULE InRootComment ----\n====\n*)\n====\n\
+                     prose between modules\n\
                      ---- MODULE A ----\n---- MODULE B ----\nV == 1\n====\nAV == 0\n====\n\
-                     (*\n------ MODULE C ------\nW == \"====\n====\n*)\n\
-                     ---- MODULE B ----\nV == 2\n====\n\
-                     \x20 ---- MODULE D ----\n---- MODULE E ---- \n\
-                     ---- MODULE F ----\r\nX == 1\n  ====\n====\n";
-        let text = |name| module_text_bounds(input, name).map(|(start, end)| &input[start..end]);
-        assert_eq!(text("B"), Some("---- MODULE B ----\nV == 1\n====\n"));
-        assert_eq!(
-            text("A"),
-            Some("---- MODULE A ----\n---- MODULE B ----\nV == 1\n====\n")
-        );
-        assert_eq!(
-            text("C"),
-            Some("------ MODULE C ------\nW == \"====\n====\n")
-        );
-        assert_eq!(
-            text("F"),
-            Some("---- MODULE F ----\r\nX == 1\n  ====\n====\n")
-        );
-        assert_eq!(text("M"), None);
-        assert_eq!(text("D"), None);
-        assert_eq!(text("E"), None);
+                     (*\n---- MODULE Commented ----\n====\n*)\n\\* ---- MODULE LineComment ----\n\
+                     ---- MODULE B ----\n(* a banner\n====\n*)\nV == 2\n====\n\
+                     ---- MODULE E ----\nS == \"unterminated\n====\n\
+                     \x20 ------ MODULE F ------ trailing text\nW == \"====\"\n====\n\
+                     ---- MODULE H ----\n(* never closed\n====\n---- MODULE I ----\n====\n";
+        let found: Vec<(String, &str)> = trailing_modules(input)
+            .into_iter()
+            .map(|(name, offset)| (name.to_string(), &input[offset..]))
+            .collect();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "E", "F", "H"]);
+        assert!(found[1].1.starts_with("---- MODULE B ----\n(* a banner"));
+        assert!(found[3].1.starts_with("------ MODULE F ------"));
     }
 
     #[test]
