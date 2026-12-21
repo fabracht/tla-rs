@@ -756,6 +756,10 @@ fn tableau_engine_keeps_specification_assumptions_without_a_warning() {
 }
 
 fn check_with_engine(name: &str, module: &str, cfg: Option<&str>) -> CheckResult {
+    check_with(LivenessEngine::Tableau, name, module, cfg)
+}
+
+fn check_with(engine: LivenessEngine, name: &str, module: &str, cfg: Option<&str>) -> CheckResult {
     let dir = std::env::temp_dir().join(format!("tla_cfg_engine_{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     let spec_path = dir.join(format!("{name}.tla"));
@@ -763,13 +767,8 @@ fn check_with_engine(name: &str, module: &str, cfg: Option<&str>) -> CheckResult
     if let Some(cfg) = cfg {
         std::fs::write(dir.join(format!("{name}.cfg")), cfg).unwrap();
     }
-    let prepared = tla_checker::load::prepare_from_path_with_engine(
-        &spec_path,
-        None,
-        &[],
-        LivenessEngine::Tableau,
-    )
-    .unwrap();
+    let prepared =
+        tla_checker::load::prepare_from_path_with_engine(&spec_path, None, &[], engine).unwrap();
     let mut cc = prepared.checker_config;
     cc.check_liveness = true;
     cc.allow_deadlock = true;
@@ -832,5 +831,115 @@ fn cfg_angle_action_in_next_is_not_dropped() {
     assert!(
         !warnings.iter().any(|w| w.contains("dropping")),
         "<<A>>_v inside [Next]_v is an action, not a dropped temporal operator, got {warnings:?}"
+    );
+}
+
+fn without_a_cfg(engine: LivenessEngine, name: &str, conjuncts: &str) -> CheckResult {
+    let module = format!(
+        "---- MODULE {name} ----\n\
+        EXTENDS Naturals\n\
+        VARIABLE p\n\
+        Init == p = 0\n\
+        Next == p < 4 /\\ p' = p + 1\n\
+        Dead == p = 9 /\\ p' = 10\n\
+        Fair(u) == WF_u(Next)\n\
+        Spec == Init /\\ [][Next]_p /\\ {conjuncts}\n\
+        ====\n"
+    );
+    check_with(engine, name, &module, None)
+}
+
+/// Without a cfg, a conjunct is checked as a whole: the only fair behavior counts to
+/// 4 and stays there, which decides each of them.
+#[test]
+fn a_temporal_conjunct_without_a_cfg_is_checked_whole() {
+    let holds = [
+        r"([]<>(p = 7) \/ <>[](p >= 4))",
+        r"(<>(p = 7) \/ <>(p = 4))",
+        "[]<>[](p = 4)",
+    ];
+    let fails = [
+        r"([]<>(p = 7) \/ <>[](p = 3))",
+        "[]<><<Next>>_p",
+        "([]<>(p = 4) => []<>(p = 7))",
+        "~<>(p = 4)",
+        "(IF p = 0 THEN <>(p = 7) ELSE <>(p = 4))",
+        r"(\E i \in {7, 8} : <>[](p = i))",
+        r"[](p < 9 /\ <>(p = 1))",
+    ];
+    for (index, conjunct) in holds.iter().chain(&fails).enumerate() {
+        let conjuncts = format!(r"WF_p(Next) /\ {conjunct}");
+        let name = format!("Whole{index}");
+        let result = without_a_cfg(LivenessEngine::Tableau, &name, &conjuncts);
+        let as_expected = match &result {
+            CheckResult::Ok(_) => holds.contains(conjunct),
+            CheckResult::LivenessViolation(..) => fails.contains(conjunct),
+            _ => false,
+        };
+        assert!(as_expected, "{conjunct}: {result:?}");
+    }
+}
+
+#[test]
+fn the_legacy_engine_checks_or_refuses_a_disjunction_without_a_cfg() {
+    let legacy =
+        |name: &str, conjuncts: &str| without_a_cfg(LivenessEngine::Legacy, name, conjuncts);
+    match legacy("LegacyMerged", r"WF_p(Next) /\ (<>(p = 7) \/ <>(p = 4))") {
+        CheckResult::Ok(_) => {}
+        other => panic!("p reaches 4; got {other:?}"),
+    }
+    match legacy(
+        "LegacyRefused",
+        r"WF_p(Next) /\ ([]<>(p = 7) \/ <>[](p >= 4))",
+    ) {
+        CheckResult::Ok(_) | CheckResult::LivenessViolation(..) => {
+            panic!("the legacy engine has no form for this disjunction")
+        }
+        other => assert!(
+            format!("{other:?}").contains("legacy liveness engine"),
+            "{other:?}"
+        ),
+    }
+}
+
+/// Without a cfg, fairness is read through operators and `LET`, and a disjunction of
+/// fairness conditions is an assumption one disjunct satisfies.
+#[test]
+fn fairness_without_a_cfg_is_read_as_with_one() {
+    let check =
+        |name: &str, conjuncts: &str| without_a_cfg(LivenessEngine::Tableau, name, conjuncts);
+    for (name, fairness) in [
+        ("FairOperator", "Fair(p)"),
+        ("FairLet", "(LET F == WF_p(Next) IN F)"),
+        ("FairEither", r"(WF_p(Next) \/ SF_p(Next))"),
+    ] {
+        match check(name, &format!(r"{fairness} /\ <>(p = 4)")) {
+            CheckResult::Ok(_) => {}
+            other => panic!("{fairness} makes p reach 4; got {other:?}"),
+        }
+    }
+    match check("FairOrDead", r"(WF_p(Next) \/ WF_p(Dead)) /\ <>(p = 4)") {
+        CheckResult::LivenessViolation(..) => {}
+        other => panic!("Dead is never enabled, so its fairness allows stuttering; got {other:?}"),
+    }
+}
+
+#[test]
+fn a_recursion_deeper_than_the_expansion_limit_is_an_error() {
+    let module = "---- MODULE Deep ----\n\
+        EXTENDS Naturals\n\
+        VARIABLE x\n\
+        Init == x = 0\n\
+        Next == x' = 1 - x\n\
+        RECURSIVE Fair(_)\n\
+        Fair(k) == IF k = 0 THEN WF_x(Next) ELSE Fair(k - 1)\n\
+        Spec == Init /\\ [][Next]_x /\\ Fair(40)\n\
+        Live == []<>(x = 1)\n\
+        ====\n";
+    let result = check_with_engine("Deep", module, Some("SPECIFICATION Spec\nPROPERTY Live\n"));
+    let message = format!("{result:?}");
+    assert!(
+        message.contains("recursive temporal operator is still not fully expanded"),
+        "{message}"
     );
 }

@@ -1397,7 +1397,7 @@ impl std::fmt::Display for ConfigError {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDefinitions {
+fn temporal_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDefinitions {
     let resolution = match &checker_config.spec_path {
         Some(spec_path) if !spec.instances.is_empty() => {
             crate::checker::resolve_spec_instances(spec, spec_path, true)
@@ -1438,6 +1438,11 @@ fn property_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
         Err(crate::checker::PrepareSpecError::InstanceError(error)) => failure(error.to_string()),
         Err(error) => failure(format!("could not resolve instances: {error:?}")),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn temporal_instances(_: &Spec, _: &CheckerConfig) -> InstanceDefinitions {
+    InstanceDefinitions::default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1576,7 +1581,8 @@ fn apply_parsed_config(
         && cfg.specification.is_none()
         && (!spec.fairness.is_empty()
             || !spec.liveness_properties.is_empty()
-            || !spec.quantified_fairness.is_empty());
+            || !spec.quantified_fairness.is_empty()
+            || !spec.temporal_assumptions.is_empty());
     if discards_parsed_temporal {
         warnings.push(
             "fairness and temporal formulas in the module's *Spec definitions are not applied: \
@@ -1590,6 +1596,7 @@ fn apply_parsed_config(
         spec.fairness.clear();
         spec.liveness_properties.clear();
         spec.quantified_fairness.clear();
+        spec.temporal_assumptions.clear();
     }
 
     if let Some(ref init_name) = cfg.init {
@@ -1638,13 +1645,12 @@ fn apply_parsed_config(
 
     if let Some(ref spec_name) = cfg.specification {
         let checks_liveness = !cfg.properties.is_empty() || checker_config.check_liveness;
-        let spec_warnings = resolve_specification(
-            spec_name,
-            spec,
-            checks_liveness,
-            checker_config.liveness_engine,
-        )?;
+        let spec_warnings =
+            resolve_specification(spec_name, spec, checks_liveness, checker_config)?;
         warnings.extend(spec_warnings);
+    } else if !cfg.properties.is_empty() && checker_config.liveness_engine == LivenessEngine::Legacy
+    {
+        warnings.extend(unapplied_assumptions_warning(spec, "the module's *Spec"));
     }
 
     if cfg.invariants.is_empty() {
@@ -1691,10 +1697,7 @@ fn apply_parsed_config(
     }
 
     if !cfg.properties.is_empty() {
-        #[cfg(not(target_arch = "wasm32"))]
-        let instances = property_instances(spec, checker_config);
-        #[cfg(target_arch = "wasm32")]
-        let instances = InstanceDefinitions::default();
+        let instances = temporal_instances(spec, checker_config);
         for prop_name in &cfg.properties {
             match cfg_definition(&spec.definitions, &spec.theorem_names, prop_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
@@ -1970,6 +1973,19 @@ fn add_property_parts(spec: &mut Spec, name: &Arc<str>, parts: Vec<PropertyPart>
     }
 }
 
+/// The warning that the legacy engine leaves out the temporal assumptions of the
+/// specification `source` names, `None` when it has none.
+fn unapplied_assumptions_warning(spec: &Spec, source: &str) -> Option<String> {
+    (!spec.temporal_assumptions.is_empty()).then(|| {
+        format!(
+            "{source}: its temporal conjuncts other than WF/SF are assumptions (as in TLC), \
+             not properties to check; the legacy liveness engine does not restrict the behaviors \
+             checked by them, so a reported liveness violation may be one they exclude; the \
+             tableau engine applies them (--liveness-engine tableau)"
+        )
+    })
+}
+
 /// Temporal conjuncts of a `*Spec` definition are checked as properties only in the
 /// legacy mode without a cfg that defines the behavior; TLC treats them as
 /// assumptions. Returns the deprecation warning when that mode is in effect.
@@ -1984,11 +2000,17 @@ pub fn legacy_temporal_warning(spec: &Spec, check_liveness: bool) -> Option<Stri
     if !check_liveness || names.is_empty() {
         return None;
     }
+    let unapplied = if spec.temporal_assumptions.is_empty() {
+        ""
+    } else {
+        ". A conjunct that holds a fairness condition, such as WF_v(A) \\/ WF_v(B), is an \
+         assumption, which the legacy liveness engine does not apply"
+    };
     Some(format!(
         "temporal formulas in {} are checked as properties because no cfg SPECIFICATION \
          is given; this is deprecated: TLC treats a specification's temporal conjuncts as \
          assumptions. Use a cfg with SPECIFICATION <name> and list the properties to check \
-         under PROPERTY",
+         under PROPERTY{unapplied}",
         names.join(", ")
     ))
 }
@@ -2007,6 +2029,7 @@ fn collect_assumptions(expr: &Expr, out: &mut Vec<Expr>) {
             collect_assumptions(r, out);
         }
         Expr::BoxAction(_, _) | Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => {}
+        Expr::Always(inner) if crate::ast::without_fairness(inner).is_none() => {}
         Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
             if let Some(rest) = crate::ast::without_fairness(body)
                 && crate::ast::has_temporal_operator(&rest)
@@ -2061,7 +2084,7 @@ fn resolve_specification(
     spec_name: &Arc<str>,
     spec: &mut Spec,
     checks_liveness: bool,
-    engine: LivenessEngine,
+    checker_config: &CheckerConfig,
 ) -> Result<Vec<String>, String> {
     let (expr_clone, written_name) =
         match cfg_definition(&spec.definitions, &spec.theorem_names, spec_name.as_ref()) {
@@ -2083,8 +2106,21 @@ fn resolve_specification(
             }
         };
     let expr_clone = crate::ast::without_conjunct_labels(&expr_clone);
-    let inlined =
-        crate::ast::inline_temporal_definitions(&expr_clone, &spec.vars, &spec.definitions);
+    let instances =
+        if crate::eval::refers_through_definitions(&expr_clone, &spec.definitions, &|e| {
+            matches!(e, Expr::QualifiedCall(..))
+        }) {
+            temporal_instances(spec, checker_config)
+        } else {
+            InstanceDefinitions::default()
+        };
+    let inlined = crate::ast::inline_temporal_definitions(
+        &expr_clone,
+        &spec.vars,
+        &spec.definitions,
+        &instances,
+    )
+    .map_err(|e| format!("SPECIFICATION '{spec_name}': {e}"))?;
     let mut next_relations = Vec::new();
     box_action_conjuncts(&inlined, &mut next_relations);
     if next_relations.len() > 1 {
@@ -2105,17 +2141,16 @@ fn resolve_specification(
             .is_empty()
             .then(|| named_init_conjuncts(written_name, &inlined, &spec.written_conjuncts));
         spec.next = Some(next_expr);
-        let mut assumptions = Vec::new();
         let mut warnings = Vec::new();
         crate::ast::collect_temporal(
-            &expr_clone,
+            &inlined,
             &mut spec.fairness,
-            &mut assumptions,
+            &mut Vec::new(),
             &mut spec.quantified_fairness,
             &mut warnings,
         );
         collect_assumptions(&inlined, &mut spec.temporal_assumptions);
-        if engine == LivenessEngine::Tableau {
+        if checker_config.liveness_engine == LivenessEngine::Tableau {
             return Ok(Vec::new());
         }
         let instance_fairness = spec.temporal_assumptions.iter().any(|assumption| {
@@ -2131,13 +2166,9 @@ fn resolve_specification(
                  --liveness-engine tableau"
             ));
         }
-        if checks_liveness && !assumptions.is_empty() {
-            warnings.push(format!(
-                "SPECIFICATION '{spec_name}': its temporal conjuncts other than WF/SF are \
-                 assumptions (as in TLC), not properties to check; they do not yet restrict \
-                 the behaviors checked, so a reported liveness violation may be one they \
-                 exclude"
-            ));
+        if checks_liveness {
+            let source = format!("SPECIFICATION '{spec_name}'");
+            warnings.extend(unapplied_assumptions_warning(spec, &source));
         }
         return Ok(warnings);
     }

@@ -3789,7 +3789,9 @@ fn check_liveness_properties(
         graph.add_edge(idx, idx, None);
     }
 
-    let fairness = expand_fairness(spec, domains, defs).map_err(LivenessError::fairness)?;
+    let fairness = behavior_assumptions(spec, domains, defs)
+        .map_err(LivenessError::fairness)?
+        .fairness;
     let fairness_context = liveness::FairnessContext {
         excluded: excluded_successors,
         vars: &spec.vars,
@@ -3869,6 +3871,9 @@ fn tableau_properties(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<TableauProperty>, String> {
+    let assumptions = behavior_assumptions(spec, domains, defs)
+        .map_err(|e| format!("SPECIFICATION: {}", format_eval_error(&e)))?
+        .formulas;
     spec.liveness_properties
         .iter()
         .filter(|property| property.unsupported.is_none())
@@ -3889,14 +3894,19 @@ fn tableau_properties(
             let mut domain = |set: &Expr| {
                 quantifier_elements(set, domains, defs).map_err(|e| format_eval_error(&e))
             };
+            let mut constant = |condition: &Expr| {
+                constant_condition(condition, &spec.vars, domains, defs)
+                    .map_err(|e| format_eval_error(&e))
+            };
             let mut builder = crate::ltl::Builder {
                 atoms: &mut atoms,
                 defs,
                 domain: &mut domain,
+                constant: &mut constant,
             };
             let describe = |e: String| format!("PROPERTY '{}': {e}", property.name);
             let mut conjuncts = vec![builder.build(&formula, false).map_err(describe)?];
-            for assumption in &spec.temporal_assumptions {
+            for assumption in &assumptions {
                 conjuncts.push(builder.build(assumption, true).map_err(describe)?);
             }
             let violation = crate::ltl_check::compile(&crate::ltl::Ltl::And(conjuncts), &atoms)
@@ -3977,6 +3987,74 @@ fn quantifier_elements(
     }
 }
 
+/// The value of `condition` when it does not depend on the state.
+fn constant_condition(
+    condition: &Expr,
+    vars: &[Arc<str>],
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<Option<bool>, EvalError> {
+    if crate::eval::references_state(condition, vars, defs) {
+        return Ok(None);
+    }
+    match eval(condition, &mut domains.clone(), defs)? {
+        Value::Bool(value) => Ok(Some(value)),
+        got => Err(EvalError::TypeMismatch {
+            expected: "Bool",
+            got,
+            context: Some("IF condition"),
+            span: None,
+        }),
+    }
+}
+
+/// What the specification assumes of its behaviors: the fairness conditions, which
+/// the search for fair cycles applies, and every other temporal formula.
+struct BehaviorAssumptions {
+    fairness: Vec<crate::ast::FairnessConstraint>,
+    formulas: Vec<Expr>,
+}
+
+/// The specification's temporal conjuncts once the constants are known: the
+/// fairness conditions a constant `IF` or a quantifier selects are fairness as the
+/// ones written as conjuncts are, and what remains is left whole.
+fn behavior_assumptions(
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<BehaviorAssumptions, EvalError> {
+    let mut fairness = expand_fairness(spec, domains, defs)?;
+    let mut formulas = Vec::new();
+    let mut pending: Vec<Expr> = spec.temporal_assumptions.iter().rev().cloned().collect();
+    while let Some(formula) = pending.pop() {
+        match formula {
+            Expr::And(l, r) => pending.extend([*r, *l]),
+            Expr::WeakFairness(subscript, action) => {
+                fairness.push(crate::ast::FairnessConstraint::Weak(*subscript, *action))
+            }
+            Expr::StrongFairness(subscript, action) => {
+                fairness.push(crate::ast::FairnessConstraint::Strong(*subscript, *action))
+            }
+            Expr::Forall(var, domain, body) => {
+                let elements = quantifier_elements(&domain, domains, defs)?;
+                pending.extend(elements.into_iter().rev().map(|element| {
+                    let subs = [(var.clone(), Expr::Lit(element))];
+                    crate::substitution::substitute_expr(&body, &subs)
+                }));
+            }
+            Expr::If(cond, then_branch, else_branch) => {
+                match constant_condition(&cond, &spec.vars, domains, defs)? {
+                    Some(true) => pending.push(*then_branch),
+                    Some(false) => pending.push(*else_branch),
+                    None => formulas.push(Expr::If(cond, then_branch, else_branch)),
+                }
+            }
+            other => formulas.push(other),
+        }
+    }
+    Ok(BehaviorAssumptions { fairness, formulas })
+}
+
 fn expand_fairness(
     spec: &Spec,
     domains: &Env,
@@ -4001,7 +4079,8 @@ fn expand_fairness(
 }
 
 /// Instantiate each `\A x \in S : body` of a liveness property into the forms
-/// `liveness::find_violation` checks, keeping the property's name on every instance.
+/// `liveness::find_violation` checks, keeping the property's name on every instance;
+/// an error when it has a shape that search has no form for.
 fn expand_liveness(
     name: &Arc<str>,
     formula: &Expr,
@@ -4010,7 +4089,7 @@ fn expand_liveness(
     out: &mut Vec<(Arc<str>, Expr)>,
 ) -> Result<(), EvalError> {
     match formula {
-        Expr::Forall(var, domain, body) if crate::ast::expr_contains_temporal(body) => {
+        Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
             for element in quantifier_elements(domain, domains, defs)? {
                 let subs = [(var.clone(), Expr::Lit(element))];
                 let concrete = crate::substitution::substitute_expr(body, &subs);
@@ -4028,8 +4107,13 @@ fn expand_liveness(
             }
             Ok(())
         }
-        _ => {
+        _ if crate::ast::is_state_level(formula) => {
             out.push((name.clone(), formula.clone()));
+            Ok(())
+        }
+        _ => {
+            let form = crate::ast::liveness_form(formula).map_err(EvalError::domain_error)?;
+            out.push((name.clone(), form));
             Ok(())
         }
     }

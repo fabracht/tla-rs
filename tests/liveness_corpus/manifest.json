@@ -4497,5 +4497,366 @@
     "tla_rs_now_kind": "liveness",
     "xfail_until_phase": null,
     "note": "violated: the action stops being enabled at x = 2 (#135)."
+  },
+  {
+    "id": "C233",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C233.cfg",
+    "specification": "OrNever",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "violated",
+    "kind": "liveness",
+    "tlc": {
+      "verdict_raw": "Error: Temporal property Reach was violated.",
+      "exit_code": 13,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ (SF_v(Go) \\/ SF_v(Never)): one disjunct holds because its action is never enabled, so the other fairness is not assumed (#616)."
+  },
+  {
+    "id": "C234",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C234.cfg",
+    "specification": "OrInfinitely",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "violated",
+    "kind": "liveness",
+    "tlc": {
+      "verdict_raw": "Error: Temporal property Reach was violated.",
+      "exit_code": 13,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ (SF_v(Go) \\/ []<>(t = 1)): a fairness condition or a temporal formula (#616)."
+  },
+  {
+    "id": "C235",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C235.cfg",
+    "specification": "ForallOr",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "violated",
+    "kind": "liveness",
+    "tlc": {
+      "verdict_raw": "Error: Temporal property Reach was violated.",
+      "exit_code": 13,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ \\A p \\in {1, 2} : SF_v(Step(p)) \\/ WF_v(Never): a disjunction under a quantifier (#616)."
+  },
+  {
+    "id": "C236",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C236.cfg",
+    "specification": "OrSame",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": "3",
+    "note": "WF_v(Toggle) /\\ (SF_v(Go) \\/ SF_v(Step(1))): both disjuncts exclude the counterexample; the legacy engine does not apply the assumption and warns (#616)."
+  },
+  {
+    "id": "C237",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C237.cfg",
+    "specification": "ExistsStep",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": "3",
+    "note": "WF_v(Toggle) /\\ \\E p \\in {1} : SF_v(Step(p)): a quantified disjunction of fairness conditions (#616)."
+  },
+  {
+    "id": "C238",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C238.cfg",
+    "specification": "Implication",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": "3",
+    "note": "WF_v(Toggle) /\\ ([]<>(t = 1) => SF_v(Go)): fairness under an implication (#616)."
+  },
+  {
+    "id": "C239",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C239.cfg",
+    "specification": "Negation",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "violated",
+    "kind": "liveness",
+    "tlc": {
+      "verdict_raw": "Error: Temporal property Reach was violated.",
+      "exit_code": 13,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ ~SF_v(Go): negated fairness (#616)."
+  },
+  {
+    "id": "C240",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C240.cfg",
+    "specification": "Operator",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "Fair(v): fairness behind an operator with a parameter (#434)."
+  },
+  {
+    "id": "C241",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C241.cfg",
+    "specification": "Nested",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "Outer(v, 1): fairness behind nested operators with parameters (#434)."
+  },
+  {
+    "id": "C242",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C242.cfg",
+    "specification": "ActionArgument",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ Strong(Go): the action is an operator argument (#434)."
+  },
+  {
+    "id": "C243",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C243.cfg",
+    "specification": "OperatorSet",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ AllFair({1, 2}): an operator quantifying fairness over its argument (#434)."
+  },
+  {
+    "id": "C244",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C244.cfg",
+    "specification": "LetName",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "LET G == SF_v(Go) IN G /\\ WF_v(Toggle): fairness named in a LET (#434)."
+  },
+  {
+    "id": "C245",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C245.cfg",
+    "specification": "LetOperator",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "LET G(a) == SF_v(a) IN G(Go) /\\ WF_v(Toggle): fairness behind a LET operator (#434)."
+  },
+  {
+    "id": "C246",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C246.cfg",
+    "specification": "Recursive",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ Rec(2): a recursive operator that ends in a fairness condition (#404)."
+  },
+  {
+    "id": "C247",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C247.cfg",
+    "specification": "RecursiveAll",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ RecAll(2): a recursive operator that conjoins fairness conditions (#404)."
+  },
+  {
+    "id": "C248",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C248.cfg",
+    "specification": "ConstantIf",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ IF C THEN SF_v(Go) ELSE WF_v(Never): a constant IF selects the fairness condition (#404)."
+  },
+  {
+    "id": "C249",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C249.cfg",
+    "specification": "Instance",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "I!Fair(v): fairness of an instance (#434)."
+  },
+  {
+    "id": "C250",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C250.cfg",
+    "specification": "ParameterizedInstance",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "J(1)!Fair(v): fairness of an instance with a parameter (#434)."
+  },
+  {
+    "id": "C251",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C251.cfg",
+    "specification": "MappedInstance",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "error",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": "3",
+    "note": "WF_v(Toggle) /\\ M!Fair: fairness of an instance that maps variables to expressions; the legacy engine rejects it (#434)."
   }
 ]

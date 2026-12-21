@@ -971,7 +971,9 @@ pub fn expr_contains_temporal(expr: &Expr) -> bool {
 }
 
 /// Collect the temporal conjuncts of a specification body: fairness into
-/// `fairness`, other temporal formulas into `liveness`. A `\A x \in S : body` goes
+/// `fairness`, other temporal formulas into `liveness`, whole: only a conjunction
+/// is split, since a behavior satisfies a disjunction by one disjunct alone. A state
+/// predicate in `liveness` stands for `[]<>` of it. A `\A x \in S : body` goes
 /// to `quantified` when its body holds fairness and to `liveness` (whole) when its
 /// body holds other temporal formulas; each consumer takes only its own kind when
 /// the quantifier is expanded.
@@ -1001,20 +1003,35 @@ pub fn collect_temporal(
         Expr::LeadsTo(p, q) => {
             liveness.push(Expr::LeadsTo(p.clone(), q.clone()));
         }
-        Expr::And(l, r) | Expr::Or(l, r) => {
+        Expr::And(l, r) => {
             collect_temporal(l, fairness, liveness, quantified, warnings);
             collect_temporal(r, fairness, liveness, quantified, warnings);
         }
         Expr::Always(inner) => {
             if let Some((p, q)) = leads_to_form(expr) {
                 liveness.push(Expr::LeadsTo(Box::new(p.clone()), Box::new(q.clone())));
-            } else if let Expr::Eventually(p) = inner.as_ref() {
-                liveness.push((**p).clone());
-            } else {
-                collect_temporal(inner, fairness, liveness, quantified, warnings);
+                return;
+            }
+            match inner.as_ref() {
+                Expr::Eventually(p) if is_state_level(p) => liveness.push((**p).clone()),
+                Expr::And(l, r) => {
+                    for conjunct in [l, r] {
+                        let boxed = Expr::Always(conjunct.clone());
+                        collect_temporal(&boxed, fairness, liveness, quantified, warnings);
+                    }
+                }
+                Expr::Always(_)
+                | Expr::LeadsTo(_, _)
+                | Expr::BoxAction(_, _)
+                | Expr::WeakFairness(_, _)
+                | Expr::StrongFairness(_, _) => {
+                    collect_temporal(inner, fairness, liveness, quantified, warnings);
+                }
+                _ if has_temporal_operator(inner) => liveness.push(expr.clone()),
+                _ => {}
             }
         }
-        Expr::Forall(var, domain, body) if expr_contains_temporal(body) => {
+        Expr::Forall(var, domain, body) if has_temporal_operator(body) => {
             let mut body_fairness = Vec::new();
             let mut body_liveness = Vec::new();
             let mut body_quantified = Vec::new();
@@ -1032,19 +1049,16 @@ pub fn collect_temporal(
                 liveness.push(expr.clone());
             }
         }
-        Expr::Exists(var, domain, body) if expr_contains_temporal(body) => {
-            match distribute_exists(var, domain, body) {
-                Some(property) => liveness.push(property),
-                None => warnings.push(
-                    "existential temporal property \\E x \\in S : P is only supported when P is <>Q or []<>Q — dropping".to_string(),
-                ),
-            }
+        Expr::Exists(var, domain, body) if has_temporal_operator(body) => {
+            liveness.push(distribute_exists(var, domain, body).unwrap_or_else(|| expr.clone()));
         }
         Expr::DiamondAction(_, _) => {
             warnings.push(
                 "temporal operator <<A>>_v (diamond action) is not currently extracted into fairness or liveness — dropping".to_string(),
             );
         }
+        Expr::BoxAction(_, _) => {}
+        _ if has_temporal_operator(expr) => liveness.push(expr.clone()),
         _ => {}
     }
 }
@@ -1132,7 +1146,7 @@ pub(crate) fn has_temporal_operator(expr: &Expr) -> bool {
     }
 }
 
-fn is_state_level(expr: &Expr) -> bool {
+pub(crate) fn is_state_level(expr: &Expr) -> bool {
     !has_temporal_operator(expr)
 }
 
@@ -1219,18 +1233,29 @@ pub fn classify_property(
     })
 }
 
-/// `expr` with the operators and `LET` definitions whose bodies are temporal expanded
-/// in place, and nothing else rewritten.
-pub fn inline_temporal_definitions(expr: &Expr, vars: &[Arc<str>], defs: &DefinitionMap) -> Expr {
+/// `expr` with the operators, those of `instances` included, and the `LET`
+/// definitions whose bodies are temporal expanded in place, and nothing else
+/// rewritten.
+pub fn inline_temporal_definitions(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &DefinitionMap,
+    instances: &InstanceDefinitions,
+) -> Result<Expr, String> {
     let normalizer = Normalizer {
         vars,
         defs,
-        instances: &InstanceDefinitions::default(),
+        instances,
         mode: Classification::Syntactic,
         unsupported: std::cell::RefCell::new(None),
         unsupported_liveness: std::cell::RefCell::new(None),
     };
-    normalizer.normalize(expr, &[], &mut Vec::new(), 0)
+    let inlined = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
+    let unsupported = normalizer.unsupported.take();
+    match unsupported.or(normalizer.unsupported_liveness.take()) {
+        Some(message) => Err(message),
+        None => Ok(inlined),
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1252,7 +1277,7 @@ pub enum Classification {
 
 /// How deep operator definitions are inlined while looking for temporal operators;
 /// a recursive operator stops being expanded there and is left as a call.
-const MAX_INLINE_DEPTH: usize = 32;
+pub(crate) const MAX_INLINE_DEPTH: usize = 32;
 
 type LocalOperator = (Arc<str>, Vec<Arc<str>>, Expr);
 
@@ -1819,9 +1844,12 @@ fn merge_disjuncts(l: &Expr, r: &Expr) -> Result<Expr, String> {
     }
 }
 
-fn liveness_form(expr: &Expr) -> Result<Expr, String> {
+/// `expr` in a form `liveness::find_violation` checks, or why the legacy engine has
+/// none for it.
+pub(crate) fn liveness_form(expr: &Expr) -> Result<Expr, String> {
     let unsupported = |what: &str| Err(format!("{what}{LEGACY_UNSUPPORTED}"));
     match expr {
+        Expr::Or(l, r) => merge_disjuncts(&liveness_form(l)?, &liveness_form(r)?),
         Expr::LeadsTo(p, q) if is_state_level(p) && is_state_level(q) => Ok(expr.clone()),
         Expr::Eventually(inner) => match inner.as_ref() {
             Expr::Always(p) if is_state_level(p) => Ok(expr.clone()),

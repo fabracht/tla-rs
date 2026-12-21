@@ -71,10 +71,15 @@ pub enum Ltl {
 /// Evaluates the set a quantifier ranges over; it must not depend on the state.
 pub type DomainEval<'a> = dyn FnMut(&Expr) -> Result<Vec<Value>, String> + 'a;
 
+/// The value of a condition that does not depend on the state, `None` for one that
+/// does.
+pub type ConstantEval<'a> = dyn FnMut(&Expr) -> Result<Option<bool>, String> + 'a;
+
 pub struct Builder<'a, 'b> {
     pub atoms: &'a mut AtomTable,
     pub defs: &'a Definitions,
     pub domain: &'a mut DomainEval<'b>,
+    pub constant: &'a mut ConstantEval<'b>,
 }
 
 impl Builder<'_, '_> {
@@ -122,6 +127,11 @@ impl Builder<'_, '_> {
             Expr::If(cond, then_branch, else_branch) => {
                 if has_temporal_operator(cond) {
                     return Err("an IF condition must not be a temporal formula".to_string());
+                }
+                match (self.constant)(cond)? {
+                    Some(true) => return self.build(then_branch, positive),
+                    Some(false) => return self.build(else_branch, positive),
+                    None => {}
                 }
                 let branch = |this: &mut Self, taken: bool, branch: &Expr| -> Result<Ltl, String> {
                     Ok(Ltl::And(vec![
@@ -207,6 +217,12 @@ impl Builder<'_, '_> {
         }
         self.reject_run_dependent(expr)?;
         if contains_free_prime_ref(expr, self.defs) {
+            if crate::eval::defines_temporal(expr, self.defs) {
+                return Err(format!(
+                    "a recursive temporal operator is still not fully expanded after {} calls",
+                    crate::ast::MAX_INLINE_DEPTH
+                ));
+            }
             return Err(
                 "an action formula must appear as `[][A]_v` or `<<A>>_v` in a temporal formula"
                     .to_string(),
@@ -254,10 +270,12 @@ mod tests {
             Ok(Value::Set(elements)) => Ok(elements.iter().cloned().collect()),
             other => Err(format!("not a set: {other:?}")),
         };
+        let mut constant = |_: &Expr| Ok(None);
         let formula = Builder {
             atoms: &mut atoms,
             defs: &defs,
             domain: &mut domain,
+            constant: &mut constant,
         }
         .build(&expr, positive)?;
         Ok((formula, atoms))
