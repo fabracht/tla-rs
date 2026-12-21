@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
-use crate::ast::Value;
+use crate::ast::{IntDomain, Value};
 
 const BOUND: i64 = 100;
 
@@ -27,10 +27,10 @@ impl BoundedSet {
         }
     }
 
-    fn excludes_only_by_bound(self, n: i64) -> bool {
+    fn domain(self) -> IntDomain {
         match self {
-            BoundedSet::Nat => n > BOUND,
-            BoundedSet::Int => !(-BOUND..=BOUND).contains(&n),
+            BoundedSet::Nat => IntDomain::Nat,
+            BoundedSet::Int => IntDomain::Int,
         }
     }
 }
@@ -67,78 +67,43 @@ fn bounded_set_kind(set: &Arc<BTreeSet<Value>>) -> Option<BoundedSet> {
     }
 }
 
+/// Whether `value` is `Nat` or `Int`: the bounded set the search uses for it,
+/// or the infinite set under `--symbolic-integers`.
+pub(crate) fn is_nat_or_int(value: &Value) -> bool {
+    match value {
+        Value::IntSet(_) => true,
+        Value::Set(set) => bounded_set_kind(set).is_some(),
+        _ => false,
+    }
+}
+
 fn may_be_bounded(set: &BTreeSet<Value>) -> bool {
     let len = set.len() as i64;
     len == BOUND + 1 || len == 2 * BOUND + 1
 }
 
-#[derive(Clone, Copy)]
-struct Notes {
-    membership: Option<(i64, BoundedSet)>,
-    enumeration: Option<BoundedSet>,
+/// The infinite set `set` stands for when it is the bounded `Nat` or `Int` of
+/// the run (the same allocation, not an equal set written out): membership in it
+/// is decided against that infinite set, as TLC decides it, and only
+/// enumerating it is bounded.
+pub(crate) fn unbounded_domain(set: &Arc<BTreeSet<Value>>) -> Option<IntDomain> {
+    if !may_be_bounded(set) {
+        return None;
+    }
+    bounded_set_kind(set).map(BoundedSet::domain)
+}
+
+/// `subset \subseteq set`, decided against `Nat` or `Int` when `set` is one of
+/// the bounded sets.
+pub(crate) fn is_subset_of(subset: &BTreeSet<Value>, set: &Arc<BTreeSet<Value>>) -> bool {
+    match unbounded_domain(set) {
+        Some(domain) => subset.iter().all(|value| domain.contains(value)),
+        None => subset.is_subset(set),
+    }
 }
 
 thread_local! {
-    static NOTES: Cell<Notes> = const {
-        Cell::new(Notes {
-            membership: None,
-            enumeration: None,
-        })
-    };
-}
-
-pub(crate) fn note_missing_member(set: &Arc<BTreeSet<Value>>, value: &Value) {
-    let Value::Int(n) = *value else {
-        return;
-    };
-    if (-BOUND..=BOUND).contains(&n) || !may_be_bounded(set) {
-        return;
-    }
-    let Some(kind) = bounded_set_kind(set) else {
-        return;
-    };
-    if !kind.excludes_only_by_bound(n) {
-        return;
-    }
-    NOTES.with(|notes| {
-        let current = notes.get();
-        if current.membership.is_none() {
-            notes.set(Notes {
-                membership: Some((n, kind)),
-                ..current
-            });
-        }
-    });
-}
-
-pub(crate) fn contains_member(set: &Arc<BTreeSet<Value>>, value: &Value) -> bool {
-    let found = set.contains(value);
-    if !found {
-        note_missing_member(set, value);
-    }
-    found
-}
-
-pub(crate) fn is_subset_of(subset: &BTreeSet<Value>, set: &Arc<BTreeSet<Value>>) -> bool {
-    if subset.is_subset(set) {
-        return true;
-    }
-    if may_be_bounded(set) {
-        let mut missing = subset.iter().filter(|value| !set.contains(value));
-        if let Some(first) = missing.next()
-            && missing.all(|value| excluded_only_by_bound(set, value))
-        {
-            note_missing_member(set, first);
-        }
-    }
-    false
-}
-
-fn excluded_only_by_bound(set: &Arc<BTreeSet<Value>>, value: &Value) -> bool {
-    match (bounded_set_kind(set), value) {
-        (Some(kind), Value::Int(n)) => kind.excludes_only_by_bound(*n),
-        _ => false,
-    }
+    static ENUMERATED: Cell<Option<BoundedSet>> = const { Cell::new(None) };
 }
 
 pub(crate) fn note_enumeration(set: &Arc<BTreeSet<Value>>) {
@@ -148,97 +113,90 @@ pub(crate) fn note_enumeration(set: &Arc<BTreeSet<Value>>) {
     let Some(kind) = bounded_set_kind(set) else {
         return;
     };
-    NOTES.with(|notes| {
-        let current = notes.get();
-        if current.enumeration.is_none() {
-            notes.set(Notes {
-                enumeration: Some(kind),
-                ..current
-            });
+    ENUMERATED.with(|enumerated| {
+        if enumerated.get().is_none() {
+            enumerated.set(Some(kind));
         }
     });
 }
 
 pub fn reset_bounded_integer_notes() {
-    NOTES.with(|notes| {
-        notes.set(Notes {
-            membership: None,
-            enumeration: None,
-        })
-    });
+    ENUMERATED.with(|enumerated| enumerated.set(None));
 }
 
 pub fn bounded_integer_warnings() -> Vec<String> {
-    let notes = NOTES.with(Cell::get);
-    let advice =
-        "pass --symbolic-integers (cfg SYMBOLIC_INTEGERS TRUE) to treat Nat and Int as infinite";
-    let membership = notes.membership.map(|(n, kind)| {
-        format!(
-            "{n} \\in {name} was FALSE only because {name} is bounded to {range} by default; \
-             TLC finds it TRUE. Results that depend on it may be wrong: {advice}",
-            name = kind.name(),
-            range = kind.range(),
-        )
-    });
-    let enumeration = notes.enumeration.map(|kind| {
-        format!(
-            "{name} was enumerated as {range} (a quantifier, CHOOSE, Cardinality, set construction or \
-             assignment over it), where TLC treats {name} as infinite: it rejects enumerating \
-             it and decides membership exactly, so results that depend on it may differ from \
-             TLC: {advice}",
-            name = kind.name(),
-            range = kind.range(),
-        )
-    });
-    membership.into_iter().chain(enumeration).collect()
+    ENUMERATED
+        .with(Cell::get)
+        .map(|kind| {
+            format!(
+                "{name} was enumerated as {range} (a quantifier, CHOOSE, Cardinality, set \
+                 construction or assignment over it), where TLC treats {name} as infinite: it \
+                 rejects enumerating it, so results that depend on it may differ from TLC; \
+                 membership in {name} is exact. Pass --symbolic-integers (cfg SYMBOLIC_INTEGERS \
+                 TRUE) to treat Nat and Int as infinite",
+                name = kind.name(),
+                range = kind.range(),
+            )
+        })
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_miss_above_the_bound_of_nat_is_noted_once() {
-        reset_bounded_integer_notes();
-        let Value::Set(nat) = bounded_nat() else {
-            panic!("bounded Nat is a set");
+    fn bounded(set: Value) -> Arc<BTreeSet<Value>> {
+        let Value::Set(set) = set else {
+            panic!("a bounded integer set is a set");
         };
-        assert!(!contains_member(&nat, &Value::Int(1000)));
-        assert!(!contains_member(&nat, &Value::Int(2000)));
-        let warnings = bounded_integer_warnings();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].starts_with("1000 \\in Nat"), "{warnings:?}");
+        set
     }
 
     #[test]
-    fn a_negative_value_is_not_a_bound_miss_for_nat() {
-        reset_bounded_integer_notes();
-        let Value::Set(nat) = bounded_nat() else {
-            panic!("bounded Nat is a set");
-        };
-        assert!(!contains_member(&nat, &Value::Int(-1000)));
-        assert!(!contains_member(&nat, &Value::Str(Arc::from("a"))));
-        assert!(bounded_integer_warnings().is_empty());
+    fn the_bounded_sets_stand_for_nat_and_int() {
+        assert_eq!(
+            unbounded_domain(&bounded(bounded_nat())),
+            Some(IntDomain::Nat)
+        );
+        assert_eq!(
+            unbounded_domain(&bounded(bounded_int())),
+            Some(IntDomain::Int)
+        );
     }
 
     #[test]
-    fn a_miss_below_the_bound_of_int_is_noted() {
-        reset_bounded_integer_notes();
-        let Value::Set(int) = bounded_int() else {
-            panic!("bounded Int is a set");
-        };
-        assert!(!contains_member(&int, &Value::Int(-1000)));
-        let warnings = bounded_integer_warnings();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].starts_with("-1000 \\in Int"), "{warnings:?}");
+    fn subsets_of_the_bounded_sets_are_decided_exactly() {
+        let nat = bounded(bounded_nat());
+        let int = bounded(bounded_int());
+        let large: BTreeSet<Value> = [Value::Int(1), Value::Int(1000)].into();
+        let negative: BTreeSet<Value> = [Value::Int(-1000)].into();
+        assert!(is_subset_of(&large, &nat));
+        assert!(!is_subset_of(&negative, &nat));
+        assert!(is_subset_of(&negative, &int));
     }
 
     #[test]
     fn an_equal_set_written_out_is_not_the_bounded_set() {
         reset_bounded_integer_notes();
         let written: Arc<BTreeSet<Value>> = Arc::new((0..=BOUND).map(Value::Int).collect());
-        assert!(!contains_member(&written, &Value::Int(1000)));
+        assert_eq!(unbounded_domain(&written), None);
+        let large: BTreeSet<Value> = [Value::Int(1000)].into();
+        assert!(!is_subset_of(&large, &written));
         note_enumeration(&written);
         assert!(bounded_integer_warnings().is_empty());
+    }
+
+    #[test]
+    fn enumerating_nat_is_noted_once() {
+        reset_bounded_integer_notes();
+        note_enumeration(&bounded(bounded_nat()));
+        note_enumeration(&bounded(bounded_int()));
+        let warnings = bounded_integer_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("Nat was enumerated as 0..100"),
+            "{warnings:?}"
+        );
     }
 }

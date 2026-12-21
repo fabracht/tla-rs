@@ -1147,6 +1147,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         .filter(|(name, _)| !domains.contains_key(name))
         .cloned()
         .collect();
+    crate::eval::set_substituted_constants(substituted_constants.clone());
     let (domains, defs) = match prep {
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),

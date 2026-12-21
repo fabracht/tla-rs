@@ -74,7 +74,7 @@ Cross-checked against:
 | `"a\"b"` | | String literal; `\"`, `\\`, `\n`, `\t`, `\r` and `\f` are escapes, any other escape is an error |
 
 ### Operator Precedence
-The infix operators that bind tighter than the relations (`@@` through `^`), built-in or user-defined, and the prefix `-`, `SUBSET`, `UNION` and `DOMAIN` nest by the precedence ranges of SANY's operator table (tla2tools' `tla2sany.parser.Operators`); the relations, the junctions, `=>`, `<=>`, `~>`, `~`, `\cdot` and the temporal operators (`ENABLED`, `[]`, `<>`) are parsed on their own levels. `..` binds tighter than `\cup`, `\cap` and `\`, so `1..2 \cup 4..5` is `(1..2) \cup (4..5)` and `1..Len(s) \ S` is `(1..Len(s)) \ S`; `\X` binds tighter than `\cup` (`A \cup B \X C` is `A \cup (B \X C)`); `*` binds tighter than `%` (`7 % 2 * 3` is `7 % 6`); `(-)` binds tighter than `(+)`; a prefix `-`, `SUBSET`, `UNION` or `DOMAIN` takes only the operators that bind tighter than it (`-a * b` is `-(a * b)`, `SUBSET a ^^ b` is `SUBSET (a ^^ b)`). A bound's set in `\A`, `\E`, `CHOOSE` and set and function constructors takes every operator above the relations (`\A x \in 1..2 \cup 4..5 : P`). Operators whose ranges overlap, and a non-associative operator repeated, are a parse error that asks for parentheses, as in SANY: `1..2..3`, `a \cup b \cap c`, `a \ b \ c`, `a % b + c`, `2 ^ 3 ^ 2`, `-a \X b`.
+The infix operators that bind tighter than the relations (`@@` through `^`), built-in or user-defined, and the prefix `-`, `SUBSET`, `UNION` and `DOMAIN` nest by the precedence ranges of SANY's operator table (tla2tools' `tla2sany.parser.Operators`); the relations, the junctions, `=>`, `<=>`, `~>`, `~`, `\cdot` and the temporal operators (`ENABLED`, `[]`, `<>`) are parsed on their own levels. `..` binds tighter than `\cup`, `\cap` and `\`, so `1..2 \cup 4..5` is `(1..2) \cup (4..5)` and `1..Len(s) \ S` is `(1..Len(s)) \ S`; `\X` binds tighter than `\cup` (`A \cup B \X C` is `A \cup (B \X C)`); `*` binds tighter than `%` (`7 % 2 * 3` is `7 % 6`); `(-)` binds tighter than `(+)`; a prefix `-`, `SUBSET`, `UNION` or `DOMAIN` takes only the operators that bind tighter than it (`-a * b` is `-(a * b)`, `SUBSET a ^^ b` is `SUBSET (a ^^ b)`). `SUBSET` and `UNION` have the range 8-8 and `DOMAIN` 9-9, as in SANY since tlaplus/tlaplus#892 (TLC 2026.12; TLC 2026.10 and earlier use 10-13): `SUBSET S \X T` is `SUBSET (S \X T)`, `SUBSET 1..3` is `SUBSET (1..3)`, `DOMAIN f \o g` is `DOMAIN (f \o g)`, and `SUBSET a \cup b`, `UNION a \ b` and `DOMAIN a .. b` are precedence conflicts; write `(SUBSET a) \cup b`. A bound's set in `\A`, `\E`, `CHOOSE` and set and function constructors takes every operator above the relations (`\A x \in 1..2 \cup 4..5 : P`). Operators whose ranges overlap, and a non-associative operator repeated, are a parse error that asks for parentheses, as in SANY: `1..2..3`, `a \cup b \cap c`, `a \ b \ c`, `a % b + c`, `2 ^ 3 ^ 2`, `-a \X b`, `SUBSET a \cup b`.
 
 ### Quantifiers
 | ASCII | Unicode | Description |
@@ -99,7 +99,7 @@ The infix operators that bind tighter than the relations (`@@` through `^`), bui
 | `f[x \in S] == e`, `f[x \in S, y \in T] == e` | | Function definition at the top level or in a `LET`, recursion included; applying it evaluates only the points it needs, so `f[n \in Nat]` works |
 | `f[x]` | | Function application |
 | `f[a, b]` | | Application to several arguments, `f[<<a, b>>]`; `[f EXCEPT ![a, b] = e]` likewise |
-| `DOMAIN f` | | Function domain |
+| `DOMAIN f` | | Function domain. As in TLC, `DOMAIN` of a function constructor or definition builds the function, so an error in one of its values is raised (`DOMAIN [y \in {0} \|-> <<1>>[5]]` fails); the values are not evaluated for a recursive function definition or over a set TLC does not enumerate (`Nat`, `Int`, `STRING`, `Seq(S)`, or a filter, `SUBSET`, union, difference, product or intersection built from them, also through a definition, an `IF` or `CASE` branch, a `CHOOSE`, an instance or a cfg `S <- Def`); a function definition that reads no state is built once per run |
 | `[f EXCEPT ![a] = b]` | | Function update |
 | `@` | | Self-reference in EXCEPT |
 | `[S -> T]` | | Function set |
@@ -137,7 +137,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 |-------|-------------|
 | `IF P THEN e1 ELSE e2` | Conditional |
 | `CASE p1 -> e1 [] p2 -> e2` | Case expression |
-| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`) or an infix operator (`a \succ b == e`, `a ** b == e`) |
+| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`) or an infix operator (`a \succ b == e`, `a ** b == e`). A definition, or an operator argument, that fails to evaluate is an error only where the body reaches it, as in TLC, wherever the expression is evaluated: an action in the search or under `WF`/`SF`, `ENABLED`, an invariant or a property |
 
 ### State Operators
 | ASCII | Description |
@@ -225,8 +225,8 @@ Stdlib modules (Naturals, Sequences, TLC, etc.) can be used with `LOCAL INSTANCE
 ### Standard Library Modules
 | Module | Status |
 |--------|--------|
-| `Naturals` | ✓ Nat set (bounded 0..100 by default; infinite symbolic set with `--symbolic-integers`), arithmetic operators built-in |
-| `Integers` | ✓ Int set (bounded -100..100 by default; infinite symbolic set with `--symbolic-integers`), includes Nat |
+| `Naturals` | ✓ Nat set (enumerated as 0..100 by default, membership exact; infinite symbolic set with `--symbolic-integers`), arithmetic operators built-in |
+| `Integers` | ✓ Int set (enumerated as -100..100 by default, membership exact; infinite symbolic set with `--symbolic-integers`), includes Nat |
 | `Sequences` | ✓ All 8 operators: Len, Head, Tail, Append, \o, SubSeq, SelectSeq, Seq(S) (`Seq(S)` membership only) |
 | `FiniteSets` | ✓ Cardinality, IsFiniteSet (see the `IsFiniteSet` row above) |
 | `TLC` | ✓ 13 of the 14 operators of TLC.tla (`Print`, `PrintT`, `Assert`, `TLCGet`, `TLCSet`, `:>`, `@@`, `Permutations`, `SortSeq`, `RandomElement`, `Any`, `ToString`, `TLCEval`); `JavaTime` is not supported, and `TLCGet` supports only the keys above |
@@ -306,7 +306,7 @@ With `--check-liveness`, a liveness property is checked against fair behaviors v
 
 The liveness graph models the implicit stuttering that `[][Next]_vars` always permits — every state gets a stutter self-loop, and weak/strong fairness rules out the cycles it would otherwise create. An agent that may stall forever therefore needs no explicit `\/ UNCHANGED vars` disjunct to be considered.
 
-Fairness follows TLC. `WF_v(A)` and `SF_v(A)` count only `A` steps that change the subscript `v`, so `WF_x(A)` is vacuous for an `A` that never changes `x`. Whether `A` is enabled in a state is decided from the action itself, as in TLC, so `A` can be enabled where the specification's next-state relation never takes it. A strongly connected set of states that enables `A` but never takes it can still contain a cycle that is fair to `SF_v(A)` by avoiding every `A`-enabled state; such cycles are found and checked. When a cfg defines the behavior with `SPECIFICATION` or `INIT`/`NEXT`, fairness comes only from the named `SPECIFICATION` (none with `INIT`/`NEXT`), never from other `*Spec` definitions in the module.
+Fairness follows TLC. `WF_v(A)` and `SF_v(A)` count only `A` steps that change the subscript `v`, so `WF_x(A)` is vacuous for an `A` that never changes `x`. Whether `A` is enabled in a state is decided from the action itself, as in TLC, so `A` can be enabled where the specification's next-state relation never takes it. Enabledness and the steps that take `A` evaluate `A` in its own order, as TLC does, so a `LET` definition or an operator argument of `A` that fails (`LET g == f[x, "Stationary"] IN x = 5 /\ g = 0 /\ ...` with `"Stationary"` outside `f`'s domain) is an error only in a state where `A` reaches it. A strongly connected set of states that enables `A` but never takes it can still contain a cycle that is fair to `SF_v(A)` by avoiding every `A`-enabled state; such cycles are found and checked. When a cfg defines the behavior with `SPECIFICATION` or `INIT`/`NEXT`, fairness comes only from the named `SPECIFICATION` (none with `INIT`/`NEXT`), never from other `*Spec` definitions in the module.
 
 ### Quantified Temporal Properties (legacy engine)
 
@@ -400,7 +400,7 @@ Current behavior where tla-rs and TLC disagree on the same input:
 
 | Input | tla-rs | TLC |
 |-------|--------|-----|
-| `Nat`, `Int` | Bounded to `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `1000 \in Nat` is FALSE, `\A n \in Nat : P` checks only `0..100`, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101`. A run warns once when a membership test (`\in`, `\notin`, `\subseteq`, also through a definition such as `S == Nat`) is FALSE only because an integer is outside the bound, and once when `Nat` or `Int` is enumerated | Infinite sets; enumerating them is an error |
+| `Nat`, `Int` | Enumerated as `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `\A n \in Nat : P` checks only `0..100`, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101`, and a run warns once when `Nat` or `Int` is enumerated. Membership is exact, as in TLC: `1000 \in Nat` and `-1000 \in Int` are TRUE, also through `\notin`, `\subseteq`, a definition such as `S == Nat`, `SUBSET Nat`, `[a : Nat]`, `[D -> Nat]`, `Seq(Nat)`, `Nat \X Nat`, `Nat \ S`, `Nat \cup S`, `{n \in Nat : P}` and the domain of a recursive function `f[n \in Nat]` | Infinite sets; enumerating them is an error |
 | `a / b` without `Reals` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate (with `Reals` both fail) |
 | A set holding values of different kinds, such as `{1, "a"}` | Built and used like any other set; only a comparison of its members with a value of another kind is an error | Error when it orders the members (`Cardinality({1, "a"})`, `\E x \in {1, "a"} : P`, `{1} = {1, "a"}`); `x \in {1, "a"}` errors only when a member before the match cannot be compared with `x` |
 | A comparison TLC's order decides: two sets, functions or records that differ in a part of comparable kinds and also in a part TLC cannot compare | FALSE whatever the order: the error only when no part of the difference is of comparable kinds. So `{<<2, M>>, <<1, 1>>} = {<<2, N>>, <<1, "a">>}`, `{<<1>>, <<0, 1>>} = {<<"a">>, <<9, 9>>}`, `{<<2, 1>>, <<3, 1>>} = {<<2, "x">>, <<4, "x">>}`, `[val \|-> "none", type \|-> "req"] = [val \|-> 0, type \|-> "ack"]` and `{<<"a", 1>>, <<"b", 1>>} = {<<"a", "x">>, <<"b", 2>>}` are FALSE | Pairs the parts in its order (strings by first use in the run, model values first, sets and functions by size first) and stops at the first that differs, so those are errors; `[qyy : {2, 3}, qzz : {1}] = [qyy : {2, 4}, qzz : {"x"}]` is FALSE because it compares the field sets part by part, while `[qzz : {1}, qyy : {2, 3}] = [qzz : {"x"}, qyy : {2, 4}]` is an error |
