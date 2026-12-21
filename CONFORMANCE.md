@@ -20,23 +20,31 @@ where the two differ. Whether tla-rs should change is decided by the rule in
 Decide what the right behaviour is before changing tla-rs to match TLC. Take the first case
 that applies:
 
-1. **It is a feature of TLC, not of TLA+** (the cfg file, `TLCGet`, `POSTCONDITION`, a
-   module's Java override, exit codes): TLC's documentation and behaviour define it, so
-   follow TLC. A tla-rs extension, such as running without `INIT`/`NEXT`, is kept only by
-   the maintainer's decision.
-2. **TLA+ or its grammar settles it:** give that answer, whether or not TLC does. When TLC
-   does not, the difference is kept only once it is proven (see "Disputing TLC"). An answer
-   that is right only because tla-rs looked at part of an infinite set does not count: if
-   tla-rs cannot compute the right answer, it reports an error too.
-3. **TLA+ does not say what the value is** (a function applied outside its domain, an
-   integer compared with a string): follow TLC's error, because it usually exposes a
-   mistake in the spec. Follow TLC also on when the error is raised: `/\`, `\/`, `=>` and
-   `IF` are evaluated from left to right, and an expression that is never needed raises no
-   error. `EXCEPT` with a key outside the domain is not such an expression: it is defined,
-   and returns the function unchanged.
-4. **TLA+ allows several results, or the result depends on how TLC stores a value** (which
-   element `CHOOSE` picks, the order a fold visits a set, whether a set was written `0..2`
-   or `{0, 1, 2}`): do not copy TLC's choice. Equal values must give equal results (#659).
+1. **The evaluation reaches a value TLA+ does not specify** (a function applied outside its
+   domain, `1 \div 0`, an integer compared with a string): follow TLC's error, because it
+   usually exposes a mistake in the spec. This holds even if the whole formula is true
+   whatever that value is, such as `(1 \div 0 = 1) \/ TRUE`. Follow TLC also on when the
+   error is raised: `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an
+   expression that is never needed raises no error. In the next-state action TLC explores
+   every disjunct. `EXCEPT` with a key outside the domain is specified and returns the
+   function unchanged, but a key that cannot be compared with the domain's elements is an
+   error.
+2. **TLA+ or its grammar settles it:** give that answer, whether or not TLC does. This
+   includes an operator that TLC implements in Java but a module defines in TLA+, and
+   whether a spec satisfies a property: a cfg option such as `SYMMETRY` must not change
+   that. An answer computed from part of an infinite set does not count: if tla-rs cannot
+   compute the right answer, it reports an error too.
+3. **TLA+ allows several results, or the result depends on how TLC stores or orders
+   values** (which element `CHOOSE` picks, the order a fold visits a set, whether a set was
+   written `0..2` or `{0, 1, 2}`): do not copy TLC's choice. Equal values must give equal
+   results (#659).
+4. **It exists only in TLC** (cfg syntax, `TLCGet`, `POSTCONDITION`, exit codes): follow
+   TLC's documentation, and its behaviour where the documentation says nothing. A tla-rs
+   extension, such as running without `INIT`/`NEXT`, is kept only by the maintainer's
+   decision.
+
+A difference is kept under case 2 or 3, or under case 4 where TLC contradicts its own
+documentation, and only once steps 1 to 3 of "Disputing TLC" have proven it.
 
 A fix that moves tla-rs toward TLC says which case applies. If the cases do not decide it,
 the maintainer does. A difference that is kept stays in the expected failures, in a group
@@ -44,8 +52,8 @@ whose name ends in "(documented difference)", and its reason cites the evidence.
 
 ## Disputing TLC
 
-When tla-rs is right under case 2 or 4 and TLC is not, TLC may have a bug worth reporting.
-Report it only after the correct behaviour is proven, in this order:
+When a difference may be kept, TLC may also have a bug worth reporting. Report it only
+after the correct behaviour is proven, in this order:
 
 1. **Reproduce it.** Reduce it to a minimal spec and run it on the TLC version that
    confirmed the records and on the latest TLC release. Keep the spec, the cfg, the command
@@ -64,6 +72,9 @@ Report it only after the correct behaviour is proven, in this order:
    disagree in tlaplus/tlaplus#1104 on whether text outside a module can hold a comment.
 5. **Draft the report** with the spec, both outputs, the definition and the TLC version.
    Agents stop here: the maintainer decides and files it.
+
+A documented limit of TLC, such as a set it cannot enumerate or an integer over 32 bits, is
+not a bug: keep the right answer, cite the limit, and report nothing.
 
 If step 1, 2 or 3 fails, the difference is unproven. It stays listed as a failure to work,
 not as a documented difference, and nothing is reported.
@@ -129,9 +140,10 @@ run time.
 ## Documented differences
 
 Cases in the group "depends on TLC's value order" pass in TLC only because the spec
-asserts which element `CHOOSE` picks or in which order a fold visits a set. TLC orders strings and model values by when it
-first created them (cfg, then module tokens, then run-time strings in evaluation order);
-tla-rs orders them by value. TLA+ allows either pick, and reproducing TLC's order would
+asserts which element `CHOOSE` picks or in which order a fold visits a set. TLC orders
+strings and model values by when it first created them (cfg, then module tokens, then
+run-time strings in evaluation order), and the sets in a `SUBSET` by size first; tla-rs
+orders them by value. TLA+ allows either pick, and reproducing TLC's order would
 tie tla-rs to TLC's evaluation order. They stay listed and are not raid work.
 
 The same order decides `CMP81Fold`'s state space: each checker folds a record's fields in
