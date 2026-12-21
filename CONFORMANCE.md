@@ -23,28 +23,30 @@ that applies:
 1. **The evaluation reaches a value TLA+ does not specify** (a function applied outside its
    domain, `1 \div 0`, an integer compared with a string): follow TLC's error, because it
    usually exposes a mistake in the spec. This holds even if the whole formula is true
-   whatever that value is, such as `(1 \div 0 = 1) \/ TRUE`. Follow TLC also on when the
-   error is raised: `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an
-   expression that is never needed raises no error. In the next-state action TLC explores
-   every disjunct. `EXCEPT` with a key outside the domain is specified and returns the
-   function unchanged, but a key that cannot be compared with the domain's elements is an
-   error.
+   whatever that value is, such as `(1 \div 0 = 1) \/ TRUE`. If TLC raises no error, tla-rs
+   raises none either: `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an
+   expression that is never needed raises no error. In the initial predicate and the
+   next-state action TLC explores every disjunct. `EXCEPT` with a key outside the domain is
+   specified and returns the function unchanged, but a key that cannot be compared with the
+   domain's elements is an error.
 2. **TLA+ or its grammar settles it:** give that answer, whether or not TLC does. This
    includes an operator that TLC implements in Java but a module defines in TLA+, and
-   whether a spec satisfies a property: a cfg option such as `SYMMETRY` must not change
-   that. An answer computed from part of an infinite set does not count: if tla-rs cannot
-   compute the right answer, it reports an error too.
-3. **TLA+ allows several results, or the result depends on how TLC stores or orders
-   values** (which element `CHOOSE` picks, the order a fold visits a set, whether a set was
-   written `0..2` or `{0, 1, 2}`): do not copy TLC's choice. Equal values must give equal
-   results (#659).
-4. **It exists only in TLC** (cfg syntax, `TLCGet`, `POSTCONDITION`, exit codes): follow
-   TLC's documentation, and its behaviour where the documentation says nothing. A tla-rs
-   extension, such as running without `INIT`/`NEXT`, is kept only by the maintainer's
-   decision.
+   whether a spec satisfies a property: `SYMMETRY`, which only reduces the search, must not
+   change that. (`CONSTRAINT` limits the behaviours checked on purpose, so it is case 4.) An
+   answer computed from part of an infinite set does not count: if tla-rs cannot compute the
+   right answer, it reports an error too.
+3. **TLA+ allows several results, or the result depends on how TLC stores or orders values**
+   (which element `CHOOSE` picks, the order a fold visits a set, whether a set was written
+   `0..2` or `{0, 1, 2}`): do not copy TLC's choice. Equal values must give equal results
+   (#659).
+4. **It exists only in TLC** (the cfg file and its options, `TLCGet`, `POSTCONDITION`, exit
+   codes): follow TLC's documentation, and its behaviour where the documentation says
+   nothing. A tla-rs extension, such as running without `INIT`/`NEXT`, is kept only by the
+   maintainer's decision.
 
-A difference is kept under case 2 or 3, or under case 4 where TLC contradicts its own
-documentation, and only once steps 1 to 3 of "Disputing TLC" have proven it.
+Apart from such an extension, a difference is kept under case 2 or 3, or under case 4 where
+TLC contradicts its own documentation, and only once steps 1 to 3 of "Disputing TLC" have
+proven it.
 
 A fix that moves tla-rs toward TLC says which case applies. If the cases do not decide it,
 the maintainer does. A difference that is kept stays in the expected failures, in a group
@@ -155,7 +157,8 @@ which run four cases at once, so its entry is `flaky` (#623).
 The case in the group "TLC computes TLCExt!Trace wrong in a CONSTRAINT" passes in TLC
 because, in a `CONSTRAINT`, TLC 2026.10 gives `Trace` a path of two or three states past
 the second step (TLC also leaves states out in the invariants of a state outside the
-`CONSTRAINT`). tla-rs gives the whole path from an initial state.
+`CONSTRAINT`). tla-rs gives the whole path from an initial state. A run on the latest TLC
+release is still missing.
 
 Cases in the group "runs without INIT or NEXT in the cfg" are errors in TLC because the
 cfg names no initial predicate or next-state relation; tla-rs takes the definitions named
