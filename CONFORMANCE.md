@@ -17,30 +17,40 @@ where the two differ. Whether tla-rs should change is decided by the rule in
 
 ## When tla-rs and TLC differ
 
-Ask what the expression means before changing tla-rs to match TLC:
+Decide what the right behaviour is before changing tla-rs to match TLC. Take the first case
+that applies:
 
-1. **TLA+ or SANY's grammar settles it:** follow that. TLC usually does too.
-2. **The meaning is clear and TLC reports an error or gives another result:** keep the
-   right answer and document the difference.
-3. **The expression has no defined meaning** (a function applied outside its domain,
-   integers compared with strings): follow TLC's error, because it usually exposes a
-   mistake in the spec.
-4. **The behaviour comes from how TLC stores, orders or evaluates things:** do not copy it.
-   For example, `0..2` and `{0, 1, 2}` are the same set, so tla-rs treats functions over
-   them alike even where TLC does not (#659).
+1. **It is a feature of TLC, not of TLA+** (the cfg file, `TLCGet`, `POSTCONDITION`, a
+   module's Java override, exit codes): TLC's documentation and behaviour define it, so
+   follow TLC. A tla-rs extension, such as running without `INIT`/`NEXT`, is kept only by
+   the maintainer's decision.
+2. **TLA+ or its grammar settles it:** give that answer, whether or not TLC does. When TLC
+   does not, the difference is kept only once it is proven (see "Disputing TLC"). An answer
+   that is right only because tla-rs looked at part of an infinite set does not count: if
+   tla-rs cannot compute the right answer, it reports an error too.
+3. **TLA+ does not say what the value is** (a function applied outside its domain, an
+   integer compared with a string): follow TLC's error, because it usually exposes a
+   mistake in the spec. Follow TLC also on when the error is raised: `/\`, `\/`, `=>` and
+   `IF` are evaluated from left to right, and an expression that is never needed raises no
+   error. `EXCEPT` with a key outside the domain is not such an expression: it is defined,
+   and returns the function unchanged.
+4. **TLA+ allows several results, or the result depends on how TLC stores a value** (which
+   element `CHOOSE` picks, the order a fold visits a set, whether a set was written `0..2`
+   or `{0, 1, 2}`): do not copy TLC's choice. Equal values must give equal results (#659).
 
-A fix that moves tla-rs toward TLC says which of these applies. A difference that is kept
-stays in the expected failures with its reason, and is reported separately from the
-failures still to fix.
+A fix that moves tla-rs toward TLC says which case applies. If the cases do not decide it,
+the maintainer does. A difference that is kept stays in the expected failures, in a group
+whose name ends in "(documented difference)", and its reason cites the evidence.
 
 ## Disputing TLC
 
-When 2 or 4 above applies, TLC may have a bug worth reporting. Report it only after the
-correct behaviour is proven, in this order:
+When tla-rs is right under case 2 or 4 and TLC is not, TLC may have a bug worth reporting.
+Report it only after the correct behaviour is proven, in this order:
 
-1. **Reproduce it.** Reduce it to a minimal spec and run it on the TLC version of the
-   records and on the latest TLC release. Keep the spec, the cfg, the command and both
-   outputs.
+1. **Reproduce it.** Reduce it to a minimal spec and run it on the TLC version that
+   confirmed the records and on the latest TLC release. Keep the spec, the cfg, the command
+   and both outputs. If the latest release agrees with tla-rs, there is nothing to report:
+   say so in the entry's reason.
 2. **Prove what is right.** Cite the definition that settles it: *Specifying Systems*, the
    TLA+ grammar or the standard module. Where it can be tested, add a spec that shows the
    contradiction, such as two values TLC finds equal and then treats differently. An
@@ -48,17 +58,19 @@ correct behaviour is proven, in this order:
 3. **Try to refute it.** Someone who did not find it checks the proof against the source.
    Where no test can show what is right, three independent reviewers judge it from the
    spec and the source, without being told the conclusion, and the majority decides.
-4. **Search for it** in the tlaplus/tlaplus issues, open and closed. If it is there, link
-   that issue instead of writing a new one.
+4. **Search for it** in the tlaplus/tlaplus issues, open and closed, and read the
+   discussion. If it is there, link that issue instead of writing a new one. An open issue
+   is not proof: its maintainers may not agree on what is right. For example, they
+   disagree in tlaplus/tlaplus#1104 on whether text outside a module can hold a comment.
 5. **Draft the report** with the spec, both outputs, the definition and the TLC version.
    Agents stop here: the maintainer decides and files it.
 
-If step 1, 2 or 3 fails, it is not a dispute: record it as unproven and do not change
-tla-rs because of it. Once proven, link the upstream issue from the entry's reason. For
-example, TLC loading a module written inside a comment is tlaplus/tlaplus#1104.
+If step 1, 2 or 3 fails, the difference is unproven. It stays listed as a failure to work,
+not as a documented difference, and nothing is reported.
 
-If a leaderboard counts a proven difference against tla-rs, the same evidence goes there
-as a dispute, also filed by the maintainer.
+If a public comparison of checkers, such as soasme/tlaplus-arena, counts a proven
+difference against tla-rs, the same evidence goes there as a dispute, also filed by the
+maintainer.
 
 ## What is compared
 
@@ -109,15 +121,15 @@ run time.
    holds at least four).
 2. Open or find the issue for the root cause, list the case ids in it, and put its number
    in the `issue` field of those entries.
-3. Fix it. The fix removes the entries of the cases that now agree, and adds a regression
+3. Decide with "When tla-rs and TLC differ" whether tla-rs should change. If not, record
+   the evidence in the entry's reason and stop.
+4. Fix it. The fix removes the entries of the cases that now agree, and adds a regression
    test of its own under `test_cases/`.
-4. A case that falls under 2 or 4 of "When tla-rs and TLC differ" is not fixed toward TLC:
-   record the evidence in the entry's reason.
 
 ## Documented differences
 
 Cases in the group "depends on TLC's value order" pass in TLC only because the spec
-asserts which element `CHOOSE` picks. TLC orders strings and model values by when it
+asserts which element `CHOOSE` picks or in which order a fold visits a set. TLC orders strings and model values by when it
 first created them (cfg, then module tokens, then run-time strings in evaluation order);
 tla-rs orders them by value. TLA+ allows either pick, and reproducing TLC's order would
 tie tla-rs to TLC's evaluation order. They stay listed and are not raid work.
@@ -136,6 +148,10 @@ the second step (TLC also leaves states out in the invariants of a state outside
 Cases in the group "runs without INIT or NEXT in the cfg" are errors in TLC because the
 cfg names no initial predicate or next-state relation; tla-rs takes the definitions named
 `Init` and `Next`. That is a tla-rs feature and stays.
+
+Cases in the group "precedence of SUBSET, UNION and DOMAIN changed in TLC 2026.12" were
+recorded with TLC 2026.10. TLC 2026.12 rejects their unparenthesized operators as a
+precedence conflict, and so does tla-rs when it evaluates the definition.
 
 ## Adding a corpus
 
