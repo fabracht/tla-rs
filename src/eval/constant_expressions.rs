@@ -22,6 +22,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -71,13 +72,39 @@ enum Entry {
     Constant(usize),
 }
 
+/// Hashes an address by multiplying it, which spreads its bits enough: every
+/// costly expression looks itself up at each evaluation.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let product = (self.0 ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = product ^ (product >> 32);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
 /// The expressions of a run by address, and its constants, each shared by the
 /// expressions written alike that read the same: the copies of a definition's
 /// body. `alike` finds the constants of an expression, and `kept` lists those that
 /// kept a value in the order they did.
 struct Run {
     run_definitions: usize,
-    entries: HashMap<usize, Entry>,
+    entries: HashMap<usize, Entry, BuildHasherDefault<AddressHasher>>,
     constants: Vec<Constant>,
     alike: HashMap<Expr, Vec<usize>>,
     kept: Vec<usize>,
@@ -111,7 +138,7 @@ pub(crate) fn keep_constant_expressions<'a>(
     expressions: impl IntoIterator<Item = &'a Expr>,
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
-    let entries = RefCell::new(HashMap::new());
+    let entries = RefCell::new(HashMap::default());
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
             if is_costly(e) {

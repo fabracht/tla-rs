@@ -1174,7 +1174,13 @@ fn check_prepared(
     config: &CheckerConfig,
 ) -> CheckResult {
     let _constant_expressions = crate::eval::keep_constant_expressions(
-        spec.init.iter().chain(&spec.next).chain(&spec.invariants),
+        spec.init
+            .iter()
+            .chain(&spec.next)
+            .chain(&spec.invariants)
+            .chain(spec.safety_properties.iter().map(SafetyProperty::expr))
+            .chain(&config.state_constraints)
+            .chain(&config.action_constraints),
         &defs,
     );
     let mut symmetric_sets: Vec<BTreeSet<Value>> = Vec::new();

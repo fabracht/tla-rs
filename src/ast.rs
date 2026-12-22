@@ -684,6 +684,13 @@ impl SafetyProperty {
             SafetyProperty::Init { name, .. } | SafetyProperty::Action { name, .. } => name,
         }
     }
+
+    pub fn expr(&self) -> &Expr {
+        match self {
+            SafetyProperty::Init { predicate, .. } => predicate,
+            SafetyProperty::Action { formula, .. } => formula,
+        }
+    }
 }
 
 #[derive(Clone)]

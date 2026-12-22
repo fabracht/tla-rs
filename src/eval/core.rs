@@ -462,6 +462,7 @@ fn in_next_state(
     })
 }
 
+#[inline]
 fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     if is_costly(expr) {
         return constant_value(expr, env, defs, |env| eval_node(expr, env, defs));
