@@ -55,10 +55,11 @@ enum Binders {
     /// Each by a name of its own: the name as written and how many binders are around it,
     /// counted from the number here, so no binder has the name of one it is inside of.
     Distinct(usize),
-    /// Each by the name `written` gives for it, unless one of the binders `around` has it.
+    /// Each by the name `written` gives for it, unless one of the binders `around`, given by
+    /// the name before and after, has it and is used inside.
     Written {
         written: std::rc::Rc<BTreeMap<Arc<str>, Arc<str>>>,
-        around: Vec<Arc<str>>,
+        around: Vec<(Arc<str>, Arc<str>)>,
     },
 }
 
@@ -104,8 +105,9 @@ fn is_exchangeable(name: &str) -> bool {
 }
 
 /// The names to give the binders of `names`, which are in one scope, when their naming
-/// does not depend on what is substituted; `None` when they are [`Binders::Kept`].
-fn names_for(names: &[Arc<str>]) -> Option<Vec<Arc<str>>> {
+/// does not depend on what is substituted; `None` when they are [`Binders::Kept`]. `inside`
+/// is what the scope holds.
+fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
     BINDERS.with(|cell| match &*cell.borrow() {
         Binders::Kept => None,
         Binders::Distinct(level) => Some(
@@ -122,20 +124,26 @@ fn names_for(names: &[Arc<str>]) -> Option<Vec<Arc<str>>> {
             names
                 .iter()
                 .map(|name| {
-                    let written = written.get(name).filter(|name| !around.contains(name));
-                    written.unwrap_or(name).clone()
+                    let is_free = |name: &&Arc<str>| {
+                        !around.iter().any(|(old, new)| {
+                            new == *name && inside.iter().any(|expr| mentions(expr, old))
+                        })
+                    };
+                    written.get(name).filter(is_free).unwrap_or(name).clone()
                 })
                 .collect(),
         ),
     })
 }
 
-/// `body` run inside the binders of `names`, the names [`names_for`] gave.
-fn inside_binders<T>(names: &[Arc<str>], body: impl FnOnce() -> T) -> T {
+/// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
+fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
     let enter = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
         Binders::Kept => {}
         Binders::Distinct(level) => *level += names.len(),
-        Binders::Written { around, .. } => around.extend(names.iter().cloned()),
+        Binders::Written { around, .. } => {
+            around.extend(names.iter().cloned().zip(new.iter().cloned()));
+        }
     };
     let leave = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
         Binders::Kept => {}
@@ -179,8 +187,7 @@ pub(crate) fn with_distinct_binders(
 }
 
 /// `expr` with the names [`with_distinct_binders`] gave put back as they were written,
-/// except where the scopes of two binders of one name are nested, `is_defined` holds for
-/// the name, an instance has a variable of that name, or a `LET` operator reads it: that operator can be passed to another, whose
+/// except where a binder of the same name is used inside, `is_defined` holds for the name, an instance has a variable of that name, or a `LET` operator reads it: that operator can be passed to another, whose
 /// binders its definition would then be read inside of.
 pub(crate) fn with_written_binders(expr: &Expr, is_defined: &dyn Fn(&Arc<str>) -> bool) -> Expr {
     let read_by_operators = std::cell::RefCell::new(std::collections::BTreeSet::new());
@@ -305,7 +312,7 @@ fn substitute_let_operator(
         .filter(|(target, _)| !names.contains(target))
         .cloned()
         .collect();
-    let new = names_for(&names).unwrap_or_else(|| {
+    let new = names_for(&names, &[binding, body]).unwrap_or_else(|| {
         let replaced = |name: &Arc<str>| visible.iter().any(|(_, r)| mentions(r, name));
         names
             .iter()
@@ -324,7 +331,7 @@ fn substitute_let_operator(
     let inner = with_names(&visible, &names, &new);
     let later: Vec<_> = names.iter().cloned().zip(new.iter().cloned()).collect();
     with_bound(&names, || {
-        inside_binders(&new, || {
+        inside_binders(&names, &new, || {
             Expr::Let(
                 new[0].clone(),
                 Box::new(substitute_expr(binding, &inner)),
@@ -370,9 +377,9 @@ fn substitute_bound_body(
     subs: &[(Arc<str>, Expr)],
 ) -> (Arc<str>, Expr) {
     let names = std::slice::from_ref(var);
-    if let Some(new) = names_for(names) {
+    if let Some(new) = names_for(names, &[body]) {
         let subs = with_names(subs, names, &new);
-        let body = inside_binders(&new, || substitute_expr(body, &subs));
+        let body = inside_binders(names, &new, || substitute_expr(body, &subs));
         return (new[0].clone(), body);
     }
     if !subs.iter().any(|(_, repl)| mentions(repl, var)) {
@@ -443,9 +450,9 @@ fn substitute_operator_body(
         .filter(|(target, _)| !params.contains(target))
         .cloned()
         .collect();
-    if let Some(new) = names_for(params) {
+    if let Some(new) = names_for(params, &[body]) {
         let subs = with_names(&free, params, &new);
-        let body = inside_binders(&new, || substitute_expr(body, &subs));
+        let body = inside_binders(params, &new, || substitute_expr(body, &subs));
         return (new, body);
     }
     let mut body = body.clone();
@@ -1577,9 +1584,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 .filter(|(p, _)| !params.contains(p))
                 .cloned()
                 .collect();
-            if let Some(new) = names_for(params) {
+            if let Some(new) = names_for(params, &[body]) {
                 let subs = with_names(&filtered_subs, params, &new);
-                let body = inside_binders(&new, || substitute_expr(body, &subs));
+                let body = inside_binders(params, &new, || substitute_expr(body, &subs));
                 return Expr::Lambda(new, Box::new(body));
             }
             let mut renames: Vec<(Arc<str>, Expr)> = Vec::new();

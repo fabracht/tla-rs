@@ -163,3 +163,23 @@ fn mutually_recursive_let_operators_are_told_from_the_names_of_an_argument() {
         Inv == Use(x, 1) = x + 4 /\\ Nest(x) = x + 6";
     assert_exit("MutuallyRecursive", definitions, INVARIANT, 0);
 }
+
+/// The names given to binders while a specification is expanded leave its actions
+/// recognizable: a trace names them as the module does.
+#[test]
+fn the_actions_of_an_expanded_specification_keep_their_names() {
+    let actions = "Fill(j) == x' = x + j\n\
+                   Empty(j) == x = 3 /\\ x' = j - j\n\
+                   Init == x = 0\n\
+                   Next == \\E j \\in {1} : Fill(j) \\/ Empty(j)\n\
+                   Inv == x # 2";
+    for (name, specification) in [
+        ("ActionsWritten", "Init /\\ [][Next]_x"),
+        ("ActionsInLet", "LET v == x IN Init /\\ [][Next]_v"),
+    ] {
+        let definitions = format!("{actions}\nSpec == {specification}");
+        let cfg = "SPECIFICATION Spec\nINVARIANT Inv";
+        let output = assert_exit(name, &definitions, cfg, VIOLATED);
+        assert_eq!(output.matches("[ Fill ]").count(), 2, "{output}");
+    }
+}

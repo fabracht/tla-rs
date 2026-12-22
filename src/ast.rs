@@ -1431,7 +1431,7 @@ pub fn classify_property(
     mode: Classification,
 ) -> Result<Vec<PropertyPart>, String> {
     let normalizer = Normalizer::new(vars, defs, instances, mode);
-    let normalized = normalizer.expanded(expr);
+    let normalized = normalizer.expanded(expr, 0);
     if let Some(message) = normalizer.unsupported.take() {
         return Err(message);
     }
@@ -1573,13 +1573,23 @@ impl<'a> Normalizer<'a> {
 }
 
 impl Normalizer<'_> {
-    /// `expr` with the operators expanded. In `expr` and in every body put in place of a
-    /// call, each binder and `LET` operator first gets a name of its own, so a replacement
-    /// is captured by none, and those names are taken back in the result where the ones the
-    /// module wrote do.
-    fn expanded(&self, expr: &Expr) -> Expr {
+    /// `expr`, which no binder is around, with the operators expanded. In `expr` and in every
+    /// body put in place of a call, each binder and `LET` operator first gets a name of its
+    /// own, so a replacement is captured by none, and those names are taken back in the
+    /// result where the ones the module wrote do. A conjunct in which nothing is expanded, as
+    /// the next-state relation often is, stays as it is.
+    fn expanded(&self, expr: &Expr, depth: usize) -> Expr {
+        if let Expr::And(l, r) = expr {
+            return Expr::And(
+                Box::new(self.expanded(l, depth)),
+                Box::new(self.expanded(r, depth)),
+            );
+        }
         let (_, distinct) = crate::substitution::with_distinct_binders(&[], expr, &[], 0);
-        let expanded = self.normalize(&distinct, self.defs, 0, 0);
+        let expanded = self.normalize(&distinct, self.defs, 0, depth);
+        if expanded == distinct {
+            return expr.clone();
+        }
         crate::substitution::with_written_binders(&expanded, &|name| {
             self.vars.contains(name)
                 || self.defs.contains_key(name)
@@ -1588,7 +1598,7 @@ impl Normalizer<'_> {
     }
 
     fn inlined(&self, expr: &Expr) -> Result<Expr, String> {
-        let inlined = self.expanded(expr);
+        let inlined = self.expanded(expr, 0);
         let unsupported = self.unsupported.take();
         match unsupported.or(self.unsupported_liveness.take()) {
             Some(message) => Err(message),
@@ -1642,15 +1652,15 @@ impl Normalizer<'_> {
         })
     }
 
-    /// `body`, the operator `name` applied to its arguments, expanded in turn, or
-    /// `None` once the formula is past its limits, with the reason recorded.
+    /// `body`, the operator `name` applied to its arguments, expanded in turn by `expand`,
+    /// given the depth inside it, or `None` once the formula is past its limits, with the
+    /// reason recorded.
     fn expand_body(
         &self,
         name: &Arc<str>,
         body: &Expr,
-        scope: &DefinitionMap,
-        level: usize,
         depth: usize,
+        expand: &dyn Fn(usize) -> Expr,
     ) -> Option<Expr> {
         if self.unsupported.borrow().is_some() {
             return None;
@@ -1683,7 +1693,7 @@ impl Normalizer<'_> {
             return None;
         }
         self.expanding.borrow_mut().push(name.clone());
-        let inlined = self.normalize(body, scope, level, depth + 1);
+        let inlined = expand(depth + 1);
         self.expanding.borrow_mut().pop();
         Some(inlined)
     }
@@ -1715,7 +1725,9 @@ impl Normalizer<'_> {
             .filter_map(|element| {
                 let subs = [(var.clone(), Expr::Lit(element.clone()))];
                 let instance = crate::substitution::substitute_expr(body, &subs);
-                self.expand_body(&operator, &instance, scope, level, depth)
+                self.expand_body(&operator, &instance, depth, &|depth| {
+                    self.normalize(&instance, scope, level, depth)
+                })
             })
             .reduce(|earlier, instance| {
                 if universal {
@@ -1953,7 +1965,8 @@ impl Normalizer<'_> {
         let arguments = self.arguments(params, args, scope);
         let subs: Vec<_> = arguments.into_iter().chain(qualified).collect();
         let body = crate::substitution::with_distinct_binders(&[], body, &subs, level).1;
-        self.expand_body(&key, &body, scope, level, depth)
+        let expand = |depth| self.normalize(&body, scope, level, depth);
+        self.expand_body(&key, &body, depth, &expand)
             .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
             .unwrap_or_else(|| call.clone())
     }
@@ -2009,7 +2022,11 @@ impl Normalizer<'_> {
         if !is_temporal {
             return call.clone();
         }
-        self.expand_body(name, &applied, scope, level, depth)
+        let expand = |depth| match args.is_empty() && level == 0 {
+            true => self.expanded(body, depth),
+            false => self.normalize(&applied, scope, level, depth),
+        };
+        self.expand_body(name, &applied, depth, &expand)
             .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
             .unwrap_or_else(|| call.clone())
     }
