@@ -1,7 +1,7 @@
 use super::Definitions;
 use super::ast_utils::format_expr_brief;
 use super::core::eval;
-use super::helpers::eval_set;
+use super::helpers::eval_set_within_bound;
 use crate::ast::{Env, Expr, InvariantViolationInfo, State, SubExprEval, Value};
 use crate::checker::format_value;
 
@@ -45,7 +45,7 @@ fn explain_invariant_impl(
 ) {
     match expr {
         Expr::Forall(var, domain, body) => {
-            if let Ok(elements) = eval_set(domain, env, defs) {
+            if let Ok(elements) = eval_set_within_bound(domain, env, defs) {
                 for elem in elements.iter() {
                     env.insert(var.clone(), elem.clone());
                     if let Ok(Value::Bool(false)) = eval(body, env, defs) {

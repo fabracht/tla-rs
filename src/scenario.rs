@@ -502,6 +502,8 @@ fn format_value_compact(v: &Value) -> String {
         Value::Model(m) => m.to_string(),
         Value::IntSet(d) => d.name().to_string(),
         Value::InfiniteSet(set) => set.to_string(),
+        Value::LazySet(set) => set.to_string(),
+        Value::LazyFn(function) => function.to_string(),
         Value::Set(s) if s.is_empty() => "{}".to_string(),
         Value::Set(s) => {
             let items: Vec<String> = s.iter().take(3).map(format_value_compact).collect();

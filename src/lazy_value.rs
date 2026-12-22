@@ -1,0 +1,338 @@
+//! Sets and functions built from an infinite set, held as the parts they are
+//! built from.
+//!
+//! `{n \in Nat : P}`, `SUBSET Nat` or `[n \in Nat |-> e]` has no finite list of
+//! elements, so its value is its parts: the values of the sets it is built from
+//! and, for an expression with a bound name, the expression with the values and
+//! definitions it reads. Such a value may be bound to a parameter, held in a tuple
+//! or a constant and read back without losing anything. [`crate::eval`] decides
+//! membership in it from the parts, and enumerates it only where a construct needs
+//! elements.
+//!
+//! Two of these values with the same parts are equal. With different parts they may
+//! still be the same set, which comparing the parts cannot tell, so `==` and the
+//! ordering that a `BTreeSet` or `BTreeMap` uses note such a comparison
+//! ([`take_undecided`]) and the evaluator turns it into an error: a comparison
+//! that no code decided first ends the evaluation instead of giving a guess.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use crate::ast::{DefinitionMap, Env, Expr, Value};
+use crate::checker::format_value;
+
+/// An expression with one name left open, and the values and definitions the rest
+/// of it reads.
+#[derive(Debug, Clone)]
+pub struct Closure {
+    pub param: Arc<str>,
+    pub body: Arc<Expr>,
+    pub env: Env,
+    pub defs: DefinitionMap,
+}
+
+impl PartialEq for Closure {
+    fn eq(&self, other: &Self) -> bool {
+        self.param == other.param
+            && self.body == other.body
+            && self.env.iter().eq(other.env.iter())
+            && self.defs == other.defs
+    }
+}
+
+/// A set built from an infinite set, by the operator that builds it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LazySet {
+    /// `Seq(S)`
+    Sequences(Value),
+    /// `SUBSET S`
+    Subsets(Value),
+    /// `[S -> T]`
+    Functions(Value, Value),
+    /// `S \X T`
+    Product(Vec<Value>),
+    /// `[a : S, b : T]`
+    Records(BTreeMap<Arc<str>, Value>),
+    /// `{x \in S : P}`
+    Filter(Value, Closure),
+    /// `{e : x \in S}`
+    Image(Value, Closure),
+    /// `S \cup T`
+    Union(Value, Value),
+    /// `S \cap T`
+    Intersection(Value, Value),
+    /// `S \ T`
+    Difference(Value, Value),
+    /// `UNION S`
+    UnionOf(Value),
+}
+
+/// `[x \in S |-> e]` for a set `S` that is not enumerated, `updates` holding the
+/// values `EXCEPT` gave it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazyFunction {
+    pub domain: Value,
+    pub values: Closure,
+    pub updates: BTreeMap<Value, Value>,
+}
+
+static ANY_BUILT: AtomicBool = AtomicBool::new(false);
+static ANY_UNDECIDED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static UNDECIDED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+impl LazySet {
+    pub fn into_value(self) -> Value {
+        ANY_BUILT.store(true, Relaxed);
+        Value::LazySet(Arc::new(self))
+    }
+
+    fn parts(&self) -> Vec<&Value> {
+        match self {
+            LazySet::Sequences(set)
+            | LazySet::Subsets(set)
+            | LazySet::Filter(set, _)
+            | LazySet::Image(set, _)
+            | LazySet::UnionOf(set) => vec![set],
+            LazySet::Functions(left, right)
+            | LazySet::Union(left, right)
+            | LazySet::Intersection(left, right)
+            | LazySet::Difference(left, right) => vec![left, right],
+            LazySet::Product(sets) => sets.iter().collect(),
+            LazySet::Records(fields) => fields.values().collect(),
+        }
+    }
+
+    /// Whether the set has infinitely many elements whatever its bound expressions
+    /// say, so no finite set equals it.
+    pub fn is_infinite(&self) -> bool {
+        let product = |mut sets: Vec<&Value>| {
+            sets.iter().any(|set| is_infinite_set(set))
+                && sets
+                    .drain(..)
+                    .all(|set| is_infinite_set(set) || has_elements(set, 1))
+        };
+        match self {
+            LazySet::Sequences(set) => is_infinite_set(set) || has_elements(set, 1),
+            LazySet::Subsets(set) => is_infinite_set(set),
+            LazySet::Functions(domain, codomain) => {
+                (is_infinite_set(domain)
+                    && (is_infinite_set(codomain) || has_elements(codomain, 2)))
+                    || (is_infinite_set(codomain) && has_elements(domain, 1))
+            }
+            LazySet::Product(sets) => product(sets.iter().collect()),
+            LazySet::Records(fields) => product(fields.values().collect()),
+            LazySet::Union(left, right) => is_infinite_set(left) || is_infinite_set(right),
+            LazySet::Difference(left, right) => {
+                is_infinite_set(left) && matches!(right, Value::Set(_))
+            }
+            LazySet::Filter(..)
+            | LazySet::Image(..)
+            | LazySet::Intersection(..)
+            | LazySet::UnionOf(_) => false,
+        }
+    }
+}
+
+impl LazyFunction {
+    pub fn into_value(self) -> Value {
+        ANY_BUILT.store(true, Relaxed);
+        Value::LazyFn(Arc::new(self))
+    }
+}
+
+fn has_elements(set: &Value, count: usize) -> bool {
+    matches!(set, Value::Set(elements) if elements.len() >= count)
+}
+
+/// Whether `value` is certainly an infinite set.
+pub fn is_infinite_set(value: &Value) -> bool {
+    match value {
+        Value::IntSet(_) | Value::InfiniteSet(_) => true,
+        Value::LazySet(set) => set.is_infinite(),
+        _ => false,
+    }
+}
+
+/// The infinite set `value` is or is built from, as an error names it.
+pub fn infinite_part(value: &Value) -> Option<String> {
+    match value {
+        Value::IntSet(_) | Value::InfiniteSet(_) => Some(format_value(value)),
+        Value::LazySet(set) => set
+            .parts()
+            .into_iter()
+            .find_map(infinite_part)
+            .or_else(|| Some(format_value(value))),
+        Value::LazyFn(function) => infinite_part(&function.domain),
+        _ => None,
+    }
+}
+
+/// A lazy set or function that `value` is or holds at any depth.
+pub fn lazy_part(value: &Value) -> Option<&Value> {
+    if !ANY_BUILT.load(Relaxed) {
+        return None;
+    }
+    match value {
+        Value::LazySet(_) | Value::LazyFn(_) => Some(value),
+        Value::Set(elements) => elements.iter().find_map(lazy_part),
+        Value::Tuple(elements) => elements.iter().find_map(lazy_part),
+        Value::Record(fields) => fields.values().find_map(lazy_part),
+        Value::Fn(map) => map
+            .iter()
+            .find_map(|(key, value)| lazy_part(key).or_else(|| lazy_part(value))),
+        Value::InfiniteSet(set) => set.others().iter().find_map(lazy_part),
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
+    }
+}
+
+/// How two values compare of which one is a lazy set or function: equal with the
+/// same parts, and different when one is a set and the other is not, or one is
+/// infinite and the other finite. Otherwise the order means nothing and the
+/// comparison is noted as undecided.
+pub(crate) fn compare_lazy(left: &Value, right: &Value) -> Ordering {
+    let order = match (left, right) {
+        (Value::LazySet(l), Value::LazySet(r)) => {
+            if Arc::ptr_eq(l, r) || l == r {
+                return Ordering::Equal;
+            }
+            Arc::as_ptr(l).cmp(&Arc::as_ptr(r))
+        }
+        (Value::LazyFn(l), Value::LazyFn(r)) => {
+            if Arc::ptr_eq(l, r) || l == r {
+                return Ordering::Equal;
+            }
+            Arc::as_ptr(l).cmp(&Arc::as_ptr(r))
+        }
+        _ => left.rank().cmp(&right.rank()),
+    };
+    if let Some(name) = undecided_between(left, right) {
+        ANY_UNDECIDED.store(true, Relaxed);
+        UNDECIDED.with(|undecided| {
+            undecided.borrow_mut().get_or_insert(name);
+        });
+    }
+    order
+}
+
+/// The infinite set because of which the parts of `left` and `right`, one of them
+/// lazy, do not tell whether they are equal.
+fn undecided_between(left: &Value, right: &Value) -> Option<String> {
+    let is_set = |value: &Value| {
+        matches!(
+            value,
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)
+        )
+    };
+    let undecided = match (left, right) {
+        (Value::LazySet(lazy), Value::Set(_)) | (Value::Set(_), Value::LazySet(lazy)) => {
+            !lazy.is_infinite()
+        }
+        (Value::LazyFn(lazy), other) | (other, Value::LazyFn(lazy)) => match other {
+            Value::Fn(_) | Value::Tuple(_) | Value::Record(_) => !is_infinite_set(&lazy.domain),
+            other => matches!(other, Value::LazyFn(_)),
+        },
+        _ => is_set(left) && is_set(right),
+    };
+    undecided
+        .then(|| infinite_part(left).or_else(|| infinite_part(right)))
+        .flatten()
+}
+
+/// The infinite set of the first comparison noted as undecided on this thread
+/// since the last call.
+pub(crate) fn take_undecided() -> Option<String> {
+    if !ANY_UNDECIDED.load(Relaxed) {
+        return None;
+    }
+    UNDECIDED.with(|undecided| undecided.borrow_mut().take())
+}
+
+/// Runs `compare`, whose comparisons decide nothing by themselves, without noting
+/// the undecided ones.
+pub(crate) fn without_noting<T>(compare: impl FnOnce() -> T) -> T {
+    let noted = take_undecided();
+    let result = compare();
+    UNDECIDED.with(|undecided| *undecided.borrow_mut() = noted);
+    result
+}
+
+impl std::fmt::Display for LazySet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let part = |value: &Value| match value {
+            Value::LazySet(set)
+                if !matches!(
+                    set.as_ref(),
+                    LazySet::Filter(..) | LazySet::Image(..) | LazySet::Records(_)
+                ) =>
+            {
+                format!("({})", format_value(value))
+            }
+            Value::InfiniteSet(_) => format!("({})", format_value(value)),
+            _ => format_value(value),
+        };
+        let body = |closure: &Closure| crate::eval::format_expr_brief(&closure.body);
+        match self {
+            LazySet::Sequences(set) => write!(f, "Seq({})", format_value(set)),
+            LazySet::Subsets(set) => write!(f, "SUBSET {}", part(set)),
+            LazySet::Functions(domain, codomain) => {
+                write!(
+                    f,
+                    "[{} -> {}]",
+                    format_value(domain),
+                    format_value(codomain)
+                )
+            }
+            LazySet::Product(sets) => {
+                let sets: Vec<String> = sets.iter().map(part).collect();
+                f.write_str(&sets.join(" \\X "))
+            }
+            LazySet::Records(fields) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(name, set)| format!("{name} : {}", format_value(set)))
+                    .collect();
+                write!(f, "[{}]", fields.join(", "))
+            }
+            LazySet::Filter(domain, predicate) => {
+                let var = &predicate.param;
+                write!(f, "{{{var} \\in {} : {}}}", part(domain), body(predicate))
+            }
+            LazySet::Image(domain, element) => {
+                let var = &element.param;
+                write!(f, "{{{} : {var} \\in {}}}", body(element), part(domain))
+            }
+            LazySet::Union(left, right) => write!(f, "{} \\cup {}", part(left), part(right)),
+            LazySet::Intersection(left, right) => {
+                write!(f, "{} \\cap {}", part(left), part(right))
+            }
+            LazySet::Difference(left, right) => write!(f, "{} \\ {}", part(left), part(right)),
+            LazySet::UnionOf(sets) => write!(f, "UNION {}", part(sets)),
+        }
+    }
+}
+
+impl std::fmt::Display for LazyFunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let function = format!(
+            "[{} \\in {} |-> {}]",
+            self.values.param,
+            format_value(&self.domain),
+            crate::eval::format_expr_brief(&self.values.body)
+        );
+        if self.updates.is_empty() {
+            return f.write_str(&function);
+        }
+        let updates: Vec<String> = self
+            .updates
+            .iter()
+            .map(|(key, value)| format!("![{}] = {}", format_value(key), format_value(value)))
+            .collect();
+        write!(f, "[{function} EXCEPT {}]", updates.join(", "))
+    }
+}

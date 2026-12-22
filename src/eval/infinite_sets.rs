@@ -1,441 +1,993 @@
-//! Sets built from an infinite set that a value cannot hold.
+//! Sets and functions built from an infinite set.
 //!
-//! The value of `Nat \ {0}` is exact, but `{n \in Nat : P}`, `{e : n \in Nat}` or
-//! `[D -> Nat]` is built from the elements of `Nat` within the bound of
-//! [`super::bounded_integers`], so its value is truncated: each element is in the
-//! set, and others may be missing. A question about such a set is answered here
-//! from its expression, or is an error naming the infinite set, never from the
-//! truncated value alone.
-//!
-//! These functions evaluate parts of the expression again, so a caller asks only
-//! once [`Enumerations`] shows
-//! that an evaluation enumerated an infinite set.
+//! `Nat`, `Int` and their combinations with finite sets are exact
+//! ([`IntegerSet`]); any other set built from an infinite one is a [`LazySet`],
+//! which holds its parts, and a function over such a set is a [`LazyFunction`].
+//! The functions here answer a question about them from the parts: exactly, or
+//! with an error naming the infinite set when only its elements could tell.
+//! [`elements`] is the one place that lists elements, within the bound of
+//! [`super::bounded_integers`], and only quantifiers, `CHOOSE` and assignments ask
+//! it to ([`Listing::WithinBound`]). An element or a value found within the bound
+//! may also settle a question (`5 \in {n + 1 : n \in Nat}`), as one that is
+//! there or differs is a proof, while its absence proves nothing
+//! ([`Listing::Witnesses`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::bounded_integers::{Enumerations, is_infinite, set_elements};
-use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval, unenumerated_domain};
+use super::Definitions;
+use super::ast_utils::{expr_references, names_read};
+use super::bounded_integers::{Listing, integers};
+use super::combinatorics::{detect_cardinality_constraint, generate_subsets_with_constraint};
+use super::compare::{
+    MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
+    values_equal,
+};
+use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result};
-use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
-use super::helpers::{eval_bool, eval_set, in_set_symbolic};
-use super::recursive::function_definition;
-use super::{Definitions, ast_utils};
-use crate::ast::{Env, Expr, Value, instance_key};
+use super::helpers::{
+    MembershipOf, cartesian_product_records, combine, fn_as_tuple, is_membership_error,
+};
+use crate::ast::{Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
-use crate::substitution::substitute_expr;
+use crate::lazy_value::{
+    Closure, LazyFunction, LazySet, infinite_part, is_infinite_set, lazy_part, without_noting,
+};
 
-/// The error for `question`, which only every element of `infinite` could answer.
+/// The most elements a product or function set lists as witnesses.
+const MAX_WITNESSES: usize = 20_000;
+
+/// Whether `value` is a set that is not a list of elements.
+pub(crate) fn is_infinite(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)
+    )
+}
+
+fn is_set(value: &Value) -> bool {
+    matches!(value, Value::Set(_)) || is_infinite(value)
+}
+
+fn is_empty(value: &Value) -> bool {
+    matches!(value, Value::Set(elements) if elements.is_empty())
+}
+
+/// The error for `question`, which only every element of the infinite set
+/// `infinite` could answer.
 pub(crate) fn undecided(question: &str, infinite: &str) -> EvalError {
+    EvalError::Undecided {
+        message: format!(
+            "cannot decide {question}: that needs every element of the infinite set {infinite}"
+        ),
+        span: None,
+    }
+}
+
+fn undecided_about(question: &str, values: &[&Value]) -> EvalError {
+    let infinite = values.iter().find_map(|value| infinite_part(value));
+    undecided(question, &infinite.unwrap_or_default())
+}
+
+/// The error for enumerating `set`.
+pub(crate) fn not_enumerable(set: &Value) -> EvalError {
+    let shown = format_value(set);
+    EvalError::domain_error(match (set, infinite_part(set)) {
+        (Value::LazySet(_), Some(name)) if name != shown => {
+            format!("cannot enumerate {shown}, which is built from the infinite set {name}")
+        }
+        _ => format!("cannot enumerate the infinite set {shown}"),
+    })
+}
+
+/// The error for a value that needs every point of the lazy function `function`.
+pub(crate) fn function_not_enumerable(function: &LazyFunction) -> EvalError {
+    let name = infinite_part(&function.domain).unwrap_or_default();
     EvalError::domain_error(format!(
-        "cannot decide {question}: that needs every element of the infinite set {infinite}"
+        "cannot enumerate the function {function}: its domain is built from the infinite set {name}"
     ))
 }
 
-/// The value of `expr` as an element, component, field, function value or variable.
-pub(crate) fn eval_component(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let before = Enumerations::so_far();
-    let value = eval(expr, env, defs)?;
-    component(value, expr, before, env, defs)
+/// `value` as the value of `holder`, a variable or the `VIEW`: an error when it is
+/// or holds a lazy set or function, as states are told apart by their values.
+pub(crate) fn state_value(holder: &str, value: Value) -> Result<Value> {
+    let Some(held) = lazy_part(&value) else {
+        return Ok(value);
+    };
+    let name = infinite_part(held).unwrap_or_default();
+    Err(EvalError::domain_error(format!(
+        "{holder} holds {}, built from the infinite set {name}: states are compared by \
+         their values, and only its elements could tell two such values apart",
+        format_value(held)
+    )))
 }
 
-/// The `value` of `expr`, evaluated since `before`, to be held in a variable,
-/// set, tuple, record or function: an error when it is a truncated set, as what holds it no
-/// longer has the expression that shows it.
-pub(crate) fn component(
-    value: Value,
-    expr: &Expr,
-    before: Enumerations,
-    env: &mut Env,
+/// The state giving each of `vars` its value.
+pub(crate) fn state_of(vars: &[Arc<str>], values: Vec<Value>) -> Result<State> {
+    let values = vars
+        .iter()
+        .zip(values)
+        .map(|(var, value)| state_value(&format!("variable {var}"), value))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(State { values })
+}
+
+/// `body` with `param` open, and what the rest of it reads in `env` and `defs`:
+/// all of both when it reads names that its text does not show, as `ENABLED` or an
+/// instance's operator does.
+fn capture(param: &Arc<str>, body: &Expr, env: &Env, defs: &Definitions) -> Closure {
+    let (env, defs) = match names_read(body, defs) {
+        Some(names) => (
+            names
+                .iter()
+                .filter(|name| *name != param)
+                .filter_map(|name| Some((name.clone(), env.get(name)?.clone())))
+                .collect(),
+            names
+                .iter()
+                .filter_map(|name| Some((name.clone(), defs.get(name)?.clone())))
+                .collect(),
+        ),
+        None => (env.clone(), defs.clone()),
+    };
+    Closure {
+        param: param.clone(),
+        body: Arc::new(body.clone()),
+        env,
+        defs,
+    }
+}
+
+/// `closure` applied to `values` in turn.
+fn each_applied<T>(
+    closure: &Closure,
+    values: impl IntoIterator<Item = T>,
+    argument: impl Fn(&T) -> Value,
+    mut receive: impl FnMut(T, Value) -> Result<()>,
+) -> Result<()> {
+    let mut env = closure.env.clone();
+    for value in values {
+        env.insert(closure.param.clone(), argument(&value));
+        let result = eval(&closure.body, &mut env, &closure.defs)?;
+        receive(value, result)?;
+    }
+    Ok(())
+}
+
+fn applied(closure: &Closure, argument: Value) -> Result<Value> {
+    let mut env = closure.env.clone();
+    env.insert(closure.param.clone(), argument);
+    eval(&closure.body, &mut env, &closure.defs)
+}
+
+fn holds(closure: &Closure, argument: Value) -> Result<bool> {
+    match applied(closure, argument)? {
+        Value::Bool(holds) => Ok(holds),
+        other => Err(EvalError::type_mismatch("Bool", other)),
+    }
+}
+
+/// `{param \in domain : predicate}` for a `domain` that is not enumerated.
+pub(crate) fn filter(
+    param: &Arc<str>,
+    domain: Value,
+    predicate: &Expr,
+    env: &Env,
     defs: &Definitions,
-) -> Result<Value> {
-    if before.added()
-        && matches!(value, Value::Set(_))
-        && let Some(name) = truncated(expr, env, defs)?
-    {
-        before.forget_added();
+) -> Value {
+    LazySet::Filter(domain, capture(param, predicate, env, defs)).into_value()
+}
+
+/// `{element : param \in domain}` for a `domain` that is not enumerated.
+pub(crate) fn image(
+    param: &Arc<str>,
+    domain: Value,
+    element: &Expr,
+    env: &Env,
+    defs: &Definitions,
+) -> Value {
+    LazySet::Image(domain, capture(param, element, env, defs)).into_value()
+}
+
+/// `[param \in domain |-> body]` for a `domain` that is not enumerated.
+pub(crate) fn function(
+    param: &Arc<str>,
+    domain: Value,
+    body: &Expr,
+    env: &Env,
+    defs: &Definitions,
+) -> Value {
+    LazyFunction {
+        domain,
+        values: capture(param, body, env, defs),
+        updates: BTreeMap::new(),
+    }
+    .into_value()
+}
+
+/// The function that is `value` everywhere on `domain`.
+fn constant_function(domain: Value, value: Value) -> Value {
+    let values = Closure {
+        param: crate::intern::intern("x"),
+        body: Arc::new(Expr::Lit(value)),
+        env: Env::new(),
+        defs: Definitions::new(),
+    };
+    LazyFunction {
+        domain,
+        values,
+        updates: BTreeMap::new(),
+    }
+    .into_value()
+}
+
+fn sets_or_error(left: &Value, right: &Value) -> Result<()> {
+    match [left, right].into_iter().find(|value| !is_set(value)) {
+        Some(other) => Err(EvalError::type_mismatch("Set", other.clone())),
+        None => Ok(()),
+    }
+}
+
+/// Both sets as sets of integers and finite sets, when one is infinite and the
+/// result of an operator on them is exact.
+fn exact_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
+    Some((IntegerSet::of(left)?, IntegerSet::of(right)?))
+}
+
+pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
+    sets_or_error(&left, &right)?;
+    match (left, right) {
+        (Value::Set(left), Value::Set(right)) => {
+            let mut elements = Arc::unwrap_or_clone(left);
+            elements.extend(Arc::unwrap_or_clone(right));
+            Ok(Value::set(elements))
+        }
+        (set, empty) | (empty, set) if is_empty(&empty) => Ok(set),
+        (left, right) => Ok(match exact_pair(&left, &right) {
+            Some((left, right)) => left.union(&right).into_value(),
+            None => match (&left, &right) {
+                (Value::LazySet(lazy), Value::Set(more)) => match lazy.as_ref() {
+                    LazySet::Union(whole, Value::Set(listed)) => {
+                        LazySet::Union(whole.clone(), Value::set(listed.as_ref() | more.as_ref()))
+                            .into_value()
+                    }
+                    _ => LazySet::Union(left, right).into_value(),
+                },
+                _ => LazySet::Union(left, right).into_value(),
+            },
+        }),
+    }
+}
+
+/// `left \cap right`, listed when one of the sets is.
+pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
+    sets_or_error(&left, &right)?;
+    match (left, right) {
+        (Value::Set(left), Value::Set(right)) => Ok(Value::set(left.as_ref() & right.as_ref())),
+        (Value::Set(listed), other) | (other, Value::Set(listed)) => {
+            members_that_are(listed, &other, true)
+        }
+        (left, right) => Ok(match exact_pair(&left, &right) {
+            Some((left, right)) => left.intersection(&right).into_value(),
+            None => LazySet::Intersection(left, right).into_value(),
+        }),
+    }
+}
+
+/// `left \ right`, listed when `left` is.
+pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
+    sets_or_error(&left, &right)?;
+    match (left, right) {
+        (Value::Set(left), Value::Set(right)) => Ok(Value::set(left.as_ref() - right.as_ref())),
+        (Value::Set(listed), other) => members_that_are(listed, &other, false),
+        (left, empty) if is_empty(&empty) => Ok(left),
+        (left, right) => Ok(match exact_pair(&left, &right) {
+            Some((left, right)) => left.difference(&right).into_value(),
+            None => LazySet::Difference(left, right).into_value(),
+        }),
+    }
+}
+
+/// The elements of `listed` whose membership in `set` is `kept`.
+fn members_that_are(listed: Arc<BTreeSet<Value>>, set: &Value, kept: bool) -> Result<Value> {
+    let mut result = BTreeSet::new();
+    for element in Arc::unwrap_or_clone(listed) {
+        if value_contains(set, &element)? == kept {
+            result.insert(element);
+        }
+    }
+    Ok(Value::set(result))
+}
+
+/// The union of the sets `sets`, in order.
+pub(crate) fn union_of(sets: impl IntoIterator<Item = Value>) -> Result<Value> {
+    let mut listed = BTreeSet::new();
+    let mut infinite = Vec::new();
+    for set in sets {
+        match set {
+            Value::Set(elements) => listed.extend(Arc::unwrap_or_clone(elements)),
+            set if is_infinite(&set) => infinite.push(set),
+            other => {
+                return Err(EvalError::TypeMismatch {
+                    expected: "Set",
+                    got: other,
+                    context: Some("UNION element"),
+                    span: None,
+                });
+            }
+        }
+    }
+    infinite.into_iter().try_fold(Value::set(listed), union)
+}
+
+/// `sets[1] \X sets[2] \X ...`.
+pub(crate) fn product(sets: Vec<Value>) -> Result<Value> {
+    if let Some(other) = sets.iter().find(|set| !is_set(set)) {
+        return Err(EvalError::type_mismatch("Set", other.clone()));
+    }
+    if sets.iter().any(is_empty) {
+        return Ok(Value::set(BTreeSet::new()));
+    }
+    if sets.iter().any(is_infinite) {
+        return Ok(LazySet::Product(sets).into_value());
+    }
+    let listed = sets.into_iter().map(listed).collect::<Result<Vec<_>>>()?;
+    Ok(Value::set(tuples(&listed)))
+}
+
+fn tuples(sets: &[BTreeSet<Value>]) -> BTreeSet<Value> {
+    if sets.iter().any(BTreeSet::is_empty) {
+        return BTreeSet::new();
+    }
+    let mut prefixes: Vec<Vec<Value>> = vec![Vec::new()];
+    for set in sets {
+        prefixes = prefixes
+            .iter()
+            .flat_map(|prefix| {
+                set.iter().map(move |element| {
+                    let mut tuple = Vec::with_capacity(prefix.len() + 1);
+                    tuple.extend_from_slice(prefix);
+                    tuple.push(element.clone());
+                    tuple
+                })
+            })
+            .collect();
+    }
+    prefixes.into_iter().map(Value::tuple).collect()
+}
+
+/// `[name : set, ...]`.
+pub(crate) fn records(fields: Vec<(Arc<str>, Value)>) -> Result<Value> {
+    if let Some((_, other)) = fields.iter().find(|(_, set)| !is_set(set)) {
+        return Err(EvalError::type_mismatch("Set", other.clone()));
+    }
+    let any = |test: fn(&Value) -> bool| fields.iter().any(|(_, set)| test(set));
+    if any(is_empty) {
+        return Ok(Value::set(BTreeSet::new()));
+    }
+    if any(is_infinite) {
+        return Ok(LazySet::Records(fields.into_iter().collect()).into_value());
+    }
+    let listed = fields
+        .into_iter()
+        .map(|(name, set)| Ok((name, listed(set)?.into_iter().collect())))
+        .collect::<Result<Vec<(Arc<str>, Vec<Value>)>>>()?;
+    let records = cartesian_product_records(&listed);
+    Ok(Value::set(records.into_iter().map(Value::record).collect()))
+}
+
+/// `[domain -> codomain]`: listed when both sets are, and when one of them being
+/// empty decides it.
+pub(crate) fn functions(domain: Value, codomain: Value) -> Result<Value> {
+    sets_or_error(&domain, &codomain)?;
+    if is_empty(&domain) {
+        return Ok(Value::set([Value::tuple(Vec::new())].into()));
+    }
+    if is_empty(&codomain) && is_infinite_set(&domain) {
+        return Ok(Value::set(BTreeSet::new()));
+    }
+    match (domain, codomain) {
+        (Value::Set(domain), Value::Set(codomain)) => {
+            Ok(Value::set(maps(domain.as_ref(), codomain.as_ref())))
+        }
+        (domain, codomain) => Ok(LazySet::Functions(domain, codomain).into_value()),
+    }
+}
+
+fn maps(domain: &BTreeSet<Value>, codomain: &BTreeSet<Value>) -> BTreeSet<Value> {
+    let mut maps = vec![BTreeMap::new()];
+    for key in domain {
+        maps = codomain
+            .iter()
+            .flat_map(|value| {
+                maps.iter().map(move |map| {
+                    let mut map = map.clone();
+                    map.insert(key.clone(), value.clone());
+                    map
+                })
+            })
+            .collect();
+    }
+    maps.into_iter()
+        .map(|map| {
+            fn_as_tuple(&map)
+                .map(Value::tuple)
+                .unwrap_or_else(|| Value::func(map))
+        })
+        .collect()
+}
+
+/// `SUBSET set`.
+pub(crate) fn subsets(set: Value) -> Result<Value> {
+    match set {
+        Value::Set(elements) => {
+            powerset(&elements.iter().cloned().collect::<Vec<_>>()).map(Value::set)
+        }
+        set if is_infinite(&set) => Ok(LazySet::Subsets(set).into_value()),
+        other => Err(EvalError::type_mismatch("Set", other)),
+    }
+}
+
+fn powerset(elements: &[Value]) -> Result<BTreeSet<Value>> {
+    let n = elements.len();
+    let max = crate::eval::enum_caps().powerset;
+    if n > max {
         return Err(EvalError::domain_error(format!(
-            "cannot hold a set built from the infinite set {name} in a variable, set, tuple, \
-             record or function: its elements are enumerated only within a bound"
+            "SUBSET of set with {n} elements is too large (max {max})"
         )));
     }
-    Ok(value)
-}
-
-/// The expression `expr` stands for: the body of a definition or call, the branch
-/// an `IF` or `CASE` takes, the body of a `LET`, or the domain of a function that
-/// is not enumerated. `None` when `expr` is none of these.
-pub(crate) fn stands_for(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<Expr>> {
-    let body_of = |name: &Arc<str>, args: &[Expr]| {
-        defs.get(name)
-            .filter(|(params, body)| {
-                params.len() == args.len() && !matches!(body.as_ref(), Expr::FnDef(..))
-            })
-            .map(|(params, body)| {
-                let subs: Vec<_> = params.iter().cloned().zip(args.iter().cloned()).collect();
-                substitute_expr(body, &subs)
-            })
-    };
-    Ok(match expr {
-        Expr::Var(name) if env.contains_key(name) => {
-            super::global_state::substituted_constant(name)
-                .and_then(|definition| body_of(&definition, &[]))
-        }
-        Expr::Var(name) => body_of(name, &[]),
-        Expr::FnCall(name, args) => body_of(name, args),
-        Expr::CustomOp(name, left, right) => {
-            body_of(name, &[left.as_ref().clone(), right.as_ref().clone()])
-        }
-        Expr::If(condition, then, otherwise) => {
-            let taken = if eval_bool(condition, env, defs)? {
-                then
-            } else {
-                otherwise
-            };
-            Some(taken.as_ref().clone())
-        }
-        Expr::Case(branches) => {
-            for (condition, branch) in branches {
-                if eval_bool(condition, env, defs)? {
-                    return Ok(Some(branch.clone()));
-                }
-            }
-            None
-        }
-        Expr::Let(var, binding, body)
-            if ast_utils::parameterized_let_op(binding).is_none()
-                && !matches!(binding.as_ref(), Expr::FnDef(..)) =>
-        {
-            Some(substitute_expr(
-                body,
-                &[(var.clone(), binding.as_ref().clone())],
-            ))
-        }
-        Expr::LabeledAction(_, inner) | Expr::TLCEval(inner) => Some(inner.as_ref().clone()),
-        Expr::Domain(function) => unenumerated_domain(function, env, defs)?.cloned(),
-        _ => None,
-    })
-}
-
-/// The body of the operator that `call` names in an instance, with its arguments
-/// and those of the instance substituted, and the definitions it is evaluated
-/// with. `None` when `call` is not such a call or its evaluation is an error.
-pub(crate) fn instance_operator(
-    call: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Option<(Expr, Definitions)> {
-    let Expr::QualifiedCall(instance, op, args) = call else {
-        return None;
-    };
-    let called = |alias: &str, op: &str, instance_defs: &Definitions| {
-        let (params, body) = instance_defs.get(op)?;
-        (params.len() == args.len()).then(|| {
-            let subs: Vec<_> = params.iter().cloned().zip(args.iter().cloned()).collect();
-            (
-                substitute_expr(body, &subs),
-                super::with_instance_definitions(defs, alias, instance_defs),
-            )
+    Ok((0..(1u64 << n))
+        .map(|mask| {
+            let subset = elements
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, element)| element.clone())
+                .collect();
+            Value::set(subset)
         })
+        .collect())
+}
+
+/// `Seq(set)`.
+pub(crate) fn sequences(set: Value) -> Result<Value> {
+    match is_set(&set) {
+        true => Ok(LazySet::Sequences(set).into_value()),
+        false => Err(EvalError::type_mismatch("Set", set)),
+    }
+}
+
+/// The elements of a set that is a list of them; an error for any other set.
+pub(crate) fn listed(set: Value) -> Result<BTreeSet<Value>> {
+    match set {
+        Value::Set(elements) => Ok(Arc::unwrap_or_clone(elements)),
+        set if is_infinite(&set) => Err(not_enumerable(&set)),
+        other => Err(EvalError::type_mismatch("Set", other)),
+    }
+}
+
+/// The elements of `set`, those of an infinite set of integers within the bound:
+/// each one listed is an element of `set`, and others may be missing.
+pub(crate) fn elements(set: &Value, listing: Listing) -> Result<BTreeSet<Value>> {
+    match set {
+        Value::Set(elements) => Ok(elements.as_ref().clone()),
+        Value::IntSet(_) | Value::InfiniteSet(_) => {
+            integers(set, listing).ok_or_else(|| not_enumerable(set))
+        }
+        Value::LazySet(lazy) => stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+            lazy_elements(lazy, set, listing)
+        }),
+        other => Err(EvalError::type_mismatch("Set", other.clone())),
+    }
+}
+
+fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeSet<Value>> {
+    let too_many = |sizes: &[usize]| {
+        let product = sizes
+            .iter()
+            .try_fold(1usize, |product, size| product.checked_mul(*size));
+        listing == Listing::Witnesses && product.is_none_or(|product| product > MAX_WITNESSES)
     };
-    match instance.as_ref() {
-        Expr::Var(alias) => {
-            RESOLVED_INSTANCES.with(|instances| called(alias, op, instances.borrow().get(alias)?))
+    match lazy {
+        LazySet::Sequences(_) => Err(EvalError::domain_error(format!(
+            "{} cannot be enumerated (infinite set); use for membership tests only",
+            format_value(set)
+        ))),
+        LazySet::Subsets(whole) if is_infinite_set(whole) => Err(not_enumerable(set)),
+        LazySet::Subsets(whole) => {
+            powerset(&elements(whole, listing)?.into_iter().collect::<Vec<_>>())
         }
-        Expr::FnCall(alias, instance_args) => {
-            let template = PARAMETERIZED_INSTANCES
-                .with(|instances| instances.borrow().get(alias).cloned())
-                .filter(|template| template.params.len() == instance_args.len())?;
-            let vars = super::global_state::state_vars_in_scope();
-            let instance_args =
-                super::instance_arguments(instance_args, env, defs, vars.as_deref());
-            let instance_defs =
-                super::resolve_parameterized_defs_symbolic(&template, instance_args);
-            called(alias, &instance_key(alias, op), &instance_defs)
-        }
-        _ => None,
-    }
-}
-
-/// The infinite set whose elements within the bound make up the value of `expr`,
-/// which is then truncated, or `None` when the value is exact.
-pub(crate) fn truncated(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<String>> {
-    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
-        truncated_node(expr, env, defs)
-    })
-}
-
-fn truncated_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<String>> {
-    if let Some(next) = stands_for(expr, env, defs)? {
-        return truncated(&next, env, defs);
-    }
-    if let Some((body, merged)) = instance_operator(expr, env, defs) {
-        return truncated(&body, env, &merged);
-    }
-    match expr {
-        Expr::SeqSet(_) => Ok(Some("Seq(S)".to_string())),
-        Expr::SetFilter(_, domain, _)
-        | Expr::SetMap(_, domain, _)
-        | Expr::Powerset(domain)
-        | Expr::FnDef(_, domain, _) => unbounded(domain, env, defs),
-        Expr::Union(l, r) => first_truncated([l.as_ref(), r.as_ref()], env, defs),
-        Expr::Intersect(l, r) => match (unbounded(l, env, defs)?, unbounded(r, env, defs)?) {
-            (Some(_), Some(_)) => first_truncated([l.as_ref(), r.as_ref()], env, defs),
-            _ => Ok(None),
-        },
-        Expr::SetMinus(l, r) => {
-            if let Some(name) = truncated(l, env, defs)? {
-                return Ok(Some(name));
+        LazySet::Functions(Value::Set(domain), codomain) => {
+            let codomain = elements(codomain, listing)?;
+            if too_many(&vec![codomain.len(); domain.len()]) {
+                return Err(not_enumerable(set));
             }
-            match (unbounded(l, env, defs)?, unbounded(r, env, defs)?) {
-                (Some(_), Some(_)) => truncated(r, env, defs),
-                _ => Ok(None),
-            }
+            Ok(maps(domain, &codomain))
         }
-        Expr::Cartesian(sets) => product_truncated(sets, env, defs),
-        Expr::RecordSet(fields) => {
-            let sets: Vec<&Expr> = fields.iter().map(|(_, set)| set).collect();
-            product_truncated(sets, env, defs)
-        }
-        Expr::FunctionSet(domain, codomain) => {
-            if let Some(name) = unbounded(domain, env, defs)? {
-                let exact =
-                    is_empty(codomain, env, defs)? && !eval_set(domain, env, defs)?.is_empty();
-                return Ok((!exact).then_some(name));
+        LazySet::Functions(domain, Value::Set(codomain)) if codomain.len() == 1 => Ok(codomain
+            .iter()
+            .map(|value| constant_function(domain.clone(), value.clone()))
+            .collect()),
+        LazySet::Functions(..) => Err(not_enumerable(set)),
+        LazySet::Product(sets) => {
+            let listed = sets
+                .iter()
+                .map(|set| elements(set, listing))
+                .collect::<Result<Vec<_>>>()?;
+            if too_many(&listed.iter().map(BTreeSet::len).collect::<Vec<_>>()) {
+                return Err(not_enumerable(set));
             }
-            match unbounded(codomain, env, defs)? {
-                Some(name) => Ok((!is_empty(domain, env, defs)?).then_some(name)),
-                None => Ok(None),
-            }
+            Ok(tuples(&listed))
         }
-        Expr::BigUnion(sets) => match &reached(sets, env, defs)? {
-            Expr::SetEnum(parts) => first_truncated(parts, env, defs),
-            Expr::SetMap(var, domain, part) => {
-                if let Some(name) = unbounded(domain, env, defs)? {
-                    return Ok(Some(name));
-                }
-                for binding in eval_set(domain, env, defs)? {
-                    let part = substitute_expr(part, &[(var.clone(), Expr::Lit(binding))]);
-                    if let Some(name) = truncated(&part, env, defs)? {
-                        return Ok(Some(name));
+        LazySet::Records(fields) => {
+            let listed = fields
+                .iter()
+                .map(|(name, set)| {
+                    Ok((
+                        name.clone(),
+                        elements(set, listing)?.into_iter().collect::<Vec<_>>(),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if too_many(&listed.iter().map(|(_, set)| set.len()).collect::<Vec<_>>()) {
+                return Err(not_enumerable(set));
+            }
+            let records = cartesian_product_records(&listed);
+            Ok(records.into_iter().map(Value::record).collect())
+        }
+        LazySet::Filter(domain, predicate) => {
+            if let Value::LazySet(whole) = domain
+                && let LazySet::Subsets(base) = whole.as_ref()
+                && let Some(constraint) = detect_cardinality_constraint(
+                    &predicate.body,
+                    &predicate.param,
+                    &mut predicate.env.clone(),
+                    &predicate.defs,
+                )
+            {
+                let base: Vec<Value> = elements(base, listing)?.into_iter().collect();
+                return Ok(generate_subsets_with_constraint(&base, constraint));
+            }
+            let mut kept = BTreeSet::new();
+            each_applied(
+                predicate,
+                elements(domain, listing)?,
+                Value::clone,
+                |element, holds| match holds {
+                    Value::Bool(true) => {
+                        kept.insert(element);
+                        Ok(())
                     }
-                }
-                Ok(None)
+                    Value::Bool(false) => Ok(()),
+                    other => Err(EvalError::type_mismatch("Bool", other)),
+                },
+            )?;
+            Ok(kept)
+        }
+        LazySet::Image(domain, element) => {
+            let mut images = BTreeSet::new();
+            each_applied(
+                element,
+                elements(domain, listing)?,
+                Value::clone,
+                |_, image| {
+                    images.insert(image);
+                    Ok(())
+                },
+            )?;
+            Ok(images)
+        }
+        LazySet::Union(left, right) => {
+            let mut all = elements(left, listing)?;
+            all.extend(elements(right, listing)?);
+            Ok(all)
+        }
+        LazySet::Intersection(left, right) => {
+            let (source, other) = match elements(left, listing) {
+                Ok(source) => (source, right),
+                Err(_) => (elements(right, listing)?, left),
+            };
+            listed(members_that_are(Arc::new(source), other, true)?)
+        }
+        LazySet::Difference(left, right) => listed(members_that_are(
+            Arc::new(elements(left, listing)?),
+            right,
+            false,
+        )?),
+        LazySet::UnionOf(sets) => {
+            let mut all = BTreeSet::new();
+            for set in elements(sets, listing)? {
+                all.extend(elements(&set, listing)?);
             }
-            other => truncated(other, env, defs),
+            Ok(all)
+        }
+    }
+}
+
+/// Elements of `set` found within the bound, none when it cannot be enumerated.
+fn witnesses(set: &Value) -> BTreeSet<Value> {
+    elements(set, Listing::Witnesses).unwrap_or_default()
+}
+
+/// Whether [`elements`] can list the set within the bound.
+pub(crate) fn is_listed_within_bound(set: &Value) -> bool {
+    match set {
+        Value::IntSet(_) | Value::InfiniteSet(_) => {
+            integers(set, Listing::Witnesses).is_some() && !super::global_state::symbolic_integers()
+        }
+        Value::LazySet(lazy) => match lazy.as_ref() {
+            LazySet::Sequences(_) => false,
+            LazySet::Subsets(whole) => !is_infinite_set(whole) && is_listed_within_bound(whole),
+            LazySet::Functions(domain, codomain) => {
+                matches!(domain, Value::Set(_)) && is_listed_within_bound(codomain)
+            }
+            LazySet::Product(sets) => sets.iter().all(is_listed_within_bound),
+            LazySet::Records(fields) => fields.values().all(is_listed_within_bound),
+            LazySet::Filter(whole, _)
+            | LazySet::Image(whole, _)
+            | LazySet::Difference(whole, _)
+            | LazySet::UnionOf(whole) => is_listed_within_bound(whole),
+            LazySet::Union(left, right) => {
+                is_listed_within_bound(left) && is_listed_within_bound(right)
+            }
+            LazySet::Intersection(left, right) => {
+                is_listed_within_bound(left) || is_listed_within_bound(right)
+            }
         },
-        Expr::Var(name) if !env.contains_key(name) => match function_definition(name, defs) {
-            Some(definition) => unbounded(definition.domain, env, defs),
-            None => Ok(None),
+        _ => true,
+    }
+}
+
+/// `value \in set`, decided from the parts of `set`.
+pub(crate) fn contains(set: &LazySet, value: &Value) -> Result<bool> {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || contains_inner(set, value))
+}
+
+fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
+    match set {
+        LazySet::Sequences(items) => {
+            let sequence = match value {
+                Value::Tuple(items) => Some(items.as_ref().clone()),
+                Value::Fn(map) => fn_as_tuple(map),
+                Value::Model(_) => return Ok(false),
+                _ => None,
+            };
+            match sequence {
+                Some(sequence) => {
+                    every_part_contained(sequence.iter().map(|item| value_contains(items, item)))
+                }
+                None => Err(not_a_member_kind(value, MembersKind::Sequences)),
+            }
+        }
+        LazySet::Subsets(whole) => match value {
+            Value::Set(elements) => every_part_contained(
+                elements
+                    .iter()
+                    .map(|element| value_contains(whole, element)),
+            ),
+            value if is_infinite(value) => is_subset(value, whole),
+            _ => Err(not_a_member_kind(value, MembersKind::Subsets)),
         },
-        _ => Ok(None),
-    }
-}
-
-/// `expr` with what it stands for ([`stands_for`]) followed to the end.
-fn reached(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Expr> {
-    let mut reached = expr.clone();
-    while let Some(next) = stands_for(&reached, env, defs)? {
-        reached = next;
-    }
-    Ok(reached)
-}
-
-fn first_truncated<'a>(
-    parts: impl IntoIterator<Item = &'a Expr>,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Option<String>> {
-    for part in parts {
-        if let Some(name) = truncated(part, env, defs)? {
-            return Ok(Some(name));
+        LazySet::Functions(domain, codomain) => in_functions(value, domain, codomain),
+        LazySet::Product(sets) => match value {
+            Value::Tuple(items) if items.len() == sets.len() => every_part_contained(
+                items
+                    .iter()
+                    .zip(sets)
+                    .map(|(item, set)| value_contains(set, item)),
+            ),
+            _ => Ok(false),
+        },
+        LazySet::Records(fields) => match value {
+            Value::Record(record) => {
+                if record.len() != fields.len() {
+                    return Ok(false);
+                }
+                every_part_contained(fields.iter().map(|(name, set)| match record.get(name) {
+                    Some(field) => value_contains(set, field),
+                    None => Ok(false),
+                }))
+            }
+            Value::Model(_) => Ok(false),
+            Value::Tuple(items) if items.is_empty() => Ok(false),
+            _ => Err(not_a_member_kind(value, MembersKind::Records)),
+        },
+        LazySet::Filter(domain, predicate) => {
+            Ok(value_contains(domain, value)? && holds(predicate, value.clone())?)
+        }
+        LazySet::Image(domain, _) => match witnesses_contain(set, value)? {
+            true => Ok(true),
+            false => Err(undecided_about("a membership", &[domain])),
+        },
+        LazySet::Union(left, right) => combined(MembershipOf::Union, value, left, right),
+        LazySet::Intersection(left, right) => combined(MembershipOf::Intersect, value, left, right),
+        LazySet::Difference(left, right) => combined(MembershipOf::SetMinus, value, left, right),
+        LazySet::UnionOf(sets) => {
+            for set in witnesses(sets) {
+                match value_contains(&set, value) {
+                    Ok(true) => return Ok(true),
+                    Err(error) if !is_membership_error(&error) => return Err(error),
+                    _ => {}
+                }
+            }
+            Err(undecided_about("a membership", &[sets]))
         }
     }
-    Ok(None)
 }
 
-fn product_truncated<'a>(
-    sets: impl IntoIterator<Item = &'a Expr> + Clone,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Option<String>> {
-    let mut infinite = None;
-    for set in sets.clone() {
-        if infinite.is_none() {
-            infinite = unbounded(set, env, defs)?;
-        }
+fn witnesses_contain(set: &LazySet, value: &Value) -> Result<bool> {
+    let whole = set.clone().into_value();
+    match witnesses(&whole) {
+        found if found.is_empty() => Ok(false),
+        found => set_contains(&found, value),
     }
-    if infinite.is_none() {
-        return Ok(None);
-    }
-    for set in sets {
-        if is_empty(set, env, defs)? {
-            return Ok(None);
-        }
-    }
-    Ok(infinite)
 }
 
-/// Whether `set` is the empty set and not the empty part of a truncated one.
-fn is_empty(set: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    if truncated(set, env, defs)?.is_some() {
+/// The membership of `value` in both sets, combined as the operator `of` does.
+fn combined(of: MembershipOf, value: &Value, left: &Value, right: &Value) -> Result<bool> {
+    let side = |set: &Value| match value_contains(set, value) {
+        Err(error) if !is_membership_error(&error) => Err(error),
+        kept => Ok(kept),
+    };
+    combine(of, side(left)?, side(right)?)
+}
+
+/// `value \in [domain -> codomain]`.
+pub(crate) fn in_functions(value: &Value, domain: &Value, codomain: &Value) -> Result<bool> {
+    if let Value::LazyFn(function) = value {
+        if !sets_equal(&function.domain, domain)? {
+            return Ok(false);
+        }
+        for updated in function.updates.values() {
+            if !value_contains(codomain, updated)? {
+                return Ok(false);
+            }
+        }
+        for key in witnesses(&function.domain) {
+            if !value_contains(codomain, &apply(function, key)?)? {
+                return Ok(false);
+            }
+        }
+        let constant = !expr_references(&function.values.body, &function.values.param);
+        return match constant && is_infinite_set(&function.domain) {
+            true => Ok(true),
+            false => Err(undecided_about("a membership", &[&function.domain])),
+        };
+    }
+    let Some(keys) = value.function_domain() else {
+        return match value {
+            Value::Model(_) => Ok(false),
+            _ => Err(not_a_member_kind(value, MembersKind::Functions)),
+        };
+    };
+    if !sets_equal(&Value::set(keys), domain)? {
         return Ok(false);
     }
-    Ok(matches!(eval(set, env, defs)?, Value::Set(elements) if elements.is_empty()))
+    let images = value.as_function_map().unwrap_or_default();
+    every_part_contained(images.values().map(|image| value_contains(codomain, image)))
 }
 
-/// The infinite set `expr` is or is built from by enumerating it, or `None` when
-/// `expr` is a finite set whose value is exact.
-pub(crate) fn unbounded(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<String>> {
-    if let Some(name) = truncated(expr, env, defs)? {
-        return Ok(Some(name));
-    }
-    let value = eval(expr, env, defs)?;
-    Ok(is_infinite(&value).then(|| format_value(&value)))
-}
-
-/// The number of elements of the set `expr` as far as its parts decide it, `None`
-/// when they do not: there is one function into a set of one element, whatever the
-/// domain, and other sets of functions are counted from the sizes of both.
-pub(crate) fn size(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<i64>> {
-    if truncated(expr, env, defs)?.is_none() {
-        return Ok(match eval(expr, env, defs)? {
-            Value::Set(elements) => i64::try_from(elements.len()).ok(),
+/// The number of elements of a set as far as its parts decide it.
+pub(crate) fn size(set: &Value) -> Option<usize> {
+    match set {
+        Value::Set(elements) => Some(elements.len()),
+        Value::LazySet(lazy) => match lazy.as_ref() {
+            LazySet::Sequences(items) if is_empty(items) => Some(1),
+            LazySet::Functions(domain, codomain) => match size(codomain)? {
+                0 => is_infinite_set(domain).then_some(0),
+                1 => Some(1),
+                images => images.checked_pow(u32::try_from(size(domain)?).ok()?),
+            },
+            LazySet::Product(sets) => sets
+                .iter()
+                .map(size)
+                .try_fold(1usize, |product, size| product.checked_mul(size?)),
+            LazySet::Records(fields) => fields
+                .values()
+                .map(size)
+                .try_fold(1usize, |product, size| product.checked_mul(size?)),
             _ => None,
-        });
-    }
-    let Expr::FunctionSet(domain, range) = reached(expr, env, defs)? else {
-        return Ok(None);
-    };
-    match size(&range, env, defs)? {
-        Some(1) => Ok(Some(1)),
-        Some(range) => Ok(size(&domain, env, defs)?
-            .and_then(|domain| u32::try_from(domain).ok())
-            .and_then(|domain| range.checked_pow(domain))),
-        None => Ok(None),
+        },
+        _ => None,
     }
 }
 
-/// The set `expr` is when its value is exact.
-fn exact(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<IntegerSet>> {
-    if truncated(expr, env, defs)?.is_some() {
-        return Ok(None);
+pub(crate) fn cardinality(set: &Value) -> Result<Value> {
+    if !is_set(set) {
+        return Err(EvalError::type_mismatch("Set", set.clone()));
     }
-    Ok(IntegerSet::of(&eval(expr, env, defs)?))
+    if let Some(size) = size(set).and_then(|size| i64::try_from(size).ok()) {
+        return Ok(Value::Int(size));
+    }
+    if is_infinite_set(set) {
+        return Err(EvalError::domain_error(format!(
+            "cannot compute the cardinality of the infinite set {}",
+            format_value(set)
+        )));
+    }
+    Err(undecided_about("a cardinality", &[set]))
 }
 
-/// `left \subseteq right` as far as the expressions decide it: exactly for sets of
-/// integers and finite sets, and TRUE where the operators are monotonic (`{n \in S
-/// : P}` is in what `S` is in, `Seq(S)` in `Seq(T)` when `S` is in `T`).
-fn included(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<bool>> {
-    if left == right {
-        return Ok(Some(true));
+pub(crate) fn is_finite(set: &Value) -> Result<bool> {
+    match set {
+        set if !is_set(set) => Err(EvalError::type_mismatch("Set", set.clone())),
+        set if is_infinite_set(set) => Ok(false),
+        set if size(set).is_some() => Ok(true),
+        set => Err(undecided_about("whether a set is finite", &[set])),
     }
-    if let (Some(l), Some(r)) = (exact(left, env, defs)?, exact(right, env, defs)?) {
-        return Ok(Some(l.is_subset(&r)));
+}
+
+/// Whether the parts show that `left` is a subset of `right`: exactly for sets of
+/// integers and finite sets, and where the operators are monotonic (`{n \in S : P}`
+/// is in what `S` is in, `Seq(S)` in `Seq(T)` when `S` is in `T`).
+fn included(left: &Value, right: &Value) -> Result<bool> {
+    if without_noting(|| left == right) {
+        return Ok(true);
     }
-    if let Some(next) = stands_for(left, env, defs)? {
-        return included(&next, right, env, defs);
+    if let Some((left, right)) = exact_pair(left, right) {
+        return Ok(left.is_subset(&right));
     }
-    if let Some(next) = stands_for(right, env, defs)? {
-        return included(left, &next, env, defs);
-    }
-    let proven = |l: &Expr, r: &Expr, env: &mut Env| -> Result<bool> {
-        Ok(included(l, r, env, defs)? == Some(true))
+    let every = |pairs: &mut dyn Iterator<Item = (&Value, &Value)>| {
+        for (left, right) in pairs {
+            if !included(left, right)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     };
-    let holds = match (left, right) {
-        (Expr::Powerset(l), Expr::Powerset(r)) | (Expr::SeqSet(l), Expr::SeqSet(r)) => {
-            proven(l, r, env)?
+    let lazy = |value: &Value| match value {
+        Value::LazySet(set) => Some(set.clone()),
+        _ => None,
+    };
+    let (left_parts, right_parts) = (lazy(left), lazy(right));
+    let by_operator = match (left_parts.as_deref(), right_parts.as_deref()) {
+        (Some(LazySet::Subsets(l)), Some(LazySet::Subsets(r)))
+        | (Some(LazySet::Sequences(l)), Some(LazySet::Sequences(r))) => included(l, r)?,
+        (Some(LazySet::Functions(ld, lc)), Some(LazySet::Functions(rd, rc))) => {
+            included(ld, rd)? && included(rd, ld)? && included(lc, rc)?
         }
-        (Expr::FunctionSet(ld, lc), Expr::FunctionSet(rd, rc)) => {
-            proven(ld, rd, env)? && proven(rd, ld, env)? && proven(lc, rc, env)?
+        (Some(LazySet::Product(l)), Some(LazySet::Product(r))) if l.len() == r.len() => {
+            every(&mut l.iter().zip(r))?
         }
-        (Expr::Cartesian(l), Expr::Cartesian(r)) if l.len() == r.len() => l
-            .iter()
-            .zip(r)
-            .try_fold(true, |all, (l, r)| Ok(all && proven(l, r, env)?))?,
-        (Expr::RecordSet(l), Expr::RecordSet(r)) if l.len() == r.len() => {
-            l.iter().try_fold(true, |all, (name, l)| {
-                let field = r.iter().find(|(other, _)| other == name);
-                Ok(all
-                    && match field {
-                        Some((_, r)) => proven(l, r, env)?,
-                        None => false,
-                    })
-            })?
+        (Some(LazySet::Records(l)), Some(LazySet::Records(r))) if l.keys().eq(r.keys()) => {
+            every(&mut l.values().zip(r.values()))?
+        }
+        (Some(LazySet::Filter(l, p)), Some(LazySet::Filter(r, q)))
+        | (Some(LazySet::Image(l, p)), Some(LazySet::Image(r, q)))
+            if without_noting(|| p == q) =>
+        {
+            included(l, r)?
         }
         _ => false,
     };
-    let holds = holds
-        || match left {
-            Expr::SetFilter(_, whole, _) | Expr::SetMinus(whole, _) => proven(whole, right, env)?,
-            Expr::Intersect(a, b) => proven(a, right, env)? || proven(b, right, env)?,
-            Expr::Union(a, b) => proven(a, right, env)? && proven(b, right, env)?,
-            _ => false,
-        }
-        || match right {
-            Expr::Union(a, b) => proven(left, a, env)? || proven(left, b, env)?,
-            _ => false,
-        };
-    Ok(holds.then_some(true))
+    if by_operator {
+        return Ok(true);
+    }
+    let within = match left_parts.as_deref() {
+        Some(LazySet::Filter(whole, _) | LazySet::Difference(whole, _)) => included(whole, right)?,
+        Some(LazySet::Intersection(a, b)) => included(a, right)? || included(b, right)?,
+        Some(LazySet::Union(a, b)) => is_part(a, right)? && is_part(b, right)?,
+        _ => false,
+    };
+    if within {
+        return Ok(true);
+    }
+    match right_parts.as_deref() {
+        Some(LazySet::Union(a, b)) => Ok(is_part(left, a)? || is_part(left, b)?),
+        Some(LazySet::Intersection(a, b)) => Ok(is_part(left, a)? && is_part(left, b)?),
+        _ => Ok(false),
+    }
 }
 
-/// `left \subseteq right` where `left` is infinite or its value truncated.
-pub(crate) fn infinite_subset(
-    left: &Expr,
-    right: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<bool> {
-    if let Some(decided) = included(left, right, env, defs)? {
-        return Ok(decided);
+/// [`included`], with a finite `left` tested element by element.
+fn is_part(left: &Value, right: &Value) -> Result<bool> {
+    match left {
+        Value::Set(elements) => {
+            for element in elements.iter() {
+                if !value_contains(right, element)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => included(left, right),
     }
-    for element in eval_set(left, env, defs)? {
-        if !in_set_symbolic(&element, right, env, defs)? {
+}
+
+/// `left \subseteq right`.
+pub(crate) fn is_subset(left: &Value, right: &Value) -> Result<bool> {
+    sets_or_error(left, right)?;
+    if matches!(left, Value::Set(_)) || exact_pair(left, right).is_some() {
+        return is_part(left, right);
+    }
+    if included(left, right)? {
+        return Ok(true);
+    }
+    if is_infinite_set(left) && matches!(right, Value::Set(_)) {
+        return Ok(false);
+    }
+    for element in witnesses(left) {
+        if !value_contains(right, &element)? {
             return Ok(false);
         }
     }
-    let infinite = unbounded(left, env, defs)?.unwrap_or_default();
-    Err(undecided("an inclusion", &infinite))
+    Err(undecided_about("an inclusion", &[left, right]))
 }
 
-/// `left = right` where the evaluation of one of them, to `lv` and `rv`,
-/// enumerated an infinite set; `None` when comparing the values decides. A function
-/// over a truncated domain differs from one over a finite domain.
-pub(crate) fn truncated_equality(
-    (left, lv): (&Expr, &Value),
-    (right, rv): (&Expr, &Value),
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Option<bool>> {
-    let infinite = (truncated(left, env, defs)?, truncated(right, env, defs)?);
-    let both = infinite.0.is_some() && infinite.1.is_some();
-    let Some(name) = infinite.0.or(infinite.1) else {
-        return Ok(None);
-    };
-    let is_set = |value: &Value| matches!(value, Value::Set(_)) || is_infinite(value);
-    match (is_set(lv), is_set(rv)) {
-        (true, true) => {
-            if included(left, right, env, defs)? == Some(true)
-                && included(right, left, env, defs)? == Some(true)
-            {
-                return Ok(Some(true));
-            }
-            for (elements, other) in [(lv, right), (rv, left)] {
-                for element in set_elements(elements.clone())? {
-                    if !in_set_symbolic(&element, other, env, defs)? {
-                        return Ok(Some(false));
-                    }
-                }
-            }
-        }
-        (false, false) if lv.is_function() && rv.is_function() && !(both && lv == rv) => {
-            return Ok(Some(false));
-        }
-        (false, false) if lv == rv => {}
-        _ => return Ok(None),
+/// `left = right` for two sets.
+pub(crate) fn sets_equal(left: &Value, right: &Value) -> Result<bool> {
+    sets_or_error(left, right)?;
+    if !matches!(left, Value::LazySet(_)) && !matches!(right, Value::LazySet(_)) {
+        return values_equal(left, right);
     }
-    Err(undecided("an equality", &name))
+    if without_noting(|| left == right) {
+        return Ok(true);
+    }
+    let finite = |value: &Value| matches!(value, Value::Set(_));
+    if (is_infinite_set(left) && finite(right)) || (finite(left) && is_infinite_set(right)) {
+        return Ok(false);
+    }
+    if !finite(left) && !finite(right) && included(left, right)? && included(right, left)? {
+        return Ok(true);
+    }
+    let sides = match finite(left) {
+        true => [(right, left), (left, right)],
+        false => [(left, right), (right, left)],
+    };
+    for (source, other) in sides {
+        for element in witnesses(source) {
+            if !value_contains(other, &element)? {
+                return Ok(false);
+            }
+        }
+    }
+    Err(undecided_about("an equality", &[left, right]))
+}
+
+/// `left = right` for two functions of which one is lazy.
+pub(crate) fn functions_equal(left: &Value, right: &Value) -> Result<bool> {
+    if without_noting(|| left == right) {
+        return Ok(true);
+    }
+    let domain = |function: &Value| match function {
+        Value::LazyFn(function) => Some(function.domain.clone()),
+        other => other.function_domain().map(Value::set),
+    };
+    if let (Some(left_domain), Some(right_domain)) = (domain(left), domain(right)) {
+        if !sets_equal(&left_domain, &right_domain)? {
+            return Ok(false);
+        }
+        for key in witnesses(&left_domain) {
+            let image =
+                |function: &Value| super::helpers::apply_fn_value(function.clone(), key.clone());
+            if !values_equal(&image(left)?, &image(right)?)? {
+                return Ok(false);
+            }
+        }
+    }
+    Err(undecided_about("an equality", &[left, right]))
+}
+
+/// `function[key]`.
+pub(crate) fn apply(function: &LazyFunction, key: Value) -> Result<Value> {
+    if let Some(updated) = function.updates.get(&key) {
+        return Ok(updated.clone());
+    }
+    if !value_contains(&function.domain, &key)? {
+        return Err(EvalError::domain_error(format!(
+            "key {} not in function domain",
+            format_value(&key)
+        )));
+    }
+    applied(&function.values, key)
+}
+
+/// `[function EXCEPT ![key] = value]`, `key` being in the domain.
+pub(crate) fn updated(function: &LazyFunction, key: Value, value: Value) -> Value {
+    let mut updated = function.clone();
+    updated.updates.insert(key, value);
+    updated.into_value()
 }
 
 #[cfg(test)]
@@ -534,9 +1086,7 @@ mod tests {
             r"{n \in Nat : n > 5} \in SUBSET (0..100)",
             r"{n \in Nat : n > 5} \in {6..100}",
             r"Nat \ {n \in Nat : n > 5} = 0..5",
-            r"Nat \X {1} = (0..100) \X {1}",
             r"1000 \in {n + 0 : n \in Nat}",
-            r"[n \in 0..100 |-> 0] \in [Nat -> {0}]",
             r"Cardinality(Nat) = 101",
             r"Cardinality({n \in Nat : n > 5}) = 95",
             r"IsFiniteSet({n \in Nat : n > 5})",
@@ -547,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_set_is_not_held_in_another_value() {
+    fn a_set_held_in_another_value_keeps_its_elements() {
         for source in [
             r"1000 \in <<{n \in Nat : n > 5}>>[1]",
             r"1000 \in [a |-> {n \in Nat : n > 5}].a",
@@ -556,21 +1106,46 @@ mod tests {
             r"1000 \in [[i \in {1} |-> {1}] EXCEPT ![1] = {n \in Nat : n > 5}][1]",
             r"\A S \in {{n \in Nat : n > 5}} : 1000 \in S",
             r"\A S \in {{n \in Nat : n > i} : i \in {5}} : 1000 \in S",
+            r"1000 \in <<Nat>>[1]",
+            r"<<{n \in Nat : n > 5}>> = <<{n \in Nat : n > 5}>>",
+        ] {
+            assert_eq!(holds(source), Ok(true), "{source}");
+        }
+    }
+
+    /// Sets that only their elements could tell apart have no order, which a set
+    /// of them needs, so building one is an error wherever it happens.
+    #[test]
+    fn a_comparison_that_no_rule_decides_is_an_error() {
+        for source in [
+            r"{{n \in Nat : n > 5}, {n \in Nat : n > 6}} # {}",
+            r"{n \in Nat : n > 5} \in {{n \in Nat : n > 5 /\ TRUE}}",
+            r"({n \in Nat : n > 5} :> 1) @@ ({n \in Nat : n > 6} :> 2) # <<>>",
         ] {
             let error = holds(source).expect_err(source);
-            assert!(error.contains("cannot hold a set"), "{source}: {error}");
+            assert!(error.contains("infinite set Nat"), "{source}: {error}");
         }
-        assert_eq!(holds(r"1000 \in <<Nat>>[1]"), Ok(true));
+        assert_eq!(
+            holds("1 = 1"),
+            Ok(true),
+            "the note does not outlive its error"
+        );
     }
 
     #[test]
     fn a_difference_within_the_bound_decides() {
         for (source, expected) in [
             (r"{n \in Nat : n > 5} = 0..100", false),
+            (r"Nat \X {1} = (0..100) \X {1}", false),
+            (r"0 \in {2 * n : n \in Nat} \cup {1}", true),
+            (r"1 \in {2 * n : n \in Nat} \cup {1}", true),
+            (r"1 \in Nat \cup {2 * n : n \in Nat}", true),
+            (r"-1 \in Nat \cap {2 * n : n \in Nat}", false),
+            (r"<<1, -1>> \in {2 * n : n \in Nat} \X Nat", false),
             (r"{n \in Nat : n > 5} \subseteq 0..50", false),
             (r"{n \in Nat : n > 5} = {n \in Nat : n > 6}", false),
             (r"5 \in {n + 0 : n \in Nat}", true),
-            (r"[n \in 0..5 |-> 0] \in [Nat -> {0}]", false),
+            (r"[n \in 0..100 |-> 0] \in [Nat -> {0}]", false),
             (r"[n \in Nat |-> 0] = [n \in 0..100 |-> 0]", false),
         ] {
             assert_eq!(holds(source), Ok(expected), "{source}");

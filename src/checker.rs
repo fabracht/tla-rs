@@ -1120,7 +1120,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         .filter(|(name, _)| !domains.contains_key(name))
         .cloned()
         .collect();
-    crate::eval::set_substituted_constants(substituted_constants.clone());
     let (domains, defs) = match prep {
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),
@@ -2542,7 +2541,7 @@ impl<'a> StateView<'a> {
         } = self;
         let mut view_of = |state: &State| {
             bind_state(env, vars, state);
-            eval(expr, env, defs)
+            crate::eval::state_value("VIEW", eval(expr, env, defs)?)
         };
         let mut least = view_of(state)?;
         for renaming in renamings.iter() {
@@ -3943,8 +3942,10 @@ fn quantifier_elements(
 ) -> Result<Vec<Value>, EvalError> {
     let mut env = domains.clone();
     match eval(domain, &mut env, defs)? {
-        set @ (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_)) => {
-            Ok(crate::eval::set_elements(set)?.into_iter().collect())
+        set @ (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)) => {
+            Ok(crate::eval::elements_within_bound(&set)?
+                .into_iter()
+                .collect())
         }
         other => Err(EvalError::domain_error(format!(
             "quantified fairness/liveness domain must evaluate to a set, got {other:?}"
@@ -4103,6 +4104,8 @@ pub fn format_value(val: &Value) -> String {
         Value::Model(m) => m.to_string(),
         Value::IntSet(d) => d.name().to_string(),
         Value::InfiniteSet(set) => set.to_string(),
+        Value::LazySet(set) => set.to_string(),
+        Value::LazyFn(function) => function.to_string(),
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(format_value).collect();
             format!("{{{}}}", elems.join(", "))
@@ -4186,6 +4189,7 @@ pub fn format_eval_error(err: &EvalError) -> String {
         }
         EvalError::DomainError { message, .. }
         | EvalError::Incomparable { message, .. }
+        | EvalError::Undecided { message, .. }
         | EvalError::Unparsed { message, .. } => message.clone(),
         EvalError::AssertionFailed { .. } => err.to_string(),
     }
@@ -4197,8 +4201,8 @@ fn value_type_name(val: &Value) -> &'static str {
         Value::Int(_) => "Int",
         Value::Str(_) => "Str",
         Value::Model(_) => "ModelValue",
-        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) => "Set",
-        Value::Fn(_) => "Function",
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => "Set",
+        Value::Fn(_) | Value::LazyFn(_) => "Function",
         Value::Record(_) => "Record",
         Value::Tuple(_) => "Sequence",
     }
@@ -4249,6 +4253,7 @@ pub fn eval_error_to_diagnostic(err: &EvalError) -> crate::diagnostic::Diagnosti
             .with_help("the domain may be empty or no element satisfies the predicate"),
         EvalError::DomainError { message, .. }
         | EvalError::Incomparable { message, .. }
+        | EvalError::Undecided { message, .. }
         | EvalError::Unparsed { message, .. } => Diagnostic::error(message.clone()),
         EvalError::AssertionFailed { .. } => Diagnostic::error(err.to_string()),
     };
@@ -4271,7 +4276,23 @@ pub fn value_to_json(val: &Value) -> String {
         Value::Model(m) => format!("{{\"model_value\": {}}}", json_string(m)),
         Value::IntSet(d) => format!("{{\"symbolic_set\": \"{}\"}}", d.name()),
         Value::InfiniteSet(set) => {
+            let parts = set.describe();
+            format!(
+                "{{\"symbolic_set\": {}, \"base\": {}, \"without\": {}, \"with\": {}}}",
+                json_string(&set.to_string()),
+                json_string(parts.base),
+                value_to_json(&Value::set(parts.missing)),
+                value_to_json(&Value::set(parts.added))
+            )
+        }
+        Value::LazySet(set) => {
             format!("{{\"symbolic_set\": {}}}", json_string(&set.to_string()))
+        }
+        Value::LazyFn(function) => {
+            format!(
+                "{{\"symbolic_function\": {}}}",
+                json_string(&function.to_string())
+            )
         }
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(value_to_json).collect();

@@ -6,11 +6,10 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 
 use super::Definitions;
-use super::bounded_integers::Enumerations;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result, value_type_name};
-use super::helpers::{ResolvedDomain, eval_set};
-use super::infinite_sets::component;
+use super::helpers::ResolvedDomain;
+use super::infinite_sets::{self, is_infinite};
 use crate::checker::format_value;
 
 /// A function definition `f[param \in domain] == body`, or the constructor
@@ -141,7 +140,8 @@ pub(crate) fn with_function<T>(name: &Arc<str>, defs: &Definitions, body: impl F
     result
 }
 
-/// The whole function `definition`, built over its domain, with the values an
+/// The whole function `definition`, built over its domain unless that is a set that
+/// is not enumerated, with the values an
 /// active evaluation of it has computed.
 pub(crate) fn function_value(
     name: Option<&Arc<str>>,
@@ -185,17 +185,22 @@ fn build_function(
             "`{name}` is used as a whole value in its own definition"
         )));
     }
-    let result = eval_set(definition.domain, env, defs).and_then(|domain| {
-        domain
+    let result = eval(definition.domain, env, defs).and_then(|domain| {
+        if is_infinite(&domain) {
+            let FunctionDefinition { param, body, .. } = definition;
+            return Ok(infinite_sets::function(param, domain, body, env, defs));
+        }
+        infinite_sets::listed(domain)?
             .into_iter()
             .try_fold(BTreeMap::new(), |mut values, key| {
                 let value = value_at(definition, key.clone(), env, defs, function)?;
                 values.insert(key, value);
                 Ok(values)
             })
+            .map(Value::func)
     });
     function.building.set(false);
-    let whole = Value::func(result?);
+    let whole = result?;
     function.whole.replace(Some(whole.clone()));
     Ok(whole)
 }
@@ -268,9 +273,7 @@ fn value_at(
     }
     let param = definition.param;
     let prev = env.insert(param.clone(), key.clone());
-    let before = Enumerations::so_far();
-    let result = eval_with_memo(definition.body, env, defs, function)
-        .and_then(|value| component(value, definition.body, before, env, defs));
+    let result = eval_with_memo(definition.body, env, defs, function);
     match prev {
         Some(old) => {
             env.insert(param.clone(), old);
@@ -367,7 +370,7 @@ fn eval_with_memo_inner(
         Expr::SetMinus(l, r) => {
             let lv = eval_with_memo(l, env, defs, function)?;
             let rv = eval_with_memo(r, env, defs, function)?;
-            super::core::difference_of_values(lv, rv)
+            infinite_sets::difference(lv, rv)
         }
 
         Expr::SetEnum(elems) => {

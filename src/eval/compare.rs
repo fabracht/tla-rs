@@ -25,8 +25,11 @@ use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use super::error::{EvalError, Result};
+use super::helpers::is_membership_error;
+use super::infinite_sets::{functions_equal, sets_equal, undecided};
 use crate::ast::{IntDomain, Value};
 use crate::checker::{format_value, format_value_capped};
+use crate::lazy_value::take_undecided;
 
 /// What a comparison of values of different kinds evaluates to.
 #[derive(Clone)]
@@ -108,12 +111,40 @@ pub(crate) fn lenient_membership(test: impl FnOnce() -> Result<bool>) -> Result<
 
 /// `left = right`, or TLC's error when it cannot compare them.
 pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
+    match (left, right) {
+        (Value::LazySet(_), other) | (other, Value::LazySet(_)) if kind(other) == Kind::Set => {
+            return sets_equal(left, right);
+        }
+        (Value::LazyFn(_), other) | (other, Value::LazyFn(_)) if other.is_function() => {
+            return functions_equal(left, right);
+        }
+        _ => {}
+    }
     if left == right {
         return Ok(true);
+    }
+    if let Some(infinite) = take_undecided() {
+        return parts_equal(left, right)
+            .unwrap_or_else(|| Err(undecided("an equality", &infinite)));
     }
     match mismatch(left, right, true) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
+    }
+}
+
+/// `left = right` part by part, for two sequences of the same length or records
+/// with the same fields.
+fn parts_equal(left: &Value, right: &Value) -> Option<Result<bool>> {
+    let equal = |(left, right): (&Value, &Value)| values_equal(left, right);
+    match (left, right) {
+        (Value::Tuple(l), Value::Tuple(r)) if l.len() == r.len() => {
+            Some(every_part_contained(l.iter().zip(r.iter()).map(equal)))
+        }
+        (Value::Record(l), Value::Record(r)) if l.keys().eq(r.keys()) => {
+            Some(every_part_contained(l.values().zip(r.values()).map(equal)))
+        }
+        _ => None,
     }
 }
 
@@ -158,6 +189,7 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
         }
         (Value::InfiniteSet(_), Value::Model(_)) => Ok(false),
         (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
+        (Value::LazySet(set), _) => super::infinite_sets::contains(set, value),
         _ => Err(EvalError::type_mismatch("Set", set.clone())),
     }
 }
@@ -165,20 +197,20 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
 /// Whether every part of a value is in its set, as `[a : S, b : T]`, `[D -> R]`,
 /// `S \X T`, `SUBSET S` and `Seq(S)` decide membership: a part definitely outside
 /// its set decides FALSE, whatever order TLC checks the parts in; otherwise the
-/// first part TLC cannot compare gives its error.
+/// first part TLC cannot compare, or whose membership is undecided, gives its error.
 pub(crate) fn every_part_contained(parts: impl IntoIterator<Item = Result<bool>>) -> Result<bool> {
-    let mut incomparable = None;
+    let mut unsettled = None;
     for part in parts {
         match part {
             Ok(true) => {}
             Ok(false) => return Ok(false),
-            Err(error @ EvalError::Incomparable { .. }) => {
-                incomparable.get_or_insert(error);
+            Err(error) if is_membership_error(&error) => {
+                unsettled.get_or_insert(error);
             }
             Err(error) => return Err(error),
         }
     }
-    incomparable.map_or(Ok(true), Err)
+    unsettled.map_or(Ok(true), Err)
 }
 
 /// `value \in Nat`, `Int` or `STRING`: TLC errors for a value of another kind
@@ -279,16 +311,19 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
         }),
         (Value::Set(l), Value::Set(r)) => sets_mismatch(l, r, describe),
         (
-            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_),
-            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_),
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_),
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_),
         ) => None,
-        (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_), _) => report(&|| {
-            format!(
-                "Attempted to check equality of the set {} with the value: {}",
-                shown(left),
-                shown(right)
-            )
-        }),
+        (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_), _) => {
+            report(&|| {
+                format!(
+                    "Attempted to check equality of the set {} with the value: {}",
+                    shown(left),
+                    shown(right)
+                )
+            })
+        }
+        (Value::LazyFn(_), other) | (other, Value::LazyFn(_)) if other.is_function() => None,
         (Value::Record(_), Value::Record(_)) => functions_mismatch(left, right, describe),
         (Value::Record(_), Value::Tuple(t)) if t.is_empty() => None,
         (Value::Record(_), _) => report(&|| {
@@ -301,7 +336,7 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
         (Value::Tuple(_) | Value::Fn(_), Value::Tuple(_) | Value::Fn(_) | Value::Record(_)) => {
             functions_mismatch(left, right, describe)
         }
-        (Value::Tuple(_) | Value::Fn(_), _) => report(&|| {
+        (Value::Tuple(_) | Value::Fn(_) | Value::LazyFn(_), _) => report(&|| {
             format!(
                 "Attempted to check equality of the function {} with the value: {}",
                 shown(left),
@@ -339,8 +374,8 @@ fn kind(value: &Value) -> Kind {
         Value::Int(_) => Kind::Int,
         Value::Str(_) => Kind::Str,
         Value::Model(_) => Kind::Model,
-        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) => Kind::Set,
-        Value::Tuple(_) | Value::Fn(_) => Kind::Function,
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => Kind::Set,
+        Value::Tuple(_) | Value::Fn(_) | Value::LazyFn(_) => Kind::Function,
         Value::Record(_) => Kind::Record,
     }
 }

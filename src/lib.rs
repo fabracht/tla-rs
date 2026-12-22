@@ -12,6 +12,7 @@ pub mod integer_set;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod interactive;
 pub mod intern;
+pub mod lazy_value;
 pub mod level;
 pub mod lexer;
 pub mod liveness;

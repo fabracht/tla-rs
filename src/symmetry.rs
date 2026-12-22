@@ -253,7 +253,13 @@ impl SymmetryConfig {
             Value::Fn(_) => FN_TAG,
             Value::Record(_) => RECORD_TAG,
             Value::Tuple(_) => TUPLE_TAG,
-            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::IntSet(_)
+            | Value::LazySet(_)
+            | Value::LazyFn(_) => {
                 tree.nodes.push(Node {
                     parent,
                     position,
@@ -292,9 +298,13 @@ impl SymmetryConfig {
             Value::Tuple(t) => t.iter().enumerate().fold(false, |holds, (i, e)| {
                 self.flatten(e, me, i as u64, tree) | holds
             }),
-            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
-                false
-            }
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::IntSet(_)
+            | Value::LazySet(_)
+            | Value::LazyFn(_) => false,
         };
         if !holds {
             tree.nodes.truncate(index + 1);
@@ -479,7 +489,13 @@ fn renamed(value: &Value, mapping: &Permutation) -> Option<Value> {
         return Some(image.clone());
     }
     match value {
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Model(_)
+        | Value::IntSet(_)
+        | Value::LazySet(_)
+        | Value::LazyFn(_) => None,
         Value::Set(s) => {
             renamed_items(s.iter(), |e| renamed(e, mapping), Value::clone).map(Value::set)
         }
@@ -571,7 +587,13 @@ fn collect_members(value: &Value, members: &BTreeSet<Value>, held: &mut BTreeSet
             .iter()
             .for_each(|(_, v)| collect_members(v, members, held)),
         Value::Tuple(t) => t.iter().for_each(|e| collect_members(e, members, held)),
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {}
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Model(_)
+        | Value::IntSet(_)
+        | Value::LazySet(_)
+        | Value::LazyFn(_) => {}
     }
 }
 

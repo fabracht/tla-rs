@@ -56,8 +56,8 @@ pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
     resolved_instance_def_names, resolved_instance_definitions, resolved_instance_vars,
     set_checker_level, set_enum_caps, set_parameterized_instances, set_random_seed,
-    set_resolved_instance_vars, set_resolved_instances, set_substituted_constants,
-    set_symbolic_integers, symbolic_integers, update_checker_stats,
+    set_resolved_instance_vars, set_resolved_instances, set_symbolic_integers, symbolic_integers,
+    update_checker_stats,
 };
 #[cfg(feature = "profiling")]
 pub use self::global_state::{
@@ -76,7 +76,6 @@ pub(crate) use self::ast_utils::{
     references_state, refers_through_definitions, refers_to_let_instance,
     uses_run_dependent_builtin,
 };
-pub(crate) use self::bounded_integers::set_elements;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
     evaluate_trace_at, loads_tlcext, track_trace, with_state_vars,
@@ -84,7 +83,8 @@ pub(crate) use self::global_state::{
 pub(crate) use self::global_state::{
     set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
 };
-pub(crate) use self::helpers::eval_set;
+pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
+pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 
@@ -126,8 +126,7 @@ pub(crate) fn instance_arguments(
     args.iter()
         .map(|arg| match vars {
             Some(vars) if !ast_utils::references_state(arg, vars, defs) => {
-                infinite_sets::eval_component(arg, env, defs)
-                    .map_or_else(|_| arg.clone(), Expr::Lit)
+                eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit)
             }
             _ => arg.clone(),
         })
@@ -581,7 +580,11 @@ mod tests {
                 Box::new(var_expr("Nat")),
                 Box::new(lit_bool(true)),
             ),
-            Expr::Powerset(Box::new(var_expr("Nat"))),
+            Expr::Forall(
+                var("s"),
+                Box::new(Expr::Powerset(Box::new(var_expr("Nat")))),
+                Box::new(lit_bool(true)),
+            ),
         ];
         set_symbolic_integers(true);
         for expr in enumerating {

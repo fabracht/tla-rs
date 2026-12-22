@@ -799,6 +799,70 @@ pub(crate) fn refers_through_definitions(
     )
 }
 
+/// The names `expr` and the definitions of `defs` it uses refer to, each prime by
+/// its primed name too; `None` when evaluating it may read a name its text does not
+/// show: an instance's definitions, the state an `ENABLED` or `Trace` reads, and the
+/// next state a primed definition is evaluated in.
+pub(crate) fn names_read(expr: &Expr, defs: &Definitions) -> Option<BTreeSet<Arc<str>>> {
+    let found: RefCell<Vec<Arc<str>>> = RefCell::new(Vec::new());
+    let read = |name: &Arc<str>| found.borrow_mut().push(name.clone());
+    let read_with_prime = |name: &Arc<str>| {
+        read(name);
+        found.borrow_mut().push(crate::intern::primed_name(name));
+        defs.contains_key(name)
+    };
+    let hidden = |node: &Expr| match node {
+        Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+            read(name);
+            false
+        }
+        Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
+            if let Expr::Var(name) = operator.as_ref() {
+                read(name);
+            }
+            false
+        }
+        Expr::OldValue => {
+            read(&crate::intern::intern("@"));
+            false
+        }
+        Expr::Prime(name) => read_with_prime(name),
+        Expr::Unchanged(names) => names
+            .iter()
+            .fold(false, |hidden, name| read_with_prime(name) | hidden),
+        Expr::QualifiedCall(..)
+        | Expr::EnabledOp(_)
+        | Expr::InstanceEnabled(..)
+        | Expr::TLCExt(..)
+        | Expr::Always(_)
+        | Expr::Eventually(_)
+        | Expr::LeadsTo(..)
+        | Expr::WeakFairness(..)
+        | Expr::StrongFairness(..)
+        | Expr::BoxAction(..)
+        | Expr::DiamondAction(..) => true,
+        _ => false,
+    };
+    let as_written = Definitions::new();
+    if refers_through_definitions(expr, &as_written, &hidden) {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    loop {
+        let next = found.borrow_mut().pop();
+        let Some(name) = next else {
+            return Some(names);
+        };
+        let definition = defs.get(&name).map(|(_, body)| body);
+        if names.insert(name)
+            && let Some(body) = definition
+            && refers_through_definitions(body, &as_written, &hidden)
+        {
+            return None;
+        }
+    }
+}
+
 /// Whether `expr`, or a definition of `defs` it uses, as an identifier or an
 /// infix operator, refers to an instance a `LET` declares
 /// ([`crate::ast::is_let_instance_alias`]).

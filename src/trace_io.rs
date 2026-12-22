@@ -19,6 +19,10 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
                 "with": value_to_json(&Value::set(set.added)),
             })
         }
+        Value::LazySet(set) => serde_json::json!({ "__symbolic_set": set.to_string() }),
+        Value::LazyFn(function) => {
+            serde_json::json!({ "__symbolic_function": function.to_string() })
+        }
         Value::Set(set) => serde_json::Value::Array(set.iter().map(value_to_json).collect()),
         Value::Fn(map) => {
             let entries: Vec<serde_json::Value> = map
@@ -40,6 +44,26 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
     }
 }
 
+/// The set `Nat`, `Int`, `STRING` or one that differs from them in finitely many
+/// elements that `obj` describes, as [`value_to_json`] or the JSON of a
+/// counterexample ([`crate::checker::value_to_json`]) writes it.
+fn symbolic_set(obj: &serde_json::Map<String, serde_json::Value>) -> Option<Value> {
+    let base = obj
+        .get("__symbolic_set")
+        .or_else(|| obj.get("base").filter(|_| obj.contains_key("symbolic_set")))
+        .or_else(|| obj.get("symbolic_set").filter(|_| obj.len() == 1))?
+        .as_str()?;
+    if base == IntDomain::String.name() {
+        return Some(Value::IntSet(IntDomain::String));
+    }
+    let listed = |key: &str| {
+        obj.get(key)
+            .map_or_else(|| Some(Value::set(BTreeSet::new())), json_to_value)
+    };
+    let set = IntegerSet::described(base, listed("without")?, listed("with")?)?;
+    Some(set.into_value())
+}
+
 pub fn json_to_value(j: &serde_json::Value) -> Option<Value> {
     match j {
         serde_json::Value::Bool(b) => Some(Value::Bool(*b)),
@@ -54,17 +78,14 @@ pub fn json_to_value(j: &serde_json::Value) -> Option<Value> {
             if let Some(m) = obj.get("__model") {
                 return Some(Value::Model(Arc::from(m.as_str()?)));
             }
-            if let Some(base) = obj.get("__symbolic_set") {
-                let base = base.as_str()?;
-                if base == IntDomain::String.name() {
-                    return Some(Value::IntSet(IntDomain::String));
-                }
-                let listed = |key: &str| {
-                    obj.get(key)
-                        .map_or_else(|| Some(Value::set(BTreeSet::new())), json_to_value)
-                };
-                let set = IntegerSet::described(base, listed("without")?, listed("with")?)?;
-                return Some(set.into_value());
+            if let Some(set) = symbolic_set(obj) {
+                return Some(set);
+            }
+            if obj.contains_key("__symbolic_set") {
+                return None;
+            }
+            if obj.contains_key("__symbolic_function") {
+                return None;
             }
             if let Some(fn_arr) = obj.get("__fn") {
                 let entries = fn_arr.as_array()?;
@@ -143,6 +164,18 @@ mod tests {
         ] {
             let value = set.into_value();
             let written = value_to_json(&value);
+            assert_eq!(json_to_value(&written), Some(value), "{written}");
+        }
+        let counterexample = |value: &Value| {
+            serde_json::from_str(&crate::checker::value_to_json(value)).expect("valid JSON")
+        };
+        for set in [
+            nat.clone(),
+            nat.difference(&finite(&[Value::Int(0), Value::Int(1000)])),
+            int.difference(&nat).union(&finite(&[Value::Int(7)])),
+        ] {
+            let value = set.into_value();
+            let written: serde_json::Value = counterexample(&value);
             assert_eq!(json_to_value(&written), Some(value), "{written}");
         }
     }

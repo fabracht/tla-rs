@@ -492,7 +492,7 @@ fn value_to_json(value: &Value) -> serde_json::Value {
             obj.insert("name".into(), J::String(m.to_string()));
             J::Object(obj)
         }
-        Value::IntSet(_) | Value::InfiniteSet(_) => {
+        Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => {
             let mut obj = Map::new();
             obj.insert("kind".into(), J::String("symbolic_set".into()));
             obj.insert(
@@ -538,6 +538,12 @@ fn value_to_json(value: &Value) -> serde_json::Value {
             let mut obj = Map::new();
             obj.insert("kind".into(), J::String("fn".into()));
             obj.insert("entries".into(), J::Array(arr));
+            J::Object(obj)
+        }
+        Value::LazyFn(function) => {
+            let mut obj = Map::new();
+            obj.insert("kind".into(), J::String("symbolic_function".into()));
+            obj.insert("name".into(), J::String(function.to_string()));
             J::Object(obj)
         }
     }
