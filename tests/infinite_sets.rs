@@ -153,6 +153,7 @@ fn specs_with_infinite_sets_have_their_verdict() {
         ("RecursiveOverSubsets", "holds", Some(2)),
         ("Registers", "holds", Some(1)),
         ("Symmetry", "holds", Some(4)),
+        ("SymmetryOverNat", "error", None),
         ("TypeInvariant", "holds", Some(14)),
         ("View", "error", None),
     ] {

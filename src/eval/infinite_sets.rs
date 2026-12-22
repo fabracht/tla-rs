@@ -1192,6 +1192,7 @@ pub(crate) fn updated(function: &LazyFunction, key: Value, value: Value) -> Valu
 
 #[cfg(test)]
 mod tests {
+    use super::super::compare::{OnMismatch, with_on_mismatch};
     use super::*;
 
     fn value(source: &str) -> Result<Value> {
@@ -1319,24 +1320,37 @@ mod tests {
         assert!(error.contains("too large to enumerate"), "{error}");
     }
 
-    /// Each listing would take the memory of the machine without a limit.
     #[test]
     fn the_elements_that_may_settle_a_question_are_limited_in_number() {
-        for (source, expected) in [
-            (
-                r"0 \in {Cardinality(s) : s \in {t \in SUBSET Nat : Cardinality(t) <= 60}}",
-                None,
-            ),
-            (
-                r"-1 \in UNION {{<<n, m, k>> : k \in Nat} : <<n, m>> \in Nat \X Nat}",
-                None,
-            ),
-            (
-                r"{7} \in {s \cup {} : s \in SUBSET {n \in Nat : n < 20}}",
-                Some(true),
-            ),
+        for source in [
+            r"{s \in SUBSET Nat : Cardinality(s) <= 3}",
+            r"SUBSET {n \in Nat : n < 18}",
+            r"UNION {{<<n, m, k>> : k \in Nat} : <<n, m>> \in Nat \X (0..5)}",
+            r"Nat \X Nat \X Nat",
+            r"[1..3 -> Nat]",
         ] {
-            assert_eq!(holds(source).ok(), expected, "{source}");
+            let count = witnesses(&value(source).expect("a set")).len();
+            assert!(count < MAX_WITNESSES + 200, "{source}: {count}");
+        }
+        assert_eq!(
+            holds(r"{7} \in {s \cup {} : s \in SUBSET {n \in Nat : n < 18}}"),
+            Ok(true)
+        );
+    }
+
+    /// The scenario matcher and the inference engine read a comparison TLC cannot
+    /// make as FALSE, which a question nothing decides is not.
+    #[test]
+    fn a_function_that_may_be_a_sequence_is_undecided_in_every_mode() {
+        let pair = r"[n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]";
+        for set in ["Seq(Nat)", r"Nat \X Nat", "[a : Nat]"] {
+            for source in [
+                format!(r"{pair} \in {set}"),
+                format!(r"LET S == {set} IN {pair} \in S"),
+            ] {
+                let found = with_on_mismatch(OnMismatch::False, || holds(&source));
+                assert!(found.is_err(), "{source}: {found:?}");
+            }
         }
     }
 
