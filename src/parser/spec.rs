@@ -12,6 +12,10 @@ use super::error::{ParseError, Result};
 use super::lexing::{Enclosing, Parser};
 use super::subexpression::DefinitionBody;
 
+/// How deep modules may nest: each level is parsed, resolved and dropped by
+/// recursion.
+const MAX_MODULE_NESTING: usize = 256;
+
 enum Definition {
     Operator {
         params: Option<Vec<Arc<str>>>,
@@ -61,6 +65,12 @@ impl Parser {
     /// Parses the module `name` that opens at the next bound, seeing what is
     /// declared before it, and leaves out of this module what it declares.
     fn parse_nested_module(&mut self, name: Arc<str>) -> Result<()> {
+        if self.enclosing.modules.len() >= MAX_MODULE_NESTING {
+            return Err(ParseError::new(format!(
+                "module `{name}` is nested in more than {MAX_MODULE_NESTING} modules, which tla-rs does not support"
+            ))
+            .with_span(self.current_span()));
+        }
         let first = self.passed_module_bounds + 1;
         let mut depth = 1usize;
         let close = self.nested_module_bounds[first..]
@@ -85,7 +95,11 @@ impl Parser {
         let outer = self.module_name.clone().unwrap_or_default();
         let path: Arc<str> = format!("{outer}!{name}").into();
         let mut nested = self.nested_parser(path.clone(), first..close, end);
-        let spec = nested.parse_spec()?;
+        let spec = stacker::maybe_grow(
+            crate::eval::STACK_RED_ZONE,
+            crate::eval::STACK_GROWTH,
+            || nested.parse_spec(),
+        )?;
         self.warnings = nested.warnings;
         self.first_definition_error = nested.first_definition_error;
         self.fresh_counter = nested.fresh_counter;
