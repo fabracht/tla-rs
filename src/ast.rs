@@ -745,9 +745,8 @@ pub struct Spec {
     /// `SPECIFICATION` by its name.
     pub written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
     /// The module's zero-parameter definitions whose names end in `Spec`, in order,
-    /// as long as no cfg defines the behavior: their temporal conjuncts are then the
-    /// fairness and the properties of the run, as
-    /// [`crate::config::read_module_specifications`] reads them.
+    /// as long as no cfg defines the behavior: one of them is then the behavior, which
+    /// [`crate::config::read_module_specifications`] chooses.
     pub specification_names: Vec<Arc<str>>,
     /// For a module without variables, the conjuncts of the initial predicate of
     /// its cfg `SPECIFICATION`, each with the name it is written as, if any: TLC
@@ -1170,12 +1169,101 @@ fn always_of_instances(var: &Arc<str>, domain: &Expr, body: &Expr) -> Expr {
 
 /// Whether `expr` is nothing but fairness conditions, joined by `/\`, `\A` and `[]`:
 /// `[]WF_v(A)` is `WF_v(A)`, since a suffix of a behavior is as fair as the behavior.
-fn is_fairness(expr: &Expr) -> bool {
+pub(crate) fn is_fairness(expr: &Expr) -> bool {
     match expr {
         Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
         Expr::And(l, r) => is_fairness(l) && is_fairness(r),
         Expr::Forall(_, _, body) | Expr::Always(body) => is_fairness(body),
         _ => false,
+    }
+}
+
+/// Whether some part of `expr`, or of a definition of `defs` it calls, is a fairness
+/// condition: a `WF` or `SF`, or the formula one of an instance becomes when the
+/// instance maps a variable to an expression.
+pub(crate) fn holds_fairness(expr: &Expr, defs: &DefinitionMap) -> bool {
+    crate::eval::refers_through_definitions(expr, defs, &|e| {
+        matches!(e, Expr::WeakFairness(..) | Expr::StrongFairness(..)) || is_instance_fairness(e)
+    })
+}
+
+/// Whether `expr` has the form [`crate::substitution::InstanceAbstraction`] gives a
+/// fairness condition: `[]<>~ENABLED <<A>>_v \/ []<><<A>>_v`, or the same with
+/// `<>[]~ENABLED <<A>>_v`, over the variables of the instanced module.
+fn is_instance_fairness(expr: &Expr) -> bool {
+    let Expr::Or(unless_taken, taken) = expr else {
+        return false;
+    };
+    let disabled = match unless_taken.as_ref() {
+        Expr::Always(inner) => match inner.as_ref() {
+            Expr::Eventually(disabled) => disabled,
+            _ => return false,
+        },
+        Expr::Eventually(inner) => match inner.as_ref() {
+            Expr::Always(disabled) => disabled,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let Expr::Not(enabled) = disabled.as_ref() else {
+        return false;
+    };
+    matches!(enabled.as_ref(), Expr::InstanceEnabled(_, action)
+        if matches!(**action, Expr::DiamondAction(..)))
+        && matches!(taken.as_ref(), Expr::Always(inner)
+            if matches!(inner.as_ref(), Expr::Eventually(step)
+                if matches!(**step, Expr::DiamondAction(..))))
+}
+
+/// Whether a conjunct whose temporal operators were expanded once is nothing but
+/// fairness once the constants are known: fairness conditions joined by `/\`, `\A`,
+/// `[]` and an `IF` on a constant. A call left in it is one of an operator already
+/// expanded around it, so it adds no other formula; one of an instance's operator is
+/// not followed, and counts as more than fairness.
+pub(crate) fn becomes_fairness(expr: &Expr, vars: &[Arc<str>], defs: &DefinitionMap) -> bool {
+    let is_constant = |e: &Expr| !crate::eval::references_state(e, vars, defs);
+    match expr {
+        Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
+        Expr::Lit(Value::Bool(true)) => true,
+        Expr::And(l, r) => becomes_fairness(l, vars, defs) && becomes_fairness(r, vars, defs),
+        Expr::Forall(_, _, body) | Expr::Always(body) => becomes_fairness(body, vars, defs),
+        Expr::If(condition, then_branch, else_branch) => {
+            is_constant(condition)
+                && becomes_fairness(then_branch, vars, defs)
+                && becomes_fairness(else_branch, vars, defs)
+        }
+        Expr::Var(_) => crate::eval::defines_temporal(expr, defs),
+        Expr::FnCall(_, args) => {
+            crate::eval::defines_temporal(expr, defs) && args.iter().all(is_constant)
+        }
+        _ => false,
+    }
+}
+
+/// The conjuncts of `expr`, also those under a `[]` or a `\A`, which distribute over
+/// `/\`: `\A x \in S : F /\ G` is `\A x \in S : F` and `\A x \in S : G`.
+pub(crate) fn temporal_conjuncts(expr: &Expr) -> Vec<Expr> {
+    match expr {
+        Expr::And(l, r) => {
+            let mut conjuncts = temporal_conjuncts(l);
+            conjuncts.extend(temporal_conjuncts(r));
+            conjuncts
+        }
+        Expr::Always(inner) if has_temporal_operator(inner) => match inner.as_ref() {
+            Expr::And(l, r) => [l, r]
+                .into_iter()
+                .flat_map(|conjunct| temporal_conjuncts(&Expr::Always(conjunct.clone())))
+                .collect(),
+            Expr::Forall(var, domain, body) => {
+                temporal_conjuncts(&always_of_instances(var, domain, body))
+            }
+            _ => vec![expr.clone()],
+        },
+        Expr::Forall(var, domain, body) if has_temporal_operator(body) => temporal_conjuncts(body)
+            .into_iter()
+            .map(|conjunct| Expr::Forall(var.clone(), domain.clone(), Box::new(conjunct)))
+            .collect(),
+        _ => vec![expr.clone()],
     }
 }
 
@@ -1187,7 +1275,9 @@ fn is_suffix_invariant(expr: &Expr) -> bool {
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
             is_suffix_invariant(l) && is_suffix_invariant(r)
         }
-        Expr::Not(inner) => is_suffix_invariant(inner),
+        Expr::Not(inner) | Expr::Forall(_, _, inner) | Expr::Exists(_, _, inner) => {
+            is_suffix_invariant(inner)
+        }
         Expr::Always(inner) => matches!(**inner, Expr::Eventually(_)) || is_suffix_invariant(inner),
         Expr::Eventually(inner) => matches!(**inner, Expr::Always(_)) || is_suffix_invariant(inner),
         _ => false,
@@ -1480,6 +1570,24 @@ impl Normalizer<'_> {
             && calls_itself()
     }
 
+    /// Whether `expr` still calls a temporal operator, as a recursive one does until
+    /// the constants are known. A quantifier around anything else keeps its form,
+    /// and its instances are built only where they are needed.
+    fn has_deferred_call(&self, expr: &Expr) -> bool {
+        crate::eval::refers_through_definitions(expr, &DefinitionMap::new(), &|e| match e {
+            Expr::Var(_) | Expr::FnCall(..) => crate::eval::defines_temporal(e, self.defs),
+            Expr::QualifiedCall(instance, op, _) => self
+                .instance_definitions(instance)
+                .and_then(|(alias, defs)| {
+                    let (_, body) = defs.get(&instance_key(&alias, op))?;
+                    let merged = crate::eval::with_instance_definitions(self.defs, &alias, &defs);
+                    Some(crate::eval::reaches_temporal(body, &merged))
+                })
+                .unwrap_or(false),
+            _ => false,
+        })
+    }
+
     /// `body`, the operator `name` applied to its arguments, expanded in turn, or
     /// `None` once the formula is past its limits, with the reason recorded.
     fn expand_body(
@@ -1670,7 +1778,7 @@ impl Normalizer<'_> {
                 Expr::LeadsTo(Box::new(recurse(l, bound)), Box::new(recurse(r, bound)))
             }
             Expr::Forall(_, _, body) | Expr::Exists(_, _, body)
-                if self.constants.is_some() && crate::eval::reaches_temporal(body, self.defs) =>
+                if self.constants.is_some() && self.has_deferred_call(body) =>
             {
                 self.instances_of(expr, locals, bound, depth)
                     .unwrap_or_else(|| expr.clone())

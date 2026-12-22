@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection};
+use crate::ast::{Expr, InstanceDecl, Selection};
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
@@ -24,10 +24,7 @@ pub struct Parser {
     pub(super) assumes: Vec<Expr>,
     pub(super) assume_sites: Vec<crate::ast::AssumeSite>,
     pub(super) instances: Vec<InstanceDecl>,
-    pub(super) fairness: Vec<FairnessConstraint>,
-    pub(super) liveness_properties: Vec<LivenessProperty>,
-    pub(super) quantified_fairness: Vec<(Arc<str>, Expr, Expr)>,
-    pub(super) specification_names: Vec<Arc<str>>,
+    pub(super) specification_names: Vec<(Arc<str>, crate::span::Span)>,
     pub(super) warnings: Vec<Spanned<String>>,
     pub(super) fresh_counter: u64,
     /// The source text with its precomputed line-start index, so `line_of` and
@@ -162,9 +159,6 @@ impl Parser {
             assumes: Vec::new(),
             assume_sites: Vec::new(),
             instances: Vec::new(),
-            fairness: Vec::new(),
-            liveness_properties: Vec::new(),
-            quantified_fairness: Vec::new(),
             specification_names: Vec::new(),
             warnings: Vec::new(),
             fresh_counter: 0,

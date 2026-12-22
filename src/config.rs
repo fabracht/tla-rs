@@ -1579,10 +1579,11 @@ fn apply_parsed_config(
         cfg.specification.is_some() || cfg.init.is_some() || cfg.next.is_some();
     let discards_parsed_temporal = cfg_defines_behavior
         && cfg.specification.is_none()
-        && (!spec.fairness.is_empty()
-            || !spec.liveness_properties.is_empty()
-            || !spec.quantified_fairness.is_empty()
-            || !spec.temporal_assumptions.is_empty());
+        && spec
+            .specification_names
+            .iter()
+            .filter_map(|name| spec.definitions.get(name))
+            .any(|(_, body)| crate::ast::expr_contains_temporal(body));
     if discards_parsed_temporal {
         warnings.push(
             "fairness and temporal formulas in the module's *Spec definitions are not applied: \
@@ -1644,13 +1645,16 @@ fn apply_parsed_config(
         }
     }
 
+    let mut module_behavior = None;
     if let Some(ref spec_name) = cfg.specification {
         let checks_liveness = !cfg.properties.is_empty() || checker_config.check_liveness;
         let spec_warnings =
             resolve_specification(spec_name, spec, checks_liveness, checker_config)?;
         warnings.extend(spec_warnings);
     } else if !cfg.properties.is_empty() {
-        warnings.extend(read_module_specifications(spec, checker_config));
+        let (chosen, unread) = read_module_behavior(spec, checker_config, &cfg.properties);
+        module_behavior = chosen;
+        warnings.extend(unread);
         if checker_config.liveness_engine == LivenessEngine::Legacy {
             warnings.extend(unapplied_assumptions_warning(spec, "the module's *Spec"));
         }
@@ -1704,10 +1708,9 @@ fn apply_parsed_config(
         for prop_name in &cfg.properties {
             match cfg_definition(&spec.definitions, &spec.theorem_names, prop_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
-                    let parser_extracted = !cfg_defines_behavior
-                        && parser_pre_extracts_temporal(prop_name)
+                    let is_behavior = module_behavior.as_ref() == Some(prop_name)
                         && crate::ast::expr_contains_temporal(expr);
-                    let obligations = if parser_extracted {
+                    let obligations = if is_behavior {
                         spec.liveness_properties
                             .retain(|p| !(p.from_specification && p.name == *prop_name));
                         crate::ast::without_fairness(expr)
@@ -1954,10 +1957,19 @@ fn add_property_parts(spec: &mut Spec, name: &Arc<str>, parts: Vec<PropertyPart>
     }
 }
 
+/// Whether an assumption is more than fairness the constants select, which the
+/// legacy engine applies as it applies the fairness written as a conjunct.
+fn has_unapplied_assumptions(spec: &Spec) -> bool {
+    !spec
+        .temporal_assumptions
+        .iter()
+        .all(|formula| crate::ast::becomes_fairness(formula, &spec.vars, &spec.definitions))
+}
+
 /// The warning that the legacy engine leaves out the temporal assumptions of the
 /// specification `source` names, `None` when it has none.
 fn unapplied_assumptions_warning(spec: &Spec, source: &str) -> Option<String> {
-    (!spec.temporal_assumptions.is_empty()).then(|| {
+    has_unapplied_assumptions(spec).then(|| {
         format!(
             "{source}: its temporal conjuncts other than WF/SF are assumptions (as in TLC), \
              not properties to check; the legacy liveness engine does not restrict the behaviors \
@@ -1981,7 +1993,7 @@ pub fn legacy_temporal_warning(spec: &Spec, check_liveness: bool) -> Option<Stri
     if !check_liveness || names.is_empty() {
         return None;
     }
-    let unapplied = if spec.temporal_assumptions.is_empty() {
+    let unapplied = if !has_unapplied_assumptions(spec) {
         ""
     } else {
         ". A conjunct that holds a fairness condition, such as WF_v(A) \\/ WF_v(B), is an \
@@ -1994,10 +2006,6 @@ pub fn legacy_temporal_warning(spec: &Spec, check_liveness: bool) -> Option<Stri
          under PROPERTY{unapplied}",
         names.join(", ")
     ))
-}
-
-fn parser_pre_extracts_temporal(name: &str) -> bool {
-    name == "Spec" || name.ends_with("Spec")
 }
 
 /// The definition a cfg directive names. As in TLC, a name defined by a named
@@ -2053,72 +2061,154 @@ fn instances_used_by(
     }
 }
 
-/// The temporal conjuncts of the module's `*Spec` definitions, for a run in which no
-/// cfg defines the behavior: its fairness, the properties to check, and, for a
-/// conjunct that holds a fairness condition without being one, such as
-/// `WF_v(A) \/ WF_v(B)`, an assumption, since it restricts the behaviors as fairness
-/// does. Called once the modules are merged and the cfg, if any, is applied, since
-/// the operators the conjuncts name may be those of another module. Only a run that
-/// checks liveness needs it; a second call does nothing. Returns a warning for each definition with an operator
-/// that cannot be expanded.
-pub fn read_module_specifications(spec: &mut Spec, checker_config: &CheckerConfig) -> Vec<String> {
-    if spec.specification_names.is_empty() {
-        return Vec::new();
-    }
-    let names = std::mem::take(&mut spec.specification_names);
-    let bodies: Vec<(Arc<str>, Arc<Expr>)> = names
-        .into_iter()
-        .filter_map(|name| {
-            let (_, body) = spec.definitions.get(&name)?;
-            Some((name, body.clone()))
-        })
-        .collect();
-    spec.fairness.clear();
-    spec.quantified_fairness.clear();
-    spec.liveness_properties.clear();
-    let mut warnings = Vec::new();
-    for (name, body) in bodies {
-        let instances = instances_used_by(&body, spec, checker_config);
-        let inlined = crate::ast::inline_temporal_definitions(
-            &body,
+/// The temporal conjuncts of a definition whose name ends in `Spec`, each in the one
+/// place a run in which no cfg defines the behavior gives it.
+#[derive(Default)]
+struct ModuleSpecification {
+    fairness: Vec<crate::ast::FairnessConstraint>,
+    quantified_fairness: Vec<(Arc<str>, Expr, Expr)>,
+    /// The conjuncts that hold a fairness condition without being one, such as
+    /// `WF_v(A) \/ WF_v(B)`: they restrict the behaviors as fairness does.
+    assumptions: Vec<Expr>,
+    /// Every other conjunct, a property to check.
+    properties: Vec<Expr>,
+    /// Why an operator of its body could not be expanded.
+    error: Option<String>,
+    /// Whether its body holds a temporal operator, `[][Next]_v` included.
+    is_temporal: bool,
+}
+
+impl ModuleSpecification {
+    fn read(body: &Expr, spec: &Spec, checker_config: &CheckerConfig) -> Self {
+        let instances = instances_used_by(body, spec, checker_config);
+        let (inlined, error) = match crate::ast::inline_temporal_definitions(
+            body,
             &spec.vars,
             &spec.definitions,
             &instances,
-        )
-        .unwrap_or_else(|error| {
-            warnings.push(format!(
-                "the temporal formulas {name} names through other definitions are not applied \
-                 or checked: {error}"
-            ));
-            (*body).clone()
-        });
-        let mut liveness = Vec::new();
-        crate::ast::collect_temporal(
-            &inlined,
-            &mut spec.fairness,
-            &mut liveness,
-            &mut spec.quantified_fairness,
-            &mut Vec::new(),
-        );
-        for formula in liveness {
-            let holds_fairness = crate::ast::without_fairness(&formula).is_some_and(|rest| {
-                crate::eval::refers_through_definitions(&rest, &spec.definitions, &|e| {
-                    matches!(e, Expr::WeakFairness(..) | Expr::StrongFairness(..))
-                })
-            });
-            if holds_fairness {
-                spec.temporal_assumptions.push(formula);
+        ) {
+            Ok(inlined) => (inlined, None),
+            Err(error) => (body.clone(), Some(error)),
+        };
+        let mut specification = ModuleSpecification {
+            is_temporal: error.is_some() || crate::ast::has_temporal_operator(&inlined),
+            error,
+            ..Default::default()
+        };
+        for conjunct in crate::ast::temporal_conjuncts(&inlined) {
+            if crate::ast::holds_fairness(&conjunct, &spec.definitions)
+                && !crate::ast::is_fairness(&conjunct)
+            {
+                specification.assumptions.push(conjunct);
             } else {
-                spec.liveness_properties.push(LivenessProperty {
-                    name: name.clone(),
-                    formula,
-                    from_specification: true,
-                    unsupported: None,
-                });
+                crate::ast::collect_temporal(
+                    &conjunct,
+                    &mut specification.fairness,
+                    &mut specification.properties,
+                    &mut specification.quantified_fairness,
+                    &mut Vec::new(),
+                );
             }
         }
+        specification
     }
-    warnings
+
+    /// Whether every temporal conjunct is also one of `other`, which then leaves
+    /// nothing of this definition out.
+    fn is_within(&self, other: &Self) -> bool {
+        fn all_in<T: PartialEq>(items: &[T], others: &[T]) -> bool {
+            items.iter().all(|item| others.contains(item))
+        }
+        self.error.is_none()
+            && all_in(&self.fairness, &other.fairness)
+            && all_in(&self.quantified_fairness, &other.quantified_fairness)
+            && all_in(&self.assumptions, &other.assumptions)
+            && all_in(&self.properties, &other.properties)
+    }
+}
+
+/// The temporal conjuncts of the definition that is the behavior of a run in which no
+/// cfg defines it. A run has one behavior, so they come from one definition: `Spec`, or
+/// else the only definition of the module with a temporal formula and a name that ends
+/// in `Spec`. With several of those and no `Spec` none is applied. Its fairness
+/// is assumed and its other temporal conjuncts are checked as properties. Called once
+/// the modules are merged and the cfg, if any, is applied, since the operators the
+/// conjuncts name may be those of another module. Only a run that checks liveness needs
+/// it; a second call does nothing. Returns the warnings: an operator that cannot be
+/// expanded, and the definitions left out.
+pub fn read_module_specifications(spec: &mut Spec, checker_config: &CheckerConfig) -> Vec<String> {
+    read_module_behavior(spec, checker_config, &[]).1
+}
+
+/// [`read_module_specifications`] with the definitions the cfg lists under `PROPERTY`,
+/// which are checked whether or not they are the behavior. Also returns the name of
+/// the definition chosen.
+fn read_module_behavior(
+    spec: &mut Spec,
+    checker_config: &CheckerConfig,
+    properties: &[Arc<str>],
+) -> (Option<Arc<str>>, Vec<String>) {
+    if spec.specification_names.is_empty() {
+        return (None, Vec::new());
+    }
+    let mut candidates: Vec<(Arc<str>, ModuleSpecification)> =
+        std::mem::take(&mut spec.specification_names)
+            .into_iter()
+            .filter_map(|name| {
+                let (_, body) = spec.definitions.get(&name)?;
+                let read = ModuleSpecification::read(body, spec, checker_config);
+                (read.is_temporal || name.as_ref() == "Spec").then_some((name, read))
+            })
+            .collect();
+    let chosen = candidates
+        .iter()
+        .position(|(name, _)| name.as_ref() == "Spec")
+        .or((candidates.len() == 1).then_some(0))
+        .map(|index| candidates.remove(index));
+    let (chosen_name, behavior) = chosen.unzip();
+    let behavior = behavior.unwrap_or_default();
+
+    let mut warnings = Vec::new();
+    if let (Some(name), Some(error)) = (&chosen_name, &behavior.error) {
+        warnings.push(format!(
+            "the temporal formulas {name} names through other definitions are not applied \
+             or checked: {error}"
+        ));
+    }
+    let left_out: Vec<&str> = candidates
+        .iter()
+        .filter(|(name, read)| !properties.contains(name) && !read.is_within(&behavior))
+        .map(|(name, _)| name.as_ref())
+        .collect();
+    if !left_out.is_empty() {
+        let reason = match &chosen_name {
+            Some(name) => format!("{name} defines the behavior"),
+            None => "the module has several definitions that could be its behavior, and none \
+                     is named Spec"
+                .to_string(),
+        };
+        warnings.push(format!(
+            "the fairness and temporal formulas of {} are neither assumed nor checked: \
+             {reason}. Choose the behavior with SPECIFICATION <name> in a cfg",
+            left_out.join(", ")
+        ));
+    }
+
+    spec.fairness = behavior.fairness;
+    spec.quantified_fairness = behavior.quantified_fairness;
+    spec.temporal_assumptions = behavior.assumptions;
+    spec.liveness_properties = chosen_name
+        .iter()
+        .flat_map(|name| {
+            behavior.properties.iter().map(|formula| LivenessProperty {
+                name: name.clone(),
+                formula: formula.clone(),
+                from_specification: true,
+                unsupported: None,
+            })
+        })
+        .collect();
+    (chosen_name, warnings)
 }
 
 fn resolve_specification(

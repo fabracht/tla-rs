@@ -4031,23 +4031,29 @@ fn behavior_assumptions(
         return Ok(BehaviorAssumptions { fairness, formulas });
     }
     let instances = loaded_instances();
+    let expand = |formula: &Expr| {
+        crate::ast::expand_temporal_recursion(formula, &spec.vars, defs, &instances, domains)
+            .map_err(EvalError::domain_error)
+    };
     let mut pending = spec
         .temporal_assumptions
         .iter()
         .rev()
-        .map(|formula| {
-            crate::ast::expand_temporal_recursion(formula, &spec.vars, defs, &instances, domains)
-                .map_err(EvalError::domain_error)
-        })
+        .map(expand)
         .collect::<Result<Vec<Expr>, EvalError>>()?;
     while let Some(formula) = pending.pop() {
         match formula {
             Expr::And(l, r) => pending.extend([*r, *l]),
             Expr::Always(inner)
-                if matches!(*inner, Expr::And(..)) && crate::ast::has_temporal_operator(&inner) =>
+                if matches!(*inner, Expr::And(..) | Expr::Forall(..))
+                    && crate::ast::has_temporal_operator(&inner) =>
             {
-                if let Expr::And(l, r) = *inner {
-                    pending.extend([Expr::Always(r), Expr::Always(l)]);
+                match *inner {
+                    Expr::And(l, r) => pending.extend([Expr::Always(r), Expr::Always(l)]),
+                    Expr::Forall(var, domain, body) => {
+                        pending.push(Expr::Forall(var, domain, Box::new(Expr::Always(body))))
+                    }
+                    _ => {}
                 }
             }
             Expr::WeakFairness(subscript, action) => {
@@ -4058,11 +4064,24 @@ fn behavior_assumptions(
                 FairnessConstraint::Strong(*subscript, *action),
             ),
             Expr::Forall(var, domain, body) => {
-                let elements = quantifier_elements(&domain, domains, defs)?;
-                pending.extend(elements.into_iter().rev().map(|element| {
+                for element in quantifier_elements(&domain, domains, defs)?
+                    .into_iter()
+                    .rev()
+                {
                     let subs = [(var.clone(), Expr::Lit(element))];
-                    crate::substitution::substitute_expr(&body, &subs)
-                }));
+                    pending.push(expand(&crate::substitution::substitute_expr(&body, &subs))?);
+                }
+            }
+            Expr::Exists(ref var, ref domain, ref body)
+                if crate::ast::has_temporal_operator(body) =>
+            {
+                match quantifier_elements(domain, domains, defs)?.as_slice() {
+                    [only] => {
+                        let subs = [(var.clone(), Expr::Lit(only.clone()))];
+                        pending.push(expand(&crate::substitution::substitute_expr(body, &subs))?);
+                    }
+                    _ => push_new(&mut formulas, formula),
+                }
             }
             other => push_new(&mut formulas, other),
         }
@@ -5881,5 +5900,30 @@ mod tests {
                 res
             ),
         }
+    }
+
+    /// A quantifier around a formula that calls no recursive operator keeps its form,
+    /// so the size limit of the expansion does not count its instances.
+    #[test]
+    fn a_large_quantifier_without_recursion_is_not_expanded() {
+        let conjuncts: Vec<String> = (0..60).map(|k| format!("i + j + {k} >= 0")).collect();
+        let source = format!(
+            "---- MODULE M ----\n\
+            EXTENDS Naturals\n\
+            VARIABLE x\n\
+            Prop == \\A i \\in 1..200 : \\A j \\in 1..200 : <>(x = 1 /\\ {})\n\
+            ====\n",
+            conjuncts.join(" /\\ ")
+        );
+        let spec = crate::parser::parse(&source).unwrap();
+        let (_, property) = &spec.definitions[&Arc::from("Prop")];
+        let expanded = crate::ast::expand_temporal_recursion(
+            property,
+            &spec.vars,
+            &spec.definitions,
+            &crate::ast::InstanceDefinitions::default(),
+            &Env::new(),
+        );
+        assert_eq!(expanded.as_ref(), Ok(property.as_ref()));
     }
 }

@@ -290,7 +290,7 @@ With the legacy engine, before classification the property is normalized: operat
 
 With the legacy engine, any conjunct the checker cannot represent — a `WF`/`SF` formula, an action-level formula other than `[][A]_v`, a temporal formula guarded by a condition on the state (`P => []Q`), or a temporal shape outside the liveness table — is a config-time error rather than being skipped. A disjunction `<>P \/ <>Q` is checked as `<>(P \/ Q)` and `[]<>P \/ []<>Q` as `[]<>(P \/ Q)`, which are equivalent; a disjunction of state predicates is one state predicate; any other disjunction with a temporal disjunct (`x = 1 \/ <>P`, `[]P \/ []Q`, `[]<>P \/ <>[]Q`) is a config-time error that points to the tableau engine. As in TLC, these checks also cover states and transitions outside a cfg `CONSTRAINT`: such a state is checked against the invariants and initial-state predicates, and the transition into it against the action properties and, with `--check-refinement`, the refinement, but it is not explored. Every state is checked when it is generated, as in TLC: a state inside the `CONSTRAINT` the first time it is found, a state outside it every time a step reaches it. On a successor the `CONSTRAINT` is evaluated first, then the invariants, then the action properties and the refinement step; on an initial state the invariants come before the initial-state predicates and the refinement's `Init`. When several checks fail, the first in that order is the one reported, as in TLC. A step into such a state also counts toward whether a `WF`/`SF` action is enabled. Under `--continue`, every invariant and action property violation is recorded; an initial-state property violation stops the check, as in TLC. A state that violates several invariants counts once, for the first in declaration order, as in TLC's `-continue`; a transition that violates several action properties counts each of them, while TLC reports only the first. A successful run lists the properties it checked (`properties_checked` in `--json` and MCP output).
 
-With a cfg `SPECIFICATION`, the specification's temporal conjuncts are assumptions, as in TLC: `WF`/`SF` restrict the checked behaviors to fair ones, and other temporal conjuncts (such as `<>P`) are never checked as properties. The tableau engine enforces those other conjuncts as assumptions; the legacy engine does not restrict the checked behaviors with them, so a liveness violation it reports under such a specification may be one the assumption excludes, which it warns about at load time. Without a cfg that defines the behavior (`SPECIFICATION` or `INIT`/`NEXT`), the temporal conjuncts of `*Spec` definitions are still checked as properties under `--check-liveness`, with a deprecation warning.
+With a cfg `SPECIFICATION`, the specification's temporal conjuncts are assumptions, as in TLC: `WF`/`SF` restrict the checked behaviors to fair ones, and other temporal conjuncts (such as `<>P`) are never checked as properties. The tableau engine enforces those other conjuncts as assumptions; the legacy engine does not restrict the checked behaviors with them, so a liveness violation it reports under such a specification may be one the assumption excludes, which it warns about at load time. Without a cfg that defines the behavior (`SPECIFICATION` or `INIT`/`NEXT`), the behavior is `Spec`, or else the only definition with a temporal formula and a name that ends in `Spec`: under `--check-liveness` its fairness, and any conjunct that holds a fairness condition, is assumed, and its other temporal conjuncts are still checked as properties, with a deprecation warning. The other `*Spec` definitions are neither assumed nor checked, nor is any when there are several and no `Spec`, and a warning names them.
 
 ### Liveness Property Forms (legacy engine)
 
@@ -310,7 +310,7 @@ Fairness follows TLC. `WF_v(A)` and `SF_v(A)` count only `A` steps that change t
 
 ### Quantified Temporal Properties (legacy engine)
 
-Temporal properties may be quantified over a constant set (requires `--check-liveness`; declared via a cfg `PROPERTY`, or legacy `*Spec` extraction without a cfg).
+Temporal properties may be quantified over a constant set (requires `--check-liveness`; declared via a cfg `PROPERTY`, or in the module's `Spec` without a cfg).
 
 | Form | Handling |
 |------|----------|
@@ -320,7 +320,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 | `\E x \in S : []<>Q(x)` | Normalized to `[]<>(\E x \in S : Q(x))` and checked as a single liveness property. |
 | `\E x \in S : P(x) ~> Q(x)` (other existential bodies) | Not supported. In a cfg `PROPERTY` it is a config error; inside a `SPECIFICATION` it is an assumption that is not enforced. |
 
-`S` must evaluate to a constant set. Without a cfg that defines the behavior, a property whose definition name ends in `Spec` is extracted by the parser, so it is not re-extracted when also named in a cfg `PROPERTY`.
+`S` must evaluate to a constant set. Without a cfg that defines the behavior, the definition that is the behavior (`Spec`, or the only `*Spec`) is checked once when a cfg `PROPERTY` also names it, with its `WF`/`SF` assumed; any other `*Spec` a `PROPERTY` names is checked whole, its `WF`/`SF` included.
 
 ---
 

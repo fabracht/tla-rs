@@ -1222,3 +1222,242 @@ fn a_temporal_operator_of_another_module_is_read_without_a_cfg() {
         }
     }
 }
+
+const COUNTER: &str = "---- MODULE Counter ----\n\
+    EXTENDS Naturals\n\
+    VARIABLE h\n\
+    Init == h = 0\n\
+    Next == h < 2 /\\ h' = h + 1\n\
+    First == h = 0 /\\ h' = 1\n\
+    Spec == Init /\\ [][Next]_h /\\ WF_h(Next)\n\
+    Fair == WF_h(First)\n\
+    ====\n";
+
+/// The check of a module that counts to 2, with `definitions` added and
+/// [`COUNTER`] beside it, by a cfg that defines no behavior, and the warnings of the run.
+fn check_without_a_behavior(
+    engine: LivenessEngine,
+    name: &str,
+    definitions: &str,
+    cfg: &str,
+) -> (CheckResult, String) {
+    let dir = std::env::temp_dir().join(format!("tla_module_behavior_{name}_{engine:?}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = format!(
+        "---- MODULE {name} ----\n\
+        EXTENDS Naturals\n\
+        VARIABLE x\n\
+        Init == x = 0\n\
+        Next == x < 2 /\\ x' = x + 1\n\
+        Dead == x = 9 /\\ x' = 10\n\
+        Done == <>(x = 2)\n\
+        {definitions}\n\
+        ====\n"
+    );
+    std::fs::write(dir.join(format!("{name}.tla")), root).unwrap();
+    std::fs::write(dir.join("Counter.tla"), COUNTER).unwrap();
+    std::fs::write(
+        dir.join(format!("{name}.cfg")),
+        format!("{cfg}CHECK_DEADLOCK FALSE\n"),
+    )
+    .unwrap();
+    let prepared = tla_checker::load::prepare_from_path_with_engine(
+        &dir.join(format!("{name}.tla")),
+        None,
+        &[],
+        engine,
+    )
+    .unwrap();
+    let mut spec = prepared.spec;
+    let mut cc = prepared.checker_config;
+    cc.check_liveness = true;
+    let mut warnings: Vec<String> = prepared.warnings.into_iter().map(|w| w.value).collect();
+    warnings.extend(read_module_specifications(&mut spec, &cc));
+    let result = tla_checker::checker::check(&spec, &prepared.domains, &cc);
+    let _ = std::fs::remove_dir_all(&dir);
+    (result, warnings.join("\n"))
+}
+
+const LEFT_OUT: &str = "are neither assumed nor checked";
+
+/// A run has one behavior: with a `Spec`, the fairness of another definition is not
+/// assumed, and its conjuncts are not checked.
+#[test]
+fn without_a_cfg_behavior_only_spec_is_read() {
+    let refinements = [
+        ("A == INSTANCE Counter WITH h <- x", "A!Spec"),
+        (
+            "A == INSTANCE Counter WITH h <- (IF x = 0 THEN 0 ELSE 2)",
+            "A!Spec",
+        ),
+        ("", "Init /\\ [][Next]_x /\\ WF_x(Next)"),
+        ("", "Init /\\ [][Next]_x /\\ WF_x(Next) /\\ <>(x = 7)"),
+    ];
+    for engine in ENGINES {
+        for (index, (instance, refined)) in refinements.into_iter().enumerate() {
+            let definitions =
+                format!("{instance}\nSpec == Init /\\ [][Next]_x\nRefinedSpec == {refined}");
+            let name = format!("OneBehavior{index}");
+            let (result, warnings) =
+                check_without_a_behavior(engine, &name, &definitions, "PROPERTY Done\n");
+            match &result {
+                CheckResult::LivenessViolation(violation, _) if violation.property == "Done" => {}
+                other => panic!("{refined}, {engine:?}: nothing in Spec is fair; got {other:?}"),
+            }
+            assert!(
+                warnings.contains("RefinedSpec") && warnings.contains(LEFT_OUT),
+                "{refined}: {warnings}"
+            );
+        }
+    }
+}
+
+#[test]
+fn without_a_cfg_behavior_nor_spec_the_only_candidate_is_read() {
+    let fair = "FairSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nTypeSpec == x \\in Nat";
+    let two = format!("{fair}\nPlainSpec == Init /\\ [][Next]_x");
+    for engine in ENGINES {
+        let (result, warnings) =
+            check_without_a_behavior(engine, "OnlyCandidate", fair, "PROPERTY Done\n");
+        assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+        assert!(!warnings.contains(LEFT_OUT), "{warnings}");
+        let (result, warnings) =
+            check_without_a_behavior(engine, "TwoCandidates", &two, "PROPERTY Done\n");
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "which one is the behavior is not known: {result:?}"
+        );
+        assert!(
+            warnings.contains("formulas of FairSpec are")
+                && warnings.contains("none is named Spec"),
+            "{warnings}"
+        );
+    }
+}
+
+/// A definition that adds nothing to `Spec` is not reported as left out.
+#[test]
+fn a_definition_within_spec_is_not_reported() {
+    let definitions = "FairSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nSpec == FairSpec";
+    let (result, warnings) = check_without_a_behavior(
+        LivenessEngine::Tableau,
+        "WithinSpec",
+        definitions,
+        "PROPERTY Done\n",
+    );
+    assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+    assert!(!warnings.contains(LEFT_OUT), "{warnings}");
+}
+
+/// A `*Spec` definition the cfg lists under `PROPERTY` and that is not the behavior is
+/// checked whole, its fairness included.
+#[test]
+fn a_specification_listed_as_a_property_is_checked_whole() {
+    let refined = "RefinedSpec == Init /\\ [][Next]_x /\\ WF_x(Next)";
+    for (name, fairness, holds) in [
+        ("RefinesUnfair", "TRUE", false),
+        ("RefinesFair", "WF_x(Next)", true),
+    ] {
+        let definitions = format!("Spec == Init /\\ [][Next]_x /\\ {fairness}\n{refined}");
+        let (result, warnings) = check_without_a_behavior(
+            LivenessEngine::Tableau,
+            name,
+            &definitions,
+            "PROPERTY RefinedSpec\n",
+        );
+        match &result {
+            CheckResult::Ok(_) if holds => {}
+            CheckResult::LivenessViolation(violation, _)
+                if !holds && violation.property == "RefinedSpec" => {}
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(!warnings.contains(LEFT_OUT), "{warnings}");
+    }
+}
+
+/// `\A` and `[]` distribute over `/\`, so an assumption under them does not take the
+/// conjunct next to it along.
+#[test]
+fn a_conjunct_beside_an_assumption_under_a_quantifier_is_checked() {
+    let either = r"(WF_x(Next) \/ WF_x(Dead))";
+    for engine in ENGINES {
+        for (index, conjunct) in [
+            format!(r"\A p \in {{1, 7}} : {either} /\ <>(x = p)"),
+            format!(r"[](\A p \in {{7}} : {either} /\ <>(x = p))"),
+            format!(r"[]({either} /\ <>(x = 7))"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let definitions = format!("Spec == Init /\\ [][Next]_x /\\ {conjunct}");
+            let name = format!("BesideAssumption{index}");
+            let (result, _) = check_without_a_behavior(engine, &name, &definitions, "");
+            assert!(
+                matches!(result, CheckResult::LivenessViolation(..)),
+                "{conjunct}, {engine:?}: x never reaches 7; got {result:?}"
+            );
+        }
+    }
+}
+
+/// The fairness of an instance that maps a variable to an expression is an assumption
+/// like any other, not a property.
+#[test]
+fn the_fairness_of_a_mapping_instance_is_assumed_without_a_cfg() {
+    let check = |name: &str, fairness: &str| {
+        let definitions = format!(
+            "M == INSTANCE Counter WITH h <- (IF x = 0 THEN 0 ELSE 1)\n\
+            Spec == Init /\\ [][Next]_x /\\ {fairness} /\\ <>(x = 1)"
+        );
+        check_without_a_behavior(LivenessEngine::Tableau, name, &definitions, "").0
+    };
+    let fair = check("MappedFair", "M!Fair");
+    assert!(matches!(fair, CheckResult::Ok(_)), "{fair:?}");
+    let unfair = check("MappedUnfair", "TRUE");
+    assert!(
+        matches!(unfair, CheckResult::LivenessViolation(..)),
+        "{unfair:?}"
+    );
+}
+
+/// The legacy engine applies the fairness a recursion or a constant `IF` selects, so it
+/// does not warn that it leaves it out.
+#[test]
+fn the_legacy_engine_warns_only_of_assumptions_it_leaves_out() {
+    let recursive = "RECURSIVE Fair(_)\n\
+        Fair(k) == IF k = 0 THEN WF_x(Next) ELSE Fair(k - 1)\n\
+        RECURSIVE Reach(_)\n\
+        Reach(k) == IF k = 0 THEN <>(x = 1) ELSE Reach(k - 1)";
+    for (index, (conjunct, applied)) in [
+        ("Fair(2)", true),
+        ("(IF 1 = 1 THEN SF_x(Next) ELSE TRUE)", true),
+        (r"(\A k \in 0..1 : Fair(k))", true),
+        ("Fair(x)", false),
+        ("Reach(2)", false),
+        ("(IF x = 0 THEN WF_x(Next) ELSE TRUE)", false),
+        (r"(WF_x(Next) \/ WF_x(Dead))", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            "---- MODULE M ----\n\
+            EXTENDS Naturals\n\
+            VARIABLE x\n\
+            Init == x = 0\n\
+            Next == x < 2 /\\ x' = x + 1\n\
+            Dead == x = 9 /\\ x' = 10\n\
+            {recursive}\n\
+            Spec == Init /\\ [][Next]_x /\\ {conjunct}\n\
+            Done == <>(x = 2)\n\
+            ====\n"
+        );
+        let cfg = "SPECIFICATION Spec\nPROPERTY Done\n";
+        let (_, warnings) = apply_with_engine(&source, cfg, LivenessEngine::Legacy);
+        assert_eq!(
+            !warnings.iter().any(|w| w.contains("assumptions")),
+            applied,
+            "{index}, {conjunct}: {warnings:?}"
+        );
+    }
+}
