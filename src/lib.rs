@@ -8,8 +8,8 @@ pub mod eval;
 pub mod exit_status;
 pub mod export;
 pub mod graph;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod integer_set;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod interactive;
 pub mod intern;
 pub mod level;
