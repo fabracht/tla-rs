@@ -18,7 +18,7 @@ use tla_checker::checker::{
 };
 use tla_checker::config::{
     apply_config_checked, legacy_temporal_warning, override_operators, parse_cfg,
-    parse_constant_value, split_top_level,
+    parse_constant_value, read_module_specifications, split_top_level,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
@@ -1008,6 +1008,12 @@ fn main() -> ExitCode {
 
     for (name, val) in &constants {
         domains.insert(name.clone(), val.clone());
+    }
+
+    if config.check_liveness {
+        for warning in read_module_specifications(&mut spec, &config) {
+            eprintln!("  Warning: {warning}");
+        }
     }
 
     if list_invariants {

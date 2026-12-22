@@ -10,7 +10,7 @@
 //! may use `ENABLED`.
 
 use crate::ast::{Expr, Value, has_temporal_operator};
-use crate::eval::{Definitions, contains_free_prime_ref};
+use crate::eval::{Definitions, contains_free_prime_ref, hides_temporal_operator};
 
 /// What an atom constrains: a state predicate holds at a position of a behavior, a
 /// step `[A]_v` holds on the transition from that position to the next.
@@ -209,6 +209,13 @@ impl Builder<'_, '_> {
         if contains_free_prime_ref(expr, self.defs) {
             return Err(
                 "an action formula must appear as `[][A]_v` or `<<A>>_v` in a temporal formula"
+                    .to_string(),
+            );
+        }
+        if hides_temporal_operator(expr, self.defs) {
+            return Err(
+                "a temporal formula inside a `CASE` or another expression that has no temporal \
+                 form is not supported"
                     .to_string(),
             );
         }

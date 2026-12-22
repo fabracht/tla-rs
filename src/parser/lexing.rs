@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection};
+use crate::ast::{Expr, InstanceDecl, Selection};
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
@@ -23,9 +23,7 @@ pub struct Parser {
     pub(super) assumes: Vec<Expr>,
     pub(super) assume_sites: Vec<crate::ast::AssumeSite>,
     pub(super) instances: Vec<InstanceDecl>,
-    pub(super) fairness: Vec<FairnessConstraint>,
-    pub(super) liveness_properties: Vec<LivenessProperty>,
-    pub(super) quantified_fairness: Vec<(Arc<str>, Expr, Expr)>,
+    pub(super) specification_names: Vec<(Arc<str>, crate::span::Span)>,
     pub(super) warnings: Vec<Spanned<String>>,
     pub(super) fresh_counter: u64,
     /// The source text with its precomputed line-start index, so `line_of` and
@@ -37,6 +35,8 @@ pub struct Parser {
     /// scope here must not be inlined from the top-level definitions — the local
     /// `LET` binding shadows it, and inlining would use the wrong (top-level) body.
     pub(super) let_scope: Vec<Arc<str>>,
+    /// The first number no name of `with_own_names` holds yet.
+    pub(super) named_levels: std::cell::Cell<usize>,
     pub(super) let_instances: Vec<(Arc<str>, Arc<str>)>,
     pub(super) let_arities: Vec<(Arc<str>, usize)>,
     pub(super) call_arguments: Option<(usize, usize)>,
@@ -158,12 +158,11 @@ impl Parser {
             assumes: Vec::new(),
             assume_sites: Vec::new(),
             instances: Vec::new(),
-            fairness: Vec::new(),
-            liveness_properties: Vec::new(),
-            quantified_fairness: Vec::new(),
+            specification_names: Vec::new(),
             warnings: Vec::new(),
             fresh_counter: 0,
             let_scope: Vec::new(),
+            named_levels: std::cell::Cell::new(0),
             let_instances: Vec::new(),
             let_arities: Vec::new(),
             call_arguments: None,

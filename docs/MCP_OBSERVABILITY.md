@@ -93,7 +93,9 @@ eyeball the resolved constants for this in the meantime.
 
 `check_spec` also returns a `warnings` array (`CheckSpecOutput.warnings`):
 parse and cfg warnings from loading the spec, boolean definitions that look like
-invariants but are not checked (`checker::unchecked_predicate_warning`), and
+invariants but are not checked (`checker::unchecked_predicate_warning`), the
+`*Spec` definitions that are not the behavior of a run without a cfg
+`SPECIFICATION` (`config::read_module_specifications`), and
 the deprecation notice for temporal conjuncts of a `*Spec` definition checked as
 properties because no cfg `SPECIFICATION` is given
 (`config::legacy_temporal_warning`).

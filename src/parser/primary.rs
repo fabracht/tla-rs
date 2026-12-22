@@ -91,6 +91,27 @@ fn wrap_tuple_lets(
     body
 }
 
+/// The operator `name` as a `LAMBDA` with `params` that calls it.
+fn as_lambda(name: &Arc<str>, params: Vec<Arc<str>>) -> Expr {
+    let args = params.iter().cloned().map(Expr::Var).collect();
+    Expr::Lambda(params, Box::new(Expr::FnCall(name.clone(), args)))
+}
+
+/// An argument of a call that is inlined.
+enum Operand {
+    /// Substituted where the parameter is called.
+    Operator(Expr),
+    Value(Expr),
+}
+
+impl Operand {
+    fn expr(&self) -> &Expr {
+        match self {
+            Operand::Operator(expr) | Operand::Value(expr) => expr,
+        }
+    }
+}
+
 impl Parser {
     pub(super) fn parse_binder(&mut self) -> Result<Binder> {
         if *self.peek() == Token::LAngle {
@@ -375,34 +396,84 @@ impl Parser {
     /// which a bound value has lost, so that argument is substituted too. A value
     /// parameter whose name occurs in another argument is renamed first, so its
     /// `LET` cannot capture that occurrence (`Pair(a, b) == <<a, b>>` called as
-    /// `Pair(b, 1)`); otherwise the call keeps the shape that names its action.
+    /// `Pair(b, 1)`), and so is one whose name occurs in its own argument when that is
+    /// a function, which the `LET` would make a recursive definition (`Sum(f)` called
+    /// as `Sum([i \in S |-> f[i] + 1])`); otherwise the call keeps the shape that names its
+    /// action. With an operator argument, every parameter, binder and `LET` operator of the
+    /// body and of that argument gets a name no other call has: the argument can bring a
+    /// call of a `LET` operator into the body, and what that operator reads is looked up
+    /// where it is called.
     pub(super) fn inline_call(&self, params: &[Arc<str>], body: &Expr, args: Vec<Expr>) -> Expr {
+        let operators: Vec<Option<Expr>> = args
+            .iter()
+            .map(|arg| self.operator_argument(arg, body))
+            .collect();
+        if operators.iter().all(Option::is_none) {
+            return self.inline_operands(params, body, args.into_iter().map(Operand::Value));
+        }
+        let (params, body) = self.with_own_names(params, body);
+        let operands = operators
+            .into_iter()
+            .zip(args)
+            .map(|(operator, arg)| match operator {
+                Some(operator) => Operand::Operator(self.with_own_names(&[], &operator).1),
+                None => Operand::Value(arg),
+            });
+        self.inline_operands(&params, &body, operands)
+    }
+
+    /// The operator `params` `body` with names for its parameters, binders and `LET`
+    /// operators that nothing else in the module has.
+    fn with_own_names(&self, params: &[Arc<str>], body: &Expr) -> (Vec<Arc<str>>, Expr) {
+        let level = self.named_levels.get();
+        let named = crate::substitution::with_distinct_binders(params, body, &[], level);
+        let next = crate::eval::binder_names(&named.1)
+            .iter()
+            .chain(&named.0)
+            .map(|name| crate::substitution::level_inside(name))
+            .fold(level, usize::max);
+        self.named_levels.set(next);
+        named
+    }
+
+    fn inline_operands(
+        &self,
+        params: &[Arc<str>],
+        body: &Expr,
+        operands: impl Iterator<Item = Operand>,
+    ) -> Expr {
+        let operands: Vec<Operand> = operands.collect();
+        let args: Vec<&Expr> = operands.iter().map(Operand::expr).collect();
         let no_defs = crate::eval::Definitions::new();
         let primes = |param: &Arc<str>| {
             crate::eval::primes_parameter(body, std::slice::from_ref(param), &no_defs)
         };
         let mut substitutions: Vec<(Arc<str>, Expr)> = Vec::new();
         let mut bindings: Vec<(Arc<str>, Expr)> = Vec::new();
-        for (index, (param, arg)) in params.iter().zip(&args).enumerate() {
+        for (index, (param, operand)) in params.iter().zip(&operands).enumerate() {
+            let arg = operand.expr();
             let captured = args
                 .iter()
                 .enumerate()
-                .any(|(other, a)| other != index && crate::eval::expr_references(a, param));
-            match self.operator_argument(arg, body) {
-                Some(operator) => substitutions.push((param.clone(), operator)),
-                None if primes(param) => substitutions.push((param.clone(), arg.clone())),
-                None if captured => {
+                .any(|(other, a)| other != index && crate::eval::mentions(a, param))
+                || (matches!(arg, Expr::FnDef(..)) && crate::eval::mentions(arg, param));
+            match operand {
+                Operand::Operator(operator) => {
+                    substitutions.push((param.clone(), operator.clone()))
+                }
+                Operand::Value(_) if primes(param) => {
+                    substitutions.push((param.clone(), arg.clone()))
+                }
+                Operand::Value(_) if captured => {
                     let fresh = crate::substitution::fresh_name(param, |candidate| {
-                        crate::eval::expr_references(body, candidate)
-                            || args
-                                .iter()
-                                .any(|a| crate::eval::expr_references(a, candidate))
+                        crate::eval::mentions(body, candidate)
+                            || args.iter().any(|a| crate::eval::mentions(a, candidate))
                             || params.contains(candidate)
                     });
                     substitutions.push((param.clone(), Expr::Var(fresh.clone())));
                     bindings.push((fresh, arg.clone()));
                 }
-                None => bindings.push((param.clone(), arg.clone())),
+                Operand::Value(_) => bindings.push((param.clone(), arg.clone())),
             }
         }
         let inlined = if substitutions.is_empty() {
@@ -416,7 +487,7 @@ impl Parser {
     }
 
     /// An argument that is an operator rather than a value: a `LAMBDA`, the name
-    /// of an operator with parameters (as the equivalent `LAMBDA`), or an operator
+    /// of an operator with parameters, one of a `LET` too (as the equivalent `LAMBDA`), or an operator
     /// of an `INSTANCE`, so that a call of the parameter it is passed for becomes a
     /// call of that operator. The name of a function defined at the top level is
     /// passed as itself too, so applying the parameter applies the function
@@ -439,15 +510,12 @@ impl Parser {
             }
             Expr::Var(name) if !self.let_scope.contains(name) => {
                 let (params, _) = self.fn_definitions.get(name)?;
-                (!params.is_empty()).then(|| {
-                    Expr::Lambda(
-                        params.clone(),
-                        Box::new(Expr::FnCall(
-                            name.clone(),
-                            params.iter().cloned().map(Expr::Var).collect(),
-                        )),
-                    )
-                })
+                (!params.is_empty()).then(|| as_lambda(name, params.clone()))
+            }
+            Expr::Var(name) => {
+                let (_, arity) = self.let_arities.iter().rfind(|(other, _)| other == name)?;
+                let params = (1..=*arity).map(|index| format!("p{index}").into());
+                (*arity > 0).then(|| as_lambda(name, params.collect()))
             }
             _ => None,
         }
@@ -1137,6 +1205,7 @@ impl Parser {
     /// declared `RECURSIVE` once in it, and every operator declared `RECURSIVE`
     /// is defined there with the arguments it is declared with.
     fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
+        let start = self.pos;
         let mut bindings = Vec::new();
         let mut defined: Vec<Arc<str>> = Vec::new();
         let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
@@ -1280,7 +1349,10 @@ impl Parser {
 
         self.expect(Token::Def)?;
         let body = self.parse_expr()?;
-        Ok((bindings, body))
+        let recursive: Vec<Arc<str>> = declared.into_iter().map(|(name, ..)| name).collect();
+        Ok(crate::substitution::naming_forward_uses(
+            bindings, body, &recursive, start,
+        ))
     }
 
     /// The argument count of the `LET` definition whose name was just read: the

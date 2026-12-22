@@ -830,7 +830,7 @@ THEN x' = 1 ELSE x' = 2";
             "the parameter b is renamed away from the argument b"
         );
         assert!(
-            mentions("Q", "v$0"),
+            mentions("Q", "v$$"),
             "the parameter v is renamed away from the LAMBDA's v"
         );
     }

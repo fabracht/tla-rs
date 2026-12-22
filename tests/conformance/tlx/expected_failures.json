@@ -90,13 +90,6 @@
   "issue": 552
  },
  {
-  "id": "CMP73B",
-  "tlc": "pass 225",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: `f` is used as a whole value in its own definition"
- },
- {
   "id": "CMP80Net",
   "tlc": "violation property",
   "observed": "error",
@@ -287,14 +280,6 @@
   "observed": "pass 3",
   "group": "runs without INIT or NEXT in the cfg (documented difference)",
   "reason": "runs without INIT or NEXT in the cfg (documented difference): tla-rs takes the definitions named Init and Next when the cfg names none; TLC reports that the cfg did not specify them"
- },
- {
-  "id": "L11",
-  "tlc": "pass 9",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Prop",
-  "issue": 434
  },
  {
   "id": "LF3",
@@ -518,21 +503,6 @@
  },
  {
   "id": "LzRecCycleNext",
-  "tlc": "error",
-  "observed": "memory",
-  "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
-  "flaky": true
- },
- {
-  "id": "LzRecTemporal",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: liveness_error: temporal operator <> (eventually) reached eval — wrap it in a definition and reference it via cfg PROPERTY (with --check-liveness), don't use it as a state predicate."
- },
- {
-  "id": "LzRecTemporalLoop",
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
