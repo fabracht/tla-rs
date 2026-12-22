@@ -393,7 +393,7 @@ Everything listed under **Fully Implemented** above parses and evaluates, with t
 
 ## Known Differences from TLC
 
-Current behavior where tla-rs and TLC disagree on the same input:
+Current behavior where tla-rs and TLC disagree on the same input. For the operators on `Nat` and `Int`, the case of [CONFORMANCE.md](CONFORMANCE.md#when-tla-rs-and-tlc-differ) that applies is "TLA+ or its grammar settles it": a set TLC cannot enumerate is a documented limit of TLC, so tla-rs keeps the right answer where it can compute it and reports an error where it cannot.
 
 | Input | tla-rs | TLC |
 |-------|--------|-----|
