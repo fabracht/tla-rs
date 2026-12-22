@@ -1579,3 +1579,115 @@ fn a_case_with_temporal_branches_in_the_specification_is_an_error() {
         }
     }
 }
+
+/// The recursion of a `LET` operator that goes through a quantifier, another operator, a
+/// `LET` of its own or an operator whose `LET` uses the same name. The verdicts are TLC's
+/// for the formula each expands to.
+#[test]
+fn a_recursive_let_operator_is_expanded_however_it_reaches_itself() {
+    let forall =
+        r"(LET RECURSIVE R(_) R(k) == IF k = 0 THEN @ ELSE \A j \in 0..(k - 1) : R(j) IN R(2))";
+    let exists =
+        r"(LET RECURSIVE R(_) R(k) == IF k = 0 THEN @ ELSE \E j \in 0..(k - 1) : R(j) IN R(2))";
+    let mutual = |from: usize| {
+        format!(
+            "(LET RECURSIVE R(_), Q(_) R(k) == IF k = 0 THEN @ ELSE Q(k - 1) \
+             Q(k) == IF k = 0 THEN [](x < 9) ELSE R(k - 1) IN R({from}))"
+        )
+    };
+    let nested = "(LET RECURSIVE R(_) \
+        R(k) == LET S(i) == IF i = 0 THEN @ ELSE R(i - 1) IN S(k) IN R(2))";
+    let captured = "(LET RECURSIVE R(_) \
+        R(k) == IF k = 0 THEN @ ELSE Wrap(R(k - 1), 1) IN R(2))";
+    let hidden = "(LET RECURSIVE R(_) \
+        R(k) == IF k = 0 THEN @ ELSE R(k - 1) S(i) == R(i) IN Wrap(S(2), 1))";
+    let condition = "(LET Zero(i) == i = 0 RECURSIVE R(_) \
+        R(k) == IF Zero(k) THEN @ ELSE R(k - 1) IN R(2))";
+    let wrap = "Wrap(p, n) == LET RECURSIVE R(_) R(k) == IF k = 0 THEN p ELSE R(k - 1) \
+        Q(k) == R(k) IN Q(n)";
+    let forms = [
+        ("LetForall", forall.to_string(), true),
+        ("LetExists", exists.to_string(), true),
+        ("LetMutualEven", mutual(4), true),
+        ("LetMutualOdd", mutual(3), false),
+        ("LetNested", nested.to_string(), true),
+        ("LetCaptured", captured.to_string(), true),
+        ("LetHidden", hidden.to_string(), true),
+        ("LetCondition", condition.to_string(), true),
+    ];
+    let cfg = "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n";
+    for (name, form, reaches_base) in forms {
+        for (role, fairness, property, holds) in [
+            (
+                "Assumed",
+                form.replace('@', "WF_v(Next)"),
+                "<>(x = 1 /\\ y = 1)".to_string(),
+                reaches_base,
+            ),
+            (
+                "Checked",
+                "WF_v(Next)".to_string(),
+                form.replace('@', "<>(x = 5)"),
+                !reaches_base,
+            ),
+        ] {
+            let name = format!("{name}{role}");
+            let module = recursive_module(&name, &fairness)
+                .replace("v == <<x, y>>\n", &format!("v == <<x, y>>\n{wrap}\n"))
+                .replace("Done ==", &format!("Prop == {property}\nDone =="));
+            let result = check_with_engine(&name, &module, Some(cfg));
+            match &result {
+                CheckResult::Ok(_) if holds => {}
+                CheckResult::LivenessViolation(..) if !holds => {}
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// An assumption that cannot be applied stops a run that checks a liveness property, with
+/// an error that names it, and not one that checks only safety properties, as in TLC.
+#[test]
+fn an_assumption_is_translated_only_when_a_liveness_property_is_checked() {
+    let constant = "must be constant, and it depends on the state";
+    for engine in ENGINES {
+        for (name, conjunct, shown, reason) in [
+            (
+                "StateDomain",
+                r"(\A i \in 0..x : <>(x = 1))",
+                r"\A i \in 0..x: <>(x = 1)",
+                constant,
+            ),
+            (
+                "StateFairness",
+                r"(\A i \in 0..x : WF_v(Next) \/ <>(x = 1))",
+                r"\A i \in 0..x: ",
+                constant,
+            ),
+            (
+                "RunDependent",
+                "[](TLCGet(\"level\") < 100)",
+                "[](TLCGet(\"level\") < 100)",
+                "depends on the run",
+            ),
+        ] {
+            let module = recursive_module(name, &format!("WF_v(Next) /\\ {conjunct}"))
+                .replace("EXTENDS Naturals", "EXTENDS Naturals, TLC")
+                .replace("Done ==", "Safe == [](x < 5)\nDone ==");
+            let cfg = |property: &str| {
+                format!("SPECIFICATION Spec\nPROPERTY {property}\nCHECK_DEADLOCK FALSE\n")
+            };
+            let result = check_with(engine, name, &module, Some(&cfg("Safe")));
+            assert!(matches!(result, CheckResult::Ok(_)), "{name}: {result:?}");
+            match check_with(engine, name, &module, Some(&cfg("Done"))) {
+                CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message)) => {
+                    assert!(
+                        message.contains(shown) && message.contains(reason),
+                        "{name}, {engine:?}: {message}"
+                    );
+                }
+                other => panic!("{name}, {engine:?}: {other:?}"),
+            }
+        }
+    }
+}

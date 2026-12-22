@@ -1220,62 +1220,53 @@ fn is_instance_fairness(expr: &Expr) -> bool {
 /// the operators it calls with constant arguments. An operator of an instance is not
 /// followed, and counts as more than fairness.
 pub(crate) fn becomes_fairness(expr: &Expr, vars: &[Arc<str>], defs: &DefinitionMap) -> bool {
-    FairnessWalk { vars, defs }.accepts(expr, &[], &mut BTreeSet::new())
+    selects_only_fairness(expr, vars, defs, &mut BTreeSet::new())
 }
 
-struct FairnessWalk<'a> {
-    vars: &'a [Arc<str>],
-    defs: &'a DefinitionMap,
-}
-
-impl FairnessWalk<'_> {
-    /// [`becomes_fairness`] of `expr` in the scope of `locals`, the operators of the
-    /// enclosing `LET`s; the bodies of the operators in `entered` are already walked.
-    fn accepts(
-        &self,
-        expr: &Expr,
-        locals: &[(Arc<str>, &Expr)],
-        entered: &mut BTreeSet<Arc<str>>,
-    ) -> bool {
-        let is_constant = |e: &Expr| !crate::eval::references_state(e, self.vars, self.defs);
-        match expr {
-            Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
-            Expr::Lit(Value::Bool(true)) => true,
-            Expr::And(l, r) => self.accepts(l, locals, entered) && self.accepts(r, locals, entered),
-            Expr::Forall(_, _, body) | Expr::Always(body) => self.accepts(body, locals, entered),
-            Expr::If(condition, then_branch, else_branch) => {
-                is_constant(condition)
-                    && self.accepts(then_branch, locals, entered)
-                    && self.accepts(else_branch, locals, entered)
-            }
-            Expr::Let(name, binding, body) => {
-                let bound = crate::eval::parameterized_let_op(binding)
-                    .map_or(binding.as_ref(), |(_, operator)| operator);
-                let mut scope = locals.to_vec();
-                scope.push((name.clone(), bound));
-                self.accepts(body, &scope, entered)
-            }
-            Expr::Var(name) => self.accepts_operator(name, locals, entered),
-            Expr::FnCall(name, args) => {
-                args.iter().all(is_constant) && self.accepts_operator(name, locals, entered)
-            }
-            _ => false,
+/// [`becomes_fairness`] in the scope of `defs`, the operators of the enclosing `LET`s
+/// included; the bodies of the operators in `entered` are already walked.
+fn selects_only_fairness(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &DefinitionMap,
+    entered: &mut BTreeSet<Arc<str>>,
+) -> bool {
+    let is_constant = |e: &Expr| !crate::eval::references_state(e, vars, defs);
+    match expr {
+        Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
+        Expr::Lit(Value::Bool(true)) => true,
+        Expr::And(l, r) => {
+            selects_only_fairness(l, vars, defs, entered)
+                && selects_only_fairness(r, vars, defs, entered)
         }
-    }
-
-    fn accepts_operator(
-        &self,
-        name: &Arc<str>,
-        locals: &[(Arc<str>, &Expr)],
-        entered: &mut BTreeSet<Arc<str>>,
-    ) -> bool {
-        let local = locals.iter().rev().find(|(local, _)| local == name);
-        let body = match (local, self.defs.get(name)) {
-            (Some((_, body)), _) => *body,
-            (None, Some((_, body))) => body.as_ref(),
-            (None, None) => return false,
-        };
-        !entered.insert(name.clone()) || self.accepts(body, locals, entered)
+        Expr::Forall(_, _, body) | Expr::Always(body) => {
+            selects_only_fairness(body, vars, defs, entered)
+        }
+        Expr::If(condition, then_branch, else_branch) => {
+            is_constant(condition)
+                && selects_only_fairness(then_branch, vars, defs, entered)
+                && selects_only_fairness(else_branch, vars, defs, entered)
+        }
+        Expr::Let(name, binding, body) => {
+            let (params, bound) =
+                crate::eval::parameterized_let_op(binding).unwrap_or_else(|| (Vec::new(), binding));
+            let mut scope = defs.clone();
+            scope.insert(name.clone(), (params, Arc::new(bound.clone())));
+            entered.remove(name);
+            selects_only_fairness(body, vars, &scope, entered)
+        }
+        Expr::Var(name) | Expr::FnCall(name, _) => {
+            let has_constant_arguments = match expr {
+                Expr::FnCall(_, args) => args.iter().all(is_constant),
+                _ => true,
+            };
+            has_constant_arguments
+                && defs.get(name).is_some_and(|(_, body)| {
+                    !entered.insert(name.clone())
+                        || selects_only_fairness(body, vars, defs, entered)
+                })
+        }
+        _ => false,
     }
 }
 
@@ -1436,7 +1427,7 @@ pub fn classify_property(
     mode: Classification,
 ) -> Result<Vec<PropertyPart>, String> {
     let normalizer = Normalizer::new(vars, defs, instances, mode);
-    let normalized = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
+    let normalized = normalizer.normalize(expr, defs, &mut Vec::new(), 0);
     if let Some(message) = normalizer.unsupported.take() {
         return Err(message);
     }
@@ -1529,8 +1520,6 @@ const REWRITING_EXPANDS_BOTH: &str = "; the legacy liveness engine expands both 
      `IF`, and the tableau engine only the one the constants select (`--liveness-engine \
      tableau`, MCP `liveness_engine: \"tableau\"`)";
 
-type LocalOperator = (Arc<str>, Vec<Arc<str>>, Expr);
-
 /// Rewrites a property into the shapes `classify_into` understands, preserving its
 /// meaning: operators and `LET` definitions whose bodies are temporal are inlined,
 /// `[][]P` and `<><>P` collapse, negation is pushed through `[]`, `<>`, `/\`, `\/`,
@@ -1546,7 +1535,9 @@ struct Normalizer<'a> {
     /// The constants, once they are known: a constant `IF` and the instances of a
     /// quantifier are then resolved, and recursive operators expanded in full.
     constants: Option<&'a Env>,
-    /// The operators whose bodies are being expanded, outermost first.
+    /// The operators whose bodies are being expanded, outermost first. An operator is
+    /// looked up in the `scope` its call is in: the definitions, and the operators of the
+    /// enclosing `LET`s, whose names are made distinct from every other in that scope.
     expanding: std::cell::RefCell<Vec<Arc<str>>>,
     expanded_nodes: std::cell::Cell<usize>,
     unsupported: std::cell::RefCell<Option<String>>,
@@ -1576,7 +1567,7 @@ impl<'a> Normalizer<'a> {
 
 impl Normalizer<'_> {
     fn inlined(&self, expr: &Expr) -> Result<Expr, String> {
-        let inlined = self.normalize(expr, &[], &mut Vec::new(), 0);
+        let inlined = self.normalize(expr, self.defs, &mut Vec::new(), 0);
         let unsupported = self.unsupported.take();
         match unsupported.or(self.unsupported_liveness.take()) {
             Some(message) => Err(message),
@@ -1586,42 +1577,43 @@ impl Normalizer<'_> {
 
     /// The value of `expr` when the constants are known and it depends on nothing
     /// else.
-    fn constant_value(&self, expr: &Expr) -> Option<Value> {
+    fn constant_value(&self, expr: &Expr, scope: &DefinitionMap) -> Option<Value> {
         let constants = self.constants?;
-        if self.refers_to_state(expr) {
+        if self.refers_to_state(expr, scope) {
             return None;
         }
-        crate::eval::eval(expr, &mut constants.clone(), self.defs).ok()
+        crate::eval::eval(expr, &mut constants.clone(), scope).ok()
     }
 
     /// `expr` as its value when that is known, so an argument does not grow with
     /// each call it is passed through.
-    fn as_constant(&self, expr: &Expr) -> Expr {
-        self.constant_value(expr)
+    fn as_constant(&self, expr: &Expr, scope: &DefinitionMap) -> Expr {
+        self.constant_value(expr, scope)
             .map_or_else(|| expr.clone(), Expr::Lit)
     }
 
-    /// Whether a call of the operator `name` inside its own body is left as it is.
-    fn defers(&self, name: &Arc<str>, calls_itself: impl FnOnce() -> bool) -> bool {
+    /// Whether a call of the operator `name`, whose body is `body`, inside its own body
+    /// is left as it is.
+    fn defers(&self, name: &Arc<str>, body: &Expr, scope: &DefinitionMap) -> bool {
         self.mode == Classification::Syntactic
             && self.constants.is_none()
             && self.expanding.borrow().contains(name)
-            && calls_itself()
+            && crate::eval::calls_itself(name, body, scope)
     }
 
     /// Whether `expr` still calls a temporal operator, as a recursive one does until
     /// the constants are known. A quantifier around anything else keeps its form,
     /// and its instances are built only where they are needed.
-    fn has_deferred_call(&self, expr: &Expr) -> bool {
+    fn has_deferred_call(&self, expr: &Expr, scope: &DefinitionMap) -> bool {
         crate::eval::refers_through_definitions(expr, &DefinitionMap::new(), &|e| match e {
-            Expr::Var(_) | Expr::FnCall(..) => crate::eval::defines_temporal(e, self.defs),
+            Expr::Var(_) | Expr::FnCall(..) => crate::eval::defines_temporal(e, scope),
             Expr::Let(_, binding, _) => crate::eval::parameterized_let_op(binding)
-                .is_some_and(|(_, body)| crate::eval::reaches_temporal(body, self.defs)),
+                .is_some_and(|(_, body)| crate::eval::reaches_temporal(body, scope)),
             Expr::QualifiedCall(instance, op, _) => self
                 .instance_definitions(instance)
                 .and_then(|(alias, defs)| {
                     let (_, body) = defs.get(&instance_key(&alias, op))?;
-                    let merged = crate::eval::with_instance_definitions(self.defs, &alias, &defs);
+                    let merged = crate::eval::with_instance_definitions(scope, &alias, &defs);
                     Some(crate::eval::reaches_temporal(body, &merged))
                 })
                 .unwrap_or(false),
@@ -1635,7 +1627,7 @@ impl Normalizer<'_> {
         &self,
         name: &Arc<str>,
         body: &Expr,
-        locals: &[LocalOperator],
+        scope: &DefinitionMap,
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Option<Expr> {
@@ -1644,7 +1636,7 @@ impl Normalizer<'_> {
         }
         let operator = || match name.split_once('!') {
             Some((alias, op)) => format!("{}!{op}", instance_display(alias)),
-            None => name.to_string(),
+            None => written_name(name).to_string(),
         };
         if self.mode == Classification::Syntactic && depth >= MAX_RECURSION_DEPTH {
             self.unsupported.replace(Some(format!(
@@ -1670,7 +1662,7 @@ impl Normalizer<'_> {
             return None;
         }
         self.expanding.borrow_mut().push(name.clone());
-        let inlined = self.normalize(body, locals, bound, depth + 1);
+        let inlined = self.normalize(body, scope, bound, depth + 1);
         self.expanding.borrow_mut().pop();
         Some(inlined)
     }
@@ -1680,7 +1672,7 @@ impl Normalizer<'_> {
     fn instances_of(
         &self,
         quantifier: &Expr,
-        locals: &[LocalOperator],
+        scope: &DefinitionMap,
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Option<Expr> {
@@ -1690,7 +1682,7 @@ impl Normalizer<'_> {
             }
             _ => return None,
         };
-        let Some(Value::Set(elements)) = self.constant_value(domain) else {
+        let Some(Value::Set(elements)) = self.constant_value(domain, scope) else {
             return None;
         };
         let universal = matches!(quantifier, Expr::Forall(..));
@@ -1700,7 +1692,7 @@ impl Normalizer<'_> {
             .filter_map(|element| {
                 let subs = [(var.clone(), Expr::Lit(element.clone()))];
                 let instance = crate::substitution::substitute_expr(body, &subs);
-                self.expand_body(&operator, &instance, locals, bound, depth)
+                self.expand_body(&operator, &instance, scope, bound, depth)
             })
             .reduce(|earlier, instance| {
                 if universal {
@@ -1715,25 +1707,25 @@ impl Normalizer<'_> {
     fn normalize(
         &self,
         expr: &Expr,
-        locals: &[LocalOperator],
+        scope: &DefinitionMap,
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Expr {
         stacker::maybe_grow(
             crate::eval::STACK_RED_ZONE,
             crate::eval::STACK_GROWTH,
-            || self.normalize_node(expr, locals, bound, depth),
+            || self.normalize_node(expr, scope, bound, depth),
         )
     }
 
     fn normalize_node(
         &self,
         expr: &Expr,
-        locals: &[LocalOperator],
+        scope: &DefinitionMap,
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Expr {
-        let recurse = |e: &Expr, bound: &mut Vec<Arc<str>>| self.normalize(e, locals, bound, depth);
+        let recurse = |e: &Expr, bound: &mut Vec<Arc<str>>| self.normalize(e, scope, bound, depth);
         if let Expr::LabeledAction(_, labeled) = expr
             && labels_temporal_formula(labeled)
         {
@@ -1750,15 +1742,17 @@ impl Normalizer<'_> {
                     Box::new(recurse(l, bound)),
                     Box::new(recurse(r, bound)),
                 )),
-                Expr::If(cond, then_branch, else_branch) => Some(match self.constant_value(cond) {
-                    Some(Value::Bool(true)) => recurse(then_branch, bound),
-                    Some(Value::Bool(false)) => recurse(else_branch, bound),
-                    _ => Expr::If(
-                        Box::new(recurse(cond, bound)),
-                        Box::new(recurse(then_branch, bound)),
-                        Box::new(recurse(else_branch, bound)),
-                    ),
-                }),
+                Expr::If(cond, then_branch, else_branch) => {
+                    Some(match self.constant_value(cond, scope) {
+                        Some(Value::Bool(true)) => recurse(then_branch, bound),
+                        Some(Value::Bool(false)) => recurse(else_branch, bound),
+                        _ => Expr::If(
+                            Box::new(recurse(cond, bound)),
+                            Box::new(recurse(then_branch, bound)),
+                            Box::new(recurse(else_branch, bound)),
+                        ),
+                    })
+                }
                 Expr::Always(inner) | Expr::Eventually(inner) => {
                     let inner = recurse(inner, bound);
                     Some(match expr {
@@ -1778,11 +1772,11 @@ impl Normalizer<'_> {
             Expr::Or(l, r) => Expr::Or(Box::new(recurse(l, bound)), Box::new(recurse(r, bound))),
             Expr::Implies(l, r) => {
                 let (guard, body) = (recurse(l, bound), recurse(r, bound));
-                self.guarded(guard, body)
+                self.guarded(guard, body, scope)
             }
             Expr::Not(inner) => {
                 if let Expr::If(cond, then_branch, else_branch) = inner.as_ref()
-                    && !self.refers_to_state(cond)
+                    && !self.refers_to_state(cond, scope)
                 {
                     let branches = Expr::If(
                         cond.clone(),
@@ -1805,12 +1799,12 @@ impl Normalizer<'_> {
                     return expr.clone();
                 }
                 let cond = recurse(cond, bound);
-                if self.refers_to_state(&cond) {
+                if self.refers_to_state(&cond, scope) {
                     return Expr::If(Box::new(cond), Box::new(then_branch), Box::new(else_branch));
                 }
                 Expr::And(
-                    Box::new(self.guarded(cond.clone(), then_branch)),
-                    Box::new(self.guarded(Expr::Not(Box::new(cond)), else_branch)),
+                    Box::new(self.guarded(cond.clone(), then_branch, scope)),
+                    Box::new(self.guarded(Expr::Not(Box::new(cond)), else_branch, scope)),
                 )
             }
             Expr::Always(inner) => always(recurse(inner, bound)),
@@ -1819,9 +1813,9 @@ impl Normalizer<'_> {
                 Expr::LeadsTo(Box::new(recurse(l, bound)), Box::new(recurse(r, bound)))
             }
             Expr::Forall(_, _, body) | Expr::Exists(_, _, body)
-                if self.constants.is_some() && self.has_deferred_call(body) =>
+                if self.constants.is_some() && self.has_deferred_call(body, scope) =>
             {
-                self.instances_of(expr, locals, bound, depth)
+                self.instances_of(expr, scope, bound, depth)
                     .unwrap_or_else(|| expr.clone())
             }
             Expr::Forall(var, domain, body) | Expr::Exists(var, domain, body) => {
@@ -1837,19 +1831,26 @@ impl Normalizer<'_> {
             Expr::Let(name, binding, body) => {
                 let inlined = match crate::eval::parameterized_let_op(binding) {
                     Some((params, op_body)) => {
-                        let mut scope = locals.to_vec();
-                        scope.push((name.clone(), params, op_body.clone()));
-                        let inlined = self.normalize(body, &scope, bound, depth);
+                        if let Some(renamed) =
+                            crate::substitution::rename_let_operators(expr, &|operator| {
+                                scope.contains_key(operator)
+                            })
+                        {
+                            return recurse(&renamed, bound);
+                        }
+                        let mut inner = scope.clone();
+                        inner.insert(name.clone(), (params, Arc::new(op_body.clone())));
+                        let inlined = self.normalize(body, &inner, bound, depth);
                         let rebind =
                             |leaf: Expr| Expr::Let(name.clone(), binding.clone(), Box::new(leaf));
                         wrap_non_temporal(inlined, &rebind)
                     }
-                    None if crate::eval::reaches_temporal(body, self.defs)
-                        || crate::eval::reaches_temporal(binding, self.defs) =>
+                    None if crate::eval::reaches_temporal(body, scope)
+                        || crate::eval::reaches_temporal(binding, scope) =>
                     {
-                        let subs = [(name.clone(), self.as_constant(binding))];
+                        let subs = [(name.clone(), self.as_constant(binding, scope))];
                         let body = crate::substitution::substitute_expr(body, &subs);
-                        self.normalize(&body, locals, bound, depth)
+                        self.normalize(&body, scope, bound, depth)
                     }
                     None => return expr.clone(),
                 };
@@ -1860,12 +1861,12 @@ impl Normalizer<'_> {
                 }
             }
             Expr::Var(name) if !bound.contains(name) => {
-                self.inline(expr, name, &[], locals, bound, depth)
+                self.inline(expr, name, &[], scope, bound, depth)
             }
             Expr::FnCall(name, args) if !bound.contains(name) => {
-                self.inline(expr, name, args, locals, bound, depth)
+                self.inline(expr, name, args, scope, bound, depth)
             }
-            Expr::QualifiedCall(..) => self.inline_qualified(expr, locals, bound, depth),
+            Expr::QualifiedCall(..) => self.inline_qualified(expr, scope, bound, depth),
             _ => expr.clone(),
         }
     }
@@ -1873,7 +1874,7 @@ impl Normalizer<'_> {
     fn inline_qualified(
         &self,
         call: &Expr,
-        locals: &[LocalOperator],
+        scope: &DefinitionMap,
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Expr {
@@ -1905,10 +1906,8 @@ impl Normalizer<'_> {
         if params.len() != args.len() {
             return call.clone();
         }
-        let merged = crate::eval::with_instance_definitions(self.defs, &alias, &instance_defs);
-        if !crate::eval::reaches_temporal(body, &merged)
-            || self.defers(&key, || crate::eval::calls_itself(&key, body, &merged))
-        {
+        let merged = crate::eval::with_instance_definitions(scope, &alias, &instance_defs);
+        if !crate::eval::reaches_temporal(body, &merged) || self.defers(&key, body, &merged) {
             return call.clone();
         }
         if !self.instances.renaming_variables.contains(&alias) {
@@ -1952,10 +1951,10 @@ impl Normalizer<'_> {
         let arguments: Vec<(Arc<str>, Expr)> = params
             .iter()
             .cloned()
-            .zip(args.iter().map(|arg| self.as_constant(arg)))
+            .zip(args.iter().map(|arg| self.as_constant(arg, scope)))
             .collect();
         let body = crate::substitution::substitute_expr(&body, &arguments);
-        self.expand_body(&key, &body, locals, bound, depth)
+        self.expand_body(&key, &body, scope, bound, depth)
             .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
             .unwrap_or_else(|| call.clone())
     }
@@ -1980,53 +1979,43 @@ impl Normalizer<'_> {
         }
     }
 
-    /// The body of the operator `name` applied to `args`, when that body is
-    /// temporal; otherwise the call is left for the evaluator.
+    /// The body of the operator `name` of `scope`, a definition or one a `LET` declares,
+    /// applied to `args`, when that body is temporal; otherwise the call is left for the
+    /// evaluator.
     fn inline(
         &self,
         call: &Expr,
         name: &Arc<str>,
         args: &[Expr],
-        locals: &[LocalOperator],
+        scope: &DefinitionMap,
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Expr {
         if self.stops_at(depth) {
             return call.clone();
         }
-        let local = locals.iter().rev().find(|(n, _, _)| n == name);
-        let (params, body) = match local {
-            Some((_, params, body)) => (params.clone(), body.clone()),
-            None => match self.defs.get(name) {
-                Some((params, body)) => (params.clone(), (**body).clone()),
-                None => return call.clone(),
-            },
-        };
-        if params.len() != args.len() {
+        let Some((params, body)) = scope.get(name) else {
             return call.clone();
-        }
-        let recursive = local.is_none()
-            && crate::eval::calls_itself(name, &body, self.defs)
-            && !crate::eval::defines_temporal(&body, self.defs);
-        let calls_itself = || match local {
-            Some(_) => names_operator(&body, name),
-            None => crate::eval::calls_itself(name, &body, self.defs),
         };
-        if recursive || self.defers(name, calls_itself) {
+        if params.len() != args.len() || self.defers(name, body, scope) {
             return call.clone();
         }
         let subs: Vec<(Arc<str>, Expr)> = params
-            .into_iter()
-            .zip(args.iter().map(|arg| self.as_constant(arg)))
+            .iter()
+            .cloned()
+            .zip(args.iter().map(|arg| self.as_constant(arg, scope)))
             .collect();
-        let body = crate::substitution::substitute_expr(&body, &subs);
-        if local.is_none() && !crate::eval::reaches_temporal(&body, self.defs) {
+        let applied = crate::substitution::substitute_expr(body, &subs);
+        let is_temporal = if crate::eval::calls_itself(name, body, scope) {
+            crate::eval::defines_temporal(&applied, scope)
+        } else {
+            crate::eval::reaches_temporal(&applied, scope)
+        };
+        if !is_temporal {
             return call.clone();
         }
-        self.expand_body(name, &body, locals, bound, depth)
-            .filter(|inlined| {
-                local.is_some() || self.constants.is_some() || has_temporal_operator(inlined)
-            })
+        self.expand_body(name, &applied, scope, bound, depth)
+            .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
             .unwrap_or_else(|| call.clone())
     }
 
@@ -2039,7 +2028,7 @@ impl Normalizer<'_> {
         }
         match expr {
             Expr::Forall(var, domain, body) | Expr::Exists(var, domain, body) => {
-                if self.refers_to_state(domain) {
+                if self.refers_to_state(domain, self.defs) {
                     return Err(format!(
                         "a quantifier `{var} \\in ..` around a temporal formula must range over a \
                          set that does not depend on the state"
@@ -2067,17 +2056,17 @@ impl Normalizer<'_> {
         }
     }
 
-    fn refers_to_state(&self, expr: &Expr) -> bool {
-        crate::eval::references_state(expr, self.vars, self.defs)
+    fn refers_to_state(&self, expr: &Expr, scope: &DefinitionMap) -> bool {
+        crate::eval::references_state(expr, self.vars, scope)
     }
 
     /// `guard => body`, with a guard that refers to no state variable pushed inside
     /// the temporal operators of `body` (it has the same value in every state).
-    fn guarded(&self, guard: Expr, body: Expr) -> Expr {
+    fn guarded(&self, guard: Expr, body: Expr, scope: &DefinitionMap) -> Expr {
         let implies = |g: Expr, b: Expr| Expr::Implies(Box::new(g), Box::new(b));
         if !has_temporal_operator(&body)
             || has_temporal_operator(&guard)
-            || self.refers_to_state(&guard)
+            || self.refers_to_state(&guard, scope)
         {
             return implies(guard, body);
         }
@@ -2085,13 +2074,10 @@ impl Normalizer<'_> {
     }
 }
 
-/// Whether `expr` names `operator`, alone or in a call.
-fn names_operator(expr: &Expr, operator: &Arc<str>) -> bool {
-    crate::eval::refers_through_definitions(
-        expr,
-        &DefinitionMap::new(),
-        &|e| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator),
-    )
+/// The name an operator a `LET` declares has in the module, before
+/// [`rename_let_operators`](crate::substitution::rename_let_operators).
+fn written_name(name: &str) -> &str {
+    name.split_once('$').map_or(name, |(written, _)| written)
 }
 
 /// How many nodes `expr` has, counting no further than `limit`.

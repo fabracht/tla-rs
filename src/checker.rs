@@ -1080,11 +1080,10 @@ fn with_infinite_integers(domains: &Env) -> Env {
     infinite
 }
 
+/// Whether some liveness property is checked. Without one, the fairness and the other
+/// temporal formulas the specification assumes are not needed, and not evaluated.
 fn needs_liveness_check(spec: &Spec, config: &CheckerConfig) -> bool {
-    config.check_liveness
-        && (!spec.fairness.is_empty()
-            || !spec.liveness_properties.is_empty()
-            || !spec.quantified_fairness.is_empty())
+    config.check_liveness && !spec.liveness_properties.is_empty()
 }
 
 /// The error [`check`] would report as `liveness_property_error`, found without a
@@ -1407,8 +1406,14 @@ fn check_prepared(
     let mut action_properties: Vec<ActionPropertyCheck> = Vec::new();
     for property in &spec.safety_properties {
         if let SafetyProperty::Action { name, formula } = property
-            && let Err(e) =
-                expand_action_property(name, formula, &domains, &defs, &mut action_properties)
+            && let Err(e) = expand_action_property(
+                name,
+                formula,
+                &spec.vars,
+                &domains,
+                &defs,
+                &mut action_properties,
+            )
         {
             return CheckResult::InitError(e);
         }
@@ -2502,16 +2507,17 @@ struct ActionPropertyCheck {
 fn expand_action_property(
     name: &Arc<str>,
     formula: &Expr,
+    vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
     out: &mut Vec<ActionPropertyCheck>,
 ) -> Result<(), EvalError> {
     match formula {
         Expr::Forall(var, domain, body) => {
-            for element in quantifier_elements(domain, domains, defs)? {
+            for element in quantifier_elements(domain, vars, domains, defs)? {
                 let subs = [(var.clone(), Expr::Lit(element))];
                 let concrete = crate::substitution::substitute_expr(body, &subs);
-                expand_action_property(name, &concrete, domains, defs, out)?;
+                expand_action_property(name, &concrete, vars, domains, defs, out)?;
             }
             Ok(())
         }
@@ -3825,6 +3831,7 @@ fn check_liveness_properties(
         expand_liveness(
             &property.name,
             &property.formula,
+            &spec.vars,
             domains,
             defs,
             &mut liveness_properties,
@@ -3875,24 +3882,34 @@ struct TableauProperty {
 /// `CASE` with a fairness condition in a branch, must not pass as.
 fn translate_assumptions(spec: &Spec, domains: &Env, defs: &Definitions) -> Result<(), String> {
     let assumptions = behavior_assumptions(spec, domains, defs)
-        .map_err(|e| format!("SPECIFICATION: {}", format_eval_error(&e)))?
+        .map_err(|e| format_eval_error(&e))?
         .formulas;
     let mut atoms = crate::ltl::AtomTable::new();
-    let mut domain =
-        |set: &Expr| quantifier_elements(set, domains, defs).map_err(|e| format_eval_error(&e));
+    let mut domain = |set: &Expr| {
+        quantifier_elements(set, &spec.vars, domains, defs).map_err(|e| format_eval_error(&e))
+    };
     let mut builder = crate::ltl::Builder {
         atoms: &mut atoms,
         defs,
         domain: &mut domain,
     };
     for assumption in &assumptions {
-        builder.build(assumption, true).map_err(assumption_error)?;
+        builder
+            .build(&assumption.formula, true)
+            .map_err(|e| assumption_error(assumption.conjunct, &e))?;
     }
     Ok(())
 }
 
-fn assumption_error(message: String) -> String {
-    format!("the temporal conjuncts of the specification: {message}")
+const SHOWN_CONJUNCT_LENGTH: usize = 160;
+
+fn assumption_error(conjunct: &Expr, message: &str) -> String {
+    let written = crate::eval::format_expr_brief(conjunct);
+    let mut shown: String = written.chars().take(SHOWN_CONJUNCT_LENGTH).collect();
+    if shown.len() < written.len() {
+        shown.push_str("...");
+    }
+    format!("the temporal conjunct `{shown}` of the specification cannot be applied: {message}")
 }
 
 /// The tableau formulas of the liveness properties, built before the state search
@@ -3906,7 +3923,7 @@ fn tableau_properties(
     defs: &Definitions,
 ) -> Result<Vec<TableauProperty>, String> {
     let assumptions = behavior_assumptions(spec, domains, defs)
-        .map_err(|e| format!("SPECIFICATION: {}", format_eval_error(&e)))?
+        .map_err(|e| format_eval_error(&e))?
         .formulas;
     let instances = loaded_instances();
     spec.liveness_properties
@@ -3931,7 +3948,8 @@ fn tableau_properties(
             };
             let mut atoms = crate::ltl::AtomTable::new();
             let mut domain = |set: &Expr| {
-                quantifier_elements(set, domains, defs).map_err(|e| format_eval_error(&e))
+                quantifier_elements(set, &spec.vars, domains, defs)
+                    .map_err(|e| format_eval_error(&e))
             };
             let mut builder = crate::ltl::Builder {
                 atoms: &mut atoms,
@@ -3940,7 +3958,11 @@ fn tableau_properties(
             };
             let mut conjuncts = vec![builder.build(&formula, false).map_err(describe)?];
             for assumption in &assumptions {
-                conjuncts.push(builder.build(assumption, true).map_err(assumption_error)?);
+                conjuncts.push(
+                    builder
+                        .build(&assumption.formula, true)
+                        .map_err(|e| assumption_error(assumption.conjunct, &e))?,
+                );
             }
             let violation = crate::ltl_check::compile(&crate::ltl::Ltl::And(conjuncts), &atoms)
                 .map_err(describe)?;
@@ -4006,11 +4028,21 @@ fn tableau_liveness(
     Ok(LivenessCheckOutcome::Ok)
 }
 
+/// The values of the set `domain` a quantifier around a temporal formula ranges over,
+/// which is fixed at the start of the behavior.
 fn quantifier_elements(
     domain: &Expr,
+    vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<Value>, EvalError> {
+    if crate::eval::references_state(domain, vars, defs) {
+        return Err(EvalError::domain_error(format!(
+            "the set `{}` a quantifier around a temporal formula ranges over must be constant, \
+             and it depends on the state",
+            crate::eval::format_expr_brief(domain)
+        )));
+    }
     let mut env = domains.clone();
     match eval(domain, &mut env, defs)? {
         Value::Set(set) => Ok(set.iter().cloned().collect()),
@@ -4022,9 +4054,15 @@ fn quantifier_elements(
 
 /// What the specification assumes of its behaviors: the fairness conditions, which
 /// the search for fair cycles applies, and every other temporal formula.
-struct BehaviorAssumptions {
+struct BehaviorAssumptions<'a> {
     fairness: Vec<crate::ast::FairnessConstraint>,
-    formulas: Vec<Expr>,
+    formulas: Vec<Assumption<'a>>,
+}
+
+/// A temporal formula the specification assumes, with the conjunct it comes from.
+struct Assumption<'a> {
+    conjunct: &'a Expr,
+    formula: Expr,
 }
 
 /// The instances [`prepare_spec`] resolved, as the expansion of temporal operators
@@ -4046,35 +4084,54 @@ fn loaded_instances() -> crate::ast::InstanceDefinitions {
 /// The specification's temporal conjuncts once the constants are known: the
 /// fairness conditions a constant `IF`, a quantifier or a recursive operator selects
 /// are fairness as the ones written as conjuncts are, and what remains is left whole.
-fn behavior_assumptions(
-    spec: &Spec,
+fn behavior_assumptions<'a>(
+    spec: &'a Spec,
     domains: &Env,
     defs: &Definitions,
-) -> Result<BehaviorAssumptions, EvalError> {
-    use crate::ast::FairnessConstraint;
-
-    fn push_new<T: PartialEq>(items: &mut Vec<T>, item: T) {
-        if !items.contains(&item) {
-            items.push(item);
-        }
-    }
-
+) -> Result<BehaviorAssumptions<'a>, EvalError> {
     let mut fairness = expand_fairness(spec, domains, defs)?;
-    let mut formulas = Vec::new();
+    let mut formulas: Vec<Assumption<'a>> = Vec::new();
     if spec.temporal_assumptions.is_empty() {
         return Ok(BehaviorAssumptions { fairness, formulas });
     }
     let instances = loaded_instances();
+    for conjunct in &spec.temporal_assumptions {
+        let left_over = split_assumption(conjunct, spec, domains, defs, &instances, &mut fairness)
+            .map_err(|e| {
+                EvalError::domain_error(assumption_error(conjunct, &format_eval_error(&e)))
+            })?;
+        for formula in left_over {
+            if !formulas.iter().any(|known| known.formula == formula) {
+                formulas.push(Assumption { conjunct, formula });
+            }
+        }
+    }
+    Ok(BehaviorAssumptions { fairness, formulas })
+}
+
+/// Adds the fairness conditions `conjunct` holds to `fairness`, and returns the
+/// formulas it leaves over.
+fn split_assumption(
+    conjunct: &Expr,
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+    instances: &crate::ast::InstanceDefinitions,
+    fairness: &mut Vec<crate::ast::FairnessConstraint>,
+) -> Result<Vec<Expr>, EvalError> {
+    use crate::ast::FairnessConstraint;
+
     let expand = |formula: &Expr| {
-        crate::ast::expand_temporal_recursion(formula, &spec.vars, defs, &instances, domains)
+        crate::ast::expand_temporal_recursion(formula, &spec.vars, defs, instances, domains)
             .map_err(EvalError::domain_error)
     };
-    let mut pending = spec
-        .temporal_assumptions
-        .iter()
-        .rev()
-        .map(expand)
-        .collect::<Result<Vec<Expr>, EvalError>>()?;
+    let mut push_fairness = |constraint: FairnessConstraint| {
+        if !fairness.contains(&constraint) {
+            fairness.push(constraint);
+        }
+    };
+    let mut left_over = Vec::new();
+    let mut pending = vec![expand(conjunct)?];
     while let Some(formula) = pending.pop() {
         match formula {
             Expr::And(l, r) => pending.extend([*r, *l]),
@@ -4091,14 +4148,13 @@ fn behavior_assumptions(
                 }
             }
             Expr::WeakFairness(subscript, action) => {
-                push_new(&mut fairness, FairnessConstraint::Weak(*subscript, *action))
+                push_fairness(FairnessConstraint::Weak(*subscript, *action))
             }
-            Expr::StrongFairness(subscript, action) => push_new(
-                &mut fairness,
-                FairnessConstraint::Strong(*subscript, *action),
-            ),
+            Expr::StrongFairness(subscript, action) => {
+                push_fairness(FairnessConstraint::Strong(*subscript, *action))
+            }
             Expr::Forall(var, domain, body) => {
-                for element in quantifier_elements(&domain, domains, defs)?
+                for element in quantifier_elements(&domain, &spec.vars, domains, defs)?
                     .into_iter()
                     .rev()
                 {
@@ -4109,18 +4165,18 @@ fn behavior_assumptions(
             Expr::Exists(ref var, ref domain, ref body)
                 if crate::ast::has_temporal_operator(body) =>
             {
-                match quantifier_elements(domain, domains, defs)?.as_slice() {
+                match quantifier_elements(domain, &spec.vars, domains, defs)?.as_slice() {
                     [only] => {
                         let subs = [(var.clone(), Expr::Lit(only.clone()))];
                         pending.push(expand(&crate::substitution::substitute_expr(body, &subs))?);
                     }
-                    _ => push_new(&mut formulas, formula),
+                    _ => left_over.push(formula),
                 }
             }
-            other => push_new(&mut formulas, other),
+            other => left_over.push(other),
         }
     }
-    Ok(BehaviorAssumptions { fairness, formulas })
+    Ok(left_over)
 }
 
 fn expand_fairness(
@@ -4131,7 +4187,7 @@ fn expand_fairness(
     let mut fairness = spec.fairness.clone();
     let mut pending = spec.quantified_fairness.clone();
     while let Some((var, domain, body)) = pending.pop() {
-        for element in quantifier_elements(&domain, domains, defs)? {
+        for element in quantifier_elements(&domain, &spec.vars, domains, defs)? {
             let subs = [(var.clone(), Expr::Lit(element))];
             let concrete = crate::substitution::substitute_expr(&body, &subs);
             crate::ast::collect_temporal(
@@ -4152,13 +4208,14 @@ fn expand_fairness(
 fn expand_liveness(
     name: &Arc<str>,
     formula: &Expr,
+    vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
     out: &mut Vec<(Arc<str>, Expr)>,
 ) -> Result<(), EvalError> {
     match formula {
         Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
-            for element in quantifier_elements(domain, domains, defs)? {
+            for element in quantifier_elements(domain, vars, domains, defs)? {
                 let subs = [(var.clone(), Expr::Lit(element))];
                 let concrete = crate::substitution::substitute_expr(body, &subs);
                 let mut instances = Vec::new();
@@ -4170,7 +4227,7 @@ fn expand_liveness(
                     &mut Vec::new(),
                 );
                 for instance in &instances {
-                    expand_liveness(name, instance, domains, defs, out)?;
+                    expand_liveness(name, instance, vars, domains, defs, out)?;
                 }
             }
             Ok(())

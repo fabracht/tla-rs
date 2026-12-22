@@ -48,7 +48,74 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format_expr_brief(d),
             format_expr_brief(b)
         ),
+        Expr::Implies(l, r) => format!("{} => {}", format_operand(l), format_operand(r)),
+        Expr::Equiv(l, r) => format!("{} <=> {}", format_operand(l), format_operand(r)),
+        Expr::LeadsTo(l, r) => format!("{} ~> {}", format_operand(l), format_operand(r)),
+        Expr::Always(e) => format!("[]{}", format_operand(e)),
+        Expr::Eventually(e) => format!("<>{}", format_operand(e)),
+        Expr::EnabledOp(e) => format!("ENABLED {}", format_operand(e)),
+        Expr::BoxAction(a, v) => format!("[{}]_{}", format_expr_brief(a), format_operand(v)),
+        Expr::DiamondAction(a, v) => {
+            format!("<<{}>>_{}", format_expr_brief(a), format_operand(v))
+        }
+        Expr::WeakFairness(v, a) => {
+            format!("WF_{}({})", format_operand(v), format_expr_brief(a))
+        }
+        Expr::StrongFairness(v, a) => {
+            format!("SF_{}({})", format_operand(v), format_expr_brief(a))
+        }
+        Expr::LabeledAction(name, _) => name.to_string(),
+        Expr::If(c, t, e) => format!(
+            "IF {} THEN {} ELSE {}",
+            format_expr_brief(c),
+            format_expr_brief(t),
+            format_expr_brief(e)
+        ),
+        Expr::Case(branches) => {
+            let branches: Vec<_> = branches
+                .iter()
+                .map(|(guard, value)| {
+                    format!("{} -> {}", format_operand(guard), format_operand(value))
+                })
+                .collect();
+            format!("CASE {}", branches.join(" [] "))
+        }
+        Expr::SetRange(l, r) => format!("{}..{}", format_operand(l), format_operand(r)),
+        Expr::SeqSet(e) => format!("Seq({})", format_expr_brief(e)),
+        Expr::TLCGet(e) => format!("TLCGet({})", format_expr_brief(e)),
+        Expr::SetEnum(elements) => format!("{{{}}}", format_list(elements)),
+        Expr::TupleLit(elements) => format!("<<{}>>", format_list(elements)),
         _ => "(complex)".to_string(),
+    }
+}
+
+fn format_list(exprs: &[Expr]) -> String {
+    let formatted: Vec<_> = exprs.iter().map(format_expr_brief).collect();
+    formatted.join(", ")
+}
+
+/// `expr` as an operand, in parentheses when it is itself an infix or open-ended form.
+fn format_operand(expr: &Expr) -> String {
+    let formatted = format_expr_brief(expr);
+    match expr {
+        Expr::Var(_)
+        | Expr::Lit(_)
+        | Expr::Prime(_)
+        | Expr::FnCall(..)
+        | Expr::FnApp(..)
+        | Expr::Always(_)
+        | Expr::Eventually(_)
+        | Expr::BoxAction(..)
+        | Expr::DiamondAction(..)
+        | Expr::WeakFairness(..)
+        | Expr::StrongFairness(..)
+        | Expr::LabeledAction(..)
+        | Expr::SetEnum(_)
+        | Expr::TupleLit(_)
+        | Expr::SeqSet(_)
+        | Expr::TLCGet(_) => formatted,
+        _ if formatted == "(complex)" => formatted,
+        _ => format!("({formatted})"),
     }
 }
 
