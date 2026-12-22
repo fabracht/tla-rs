@@ -1285,3 +1285,7 @@ Inv == ~IsFiniteSet([Nat -> [a : SUBSET (1..70), b : {1}]]) /\ ~IsFiniteSet([Nat
 Inv == ~IsFiniteSet([Nat -> (SUBSET (1..70)) \cup {5}])
 ---- violated (TLC error)
 Inv == {s \in SUBSET (1..40) : 1 \in s} = {}
+---- holds (TLC holds)
+Inv == [[1..70 -> BOOLEAN] -> {}] = {} /\ {<<>>} \subseteq [[[1..70 -> BOOLEAN] -> {}] -> 1..30]
+---- error (TLC error)
+Inv == [{n \in Nat : n > 200} -> {}] = {}

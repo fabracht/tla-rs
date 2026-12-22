@@ -392,7 +392,7 @@ pub(crate) fn functions(domain: Value, codomain: Value) -> Result<Value> {
     if is_empty(&domain) {
         return Ok(Value::set([Value::tuple(Vec::new())].into()));
     }
-    if is_empty(&codomain) && is_infinite_set(&domain) {
+    if is_empty(&codomain) && has_an_element(&domain) {
         return Ok(Value::set(BTreeSet::new()));
     }
     match (domain, codomain) {
@@ -910,7 +910,7 @@ pub(crate) fn size(set: &Value) -> Option<usize> {
         Value::Set(elements) => Some(elements.len()),
         Value::LazySet(lazy) => one_level(|| match lazy.as_ref() {
             LazySet::Functions(domain, codomain) => match size(codomain)? {
-                0 => is_infinite_set(domain).then_some(0),
+                0 => has_an_element(domain).then_some(0),
                 1 => Some(1),
                 images => function_count(size(domain)?, images),
             },
