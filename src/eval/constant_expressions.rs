@@ -751,6 +751,19 @@ mod tests {
         )
     }
 
+    /// `[i \in 0..3 |-> CHOOSE m \in {n \in domain : n > 5} : TRUE]`
+    fn least_above_five(domain: Expr) -> Expr {
+        Expr::FnDef(
+            name("i"),
+            Box::new(up_to(3)),
+            Box::new(Expr::Choose(
+                name("m"),
+                Box::new(above(domain)),
+                Box::new(Expr::Lit(Value::Bool(true))),
+            )),
+        )
+    }
+
     #[test]
     fn a_value_found_by_enumerating_nat_is_not_kept() {
         let defs = Definitions::from([(name("S"), definition(above(var("Nat"))))]);
@@ -765,20 +778,9 @@ mod tests {
 
     #[test]
     fn a_function_whose_values_enumerate_nat_is_not_kept() {
-        let least = |domain: Expr| {
-            Expr::FnDef(
-                name("i"),
-                Box::new(up_to(3)),
-                Box::new(Expr::Choose(
-                    name("m"),
-                    Box::new(above(domain)),
-                    Box::new(Expr::Lit(Value::Bool(true))),
-                )),
-            )
-        };
         let defs = Definitions::from([
-            (name("F"), definition(least(up_to(9)))),
-            (name("G"), definition(least(var("Nat")))),
+            (name("F"), definition(least_above_five(up_to(9)))),
+            (name("G"), definition(least_above_five(var("Nat")))),
         ]);
         assert_eq!(evaluations_with_nat(&at_one("F"), &defs, 4), 2);
         assert_eq!(evaluations_with_nat(&at_one("G"), &defs, 4), 4);
@@ -786,14 +788,7 @@ mod tests {
 
     #[test]
     fn reusing_a_value_of_a_function_repeats_its_enumerations() {
-        let defs = Definitions::from([(
-            name("G"),
-            definition(Expr::FnDef(
-                name("i"),
-                Box::new(up_to(3)),
-                Box::new(Expr::Cardinality(Box::new(above(var("Nat"))))),
-            )),
-        )]);
+        let defs = Definitions::from([(name("G"), definition(least_above_five(var("Nat"))))]);
         let mut env = Env::new();
         crate::stdlib::load_module("Naturals", &mut env);
         crate::eval::recursive::with_function(&name("G"), &defs, || {
