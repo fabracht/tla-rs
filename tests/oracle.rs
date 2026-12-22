@@ -1449,6 +1449,22 @@ fn test_equality_binds_unbound_prime() {
     }
 }
 
+/// `=` is symmetric, so `0 = x` in `Init` and `x + 1 = x'` in `Next` assign the
+/// variable as `x = 0` and `x' = x + 1` do (#586). TLC assigns only the left operand
+/// (Specifying Systems, page 238) and errors on both; with the operands swapped it
+/// finds the same 3 distinct states.
+#[test]
+fn test_equality_assigns_a_right_hand_prime() {
+    for (inference, result) in
+        check_on_both_engines("test_cases/should_pass/equality_assigns_right_prime.tla")
+    {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "inference={inference}: `x + 1 = x'` is `x' = x + 1`, got: {result:?}"
+        );
+    }
+}
+
 /// An indexed assignment followed by a whole-variable assignment to the same
 /// variable — `f'[1] = 5 /\ f' = g` — must let the whole assignment be
 /// authoritative: `f' = g` (when `g[1] = 5`), not the partial value the indexed
