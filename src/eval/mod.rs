@@ -11,6 +11,7 @@ mod enumerate;
 mod error;
 mod global_state;
 mod helpers;
+mod infinite_sets;
 mod init;
 mod recursive;
 mod state;
@@ -55,8 +56,8 @@ pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
     resolved_instance_def_names, resolved_instance_definitions, resolved_instance_vars,
     set_checker_level, set_enum_caps, set_parameterized_instances, set_random_seed,
-    set_resolved_instance_vars, set_resolved_instances, set_substituted_constants,
-    set_symbolic_integers, symbolic_integers, update_checker_stats,
+    set_resolved_instance_vars, set_resolved_instances, set_symbolic_integers, symbolic_integers,
+    update_checker_stats,
 };
 #[cfg(feature = "profiling")]
 pub use self::global_state::{
@@ -76,15 +77,15 @@ pub(crate) use self::ast_utils::{
     references_state_through, refers_through_definitions, refers_to_let_instance,
     uses_run_dependent_builtin,
 };
-pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
     evaluate_trace_at, loaded_instances, loads_tlcext, track_trace, with_state_vars,
 };
 pub(crate) use self::global_state::{
-    set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run, without_effects,
+    set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
 };
-pub(crate) use self::helpers::eval_set;
+pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
+pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 
@@ -609,25 +610,35 @@ mod tests {
                 Box::new(var_expr("Nat")),
                 Box::new(lit_bool(true)),
             ),
-            Expr::Powerset(Box::new(var_expr("Nat"))),
+            Expr::Forall(
+                var("s"),
+                Box::new(Expr::Powerset(Box::new(var_expr("Nat")))),
+                Box::new(lit_bool(true)),
+            ),
         ];
+        set_symbolic_integers(true);
         for expr in enumerating {
             assert!(eval(&expr, &mut env, &d).is_err());
         }
+        set_symbolic_integers(false);
     }
 
     #[test]
     fn eval_enum_caps_configurable() {
         let d = defs();
         let mut env = Env::new();
-        let four = Expr::Powerset(Box::new(set_range(lit_int(1), lit_int(4))));
+        let four = Expr::Forall(
+            var("s"),
+            Box::new(Expr::Powerset(Box::new(set_range(lit_int(1), lit_int(4))))),
+            Box::new(lit_bool(true)),
+        );
         set_enum_caps(EnumCaps {
             powerset: 3,
             ..EnumCaps::default()
         });
         assert!(
             eval(&four, &mut env, &d).is_err(),
-            "cap 3 must reject a 4-element powerset"
+            "cap 3 must reject listing the subsets of 4 elements"
         );
         set_enum_caps(EnumCaps {
             powerset: 4,
@@ -635,7 +646,7 @@ mod tests {
         });
         assert!(
             eval(&four, &mut env, &d).is_ok(),
-            "cap 4 must allow a 4-element powerset"
+            "cap 4 must allow listing the subsets of 4 elements"
         );
         set_enum_caps(EnumCaps::default());
     }

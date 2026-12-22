@@ -4590,6 +4590,64 @@ fn test_should_pass_exact_integer_membership() {
     }
 }
 
+/// Sets built from `Nat`, `Int`, `STRING`, `SUBSET Nat` or `Seq(S)` are decided
+/// without the bound (#654, #655): an intersection or difference from its finite
+/// side, membership through a filter, `LET`, `IF`, `CASE`, definition or `DOMAIN`.
+/// TLC: 2 distinct states, no error.
+#[test]
+fn test_should_pass_infinite_set_operators() {
+    let path = "test_cases/should_pass/infinite_integer_sets/InfiniteSetOperators.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {inference}: TLC finds 2 distinct states, got: {result:?}"
+        );
+    }
+    let (_, warnings) = bounded_integer_warnings_after(path, false);
+    assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
+/// A variable cannot hold `{n \in Nat : P}`, whose elements beyond the bound would
+/// be lost: `1000 \in s` was FALSE (#654). TLC fails to enumerate it too.
+#[test]
+fn test_should_error_truncated_set_in_variable() {
+    for name in ["TruncatedInInit", "TruncatedInNext"] {
+        let path = format!("test_cases/should_error/truncated_set_in_variable/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            let error = match &result {
+                CheckResult::InitError(error) | CheckResult::NextError(error, ..) => {
+                    error.to_string()
+                }
+                other => panic!("{name} inference={inference}: expected an error, got: {other:?}"),
+            };
+            assert!(
+                error.contains("built from the infinite set Nat"),
+                "{name} inference={inference}: {error}"
+            );
+        }
+    }
+}
+
+/// `\subset`, `\supset` and `\supseteq` have no meaning of their own in TLA+: a
+/// module defines them (#657), and a use of one it does not define fails.
+#[test]
+fn test_subset_symbols_are_user_defined() {
+    let defined = Path::new("test_cases/should_pass/infinite_integer_sets/UserSubset.tla");
+    let result = check_spec_file(defined);
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+        "TLC finds 1 distinct state, got: {result:?}"
+    );
+    let undefined = Path::new("test_cases/should_error/undefined_subset/UndefinedSubset.tla");
+    match check_spec_file(undefined) {
+        CheckResult::InvariantError(error, ..) => assert!(
+            error.to_string().contains(r"\subset"),
+            "the error names the operator, got: {error}"
+        ),
+        other => panic!("an undefined operator is an error, got: {other:?}"),
+    }
+}
+
 #[test]
 fn test_bounded_nat_quantifier_warns_once() {
     let (result, warnings) = bounded_integer_warnings_after(

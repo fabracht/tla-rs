@@ -248,12 +248,16 @@ pub fn state_to_env(state: &State, vars: &[Arc<str>]) -> Env {
         .collect()
 }
 
-pub(crate) fn env_to_next_state(env: &Env, vars: &[Arc<str>], primed_vars: &[Arc<str>]) -> State {
+pub(crate) fn env_to_next_state(
+    env: &Env,
+    vars: &[Arc<str>],
+    primed_vars: &[Arc<str>],
+) -> Result<State> {
     let mut values = Vec::with_capacity(vars.len());
     for primed in primed_vars {
         if let Some(val) = env.get(primed) {
             values.push(val.clone());
         }
     }
-    State { values }
+    super::infinite_sets::state_of(vars, values)
 }
