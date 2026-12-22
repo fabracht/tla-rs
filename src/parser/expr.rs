@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::ast::{Expr, Quantifier, Value};
+use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 use crate::lexer::Token;
 
 use super::error::{ParseError, Result};
@@ -12,6 +13,11 @@ use super::precedence::{self, Fixity, OperatorSegment, OperatorUse};
 enum TermOperator {
     User(Arc<str>),
     Cartesian,
+    Builtin(fn(Box<Expr>, Box<Expr>) -> Expr),
+}
+
+enum RelationOperator {
+    User(Arc<str>),
     Builtin(fn(Box<Expr>, Box<Expr>) -> Expr),
 }
 
@@ -42,14 +48,25 @@ impl TermOperator {
 
 impl Parser {
     pub fn parse_expr(&mut self) -> Result<Expr> {
-        self.in_own_segment(Self::parse_implies)
+        self.in_own_segment(Self::parse_implication)
     }
 
-    pub(super) fn in_own_segment(&mut self, parse: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
+    fn in_own_segment(&mut self, parse: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
         self.operator_segments.push(OperatorSegment::default());
-        let parsed = parse(self);
+        let parsed = self.on_grown_stack(parse);
         self.operator_segments.pop();
         parsed
+    }
+
+    fn on_grown_stack(&mut self, parse: impl FnOnce(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || parse(self))
+    }
+
+    /// The operand of a prefix operator, which may be another prefix operator, and
+    /// so on: the one recursion of the grammar that does not pass a whole
+    /// expression, so it grows the stack itself.
+    pub(super) fn parse_prefix_operand(&mut self) -> Result<Expr> {
+        self.on_grown_stack(Self::parse_unary)
     }
 
     pub(super) fn parse_bound_domain(&mut self) -> Result<Expr> {
@@ -74,56 +91,67 @@ impl Parser {
         Ok(self.advance())
     }
 
-    fn parse_implies(&mut self) -> Result<Expr> {
-        self.parse_implication(Self::parse_or)
-    }
-
-    /// An `IF` condition: an expression in which a `/\` left of a bulleted
-    /// condition's bullet, outside an enclosing junction list, continues the
-    /// condition as an infix conjunction, and `=>` or `<=>` after it takes the
-    /// whole conjunction, as in SANY.
-    pub(super) fn parse_if_condition(&mut self) -> Result<Expr> {
-        self.in_own_segment(|parser| parser.parse_implication(Self::parse_continued_disjunction))
-    }
-
-    fn parse_continued_disjunction(&mut self) -> Result<Expr> {
-        let mut left = self.parse_or()?;
-        while *self.peek() == Token::And && !self.at_enclosing_bullet() {
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_and_conjunct(None)?;
-            left = Expr::And(Box::new(left), Box::new(right));
+    /// The token that may continue the expression parsed so far as an operator:
+    /// the current one, or none (`Eof`) when it sits at or left of the innermost
+    /// junction list's bullet. There it ends the list's item, so it applies to the
+    /// whole list, inside brackets as outside them, as in SANY.
+    fn peek_operator(&self) -> &Token {
+        match self.at_enclosing_bullet() {
+            true => &Token::Eof,
+            false => self.peek(),
         }
-        Ok(left)
     }
 
-    /// An implication over `operand`s, as TLA+ ranks them: `=>` binds looser than
-    /// `<=>` and `~>`, which bind looser than the junctions `operand` parses. An
-    /// operator at or left of the enclosing bullet column ends the expression, so
-    /// it applies to the junction list the expression is an item of.
-    fn parse_implication(&mut self, operand: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
-        let mut left = self.parse_equivalence(operand)?;
-        while *self.peek() == Token::Implies && !self.at_enclosing_bullet() {
+    /// An implication, as TLA+ ranks its operators: `=>` binds looser than `<=>`
+    /// and `~>`, which bind looser than `/\` and `\/`.
+    fn parse_implication(&mut self) -> Result<Expr> {
+        let mut left = self.parse_equivalence()?;
+        while *self.peek_operator() == Token::Implies {
             self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_equivalence(operand)?;
+            let right = self.parse_equivalence()?;
             left = Expr::Implies(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
-    fn parse_equivalence(&mut self, operand: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
-        let mut left = operand(self)?;
+    fn parse_equivalence(&mut self) -> Result<Expr> {
+        let mut left = self.parse_infix_junction()?;
         loop {
-            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek() {
+            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek_operator() {
                 Token::Equiv => Expr::Equiv,
                 Token::LeadsTo => Expr::LeadsTo,
-                _ => break,
+                _ => return Ok(left),
             };
-            if self.at_enclosing_bullet() {
-                break;
-            }
             self.advance_operator(Fixity::Infix)?;
-            let right = operand(self)?;
+            let right = self.parse_infix_junction()?;
             left = combine(Box::new(left), Box::new(right));
+        }
+    }
+
+    /// Operands joined by infix `/\` or `\/`, which SANY ranks equal: mixing the
+    /// two without parentheses is a precedence conflict. A `/\` or `\/` where an
+    /// operand starts is the first bullet of a junction list instead. `\land` and
+    /// `\lor` are always infix.
+    fn parse_infix_junction(&mut self) -> Result<Expr> {
+        let mut left = self.parse_composition()?;
+        loop {
+            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek_operator() {
+                Token::And | Token::Land => Expr::And,
+                Token::Or | Token::Lor => Expr::Or,
+                _ => return Ok(left),
+            };
+            self.advance_operator(Fixity::Infix)?;
+            let right = self.parse_composition()?;
+            left = combine(Box::new(left), Box::new(right));
+        }
+    }
+
+    fn parse_composition(&mut self) -> Result<Expr> {
+        let mut left = self.parse_comparison()?;
+        while *self.peek_operator() == Token::ActionCompose {
+            self.advance_operator(Fixity::Infix)?;
+            let right = self.parse_comparison()?;
+            left = Expr::ActionCompose(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
@@ -134,9 +162,6 @@ impl Parser {
         };
         let separator = self.label_separator_offset()?;
         self.pos += separator + 1;
-        if let Some(segment) = self.operator_segments.last_mut() {
-            segment.mark_labeled();
-        }
         Some(name)
     }
 
@@ -161,327 +186,108 @@ impl Parser {
         }
     }
 
-    fn parse_or(&mut self) -> Result<Expr> {
-        let bullet = if *self.peek() == Token::Or {
-            let column = self.current_column();
-            self.advance();
-            self.consume_label();
-            Some(column)
-        } else {
-            None
-        };
-        let mut item_line = self.current_line();
-        let mut left = self.parse_or_item(bullet)?;
-        while *self.peek() == Token::Or {
-            if self.paren_depth == 0 && self.current_line() != item_line {
-                let column = self.current_column();
-                let ends_list = match (bullet, self.list_col_stack.last()) {
-                    (Some(bullet), _) => column < bullet,
-                    (None, Some(&enclosing)) => column <= enclosing,
-                    (None, None) => false,
-                };
-                if ends_list {
-                    break;
-                }
-            }
-            match bullet {
-                Some(_) => self.advance(),
-                None => self.advance_operator(Fixity::Infix)?,
-            };
-            let label = self.consume_label();
-            item_line = self.current_line();
-            let right = match bullet {
-                None if *self.peek() == Token::And => {
-                    let list = self.parse_and_list(false)?;
-                    if *self.peek() == Token::And && !self.at_enclosing_bullet() {
-                        return Err(self.junction_conflict());
-                    }
-                    list
-                }
-                _ => self.parse_or_item(bullet)?,
-            };
-            let right = wrap_with_label(right, label);
-            left = Expr::Or(Box::new(left), Box::new(right));
-        }
-        match bullet {
-            Some(column) => self.continue_list_by_infix(left, column, true),
-            None => Ok(left),
-        }
-    }
-
-    fn parse_or_item(&mut self, bullet: Option<u32>) -> Result<Expr> {
-        match bullet {
-            Some(column) => self.parse_bullet_item(column),
-            None => self.parse_and(),
-        }
-    }
-
-    /// One item of a junction list whose bullet is at `column`: a whole expression,
-    /// implications included, that ends at the first token at or left of `column`.
-    pub(super) fn parse_bullet_item(&mut self, column: u32) -> Result<Expr> {
-        self.list_col_stack.push(column);
-        let item = self.in_own_segment(Self::parse_implies);
-        self.list_col_stack.pop();
-        item
-    }
-
-    /// Whether the current token, outside parentheses, sits at or left of the bullet
-    /// column of the innermost junction list being parsed: there it ends the list's
-    /// current item, so an operator such as `=>` takes the whole list as its left
-    /// operand, as in SANY.
-    pub(super) fn at_enclosing_bullet(&self) -> bool {
-        self.paren_depth == 0
-            && self
-                .list_col_stack
-                .last()
-                .is_some_and(|&bullet| self.current_column() <= bullet)
-    }
-
-    pub(super) fn parse_and_conjunct(&mut self, list_col: Option<u32>) -> Result<Expr> {
-        let mut result = self.parse_comparison()?;
-        while *self.peek() == Token::And {
-            if let Some(lc) = list_col
-                && self.paren_depth == 0
-                && self.current_column() <= lc
-            {
-                break;
-            }
-            if self.paren_depth == 0
-                && let Some(&ec) = self.list_col_stack.last()
-                && self.current_column() <= ec
-            {
-                break;
-            }
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_comparison()?;
-            result = Expr::And(Box::new(result), Box::new(right));
-        }
-        Ok(result)
-    }
-
-    fn parse_infix_and_operand(&mut self, list_col: u32) -> Result<Expr> {
-        let start_line = self.current_line();
-        let mut item = self.parse_and_conjunct(Some(list_col))?;
-        while *self.peek() == Token::Or {
-            if self.paren_depth == 0
-                && self.current_line() != start_line
-                && self.current_column() <= list_col
-            {
-                break;
-            }
-            self.advance_operator(Fixity::Infix)?;
-            let label = self.consume_label();
-            let right = self.parse_and_conjunct(Some(list_col))?;
-            let right = wrap_with_label(right, label);
-            item = Expr::Or(Box::new(item), Box::new(right));
-        }
-        Ok(item)
-    }
-
-    fn parse_and(&mut self) -> Result<Expr> {
-        self.parse_and_list(true)
-    }
-
-    fn parse_and_list(&mut self, continued_by_infix: bool) -> Result<Expr> {
-        let mut list_anchor = None;
-        if *self.peek() == Token::And {
-            list_anchor = Some((self.current_column(), self.current_line()));
-            self.advance();
-            self.consume_label();
-        }
-        let bulleted = list_anchor.is_some();
-        let mut left = if let Some((lc, _)) = list_anchor {
-            self.parse_bullet_item(lc)?
-        } else {
-            self.parse_and_conjunct(None)?
-        };
-        loop {
-            match self.peek() {
-                Token::And => {
-                    if self.paren_depth == 0
-                        && let Some(&ec) = self.list_col_stack.last()
-                        && self.current_column() <= ec
-                    {
-                        break;
-                    }
-                    if let Some((lc, _)) = list_anchor {
-                        if self.paren_depth == 0 && self.current_column() != lc {
-                            break;
-                        }
-                    } else {
-                        list_anchor = Some((self.current_column(), self.current_line()));
-                    }
-                    if bulleted {
-                        self.advance();
-                    } else {
-                        self.advance_operator(Fixity::Infix)?;
-                    }
-                    let label = self.consume_label();
-                    let right = match list_anchor {
-                        Some((lc, _)) if bulleted => self.parse_bullet_item(lc)?,
-                        Some((lc, _)) => self.parse_infix_and_operand(lc)?,
-                        None => self.parse_and_conjunct(None)?,
-                    };
-                    let right = wrap_with_label(right, label);
-                    left = Expr::And(Box::new(left), Box::new(right));
-                }
-                Token::ActionCompose => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_and_conjunct(list_anchor.map(|(c, _)| c))?;
-                    left = Expr::ActionCompose(Box::new(left), Box::new(right));
-                }
-                _ => break,
-            }
-        }
-        match list_anchor {
-            Some((bullet, _)) if bulleted && continued_by_infix => {
-                self.continue_list_by_infix(left, bullet, false)
-            }
-            _ => Ok(left),
-        }
-    }
-
-    /// A `/\` or `\/` at or left of a finished junction list's bullet, but right of
-    /// any enclosing bullet, continues the expression as an infix operator whose
-    /// left operand is the whole list, as in SANY. A `\/` is taken here only after a
-    /// `\/` list (`continues_or`); after a `/\` list the disjunction it starts is
-    /// parsed by the enclosing `parse_or`.
-    fn continue_list_by_infix(
+    /// The junction list whose first bullet is the current token: every item is a
+    /// whole expression after a bullet of the same kind at the same column.
+    pub(super) fn parse_junction_list(
         &mut self,
-        mut list: Expr,
-        bullet: u32,
-        continues_or: bool,
+        combine: fn(Box<Expr>, Box<Expr>) -> Expr,
     ) -> Result<Expr> {
-        let mut chain: Option<Token> = None;
-        while self.paren_depth == 0
-            && self.current_column() <= bullet
-            && !self.at_enclosing_bullet()
-        {
-            let operator = self.peek().clone();
-            let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match operator {
-                Token::And => Expr::And,
-                Token::Or if continues_or => Expr::Or,
-                _ => break,
-            };
-            if chain.as_ref().is_some_and(|taken| *taken != operator) {
-                return Err(self.junction_conflict());
-            }
-            self.advance_operator(Fixity::Infix)?;
-            let label = self.consume_label();
-            let mut right = match operator {
-                Token::Or if *self.peek() == Token::And => self.parse_and_list(false)?,
-                Token::Or => self.parse_comparison()?,
-                _ => self.parse_and_conjunct(None)?,
-            };
-            while *self.peek() == Token::ActionCompose {
-                self.advance_operator(Fixity::Infix)?;
-                let composed = self.parse_and_conjunct(None)?;
-                right = Expr::ActionCompose(Box::new(right), Box::new(composed));
-            }
-            let mixed = match operator {
-                Token::Or => Token::And,
-                _ => Token::Or,
-            };
-            if *self.peek() == mixed && !self.at_enclosing_bullet() {
-                return Err(self.junction_conflict());
-            }
-            list = combine(Box::new(list), Box::new(wrap_with_label(right, label)));
-            chain = Some(operator);
+        let kind = self.peek().clone();
+        let column = self.current_column();
+        self.advance();
+        let mut list = self.parse_bullet_item(column)?;
+        while *self.peek() == kind && self.current_column() == column {
+            self.advance();
+            let item = self.parse_bullet_item(column)?;
+            list = combine(Box::new(list), Box::new(item));
         }
         Ok(list)
     }
 
-    fn junction_conflict(&self) -> ParseError {
-        ParseError::new("precedence conflict between `/\\` and `\\/`: parenthesize")
-            .with_span(self.current_span())
-    }
-
-    pub(super) fn parse_single_expr(&mut self) -> Result<Expr> {
-        self.parse_single_implies()
-    }
-
-    fn parse_single_implies(&mut self) -> Result<Expr> {
-        self.in_own_segment(|parser| parser.parse_implication(Self::parse_single_or))
-    }
-
-    fn parse_single_or(&mut self) -> Result<Expr> {
-        let mut left = self.parse_single_and()?;
-        while *self.peek() == Token::Or {
-            if self.at_enclosing_bullet() {
-                break;
-            }
-            self.advance_operator(Fixity::Infix)?;
-            let right = match self.consume_label() {
-                Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
-                None if *self.peek() == Token::And => {
-                    let list = self.parse_single_and_list(false)?;
-                    if *self.peek() == Token::And && !self.at_enclosing_bullet() {
-                        return Err(self.junction_conflict());
-                    }
-                    list
-                }
-                None => self.parse_single_and()?,
-            };
-            left = Expr::Or(Box::new(left), Box::new(right));
+    /// One item of a junction list whose bullet is at `column`: an expression that
+    /// ends before the first operator at or left of `column`. As in SANY, every
+    /// token of the item is right of `column`, also the `)`, `,` or `THEN` of a
+    /// construct the item opens; those that end a construct around the list are
+    /// not part of the item and may be anywhere. The `!` of a qualified name is not
+    /// an operator, so it belongs to the item it follows and cannot apply to the
+    /// list.
+    fn parse_bullet_item(&mut self, column: u32) -> Result<Expr> {
+        if self.at_end_of_bullet_item(column) {
+            return Err(
+                ParseError::new("the junction list item of this bullet is empty")
+                    .with_span(self.previous_span()),
+            );
         }
-        Ok(left)
-    }
-
-    fn parse_single_and(&mut self) -> Result<Expr> {
-        self.parse_single_and_list(true)
-    }
-
-    fn parse_single_and_list(&mut self, continued_by_infix: bool) -> Result<Expr> {
-        if *self.peek() == Token::And {
-            let anchor_col = self.current_column();
-            self.advance();
-            self.consume_label();
-            let first_line = self.current_line();
-            let mut left = self.parse_bullet_item(anchor_col)?;
-            while *self.peek() == Token::And {
-                let col = self.current_column();
-                let line = self.current_line();
-                if self.paren_depth == 0 && line != first_line && col != anchor_col {
-                    break;
-                }
-                self.advance();
-                let label = self.consume_label();
-                let right = wrap_with_label(self.parse_bullet_item(anchor_col)?, label);
-                left = Expr::And(Box::new(left), Box::new(right));
-            }
-            if !continued_by_infix {
-                return Ok(left);
-            }
-            return self.continue_list_by_infix(left, anchor_col, false);
+        let start = self.pos;
+        self.list_col_stack.push(column);
+        let item = self.parse_expr();
+        let ends_at_bullet = self.at_enclosing_bullet();
+        self.list_col_stack.pop();
+        let item = item?;
+        let misplaced = self.tokens[start..self.pos]
+            .iter()
+            .find(|token| self.column_of(token.span.start) <= column)
+            .or_else(|| {
+                self.tokens
+                    .get(self.pos)
+                    .filter(|token| ends_at_bullet && token.value == Token::Bang)
+            });
+        match misplaced {
+            Some(token) => Err(ParseError::new(format!(
+                "{} is not indented past the bullet of the junction list item it belongs to",
+                token.value
+            ))
+            .with_span(token.span)),
+            None if ends_at_bullet => Ok(item),
+            None => self.reject_unread_operator().map(|()| item),
         }
-
-        let mut left = self.parse_comparison()?;
-        loop {
-            match self.peek() {
-                Token::And => {
-                    if self.at_enclosing_bullet() {
-                        break;
-                    }
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = match self.consume_label() {
-                        Some(label) => wrap_with_label(self.parse_single_expr()?, Some(label)),
-                        None => self.parse_comparison()?,
-                    };
-                    left = Expr::And(Box::new(left), Box::new(right));
-                }
-                Token::ActionCompose => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_comparison()?;
-                    left = Expr::ActionCompose(Box::new(left), Box::new(right));
-                }
-                _ => break,
-            }
-        }
-        Ok(left)
     }
 
-    pub(super) fn parse_quantifier_body(&mut self) -> Result<Expr> {
-        self.in_own_segment(|parser| parser.parse_implication(Self::parse_quantifier_or))
+    /// Whether nothing of an item follows the bullet at `column`: the next token is
+    /// at or left of the bullet, ends a construct around the list, or starts the
+    /// next definition.
+    fn at_end_of_bullet_item(&self, column: u32) -> bool {
+        self.current_column() <= column
+            || matches!(
+                self.peek(),
+                Token::Eof
+                    | Token::RParen
+                    | Token::RBracket
+                    | Token::RBrace
+                    | Token::RAngle
+                    | Token::Comma
+                    | Token::Then
+                    | Token::Else
+                    | Token::Def
+            )
+            || (matches!(self.peek(), Token::Ident(_)) && self.at_unit_start())
+    }
+
+    /// An operator right of the bullet belongs to the item. An item that stopped
+    /// before one, as before an infix `$` that no module defines, is an error here:
+    /// left to the parser around the list, the operator would apply to the whole
+    /// list.
+    fn reject_unread_operator(&self) -> Result<()> {
+        let token = self.peek();
+        let case_separator = *token == Token::LBracket && *self.peek_n(1) == Token::RBracket;
+        let selects = matches!(token, Token::LBracket | Token::Dot | Token::Bang);
+        let applies = selects
+            || precedence::operator(token, Fixity::Infix).is_some()
+            || precedence::operator(token, Fixity::Postfix).is_some();
+        match applies && !case_separator {
+            true => Err(ParseError::new(format!("unexpected {token}"))
+                .with_span(self.current_span())
+                .with_context("the end of the junction list item", format!("{token}"))),
+            false => Ok(()),
+        }
+    }
+
+    /// Whether the current token sits at or left of the bullet column of the
+    /// innermost junction list being parsed.
+    pub(super) fn at_enclosing_bullet(&self) -> bool {
+        self.list_col_stack
+            .last()
+            .is_some_and(|&bullet| self.current_column() <= bullet)
     }
 
     fn unbounded_binders_at(&self, offset: usize) -> bool {
@@ -510,7 +316,7 @@ impl Parser {
             names.push(name);
         }
         self.expect(Token::Colon)?;
-        let body = self.parse_quantifier_body()?;
+        let body = self.parse_expr()?;
         Ok(names.into_iter().rev().fold(body, |body, name| {
             let domain = Box::new(Expr::Unbounded(quantifier, name.clone()));
             match quantifier {
@@ -524,64 +330,29 @@ impl Parser {
         }))
     }
 
-    fn parse_quantifier_or(&mut self) -> Result<Expr> {
-        let mut left = self.parse_quantifier_and()?;
-        while *self.peek() == Token::Or {
-            if self.at_enclosing_bullet() {
-                break;
-            }
+    /// Two terms joined by a relation. The relations share one precedence and do
+    /// not associate, so a second one after the first is a precedence conflict,
+    /// which `advance_operator` reports.
+    fn parse_comparison(&mut self) -> Result<Expr> {
+        let mut left = self.parse_term()?;
+        while let Some(relation) = self.peek_relation() {
             self.advance_operator(Fixity::Infix)?;
-            let right = match self.consume_label() {
-                Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
-                None => self.parse_quantifier_and()?,
+            let right = Box::new(self.parse_term()?);
+            left = match relation {
+                RelationOperator::User(name) => Expr::CustomOp(name, Box::new(left), right),
+                RelationOperator::Builtin(combine) => combine(Box::new(left), right),
             };
-            left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
-    fn parse_quantifier_and(&mut self) -> Result<Expr> {
-        let mut left = self.parse_comparison()?;
-        loop {
-            match self.peek() {
-                Token::And => {
-                    if self.at_enclosing_bullet() {
-                        break;
-                    }
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = match self.consume_label() {
-                        Some(label) => wrap_with_label(self.parse_quantifier_body()?, Some(label)),
-                        None => self.parse_comparison()?,
-                    };
-                    left = Expr::And(Box::new(left), Box::new(right));
-                }
-                Token::ActionCompose => {
-                    self.advance_operator(Fixity::Infix)?;
-                    let right = self.parse_comparison()?;
-                    left = Expr::ActionCompose(Box::new(left), Box::new(right));
-                }
-                _ => break,
-            }
+    fn peek_relation(&self) -> Option<RelationOperator> {
+        if let Some((name, operator)) = self.peek_user_infix() {
+            return operator
+                .is_relation()
+                .then_some(RelationOperator::User(name));
         }
-        Ok(left)
-    }
-
-    pub(super) fn parse_comparison(&mut self) -> Result<Expr> {
-        if matches!(self.peek(), Token::Not) {
-            self.advance_operator(Fixity::Prefix)?;
-            let expr = self.parse_comparison()?;
-            return Ok(Expr::Not(Box::new(expr)));
-        }
-        let left = self.parse_term()?;
-        if let Some((name, _)) = self
-            .peek_user_infix()
-            .filter(|(_, operator)| operator.is_relation())
-        {
-            self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_term()?;
-            return Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)));
-        }
-        let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek() {
+        Some(RelationOperator::Builtin(match self.peek_operator() {
             Token::Eq => Expr::Eq,
             Token::Neq => Expr::Neq,
             Token::Lt => Expr::Lt,
@@ -595,11 +366,8 @@ impl Parser {
             Token::Supseteq => |left, right| Expr::Subset(right, left),
             Token::ProperSupset => |left, right| Expr::ProperSubset(right, left),
             Token::SqSubseteq => Expr::SqSubseteq,
-            _ => return Ok(left),
-        };
-        self.advance_operator(Fixity::Infix)?;
-        let right = self.parse_term()?;
-        Ok(combine(Box::new(left), Box::new(right)))
+            _ => return None,
+        }))
     }
 
     /// The user-definable infix operator at the current token, with its SANY
@@ -607,7 +375,7 @@ impl Parser {
     /// built-in one (`\o`, `:>`, `/`...) that a definition, an operator
     /// parameter or a constant of the module redefines.
     fn peek_user_infix(&self) -> Option<(Arc<str>, precedence::Operator)> {
-        let token = self.peek();
+        let token = self.peek_operator();
         let name = match token {
             Token::CustomOp(name) => name.clone(),
             token => Self::infix_op_name(token).filter(|name| {
@@ -631,8 +399,9 @@ impl Parser {
                 .joins_terms()
                 .then_some((operator, TermOperator::User(name)));
         }
-        let combine = TermOperator::builtin(self.peek())?;
-        let operator = precedence::operator(self.peek(), Fixity::Infix)?;
+        let token = self.peek_operator();
+        let combine = TermOperator::builtin(token)?;
+        let operator = precedence::operator(token, Fixity::Infix)?;
         Some((operator, combine))
     }
 
@@ -641,7 +410,7 @@ impl Parser {
     /// their SANY precedence ranges, so `1..2 \cup 4..5` is `(1..2) \cup (4..5)`
     /// and `7 % 2 * 3` is `7 % (2 * 3)`; combinations SANY rejects as
     /// precedence conflicts are reported by the operator segment.
-    pub(super) fn parse_term(&mut self) -> Result<Expr> {
+    fn parse_term(&mut self) -> Result<Expr> {
         self.parse_term_within(None)
     }
 
@@ -700,11 +469,11 @@ impl Parser {
             return self.parse_unary();
         };
         self.advance_operator(Fixity::Prefix)?;
-        let operand = self.parse_term_within(Some(operator))?;
+        let operand = self.on_grown_stack(|parser| parser.parse_term_within(Some(operator)))?;
         Ok(apply(Box::new(operand)))
     }
 
-    pub(super) fn parse_unary(&mut self) -> Result<Expr> {
+    fn parse_unary(&mut self) -> Result<Expr> {
         if let Some((name, arity)) = crate::lexer::builtin_operator(self.peek())
             && self.overrides_here(name)
         {
@@ -729,29 +498,11 @@ impl Parser {
         match self.peek() {
             Token::Not => {
                 self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
+                let expr = self.on_grown_stack(Self::parse_composition)?;
                 Ok(Expr::Not(Box::new(expr)))
             }
-            Token::Minus if !self.at_infix_operator_call() => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Neg(Box::new(expr)))
-            }
-            Token::Domain => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Domain(Box::new(expr)))
-            }
-            Token::Subset => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Powerset(Box::new(expr)))
-            }
-            Token::BigUnion => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::BigUnion(Box::new(expr)))
-            }
+            Token::Minus if !self.at_infix_operator_call() => self.parse_term_operand(),
+            Token::Domain | Token::Subset | Token::BigUnion => self.parse_term_operand(),
             Token::Cardinality => {
                 self.advance();
                 self.expect(Token::LParen)?;
@@ -1039,7 +790,7 @@ impl Parser {
             }
             Token::Eventually => {
                 self.advance_operator(Fixity::Prefix)?;
-                let inner = self.parse_unary()?;
+                let inner = self.parse_prefix_operand()?;
                 Ok(Expr::Eventually(Box::new(inner)))
             }
             Token::Always => {
@@ -1055,12 +806,12 @@ impl Parser {
                 if let Some(box_action) = self.parse_parenthesized_box_action() {
                     return Ok(box_action);
                 }
-                let inner = self.parse_unary()?;
+                let inner = self.parse_prefix_operand()?;
                 Ok(Expr::Always(Box::new(inner)))
             }
             Token::Enabled => {
                 self.advance_operator(Fixity::Prefix)?;
-                let action = self.parse_unary()?;
+                let action = self.parse_prefix_operand()?;
                 Ok(Expr::EnabledOp(Box::new(action)))
             }
             _ => self.parse_postfix(),
@@ -1069,7 +820,6 @@ impl Parser {
 
     fn parse_parenthesized_box_action(&mut self) -> Option<Expr> {
         let start = self.pos;
-        let outer_depth = self.paren_depth;
         let mut opened = 0;
         while *self.peek() == Token::LParen {
             self.advance();
@@ -1078,7 +828,6 @@ impl Parser {
         let parsed = (opened > 0 && *self.peek() == Token::LBracket)
             .then(|| self.parse_box_action_in_parens(opened))
             .and_then(Result::ok);
-        self.paren_depth = outer_depth;
         if parsed.is_none() {
             self.pos = start;
         }
@@ -1086,7 +835,6 @@ impl Parser {
     }
 
     fn parse_box_action_in_parens(&mut self, opened: u32) -> Result<Expr> {
-        self.paren_depth += opened;
         self.expect(Token::LBracket)?;
         let action = self.parse_expr()?;
         self.expect(Token::RBracket)?;
@@ -1107,7 +855,7 @@ impl Parser {
     /// follow `expr`, applied left to right.
     fn parse_postfix_ops(&mut self, mut expr: Expr) -> Result<Expr> {
         loop {
-            match self.peek() {
+            match self.peek_operator() {
                 Token::Prime => {
                     self.advance_operator(Fixity::Postfix)?;
                     expr = crate::substitution::prime_distribute(&expr, &self.constants);
