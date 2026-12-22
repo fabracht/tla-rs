@@ -537,6 +537,44 @@ mod tests {
         }
     }
 
+    /// Building `g[i \in 1..60] == \E d \in Nat : d = i` enumerates `Nat` at each point.
+    /// `DOMAIN g` builds it once in a run, also for a `LET` that defines it again and
+    /// where a mismatch is FALSE, and counts as an enumeration of `Nat` at every use.
+    #[test]
+    fn domain_builds_a_function_once_for_the_same_values() {
+        let mut env = Env::new();
+        crate::stdlib::load_module("Naturals", &mut env);
+        let function = Expr::FnDef(
+            var("i"),
+            Box::new(Expr::SetRange(Box::new(lit_int(1)), Box::new(lit_int(60)))),
+            Box::new(Expr::Exists(
+                var("d"),
+                Box::new(var_expr("Nat")),
+                Box::new(Expr::Eq(Box::new(var_expr("d")), Box::new(var_expr("i")))),
+            )),
+        );
+        let domain = Expr::Domain(Box::new(var_expr("g")));
+        let run_defs = defs();
+        let _run = keep_constant_expressions([&domain], &run_defs);
+        global_state::with_state_vars(&[var("s")], || {
+            let mut enumerations = |lenient: bool| {
+                let mut d = defs();
+                d.insert(var("g"), (Vec::new(), Arc::new(function.clone())));
+                let before = bounded_integers::enumerations_ever();
+                let on_mismatch = if lenient {
+                    compare::OnMismatch::False
+                } else {
+                    compare::OnMismatch::Error
+                };
+                let points = compare::with_on_mismatch(on_mismatch, || eval(&domain, &mut env, &d));
+                assert!(matches!(points, Ok(Value::Set(points)) if points.len() == 60));
+                bounded_integers::enumerations_ever() - before
+            };
+            assert_eq!(enumerations(false), 60);
+            assert_eq!([enumerations(false), enumerations(true)], [1, 1]);
+        });
+    }
+
     fn symbolic_int_env() -> Env {
         let mut env = Env::new();
         env.insert(var("Nat"), Value::IntSet(IntDomain::Nat));

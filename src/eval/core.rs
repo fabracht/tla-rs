@@ -5,7 +5,7 @@ use super::combinatorics::{
     permutations,
 };
 use super::compare::{lenient_membership, operands_equal};
-use super::constant_expressions::{constant_value, is_costly};
+use super::constant_expressions::{build_and_note, constant_value, is_costly, was_built};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -1725,7 +1725,8 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
 /// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
 /// taken without evaluating its values only for a recursive function definition
 /// and over a domain that cannot be enumerated (`[n \in Nat |-> e]`); otherwise
-/// the function is built, so an error in one of its values is raised.
+/// the function is built, so an error in one of its values is raised; a definition
+/// that was built without one is not built again from the same values ([`was_built`]).
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let definition = match f {
         Expr::Var(name) if !env.contains_key(name) => {
@@ -1740,10 +1741,22 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let Some((definition, recursive)) = definition else {
         return domain_of_value(eval(f, env, defs)?);
     };
-    if recursive || is_unenumerated_domain(definition.domain, env, defs)? {
+    let named = match f {
+        Expr::Var(name) => defs.get(name).map(|(_, written)| (name, written)),
+        _ => None,
+    };
+    if recursive
+        || named.is_some_and(|(name, written)| was_built(name, written, env, defs))
+        || is_unenumerated_domain(definition.domain, env, defs)?
+    {
         return eval(definition.domain, env, defs);
     }
-    domain_of_value(eval(f, env, defs)?)
+    domain_of_value(match named {
+        Some((name, written)) => {
+            build_and_note(name, written, env, defs, |env| eval(f, env, defs))?
+        }
+        None => eval(f, env, defs)?,
+    })
 }
 
 /// The domain of the function, sequence or record `fv`.

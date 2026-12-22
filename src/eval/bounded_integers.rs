@@ -77,31 +77,59 @@ pub(crate) fn is_nat_or_int(value: &Value) -> bool {
     }
 }
 
-/// Whether the bounded `Nat` or `Int` is `value` or inside it, so that `value` stands
-/// for more than the values equal to it. The members of a set are in order, scalars
-/// first, so a set whose last one is a scalar holds no other.
-pub(crate) fn holds_bounded_set(value: &Value) -> bool {
-    match value {
-        Value::Set(set) => {
-            unbounded_domain(set).is_some()
-                || (set.last().is_some_and(is_collection) && set.iter().any(holds_bounded_set))
+/// Whether `left` and `right` are equal and stand for the same value: the bounded `Nat`
+/// equals `0..100`, inside another collection as well, and stands for another set.
+pub(crate) fn is_same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Set(left), Value::Set(right)) => {
+            Arc::ptr_eq(left, right)
+                || (left.len() == right.len()
+                    && unbounded_domain(left).is_none()
+                    && unbounded_domain(right).is_none()
+                    && are_same_values(left.iter(), right.iter()))
         }
-        Value::Fn(function) => function
-            .iter()
-            .any(|(key, value)| holds_bounded_set(key) || holds_bounded_set(value)),
-        Value::Record(record) => record.values().any(holds_bounded_set),
-        Value::Tuple(tuple) => tuple.iter().any(holds_bounded_set),
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
-            false
+        (Value::Tuple(left), Value::Tuple(right)) => {
+            Arc::ptr_eq(left, right)
+                || (left.len() == right.len() && are_same_values(left.iter(), right.iter()))
         }
+        (Value::Fn(left), Value::Fn(right)) => {
+            Arc::ptr_eq(left, right)
+                || (left.len() == right.len()
+                    && are_same_values(left.keys(), right.keys())
+                    && are_same_values(left.values(), right.values()))
+        }
+        (Value::Record(left), Value::Record(right)) => {
+            Arc::ptr_eq(left, right)
+                || (left.len() == right.len()
+                    && left.keys().eq(right.keys())
+                    && are_same_values(left.values(), right.values()))
+        }
+        _ => is_same_scalar(left, right),
     }
 }
 
-fn is_collection(value: &Value) -> bool {
-    !matches!(
-        value,
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)
-    )
+fn are_same_values<'a>(
+    mut left: impl Iterator<Item = &'a Value>,
+    mut right: impl Iterator<Item = &'a Value>,
+) -> bool {
+    left.all(|value| {
+        right
+            .next()
+            .is_some_and(|other| is_same_value(value, other))
+    })
+}
+
+/// Whether `left` and `right` are the same scalar; two collections are not.
+pub(crate) fn is_same_scalar(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::Int(left), Value::Int(right)) => left == right,
+        (Value::Str(left), Value::Str(right)) | (Value::Model(left), Value::Model(right)) => {
+            left == right
+        }
+        (Value::IntSet(left), Value::IntSet(right)) => left == right,
+        _ => false,
+    }
 }
 
 fn may_be_bounded(set: &BTreeSet<Value>) -> bool {
