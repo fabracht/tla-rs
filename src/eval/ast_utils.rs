@@ -7,7 +7,76 @@ use super::Definitions;
 use crate::ast::{Expr, TlcExtOperator, Value};
 use crate::checker::format_value;
 
+/// How tightly the outermost operator of an expression binds, as far as
+/// [`format_expr_brief`] needs it to place parentheses.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Binding {
+    Connective,
+    Relation,
+    Operator,
+    Closed,
+}
+
+fn binding(expr: &Expr) -> Binding {
+    match expr {
+        Expr::And(..)
+        | Expr::Or(..)
+        | Expr::Implies(..)
+        | Expr::Equiv(..)
+        | Expr::Forall(..)
+        | Expr::Exists(..)
+        | Expr::If(..) => Binding::Connective,
+        Expr::Not(_)
+        | Expr::Eq(..)
+        | Expr::Neq(..)
+        | Expr::Lt(..)
+        | Expr::Le(..)
+        | Expr::Gt(..)
+        | Expr::Ge(..)
+        | Expr::In(..)
+        | Expr::NotIn(..)
+        | Expr::Subset(..) => Binding::Relation,
+        Expr::Add(..)
+        | Expr::Sub(..)
+        | Expr::Mul(..)
+        | Expr::Div(..)
+        | Expr::Mod(..)
+        | Expr::Exp(..)
+        | Expr::Neg(_)
+        | Expr::SetRange(..)
+        | Expr::Union(..)
+        | Expr::Intersect(..)
+        | Expr::SetMinus(..)
+        | Expr::Cartesian(_)
+        | Expr::Powerset(_)
+        | Expr::BigUnion(_)
+        | Expr::Domain(_)
+        | Expr::Concat(..) => Binding::Operator,
+        _ => Binding::Closed,
+    }
+}
+
 pub(crate) fn format_expr_brief(expr: &Expr) -> String {
+    let grouped = |part: &Expr, outer: Binding| match binding(part) > outer {
+        true => format_expr_brief(part),
+        false => format!("({})", format_expr_brief(part)),
+    };
+    let infix = |l: &Expr, operator: &str, r: &Expr| {
+        let outer = binding(expr);
+        let repeated =
+            std::mem::discriminant(l) == std::mem::discriminant(expr) && outer != Binding::Relation;
+        let left = match repeated {
+            true => format_expr_brief(l),
+            false => grouped(l, outer),
+        };
+        format!("{left} {operator} {}", grouped(r, outer))
+    };
+    let prefix =
+        |operator: &str, part: &Expr| format!("{operator}{}", grouped(part, binding(expr)));
+    let list = |parts: &[Expr]| {
+        let parts: Vec<String> = parts.iter().map(format_expr_brief).collect();
+        parts.join(", ")
+    };
     match expr {
         Expr::Lit(Value::Bool(true)) => "TRUE".to_string(),
         Expr::Lit(Value::Bool(false)) => "FALSE".to_string(),
@@ -16,26 +85,86 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         Expr::Lit(v) => format_value(v),
         Expr::Var(name) => name.to_string(),
         Expr::Prime(name) => format!("{name}'"),
-        Expr::Eq(l, r) => format!("{} = {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Neq(l, r) => format!("{} # {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Lt(l, r) => format!("{} < {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Le(l, r) => format!("{} <= {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Gt(l, r) => format!("{} > {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Ge(l, r) => format!("{} >= {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::In(l, r) => format!("{} \\in {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::NotIn(l, r) => format!("{} \\notin {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::And(l, r) => format!("{} /\\ {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Or(l, r) => format!("{} \\/ {}", format_expr_brief(l), format_expr_brief(r)),
-        Expr::Not(e) => format!("~{}", format_expr_brief(e)),
-        Expr::FnCall(name, args) => {
-            let args_str: Vec<_> = args.iter().map(format_expr_brief).collect();
-            if args_str.is_empty() {
-                name.to_string()
-            } else {
-                format!("{}({})", name, args_str.join(", "))
-            }
+        Expr::Eq(l, r) => infix(l, "=", r),
+        Expr::Neq(l, r) => infix(l, "#", r),
+        Expr::Lt(l, r) => infix(l, "<", r),
+        Expr::Le(l, r) => infix(l, "<=", r),
+        Expr::Gt(l, r) => infix(l, ">", r),
+        Expr::Ge(l, r) => infix(l, ">=", r),
+        Expr::In(l, r) => infix(l, "\\in", r),
+        Expr::NotIn(l, r) => infix(l, "\\notin", r),
+        Expr::Subset(l, r) => infix(l, "\\subseteq", r),
+        Expr::And(l, r) => infix(l, "/\\", r),
+        Expr::Or(l, r) => infix(l, "\\/", r),
+        Expr::Implies(l, r) => infix(l, "=>", r),
+        Expr::Equiv(l, r) => infix(l, "<=>", r),
+        Expr::Not(e) => format!("~{}", grouped(e, Binding::Operator)),
+        Expr::Add(l, r) => infix(l, "+", r),
+        Expr::Sub(l, r) => infix(l, "-", r),
+        Expr::Mul(l, r) => infix(l, "*", r),
+        Expr::Div(l, r) => infix(l, "\\div", r),
+        Expr::Mod(l, r) => infix(l, "%", r),
+        Expr::Exp(l, r) => format!(
+            "{}^{}",
+            grouped(l, Binding::Operator),
+            grouped(r, Binding::Operator)
+        ),
+        Expr::Neg(e) => prefix("-", e),
+        Expr::SetRange(l, r) => format!(
+            "{}..{}",
+            grouped(l, Binding::Operator),
+            grouped(r, Binding::Operator)
+        ),
+        Expr::Union(l, r) => infix(l, "\\cup", r),
+        Expr::Intersect(l, r) => infix(l, "\\cap", r),
+        Expr::SetMinus(l, r) => infix(l, "\\", r),
+        Expr::Concat(l, r) => infix(l, "\\o", r),
+        Expr::Cartesian(sets) => {
+            let sets: Vec<String> = sets
+                .iter()
+                .map(|set| grouped(set, Binding::Operator))
+                .collect();
+            sets.join(" \\X ")
         }
-        Expr::FnApp(f, arg) => format!("{}[{}]", format_expr_brief(f), format_expr_brief(arg)),
+        Expr::Powerset(set) => prefix("SUBSET ", set),
+        Expr::BigUnion(sets) => prefix("UNION ", sets),
+        Expr::Domain(function) => prefix("DOMAIN ", function),
+        Expr::Cardinality(set) => format!("Cardinality({})", format_expr_brief(set)),
+        Expr::IsFiniteSet(set) => format!("IsFiniteSet({})", format_expr_brief(set)),
+        Expr::SeqSet(set) => format!("Seq({})", format_expr_brief(set)),
+        Expr::Len(sequence) => format!("Len({})", format_expr_brief(sequence)),
+        Expr::Head(sequence) => format!("Head({})", format_expr_brief(sequence)),
+        Expr::Tail(sequence) => format!("Tail({})", format_expr_brief(sequence)),
+        Expr::SetEnum(elements) => format!("{{{}}}", list(elements)),
+        Expr::TupleLit(elements) => format!("<<{}>>", list(elements)),
+        Expr::FunctionSet(domain, codomain) => format!(
+            "[{} -> {}]",
+            format_expr_brief(domain),
+            format_expr_brief(codomain)
+        ),
+        Expr::SetFilter(v, d, p) => format!(
+            "{{{v} \\in {} : {}}}",
+            format_expr_brief(d),
+            format_expr_brief(p)
+        ),
+        Expr::SetMap(v, d, e) => format!(
+            "{{{} : {v} \\in {}}}",
+            format_expr_brief(e),
+            format_expr_brief(d)
+        ),
+        Expr::FnCall(name, args) if args.is_empty() => name.to_string(),
+        Expr::FnCall(name, args) => format!("{name}({})", list(args)),
+        Expr::FnApp(f, arg) => format!(
+            "{}[{}]",
+            grouped(f, Binding::Operator),
+            format_expr_brief(arg)
+        ),
+        Expr::TupleAccess(tuple, index) => {
+            format!("{}[{}]", grouped(tuple, Binding::Operator), index + 1)
+        }
+        Expr::RecordAccess(record, field) => {
+            format!("{}.{field}", grouped(record, Binding::Operator))
+        }
         Expr::Forall(v, d, b) => format!(
             "\\A {} \\in {}: {}",
             v,
@@ -47,6 +176,12 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             v,
             format_expr_brief(d),
             format_expr_brief(b)
+        ),
+        Expr::If(c, t, e) => format!(
+            "IF {} THEN {} ELSE {}",
+            format_expr_brief(c),
+            format_expr_brief(t),
+            format_expr_brief(e)
         ),
         _ => "(complex)".to_string(),
     }

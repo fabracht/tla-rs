@@ -1,5 +1,6 @@
 use super::Definitions;
 use super::ast_utils::format_expr_brief;
+use super::compare::operands_equal;
 use super::core::eval;
 use super::helpers::eval_set_within_bound;
 use crate::ast::{Env, Expr, InvariantViolationInfo, State, SubExprEval, Value};
@@ -104,7 +105,7 @@ fn explain_invariant_impl(
         }
         Expr::Eq(l, r) => {
             if let (Ok(lval), Ok(rval)) = (eval(l, env, defs), eval(r, env, defs))
-                && lval != rval
+                && let Ok(false) = operands_equal(&lval, &rval)
             {
                 info.subexpression_evals.push(SubExprEval {
                     expression: format!("{} = {}", format_value(&lval), format_value(&rval)),

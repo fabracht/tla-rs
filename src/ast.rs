@@ -196,32 +196,50 @@ impl Value {
         )
     }
 
-    pub fn as_function_map(&self) -> Option<BTreeMap<Value, Value>> {
+    pub fn as_function(&self) -> AsFunction<'_> {
         match self {
-            Value::Fn(f) => Some((**f).clone()),
-            Value::Record(r) => Some(
+            Value::Fn(f) => AsFunction::Listed((**f).clone()),
+            Value::Record(r) => AsFunction::Listed(
                 r.iter()
                     .map(|(k, v)| (Value::Str(k.clone()), v.clone()))
                     .collect(),
             ),
-            Value::Tuple(t) => Some(
+            Value::Tuple(t) => AsFunction::Listed(
                 t.iter()
                     .enumerate()
                     .map(|(i, v)| (Value::Int(i as i64 + 1), v.clone()))
                     .collect(),
             ),
-            _ => None,
+            Value::LazyFn(function) => AsFunction::Unlisted(function),
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::Set(_)
+            | Value::IntSet(_)
+            | Value::InfiniteSet(_)
+            | Value::LazySet(_) => AsFunction::NotAFunction,
         }
     }
 
-    pub fn function_domain(&self) -> Option<BTreeSet<Value>> {
-        match self {
-            Value::Fn(f) => Some(f.keys().cloned().collect()),
-            Value::Record(r) => Some(r.keys().map(|k| Value::Str(k.clone())).collect()),
-            Value::Tuple(t) => Some((1..=t.len()).map(|i| Value::Int(i as i64)).collect()),
-            _ => None,
+    /// The set that is the domain of a function, tuple or record.
+    pub fn function_domain(&self) -> Option<Value> {
+        match self.as_function() {
+            AsFunction::Listed(map) => Some(Value::set(map.into_keys().collect())),
+            AsFunction::Unlisted(function) => Some(function.domain.clone()),
+            AsFunction::NotAFunction => None,
         }
     }
+}
+
+/// What a value is as a function.
+#[derive(Debug)]
+pub enum AsFunction<'a> {
+    /// A function, tuple or record, as its value at each element of its domain.
+    Listed(BTreeMap<Value, Value>),
+    /// A function whose domain is not a list of elements.
+    Unlisted(&'a crate::lazy_value::LazyFunction),
+    NotAFunction,
 }
 
 fn is_seq_domain(m: &BTreeMap<Value, Value>) -> bool {

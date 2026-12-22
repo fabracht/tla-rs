@@ -187,7 +187,29 @@ impl LazyFunction {
 }
 
 fn has_elements(set: &Value, count: usize) -> bool {
-    matches!(set, Value::Set(elements) if elements.len() >= count)
+    match set {
+        Value::Set(elements) => elements.len() >= count,
+        _ => count == 1 && has_an_element(set),
+    }
+}
+
+/// Whether the parts of `set` show that it has an element.
+pub(crate) fn has_an_element(set: &Value) -> bool {
+    match set {
+        Value::Set(elements) => !elements.is_empty(),
+        Value::IntSet(_) | Value::InfiniteSet(_) => true,
+        Value::LazySet(lazy) => one_level(|| match lazy.as_ref() {
+            LazySet::Sequences(_) | LazySet::Subsets(_) => true,
+            LazySet::Functions(_, codomain) => has_an_element(codomain),
+            LazySet::Product(sets) => sets.iter().all(has_an_element),
+            LazySet::Records(fields) => fields.values().all(has_an_element),
+            LazySet::Image(domain, _) => has_an_element(domain),
+            LazySet::Union(left, right) => has_an_element(left) || has_an_element(right),
+            LazySet::Difference(..) => lazy.is_infinite(),
+            LazySet::Filter(..) | LazySet::Intersection(..) | LazySet::UnionOf(_) => false,
+        }),
+        _ => false,
+    }
 }
 
 /// Whether `value` is certainly an infinite set.
@@ -302,10 +324,19 @@ pub(crate) fn take_undecided() -> Option<String> {
 /// Runs `compare`, whose comparisons decide nothing by themselves, without noting
 /// the undecided ones.
 pub(crate) fn without_noting<T>(compare: impl FnOnce() -> T) -> T {
-    let noted = take_undecided();
+    noted_by(compare).0
+}
+
+/// The result of `compare` and the infinite set of the first comparison it could
+/// not decide, which is not noted.
+pub(crate) fn noted_by<T>(compare: impl FnOnce() -> T) -> (T, Option<String>) {
+    let before = take_undecided();
     let result = compare();
-    UNDECIDED.with(|undecided| *undecided.borrow_mut() = noted);
-    result
+    let noted = take_undecided();
+    if before.is_some() {
+        UNDECIDED.with(|undecided| *undecided.borrow_mut() = before);
+    }
+    (result, noted)
 }
 
 impl std::fmt::Display for LazySet {

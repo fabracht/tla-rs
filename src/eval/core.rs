@@ -2,7 +2,7 @@ use super::Definitions;
 use super::combinatorics::{
     allowed_sizes, at_most_the_empty_subset, enumerate_subbags, permutations, subsets_of_sizes,
 };
-use super::compare::{lenient_membership, operands_equal};
+use super::compare::{lenient_membership, operands_equal, value_contains};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -12,7 +12,7 @@ use super::global_state::{
     tlc_config_record, tlc_get_or_default,
 };
 use super::helpers::{
-    Sequence, apply_fn_value, eval_bool, eval_fn, eval_int, eval_record, eval_set,
+    Sequence, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
     eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
@@ -21,9 +21,9 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, Value};
+use crate::ast::{AsFunction, CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, Value};
 use crate::checker::format_value;
-use crate::lazy_value::LazySet;
+use crate::lazy_value::{LazySet, noted_by};
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1045,29 +1045,39 @@ fn bitwise_and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> R
     Ok(Value::Int(lv & rv))
 }
 
-fn transitive_closure_value(rel_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let rel = eval_set(rel_expr, env, defs)?;
-    let mut result = rel.clone();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let pairs: Vec<_> = result.iter().cloned().collect();
-        for p1 in &pairs {
-            for p2 in &pairs {
-                if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
-                    && t1.len() == 2
-                    && t2.len() == 2
-                    && t1[1] == t2[0]
-                {
-                    let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
-                    if !result.contains(&new_pair) {
-                        result.insert(new_pair);
-                        changed = true;
-                    }
-                }
-            }
-        }
+/// The pairs of the relation `relation`, with the pairs that `\o` of two of them
+/// gives added until there are no more.
+fn composed_pairs(relation: &BTreeSet<Value>) -> Result<BTreeSet<(Value, Value)>> {
+    let mut pairs = BTreeSet::new();
+    for element in relation {
+        pairs.extend(infinite_sets::as_pair(element)?);
     }
+    loop {
+        let composed: BTreeSet<(Value, Value)> = pairs
+            .iter()
+            .flat_map(|(from, middle)| {
+                pairs
+                    .iter()
+                    .filter(move |(other, _)| middle == other)
+                    .map(move |(_, to)| (from.clone(), to.clone()))
+            })
+            .filter(|pair| !pairs.contains(pair))
+            .collect();
+        if composed.is_empty() {
+            return Ok(pairs);
+        }
+        pairs.extend(composed);
+    }
+}
+
+fn pair_value((from, to): (Value, Value)) -> Value {
+    Value::tuple(vec![from, to])
+}
+
+fn transitive_closure_value(rel_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let mut result = eval_set(rel_expr, env, defs)?;
+    let pairs = composed_pairs(&result)?;
+    result.extend(pairs.into_iter().map(pair_value));
     Ok(Value::set(result))
 }
 
@@ -1076,35 +1086,11 @@ fn reflexive_transitive_closure_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let rel = eval_set(rel_expr, env, defs)?;
-    let mut result = rel.clone();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let pairs: Vec<_> = result.iter().cloned().collect();
-        for p1 in &pairs {
-            for p2 in &pairs {
-                if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
-                    && t1.len() == 2
-                    && t2.len() == 2
-                    && t1[1] == t2[0]
-                {
-                    let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
-                    if !result.contains(&new_pair) {
-                        result.insert(new_pair);
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    for pair in result.clone() {
-        if let Value::Tuple(t) = pair
-            && t.len() == 2
-        {
-            result.insert(Value::tuple(vec![t[0].clone(), t[0].clone()]));
-            result.insert(Value::tuple(vec![t[1].clone(), t[1].clone()]));
-        }
+    let mut result = eval_set(rel_expr, env, defs)?;
+    for (from, to) in composed_pairs(&result)? {
+        result.insert(pair_value((from.clone(), from.clone())));
+        result.insert(pair_value((to.clone(), to.clone())));
+        result.insert(pair_value((from, to)));
     }
     Ok(Value::set(result))
 }
@@ -1317,7 +1303,13 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
     };
     if !is_symbolic_set_expr(r, env, defs)? {
         return match eval(r, env, defs)? {
-            Value::Set(rs) => Ok(Value::Bool(ls.is_subset(&rs))),
+            Value::Set(rs) => match noted_by(|| ls.is_subset(&rs)) {
+                (included, None) => Ok(Value::Bool(included)),
+                (_, Some(_)) => Ok(Value::Bool(infinite_sets::is_subset(
+                    &Value::Set(ls),
+                    &Value::Set(rs),
+                )?)),
+            },
             right => Ok(Value::Bool(infinite_sets::is_subset(
                 &Value::Set(ls),
                 &right,
@@ -1845,8 +1837,12 @@ fn record_access_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let rv = eval_record(rec, env, defs)?;
-    rv.get(field)
+    let record = eval(rec, env, defs)?;
+    if let Value::LazyFn(_) = record {
+        return apply_fn_value(record, Value::Str(field.clone()));
+    }
+    as_record(record)?
+        .get(field)
         .cloned()
         .ok_or_else(|| EvalError::domain_error(format!("field '{}' not in record", field)))
 }
@@ -2210,27 +2206,38 @@ fn community_value(
 }
 
 fn is_a_bag_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let v = eval(bag_expr, env, defs)?;
-    if let Some(f) = v.as_function_map() {
-        for count in f.values() {
-            if let Value::Int(n) = count {
-                if *n < 1 {
-                    return Ok(Value::Bool(false));
-                }
-            } else {
-                return Ok(Value::Bool(false));
+    let is_count = |count: &Value| matches!(count, Value::Int(n) if *n >= 1);
+    Ok(Value::Bool(
+        match eval(bag_expr, env, defs)?.as_function() {
+            AsFunction::Listed(copies) => copies.values().all(is_count),
+            AsFunction::Unlisted(function) => {
+                infinite_sets::every_image(function, |count| Ok(is_count(count)))?
             }
-        }
-        Ok(Value::Bool(true))
-    } else {
-        Ok(Value::Bool(false))
-    }
+            AsFunction::NotAFunction => false,
+        },
+    ))
 }
 
 fn bag_to_set_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let f = eval_fn(bag_expr, env, defs)?;
-    let dom: BTreeSet<Value> = f.keys().cloned().collect();
-    Ok(Value::set(dom))
+    let bag = eval(bag_expr, env, defs)?;
+    bag.function_domain()
+        .ok_or_else(|| EvalError::type_mismatch("Fn", bag))
+}
+
+/// The value the bag `bag` has at `element`, 0 when it is not in the bag.
+fn copies_of(element: &Value, bag: &Value) -> Result<i64> {
+    let count = match bag.as_function() {
+        AsFunction::Listed(copies) => copies.get(element).cloned(),
+        AsFunction::Unlisted(function) => match value_contains(&function.domain, element)? {
+            true => Some(infinite_sets::apply(function, element.clone())?),
+            false => None,
+        },
+        AsFunction::NotAFunction => return Err(EvalError::type_mismatch("Fn", bag.clone())),
+    };
+    Ok(match count {
+        Some(Value::Int(count)) => count,
+        _ => 0,
+    })
 }
 
 fn set_to_bag_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2248,13 +2255,9 @@ fn bag_in_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let elem = eval(elem_expr, env, defs)?;
-    let bag = eval_fn(bag_expr, env, defs)?;
-    if let Some(Value::Int(count)) = bag.get(&elem) {
-        Ok(Value::Bool(*count >= 1))
-    } else {
-        Ok(Value::Bool(false))
-    }
+    let element = eval(elem_expr, env, defs)?;
+    let bag = eval(bag_expr, env, defs)?;
+    Ok(Value::Bool(copies_of(&element, &bag)? >= 1))
 }
 
 fn bag_add_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2280,23 +2283,13 @@ fn bag_add_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -
 
 fn bag_sub_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval_fn(right, env, defs)?;
+    let b2 = eval(right, env, defs)?;
     let mut result = BTreeMap::new();
-    for (elem, count) in &b1 {
-        let c1 = if let Value::Int(n) = count { *n } else { 0 };
-        let c2 = b2
-            .get(elem)
-            .and_then(|v| {
-                if let Value::Int(n) = v {
-                    Some(*n)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        let diff = c1 - c2;
+    for (elem, count) in b1 {
+        let c1 = if let Value::Int(n) = count { n } else { 0 };
+        let diff = c1 - copies_of(&elem, &b2)?;
         if diff > 0 {
-            result.insert(elem.clone(), Value::Int(diff));
+            result.insert(elem, Value::Int(diff));
         }
     }
     Ok(Value::func(result))
@@ -2304,9 +2297,12 @@ fn bag_sub_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -
 
 fn bag_union_value(bags_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let bags_set = eval_set(bags_expr, env, defs)?;
+    if let (1, Some(bag @ Value::LazyFn(_))) = (bags_set.len(), bags_set.first()) {
+        return Ok(bag.clone());
+    }
     let mut result: BTreeMap<Value, Value> = BTreeMap::new();
     for bag_val in bags_set {
-        if let Some(bag) = bag_val.as_function_map() {
+        if let Some(bag) = function_map(&bag_val)? {
             for (elem, count) in bag {
                 let c_new = if let Value::Int(n) = count { n } else { 0 };
                 let c_old = result
@@ -2340,20 +2336,10 @@ fn sq_subseteq_value(
     defs: &Definitions,
 ) -> Result<Value> {
     let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval_fn(right, env, defs)?;
+    let b2 = eval(right, env, defs)?;
     for (elem, count) in &b1 {
         let c1 = if let Value::Int(n) = count { *n } else { 0 };
-        let c2 = b2
-            .get(elem)
-            .and_then(|v| {
-                if let Value::Int(n) = v {
-                    Some(*n)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        if c1 > c2 {
+        if c1 > copies_of(elem, &b2)? {
             return Ok(Value::Bool(false));
         }
     }
@@ -2448,13 +2434,9 @@ fn copies_in_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let elem = eval(elem_expr, env, defs)?;
-    let bag = eval_fn(bag_expr, env, defs)?;
-    if let Some(Value::Int(count)) = bag.get(&elem) {
-        Ok(Value::Int(*count))
-    } else {
-        Ok(Value::Int(0))
-    }
+    let element = eval(elem_expr, env, defs)?;
+    let bag = eval(bag_expr, env, defs)?;
+    copies_of(&element, &bag).map(Value::Int)
 }
 
 fn if_value(

@@ -7,10 +7,10 @@ use super::compare::{
 use super::core::{eval, recursive_domain};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{
-    apply, elements, function_not_enumerable, in_functions, is_infinite, is_listed_within_bound,
-    is_subset, listed, sets_equal, updated,
+    apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
+    is_listed_within_bound, is_subset, listed, not_a_member_or_undecided, sets_equal, updated,
 };
-use crate::ast::{Env, Expr, Value};
+use crate::ast::{AsFunction, Env, Expr, Value};
 use crate::checker::format_value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -99,28 +99,28 @@ pub(crate) fn value_in_function_set(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    if let Value::LazyFn(_) = val {
-        let domain = operand(eval(domain_expr, env, defs))?;
-        let codomain = operand(eval(codomain_expr, env, defs))?;
-        return in_functions(val, &domain, &codomain);
-    }
-    let Some(val_domain) = val.function_domain() else {
-        return match val {
+    match val.as_function() {
+        AsFunction::Listed(entries) => {
+            let val_domain = entries.keys().cloned().collect();
+            if !is_function_domain(&val_domain, domain_expr, env, defs)? {
+                return Ok(false);
+            }
+            every_part_contained(
+                entries
+                    .values()
+                    .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
+            )
+        }
+        AsFunction::Unlisted(_) => {
+            let domain = operand(eval(domain_expr, env, defs))?;
+            let codomain = operand(eval(codomain_expr, env, defs))?;
+            in_functions(val, &domain, &codomain)
+        }
+        AsFunction::NotAFunction => match val {
             Value::Model(_) => Ok(false),
             _ => Err(not_a_member_kind(val, MembersKind::Functions)),
-        };
-    };
-    if !is_function_domain(&val_domain, domain_expr, env, defs)? {
-        return Ok(false);
+        },
     }
-    let entries = val
-        .as_function_map()
-        .expect("function_domain succeeded, so the value is a function");
-    every_part_contained(
-        entries
-            .values()
-            .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
-    )
 }
 
 /// Whether the domain `val_domain` of a function value is the set `expr`.
@@ -309,17 +309,6 @@ pub(crate) fn combine(of: MembershipOf, left: Result<bool>, right: Result<bool>)
         (MembershipOf::Intersect, (Ok(true), Ok(true))) => Ok(true),
         (MembershipOf::SetMinus, (Ok(true), Ok(false))) => Ok(true),
         (_, (Err(incomparable), _) | (_, Err(incomparable))) => Err(incomparable),
-    }
-}
-
-fn in_product(val: &Value, sets: &[Expr], env: &mut Env, defs: &Definitions) -> Result<bool> {
-    match val {
-        Value::Tuple(t) if t.len() == sets.len() => every_part_contained(
-            t.iter()
-                .zip(sets.iter())
-                .map(|(elem, op)| in_set_symbolic(elem, op, env, defs)),
-        ),
-        _ => Ok(false),
     }
 }
 
@@ -522,7 +511,7 @@ pub(crate) fn in_set_symbolic(
             } else if let Value::Model(_) = val {
                 Ok(false)
             } else {
-                Err(not_a_member_kind(val, MembersKind::Sequences))
+                Err(not_a_member_or_undecided(val, MembersKind::Sequences))
             }
         }
         Expr::RecordSet(fields) => {
@@ -539,7 +528,7 @@ pub(crate) fn in_set_symbolic(
             {
                 Ok(false)
             } else {
-                Err(not_a_member_kind(val, MembersKind::Records))
+                Err(not_a_member_or_undecided(val, MembersKind::Records))
             }
         }
         Expr::SetRange(lo, hi) if !matches!(val, Value::Int(_) | Value::Model(_)) => {
@@ -560,7 +549,9 @@ pub(crate) fn in_set_symbolic(
             combine(MembershipOf::SetMinus, left, right)
         }
         Expr::Cartesian(sets) if operand(is_symbolic_set_expr(set_expr, env, defs))? => {
-            in_product(val, sets, env, defs)
+            in_product(val, sets.len(), |(position, item)| {
+                in_set_symbolic(item, &sets[position], env, defs)
+            })
         }
         Expr::BigUnion(sets) => match in_single_member_union(val, sets, env, defs) {
             Some(membership) => membership,
@@ -723,9 +714,10 @@ pub(crate) fn elements_within_bound(set: &Value) -> Result<BTreeSet<Value>> {
 /// The function `value` as a map, an error when it is over a set that is not
 /// enumerated.
 pub(crate) fn function_map(value: &Value) -> Result<Option<BTreeMap<Value, Value>>> {
-    match value {
-        Value::LazyFn(function) => Err(function_not_enumerable(function)),
-        other => Ok(other.as_function_map()),
+    match value.as_function() {
+        AsFunction::Listed(map) => Ok(Some(map)),
+        AsFunction::Unlisted(function) => Err(function_not_enumerable(function)),
+        AsFunction::NotAFunction => Ok(None),
     }
 }
 
@@ -746,12 +738,8 @@ pub(crate) fn eval_fn(
     }
 }
 
-pub(crate) fn eval_record(
-    expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Arc<BTreeMap<Arc<str>, Value>>> {
-    match eval(expr, env, defs)? {
+pub(crate) fn as_record(value: Value) -> Result<Arc<BTreeMap<Arc<str>, Value>>> {
+    match value {
         Value::Record(r) => Ok(r),
         other => Err(EvalError::TypeMismatch {
             expected: "Record",
@@ -781,6 +769,7 @@ pub(crate) fn eval_tuple(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resu
             context: None,
             span: None,
         }),
+        Value::LazyFn(function) => Err(function_not_enumerable(&function)),
         other => Err(EvalError::TypeMismatch {
             expected: "Tuple",
             got: other,
@@ -825,6 +814,7 @@ impl Sequence {
                     span: None,
                 }),
             },
+            Value::LazyFn(function) => Err(function_not_enumerable(&function)),
             other => Err(EvalError::TypeMismatch {
                 expected: "Tuple or Str",
                 got: other,

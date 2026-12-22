@@ -50,8 +50,8 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
 fn symbolic_set(obj: &serde_json::Map<String, serde_json::Value>) -> Option<Value> {
     let base = obj
         .get("__symbolic_set")
-        .or_else(|| obj.get("base").filter(|_| obj.contains_key("symbolic_set")))
-        .or_else(|| obj.get("symbolic_set").filter(|_| obj.len() == 1))?
+        .or_else(|| obj.get("base"))
+        .or_else(|| obj.get("symbolic_set"))?
         .as_str()?;
     if base == IntDomain::String.name() {
         return Some(Value::IntSet(IntDomain::String));
@@ -78,11 +78,9 @@ pub fn json_to_value(j: &serde_json::Value) -> Option<Value> {
             if let Some(m) = obj.get("__model") {
                 return Some(Value::Model(Arc::from(m.as_str()?)));
             }
-            if let Some(set) = symbolic_set(obj) {
-                return Some(set);
-            }
-            if obj.contains_key("__symbolic_set") {
-                return None;
+            let elements_unlisted = obj.get("elements").is_some_and(serde_json::Value::is_null);
+            if elements_unlisted || obj.contains_key("__symbolic_set") {
+                return symbolic_set(obj);
             }
             if obj.contains_key("__symbolic_function") {
                 return None;
@@ -169,14 +167,41 @@ mod tests {
         let counterexample = |value: &Value| {
             serde_json::from_str(&crate::checker::value_to_json(value)).expect("valid JSON")
         };
-        for set in [
-            nat.clone(),
-            nat.difference(&finite(&[Value::Int(0), Value::Int(1000)])),
-            int.difference(&nat).union(&finite(&[Value::Int(7)])),
+        for value in [
+            nat.clone().into_value(),
+            Value::IntSet(IntDomain::String),
+            nat.difference(&finite(&[Value::Int(0), Value::Int(1000)]))
+                .into_value(),
+            int.difference(&nat)
+                .union(&finite(&[Value::Int(7)]))
+                .into_value(),
         ] {
-            let value = set.into_value();
             let written: serde_json::Value = counterexample(&value);
             assert_eq!(json_to_value(&written), Some(value), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_record_with_the_fields_of_an_infinite_set_is_read_back_as_a_record() {
+        let record = |fields: &[(&str, &str)]| {
+            Value::record(
+                fields
+                    .iter()
+                    .map(|(name, value)| (Arc::from(*name), Value::Str(Arc::from(*value))))
+                    .collect(),
+            )
+        };
+        for value in [
+            record(&[("base", "Nat"), ("symbolic_set", "x")]),
+            record(&[("symbolic_set", "Nat")]),
+            record(&[("symbolic_set", "Nat"), ("elements", "null")]),
+        ] {
+            for written in [
+                value_to_json(&value),
+                serde_json::from_str(&crate::checker::value_to_json(&value)).expect("valid JSON"),
+            ] {
+                assert_eq!(json_to_value(&written), Some(value.clone()), "{written}");
+            }
         }
     }
 }

@@ -29,7 +29,7 @@ use super::helpers::is_membership_error;
 use super::infinite_sets::{functions_equal, sets_equal, undecided};
 use crate::ast::{IntDomain, Value};
 use crate::checker::{format_value, format_value_capped};
-use crate::lazy_value::take_undecided;
+use crate::lazy_value::{noted_by, take_undecided};
 
 /// What a comparison of values of different kinds evaluates to.
 #[derive(Clone)]
@@ -152,8 +152,12 @@ fn parts_equal(left: &Value, right: &Value) -> Option<Result<bool>> {
 /// `value` cannot be compared with any member: a member it is unequal to decides
 /// FALSE, whatever order the members are searched in.
 pub(crate) fn set_contains(set: &BTreeSet<Value>, value: &Value) -> Result<bool> {
-    if set.contains(value) {
+    let (contained, undecided) = noted_by(|| set.contains(value));
+    if contained {
         return Ok(true);
+    }
+    if undecided.is_some() {
+        return equals_a_member(set, value);
     }
     let below = set.range::<Value, _>(..value).next_back();
     let above = set
@@ -174,6 +178,31 @@ pub(crate) fn set_contains(set: &BTreeSet<Value>, value: &Value) -> Result<bool>
     }
     match set.first().and_then(|member| mismatch(member, value, true)) {
         Some(message) => Err(EvalError::incomparable(message)),
+        None => Ok(false),
+    }
+}
+
+/// `value \in set` when the order of the values does not find a value held by its
+/// parts, or among such members: `value` is compared with each member. Of the
+/// comparisons that decide nothing, an undecided one is reported before one TLC
+/// cannot make, which a member that is unequal settles.
+fn equals_a_member(set: &BTreeSet<Value>, value: &Value) -> Result<bool> {
+    let (mut undecided, mut incomparable, mut unequal) = (None, None, false);
+    for member in set {
+        match values_equal(member, value) {
+            Ok(true) => return Ok(true),
+            Ok(false) => unequal = true,
+            Err(error @ EvalError::Undecided { .. }) => {
+                undecided.get_or_insert(error);
+            }
+            Err(error @ EvalError::Incomparable { .. }) => {
+                incomparable.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    match undecided.or(incomparable.filter(|_| !unequal)) {
+        Some(error) => Err(error),
         None => Ok(false),
     }
 }
@@ -243,6 +272,7 @@ pub(crate) enum MembersKind {
     Sequences,
     Records,
     Functions,
+    Tuples,
 }
 
 /// TLC's error for `value \in` a set whose members are all of a kind `value` is not.
@@ -261,6 +291,9 @@ pub(crate) fn not_a_member_kind(value: &Value, members: MembersKind) -> EvalErro
         MembersKind::Functions => format!(
             "Attempted to check if {shown} which is not a TLC function value, is in the set of functions"
         ),
+        MembersKind::Tuples => {
+            format!("Attempted to check if non-tuple {shown} is in the set of tuples")
+        }
     })
 }
 

@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{AsFunction, Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
@@ -2796,10 +2796,15 @@ fn symmetry_of_definition(
             other => functions.extend(evaluate(&other).map_err(invalid)?),
         }
     }
-    let maps: Vec<BTreeMap<Value, Value>> = functions
+    let maps = functions
         .iter()
-        .filter_map(Value::as_function_map)
-        .collect();
+        .map(|function| match function.as_function() {
+            AsFunction::Listed(map) => Ok(map),
+            AsFunction::Unlisted(_) | AsFunction::NotAFunction => {
+                Err(invalid(not_a_permutation(&format_value(function))))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let permutation_count = permuted
         .iter()
         .map(|set| factorial(set.len()))
@@ -2895,6 +2900,12 @@ fn symmetry_of_definition(
     Ok((!sets.is_empty()).then_some(sets))
 }
 
+fn not_a_permutation(element: &str) -> String {
+    format!(
+        "its values must be permutations, functions on a set of model values, but it contains {element}"
+    )
+}
+
 /// The value of a `SYMMETRY` part that is not read structurally: a set of
 /// functions, or the reason TLC would refuse it.
 fn evaluated_symmetry_part(
@@ -2903,22 +2914,17 @@ fn evaluated_symmetry_part(
     defs: &Definitions,
     vars: &[Arc<str>],
 ) -> Result<BTreeSet<Value>, String> {
-    let not_permutation = |element: String| {
-        format!(
-            "its values must be permutations, functions on a set of model values, but it contains {element}"
-        )
-    };
     if names_state_variable_directly(part, vars) {
         return Err(
             "it must be a constant set of permutations, but it reads a state variable".to_string(),
         );
     }
     if let Some(element) = literal_non_function(part) {
-        return Err(not_permutation(element));
+        return Err(not_a_permutation(&element));
     }
     match eval(part, &mut constants.clone(), defs) {
         Ok(Value::Set(values)) => match values.iter().find(|value| !value.is_function()) {
-            Some(value) => Err(not_permutation(format_value(value))),
+            Some(value) => Err(not_a_permutation(&format_value(value))),
             None => Ok(values.as_ref().clone()),
         },
         Ok(other) => Err(format!(
@@ -4268,17 +4274,20 @@ fn json_string(s: &str) -> String {
     serde_json::Value::String(s.to_string()).to_string()
 }
 
+/// The JSON of a value in a counterexample. The object for a set or function that
+/// is not a list of elements has `"elements": null`, which the object for a record
+/// never has: no value is written as `null`.
 pub fn value_to_json(val: &Value) -> String {
     match val {
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Str(s) => json_string(s),
         Value::Model(m) => format!("{{\"model_value\": {}}}", json_string(m)),
-        Value::IntSet(d) => format!("{{\"symbolic_set\": \"{}\"}}", d.name()),
+        Value::IntSet(d) => format!("{{\"symbolic_set\": \"{}\", \"elements\": null}}", d.name()),
         Value::InfiniteSet(set) => {
             let parts = set.describe();
             format!(
-                "{{\"symbolic_set\": {}, \"base\": {}, \"without\": {}, \"with\": {}}}",
+                "{{\"symbolic_set\": {}, \"elements\": null, \"base\": {}, \"without\": {}, \"with\": {}}}",
                 json_string(&set.to_string()),
                 json_string(parts.base),
                 value_to_json(&Value::set(parts.missing)),
@@ -4286,11 +4295,14 @@ pub fn value_to_json(val: &Value) -> String {
             )
         }
         Value::LazySet(set) => {
-            format!("{{\"symbolic_set\": {}}}", json_string(&set.to_string()))
+            format!(
+                "{{\"symbolic_set\": {}, \"elements\": null}}",
+                json_string(&set.to_string())
+            )
         }
         Value::LazyFn(function) => {
             format!(
-                "{{\"symbolic_function\": {}}}",
+                "{{\"symbolic_function\": {}, \"elements\": null}}",
                 json_string(&function.to_string())
             )
         }

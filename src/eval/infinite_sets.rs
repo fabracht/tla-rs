@@ -18,7 +18,7 @@ use std::sync::Arc;
 use super::Definitions;
 use super::ast_utils::{expr_references, names_read};
 use super::bounded_integers::{Listing, integers};
-use super::combinatorics::{allowed_sizes, subsets_of_sizes};
+use super::combinatorics::{AllowedSizes, allowed_sizes, subset_count, subsets_of_sizes};
 use super::compare::{
     MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
     values_equal,
@@ -28,19 +28,19 @@ use super::error::{EvalError, Result};
 use super::helpers::{
     MembershipOf, cartesian_product_records, combine, fn_as_tuple, is_membership_error,
 };
-use crate::ast::{Env, Expr, State, Value};
+use crate::ast::{AsFunction, Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
 use crate::lazy_value::{
-    Closure, LazyFunction, LazySet, is_infinite_set, lazy_part, one_level, unlisted_part,
-    without_noting,
+    Closure, LazyFunction, LazySet, has_an_element, is_infinite_set, lazy_part, one_level,
+    unlisted_part, without_noting,
 };
 
 /// The most functions `[S -> T]` lists: a set of more would take the memory of the
 /// machine, and is held by its parts like an infinite one.
 const MAX_LISTED_FUNCTIONS: usize = 1 << 24;
 
-/// The most elements a product or function set lists as witnesses.
+/// About how many elements a set lists as witnesses at most.
 const MAX_WITNESSES: usize = 20_000;
 
 /// Whether `value` is a set that is not a list of elements.
@@ -465,11 +465,12 @@ fn powerset(elements: &[Value]) -> Result<BTreeSet<Value>> {
         .collect())
 }
 
-/// `Seq(set)`.
+/// `Seq(set)`, whose one element is the empty sequence when `set` is empty.
 pub(crate) fn sequences(set: Value) -> Result<Value> {
-    match is_set(&set) {
-        true => Ok(LazySet::Sequences(set).into_value()),
-        false => Err(EvalError::type_mismatch("Set", set)),
+    match set {
+        empty if is_empty(&empty) => Ok(Value::set([Value::tuple(Vec::new())].into())),
+        set if is_set(&set) => Ok(LazySet::Sequences(set).into_value()),
+        other => Err(EvalError::type_mismatch("Set", other)),
     }
 }
 
@@ -509,7 +510,11 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
         ))),
         LazySet::Subsets(whole) if is_infinite_set(whole) => Err(not_enumerable(set)),
         LazySet::Subsets(whole) => {
-            powerset(&elements(whole, listing)?.into_iter().collect::<Vec<_>>())
+            let whole: Vec<Value> = elements(whole, listing)?.into_iter().collect();
+            if listing == Listing::Witnesses && too_many(&vec![2; whole.len()]) {
+                return Ok(subsets_of_sizes(&whole, AllowedSizes::at_most(1)));
+            }
+            powerset(&whole)
         }
         LazySet::Functions(Value::Set(domain), codomain) => {
             let codomain = elements(codomain, listing)?;
@@ -567,6 +572,10 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
                 )
             {
                 let base: Vec<Value> = elements(base, listing)?.into_iter().collect();
+                if listing == Listing::Witnesses && subset_count(base.len(), sizes) > MAX_WITNESSES
+                {
+                    return Err(not_enumerable(set));
+                }
                 return Ok(subsets_of_sizes(&base, sizes));
             }
             let mut kept = BTreeSet::new();
@@ -619,6 +628,9 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
             let mut all = BTreeSet::new();
             for set in elements(sets, listing)? {
                 all.extend(elements(&set, listing)?);
+                if listing == Listing::Witnesses && all.len() > MAX_WITNESSES {
+                    break;
+                }
             }
             Ok(all)
         }
@@ -677,7 +689,7 @@ fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
                 Some(sequence) => {
                     every_part_contained(sequence.iter().map(|item| value_contains(items, item)))
                 }
-                None => Err(not_a_member_kind(value, MembersKind::Sequences)),
+                None => Err(not_a_member_or_undecided(value, MembersKind::Sequences)),
             }
         }
         LazySet::Subsets(whole) => match value {
@@ -690,15 +702,9 @@ fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
             _ => Err(not_a_member_kind(value, MembersKind::Subsets)),
         },
         LazySet::Functions(domain, codomain) => in_functions(value, domain, codomain),
-        LazySet::Product(sets) => match value {
-            Value::Tuple(items) if items.len() == sets.len() => every_part_contained(
-                items
-                    .iter()
-                    .zip(sets)
-                    .map(|(item, set)| value_contains(set, item)),
-            ),
-            _ => Ok(false),
-        },
+        LazySet::Product(sets) => in_product(value, sets.len(), |(position, item)| {
+            value_contains(&sets[position], item)
+        }),
         LazySet::Records(fields) => match value {
             Value::Record(record) => {
                 if record.len() != fields.len() {
@@ -711,7 +717,7 @@ fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
             }
             Value::Model(_) => Ok(false),
             Value::Tuple(items) if items.is_empty() => Ok(false),
-            _ => Err(not_a_member_kind(value, MembersKind::Records)),
+            _ => Err(not_a_member_or_undecided(value, MembersKind::Records)),
         },
         LazySet::Filter(domain, predicate) => {
             Ok(value_contains(domain, value)? && holds(predicate, value.clone())?)
@@ -758,39 +764,141 @@ fn combined(of: MembershipOf, value: &Value, left: &Value, right: &Value) -> Res
     }
 }
 
+/// Whether every value of `function` passes `test`. A value that fails it decides
+/// FALSE. All of them are known to pass it only when the expression of the function
+/// is constant, and otherwise the question is undecided.
+pub(crate) fn every_image(
+    function: &LazyFunction,
+    test: impl Fn(&Value) -> Result<bool>,
+) -> Result<bool> {
+    let undecided = || undecided_about("a membership", &[&function.domain]);
+    let updated = function.updates.values().map(&test);
+    match constant_image(function) {
+        Some(image) => {
+            every_part_contained(updated.chain(std::iter::once_with(|| match test(&image?) {
+                Ok(true) => Ok(true),
+                _ if !has_a_key_beyond_updates(function) => Err(undecided()),
+                decided => decided,
+            })))
+        }
+        None => every_part_contained(
+            updated
+                .chain(
+                    witnesses(&function.domain)
+                        .into_iter()
+                        .map(|key| test(&apply(function, key)?)),
+                )
+                .chain(std::iter::once_with(|| Err(undecided()))),
+        ),
+    }
+}
+
+/// The value of `function` at every element of its domain that `EXCEPT` did not
+/// change, when its expression does not depend on the element.
+fn constant_image(function: &LazyFunction) -> Option<Result<Value>> {
+    let Closure {
+        param,
+        body,
+        env,
+        defs,
+    } = &function.values;
+    (!expr_references(body, param)).then(|| eval(body, &mut env.clone(), defs))
+}
+
+/// Whether the domain of `function` certainly has an element that `EXCEPT` did not
+/// change.
+fn has_a_key_beyond_updates(function: &LazyFunction) -> bool {
+    is_infinite_set(&function.domain)
+        || size(&function.domain).is_some_and(|size| size > function.updates.len())
+        || witnesses(&function.domain)
+            .iter()
+            .any(|key| !function.updates.contains_key(key))
+}
+
+/// The images of `1..length` under `function`, when that is its domain.
+fn as_sequence(function: &LazyFunction, length: usize) -> Result<Option<Vec<Value>>> {
+    let indices: Vec<Value> = (1i64..).take(length).map(Value::Int).collect();
+    match sets_equal(
+        &function.domain,
+        &Value::set(indices.iter().cloned().collect()),
+    )? {
+        true => indices
+            .into_iter()
+            .map(|index| apply(function, index))
+            .collect::<Result<_>>()
+            .map(Some),
+        false => Ok(None),
+    }
+}
+
+/// The two components of `value` when it is a pair.
+pub(crate) fn as_pair(value: &Value) -> Result<Option<(Value, Value)>> {
+    let of = |items: &[Value]| match items {
+        [first, second] => Some((first.clone(), second.clone())),
+        _ => None,
+    };
+    match value {
+        Value::Tuple(items) => Ok(of(items)),
+        Value::LazyFn(function) => Ok(as_sequence(function, 2)?.as_deref().and_then(of)),
+        _ => Ok(None),
+    }
+}
+
+/// `value` in the product of `length` sets, `contains` testing a component in the
+/// set at its position.
+pub(crate) fn in_product(
+    value: &Value,
+    length: usize,
+    contains: impl FnMut((usize, &Value)) -> Result<bool>,
+) -> Result<bool> {
+    let each = |items: &[Value]| every_part_contained(items.iter().enumerate().map(contains));
+    match value {
+        Value::Tuple(items) if items.len() == length => each(items),
+        Value::LazyFn(function) => match as_sequence(function, length)? {
+            Some(items) => each(&items),
+            None => Ok(false),
+        },
+        Value::Tuple(_) | Value::Fn(_) | Value::Record(_) | Value::Model(_) => Ok(false),
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Set(_)
+        | Value::IntSet(_)
+        | Value::InfiniteSet(_)
+        | Value::LazySet(_) => Err(not_a_member_kind(value, MembersKind::Tuples)),
+    }
+}
+
+/// The error for `value \in` a set of sequences or records, `value` being neither
+/// or a function that its domain does not tell to be one.
+pub(crate) fn not_a_member_or_undecided(value: &Value, members: MembersKind) -> EvalError {
+    match value {
+        Value::LazyFn(function) if !is_infinite_set(&function.domain) => {
+            undecided_about("a membership", &[&function.domain])
+        }
+        _ => not_a_member_kind(value, members),
+    }
+}
+
 /// `value \in [domain -> codomain]`.
 pub(crate) fn in_functions(value: &Value, domain: &Value, codomain: &Value) -> Result<bool> {
-    if let Value::LazyFn(function) = value {
-        if !sets_equal(&function.domain, domain)? {
-            return Ok(false);
-        }
-        for updated in function.updates.values() {
-            if !value_contains(codomain, updated)? {
+    match value.as_function() {
+        AsFunction::Listed(map) => {
+            if !sets_equal(&Value::set(map.keys().cloned().collect()), domain)? {
                 return Ok(false);
             }
+            every_part_contained(map.values().map(|image| value_contains(codomain, image)))
         }
-        for key in witnesses(&function.domain) {
-            if !value_contains(codomain, &apply(function, key)?)? {
-                return Ok(false);
-            }
-        }
-        let constant = !expr_references(&function.values.body, &function.values.param);
-        return match constant && is_infinite_set(&function.domain) {
-            true => Ok(true),
-            false => Err(undecided_about("a membership", &[&function.domain])),
-        };
-    }
-    let Some(keys) = value.function_domain() else {
-        return match value {
+        AsFunction::Unlisted(function) => every_part_contained(
+            std::iter::once(sets_equal(&function.domain, domain)).chain(std::iter::once_with(
+                || every_image(function, |image| value_contains(codomain, image)),
+            )),
+        ),
+        AsFunction::NotAFunction => match value {
             Value::Model(_) => Ok(false),
             _ => Err(not_a_member_kind(value, MembersKind::Functions)),
-        };
-    };
-    if !sets_equal(&Value::set(keys), domain)? {
-        return Ok(false);
+        },
     }
-    let images = value.as_function_map().unwrap_or_default();
-    every_part_contained(images.values().map(|image| value_contains(codomain, image)))
 }
 
 /// The number of elements of a set as far as its parts decide it.
@@ -798,7 +906,6 @@ pub(crate) fn size(set: &Value) -> Option<usize> {
     match set {
         Value::Set(elements) => Some(elements.len()),
         Value::LazySet(lazy) => match lazy.as_ref() {
-            LazySet::Sequences(items) if is_empty(items) => Some(1),
             LazySet::Functions(domain, codomain) => match size(codomain)? {
                 0 => is_infinite_set(domain).then_some(0),
                 1 => Some(1),
@@ -909,6 +1016,47 @@ fn included_by_parts(left: &Value, right: &Value) -> Result<bool> {
     }
 }
 
+/// Whether the parts show that `left` is not a subset of `right`, both built by the
+/// same operator: `SUBSET S` is in `SUBSET T`, and `Seq(S)` in `Seq(T)`, only when
+/// `S` is in `T`; a product or set of records or functions that is not empty only
+/// when its parts are in the parts of the other, and the domains are equal.
+fn not_included(left: &Value, right: &Value) -> Result<bool> {
+    let (Value::LazySet(left), Value::LazySet(right)) = (left, right) else {
+        return Ok(false);
+    };
+    let excluded = |included: Result<bool>| match included {
+        Err(error) if !is_membership_error(&error) => Err(error),
+        included => Ok(matches!(included, Ok(false))),
+    };
+    let outside = |left: &Value, right: &Value| excluded(is_subset(left, right));
+    let any_outside = |pairs: &mut dyn Iterator<Item = (&Value, &Value)>| {
+        for (left, right) in pairs {
+            if outside(left, right)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    one_level(|| match (left.as_ref(), right.as_ref()) {
+        (LazySet::Subsets(l), LazySet::Subsets(r))
+        | (LazySet::Sequences(l), LazySet::Sequences(r)) => outside(l, r),
+        (LazySet::Functions(ld, lc), LazySet::Functions(rd, rc)) => Ok(is_nonempty(lc)
+            && (excluded(sets_equal(ld, rd))? || (is_nonempty(ld) && outside(lc, rc)?))),
+        (LazySet::Product(l), LazySet::Product(r)) => {
+            Ok(l.iter().all(is_nonempty)
+                && (l.len() != r.len() || any_outside(&mut l.iter().zip(r))?))
+        }
+        (LazySet::Records(l), LazySet::Records(r)) => Ok(l.values().all(is_nonempty)
+            && (!l.keys().eq(r.keys()) || any_outside(&mut l.values().zip(r.values()))?)),
+        _ => Ok(false),
+    })
+}
+
+/// Whether `set` certainly has an element.
+fn is_nonempty(set: &Value) -> bool {
+    has_an_element(set) || !witnesses(set).is_empty()
+}
+
 /// [`included`], with a finite `left` tested element by element.
 fn is_part(left: &Value, right: &Value) -> Result<bool> {
     match left {
@@ -933,7 +1081,7 @@ pub(crate) fn is_subset(left: &Value, right: &Value) -> Result<bool> {
     if included(left, right)? {
         return Ok(true);
     }
-    if is_infinite_set(left) && matches!(right, Value::Set(_)) {
+    if (is_infinite_set(left) && matches!(right, Value::Set(_))) || not_included(left, right)? {
         return Ok(false);
     }
     for element in witnesses(left) {
@@ -965,6 +1113,9 @@ pub(crate) fn sets_equal(left: &Value, right: &Value) -> Result<bool> {
     if !finite(left) && !finite(right) && included(left, right)? && included(right, left)? {
         return Ok(true);
     }
+    if not_included(left, right)? || not_included(right, left)? {
+        return Ok(false);
+    }
     let sides = match finite(left) {
         true => [(right, left), (left, right)],
         false => [(left, right), (right, left)],
@@ -984,20 +1135,35 @@ pub(crate) fn functions_equal(left: &Value, right: &Value) -> Result<bool> {
     if without_noting(|| left == right) {
         return Ok(true);
     }
-    let domain = |function: &Value| match function {
-        Value::LazyFn(function) => Some(function.domain.clone()),
-        other => other.function_domain().map(Value::set),
+    let (Some(left_domain), Some(right_domain)) = (left.function_domain(), right.function_domain())
+    else {
+        return Ok(false);
     };
-    if let (Some(left_domain), Some(right_domain)) = (domain(left), domain(right)) {
-        if !sets_equal(&left_domain, &right_domain)? {
+    if !sets_equal(&left_domain, &right_domain)? {
+        return Ok(false);
+    }
+    let updated = [left, right]
+        .into_iter()
+        .flat_map(|function| match function {
+            Value::LazyFn(function) => function.updates.keys().cloned().collect(),
+            _ => Vec::new(),
+        });
+    for key in updated.chain(witnesses(&left_domain)) {
+        let image =
+            |function: &Value| super::helpers::apply_fn_value(function.clone(), key.clone());
+        if !values_equal(&image(left)?, &image(right)?)? {
             return Ok(false);
         }
-        for key in witnesses(&left_domain) {
-            let image =
-                |function: &Value| super::helpers::apply_fn_value(function.clone(), key.clone());
-            if !values_equal(&image(left)?, &image(right)?)? {
-                return Ok(false);
-            }
+    }
+    if let (Value::LazyFn(left), Value::LazyFn(right)) = (left, right)
+        && let (Some(left_image), Some(right_image)) = (constant_image(left), constant_image(right))
+    {
+        let equal = values_equal(&left_image?, &right_image?);
+        let one_key_has_both = is_infinite_set(&left.domain)
+            || size(&left.domain)
+                .is_some_and(|size| size > left.updates.len() + right.updates.len());
+        if one_key_has_both || matches!(equal, Ok(true)) {
+            return equal;
         }
     }
     Err(undecided_about("an equality", &[left, right]))
@@ -1028,12 +1194,16 @@ pub(crate) fn updated(function: &LazyFunction, key: Value, value: Value) -> Valu
 mod tests {
     use super::*;
 
-    fn holds(source: &str) -> std::result::Result<bool, String> {
+    fn value(source: &str) -> Result<Value> {
         let mut env = Env::new();
         crate::stdlib::load_builtins(&mut env);
         crate::stdlib::load_module("Integers", &mut env);
         let expr = crate::parser::parse_expr(source).expect("an expression");
-        match eval(&expr, &mut env, &Definitions::new()) {
+        eval(&expr, &mut env, &Definitions::new())
+    }
+
+    fn holds(source: &str) -> std::result::Result<bool, String> {
+        match value(source) {
             Ok(Value::Bool(value)) => Ok(value),
             Ok(other) => panic!("{source} is not a boolean: {other:?}"),
             Err(error) => Err(error.to_string()),
@@ -1147,6 +1317,41 @@ mod tests {
         }
         let error = holds(r"\E f \in [1..20 -> 1..20] : f[1] = 1").expect_err("no list");
         assert!(error.contains("too large to enumerate"), "{error}");
+    }
+
+    /// Each listing would take the memory of the machine without a limit.
+    #[test]
+    fn the_elements_that_may_settle_a_question_are_limited_in_number() {
+        for (source, expected) in [
+            (
+                r"0 \in {Cardinality(s) : s \in {t \in SUBSET Nat : Cardinality(t) <= 60}}",
+                None,
+            ),
+            (
+                r"-1 \in UNION {{<<n, m, k>> : k \in Nat} : <<n, m>> \in Nat \X Nat}",
+                None,
+            ),
+            (
+                r"{7} \in {s \cup {} : s \in SUBSET {n \in Nat : n < 20}}",
+                Some(true),
+            ),
+        ] {
+            assert_eq!(holds(source).ok(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn an_error_shows_the_expression_a_set_is_built_with() {
+        for source in [
+            r"{n \in Nat : n % 2 = 0 /\ (n > 5 \/ n + 1 < 3)}",
+            r"{(n + 1) * 2 : n \in Nat}",
+            r"{n \in Nat : ~(n = 1) => <<n, -n>> \in (Nat \cup {5}) \X Int}",
+            r"{n \in Nat : n - (1 - n) = 2^n}",
+            r"{n \in Nat : \A m \in 0..(n - 1): SUBSET (0..m) # {{}}}",
+        ] {
+            let set = value(source).expect("a set");
+            assert_eq!(format_value(&set), source);
+        }
     }
 
     #[test]

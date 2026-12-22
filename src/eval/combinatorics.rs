@@ -65,7 +65,7 @@ pub(crate) fn allowed_sizes(
         _ => None,
     };
     let at_least = |min| AllowedSizes { min, max: i64::MAX };
-    let at_most = |max| AllowedSizes { min: 0, max };
+    let at_most = AllowedSizes::at_most;
     match predicate {
         Expr::Gt(l, r) if is_size(l) => Some(at_least(integer(r)?.saturating_add(1))),
         Expr::Gt(l, r) if is_size(r) => Some(at_most(integer(l)?.saturating_sub(1))),
@@ -127,11 +127,39 @@ pub(crate) fn k_combinations<T: Clone>(elements: &[T], k: usize) -> Vec<Vec<T>> 
     result
 }
 
+impl AllowedSizes {
+    pub(crate) fn at_most(max: i64) -> Self {
+        AllowedSizes { min: 0, max }
+    }
+
+    /// The allowed sizes of the subsets of a set of `length` elements.
+    fn within(self, length: usize) -> std::ops::Range<usize> {
+        let min = usize::try_from(self.min).unwrap_or(0);
+        let max = usize::try_from(self.max).map_or(0, |max| max.saturating_add(1));
+        min..max.min(length + 1)
+    }
+}
+
+/// How many subsets of a set of `length` elements have an allowed size, at most
+/// `usize::MAX`.
+pub(crate) fn subset_count(length: usize, sizes: AllowedSizes) -> usize {
+    let choices = |size: usize| {
+        (0..size.min(length - size)).fold(1usize, |count, i| {
+            count
+                .checked_mul(length - i)
+                .map_or(usize::MAX, |count| count / (i + 1))
+        })
+    };
+    sizes
+        .within(length)
+        .map(choices)
+        .fold(0, usize::saturating_add)
+}
+
 /// The subsets of `elements` whose size is allowed.
 pub(crate) fn subsets_of_sizes(elements: &[Value], sizes: AllowedSizes) -> BTreeSet<Value> {
-    let min = usize::try_from(sizes.min).unwrap_or(0);
-    let max = usize::try_from(sizes.max).map_or(0, |max| max.saturating_add(1));
-    (min..max.min(elements.len() + 1))
+    sizes
+        .within(elements.len())
         .flat_map(|size| k_combinations(elements, size))
         .map(|subset| Value::set(subset.into_iter().collect()))
         .collect()
@@ -145,6 +173,21 @@ pub(crate) fn at_most_the_empty_subset(sizes: AllowedSizes) -> Option<BTreeSet<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsets_are_counted_without_listing_them() {
+        let elements: Vec<Value> = (0..10).map(Value::Int).collect();
+        for (min, max) in [(0, 2), (3, 7), (9, i64::MAX), (-5, 0), (4, 3), (11, 20)] {
+            let sizes = AllowedSizes { min, max };
+            assert_eq!(
+                subset_count(elements.len(), sizes),
+                subsets_of_sizes(&elements, sizes).len(),
+                "{min}..={max}"
+            );
+        }
+        assert_eq!(subset_count(101, AllowedSizes::at_most(3)), 171_802);
+        assert_eq!(subset_count(101, AllowedSizes::at_most(100)), usize::MAX);
+    }
 
     #[test]
     fn subsets_are_chosen_by_every_comparison_of_their_size() {

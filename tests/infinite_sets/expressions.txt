@@ -974,3 +974,174 @@ Inv == {1, 2} \in {s \in SUBSET Nat : Cardinality(s) = 2}
 Inv == Cardinality(kSubset(0, Nat)) = 1 /\ kSubset(0, Nat) = {{}} /\ kSubset(-1, Nat) = {}
 ---- holds (TLC error), FiniteSetsExt
 Inv == {1} \in kSubset(1, Nat) /\ {} \notin kSubset(1, Nat) /\ IsFiniteSet(kSubset(0, Nat))
+---- violated (TLC error)
+Inv == [s \in STRING |-> 5] \in [STRING -> {1}]
+---- holds (TLC error)
+Inv == [s \in STRING |-> 5] \in [STRING -> {5}]
+---- holds (TLC error)
+Inv == [s \in SUBSET Nat |-> 5] \notin [SUBSET Nat -> {1}]
+---- holds (TLC error)
+Inv == [s \in Seq({1}) |-> 5] \notin [Seq({1}) -> {1}]
+---- holds (TLC error)
+Id(f) == f
+Inv == Id([p \in Nat \X Nat \X Nat |-> 5]) \notin [Nat \X Nat \X Nat -> {0}]
+---- holds (TLC error)
+Id(f) == f
+Inv == Id([p \in Nat \X Nat \X Nat |-> 5]) \in [Nat \X Nat \X Nat -> Nat]
+---- holds (TLC error)
+Inv == ~({[s \in SUBSET Nat |-> 6]} \subseteq [SUBSET Nat -> {5}])
+---- holds (TLC error)
+Inv == Cardinality({[s \in STRING |-> 6]} \cap [STRING -> {5}]) = 0
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 1] EXCEPT !["a"] = 2] \notin [STRING -> {1}]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 1] \notin [STRING -> {1}]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 1] \in [STRING -> {1, 5}]
+---- error (TLC error)
+Inv == [s \in STRING |-> 1 \div 0] \in [STRING -> {1}]
+---- error (TLC error)
+Inv == [n \in {m \in Nat : m > 1000} |-> 5] \in [{m \in Nat : m > 1000} -> {1}]
+---- holds (TLC error)
+Inv == [n \in {m \in Nat : m > 1000} |-> 5] \in [{m \in Nat : m > 1000} -> {5}]
+---- error (TLC error)
+Id(f) == f
+Inv == Id([n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]) \in Nat \X Nat
+---- error (TLC error)
+Id(f) == f
+Inv == Id([n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]) \in {Nat \X Nat}
+---- holds (TLC error)
+Id(f) == f
+Inv == Id([n \in Nat |-> 5]) \notin Nat \X Nat
+---- error (TLC error)
+Id(f) == f
+Inv == Id([n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]) \in Seq(Nat)
+---- error (TLC error)
+Id(f) == f
+Inv == Id([s \in {t \in STRING : t = "a"} |-> 5]) \in [a : Nat]
+---- error (TLC error)
+Id(f) == f
+Inv == x \in {1, 1000} /\ Id({m \in Nat : m = 1}) \in Nat \X Nat
+---- error (TLC error)
+Inv == 5 \in Nat \X Nat
+---- holds (TLC error)
+Inv == [a |-> 5] \notin Nat \X Nat
+---- holds (TLC holds)
+Inv == <<1, 2, 3>> \notin Nat \X Nat
+---- holds (TLC holds)
+Inv == [n \in {0, 1} |-> 5] \notin Nat \X Nat
+---- holds (TLC error), Bags
+Inv == IsABag([n \in Nat |-> 1])
+---- violated (TLC error), Bags
+Inv == IsABag([n \in Nat |-> 0])
+---- violated (TLC error), Bags
+Inv == IsABag([s \in STRING |-> "a"])
+---- violated (TLC error), Bags
+Inv == IsABag([n \in Nat |-> n])
+---- error (TLC error), Bags
+Inv == IsABag([n \in Nat |-> n + 1])
+---- holds (TLC error), Bags
+Inv == IsABag([n \in {m \in Nat : m < 3} |-> 1])
+---- error (TLC error), Bags
+Inv == IsABag([n \in {m \in Nat : m > 1000} |-> 0])
+---- holds (TLC holds), Bags
+b == [n \in Nat |-> 1]
+Inv == BagUnion({b})[3] = 1
+---- error (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == BagUnion({b, SetToBag({1})})[1] = 2
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == BagToSet(b) = Nat
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 2]
+Inv == CopiesIn(5, b) = 2 /\ CopiesIn(-5, b) = 0 /\ BagIn(5, b) /\ ~BagIn(-5, b)
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == SetToBag(1..2) \sqsubseteq b
+---- violated (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == SetToBag({-1}) \sqsubseteq b
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == SetToBag({-1, 1}) (-) b = SetToBag({-1})
+---- error (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == BagCardinality(b) = 101
+---- error (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == (b (+) SetToBag({1}))[1] = 2
+---- holds (TLC holds), Functions
+f == [n \in Nat |-> n]
+Inv == FoldFunctionOnSet(+, 0, f, 1..3) = 6
+---- error (TLC error), Functions
+f == [n \in Nat |-> n]
+Inv == FoldFunctionOnSet(+, 0, f, {-1}) = 6
+---- error (TLC error), Functions
+f == [n \in Nat |-> n]
+Inv == FoldFunction(+, 0, f) = 5050
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == Len(f) = 2
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == f \o <<3>> = <<1, 2, 3>>
+---- holds (TLC error)
+f == [s \in STRING |-> 5]
+Inv == f.a = 5
+---- error (TLC error), SequencesExt
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == Contains(f, 1)
+---- error (TLC error), Graphs
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == AreConnectedIn(1, 2, [node |-> {1, 2}, edge |-> {f}])
+---- holds (TLC error), Graphs
+f == [n \in Nat |-> n]
+Inv == ~AreConnectedIn(1, 2, [node |-> {1, 2}, edge |-> {f}])
+---- error (TLC error), UndirectedGraphs
+Inv == Cardinality(ConnectedComponents([node |-> {1, 2}, edge |-> {{n \in Nat : n = 1 \/ n = 2}}])) = 2
+---- holds (TLC holds)
+Inv == Seq({1}) # Seq({2})
+---- holds (TLC holds)
+Inv == Seq({1}) = Seq(({2} \ {2}) \cup {1})
+---- holds (TLC holds)
+Inv == SUBSET Nat # SUBSET Int
+---- holds (TLC holds)
+Inv == [SUBSET Nat -> {5}] # [SUBSET Nat -> {0}]
+---- holds (TLC error)
+Inv == ~([SUBSET Nat -> {5}] \subseteq [SUBSET Nat -> {0}])
+---- error (TLC error)
+E == {n \in Nat : n > 1000}
+Inv == [E -> {5}] = [E -> {0}]
+---- error (TLC error)
+E == {n \in Nat : n > 1000}
+Inv == E \X SUBSET Nat = E \X SUBSET Int
+---- holds (TLC holds)
+Inv == {1} \X SUBSET Nat # {1} \X SUBSET Int
+---- holds (TLC holds)
+Inv == {1} \X SUBSET Nat # {1} \X {2} \X SUBSET Nat
+---- holds (TLC holds)
+Inv == [a : SUBSET Nat] # [b : SUBSET Nat]
+---- holds (TLC holds)
+Inv == [a : SUBSET Nat] # [a : SUBSET Int]
+---- holds (TLC error)
+Inv == Seq({}) = {<<>>} /\ IsFiniteSet(Seq({})) /\ \A s \in Seq({}) : s = <<>>
+---- violated (TLC error)
+Inv == {n \in Nat : n > 5} \in {1..3}
+---- violated (TLC error)
+Inv == {{n \in Nat : n > 5}} \subseteq {1..3}
+---- error (TLC error)
+Inv == {n \in Nat : n > 5} \in {1..3, 6..100}
+---- holds (TLC error)
+Inv == [s \in STRING |-> 5] # [s \in STRING |-> 6]
+---- holds (TLC error)
+Inv == [s \in STRING |-> 5] = [t \in STRING |-> 4 + 1]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 1] # [s \in STRING |-> 5]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 5] = [s \in STRING |-> 5]
+---- error (TLC error)
+E == {n \in Nat : n > 1000}
+Inv == [n \in E |-> 5] = [n \in E |-> 6]
+---- error (TLC error)
+Inv == [s \in STRING |-> Len(s)] = [s \in STRING |-> 0]

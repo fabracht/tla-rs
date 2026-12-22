@@ -142,6 +142,7 @@ fn specs_with_infinite_sets_have_their_verdict() {
         ("FunctionInVariableDomain", "error", None),
         ("FunctionInVariableUpdated", "error", None),
         ("FunctionSetInInit", "error", None),
+        ("GuardOverStrings", "holds", Some(2)),
         ("InitGuards", "holds", Some(4)),
         ("Messages", "holds", Some(4)),
         ("NextGuards", "holds", Some(3)),
