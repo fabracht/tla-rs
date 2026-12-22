@@ -455,11 +455,4 @@ tla test_cases/should_pass/pingpong.tla -c NumberOfClients=2 -c NumberOfPings=2 
 
 ## Stack Size
 
-Expression evaluation grows its own stack as needed, so deep recursion in a spec does not need any setting (a `RECURSIVE` operator 50,000 calls deep runs on the default stack). Parsing does not: an expression nested about a thousand levels deep (such as 1,000 nested parentheses) overflows the default 8 MB stack on macOS. `RUST_MIN_STACK` does not help, since it applies only to threads the program spawns. Raise the shell's stack limit before running instead:
-
-```bash
-ulimit -s 65520
-tla spec.tla ...
-```
-
-65520 KB is the hard limit on macOS; `ulimit -Hs` shows the limit on your system.
+Parsing and evaluating an expression grow their own stack as needed, so deep nesting or recursion in a spec does not need any setting: 5,000 nested parentheses or junction lists, or a `RECURSIVE` operator 50,000 calls deep, run on the default stack.

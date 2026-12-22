@@ -212,18 +212,10 @@ pub(super) struct OperatorUse {
 #[derive(Default)]
 pub(crate) struct OperatorSegment {
     pending: Vec<OperatorUse>,
-    labeled: bool,
 }
 
 impl OperatorSegment {
-    pub(super) fn mark_labeled(&mut self) {
-        self.labeled = true;
-    }
-
     pub(super) fn take(&mut self, incoming: OperatorUse) -> Option<OperatorUse> {
-        if self.labeled {
-            return None;
-        }
         if incoming.operator == PREFIX_MINUS {
             if let Some(&left) = self.pending.last()
                 && left.operator.low > incoming.operator.high

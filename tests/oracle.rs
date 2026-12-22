@@ -8223,24 +8223,83 @@ fn test_should_pass_list_continued_by_infix() {
 /// A list continued by `/\` and then `\/`, or by `\/` whose operand goes on with
 /// `/\` (a bulleted `/\` operand included, in a definition or an `IF` branch, and
 /// the `/\` list right of an infix `\/`), mixes the two operators without
-/// parentheses; SANY rejects these layouts with a precedence conflict.
+/// parentheses; SANY rejects these layouts with a precedence conflict, reported
+/// here from the first of the two operators.
 #[test]
 fn test_should_error_list_continued_mixed_junctions() {
     let cases = [
-        ("and_then_or", 8),
-        ("or_then_and_operand", 8),
-        ("and_list_then_or", 8),
-        ("or_operand_list_then_and", 9),
-        ("if_branch_or_operand_list_then_and", 8),
-        ("if_branch_and_then_or", 7),
-        ("infix_or_and_list_then_and", 10),
-        ("line_leading_or_and_list_then_and", 11),
+        ("and_then_or", 7),
+        ("or_then_and_operand", 7),
+        ("and_list_then_or", 7),
+        ("or_operand_list_then_and", 7),
+        ("if_branch_or_operand_list_then_and", 6),
+        ("if_branch_and_then_or", 6),
+        ("infix_or_and_list_then_and", 8),
+        ("line_leading_or_and_list_then_and", 9),
     ];
     for (name, line) in cases {
         let path = format!("test_cases/should_error/list_continued_mixed_junctions/{name}.tla");
         let message = format!("{:?}", check_spec_file(Path::new(&path)));
         assert!(
             message.contains(&format!("line {line}")) && message.contains("precedence conflict"),
+            "{name}: {message}"
+        );
+    }
+}
+
+/// The columns of a junction list's bullets decide its items inside brackets as
+/// outside them, an operator at or left of the bullet applies to the whole list,
+/// and a tab advances to the next multiple of 8, as in SANY (TLC: the distinct
+/// state counts below, over the 32 values of five BOOLEAN variables).
+#[test]
+fn test_should_pass_junction_columns() {
+    let cases = [
+        ("and_list_in_parens", 6),
+        ("and_left_of_or_list_in_parens", 12),
+        ("equals_left_of_and_list", 16),
+        ("in_left_of_or_list", 8),
+        ("equals_then_and", 8),
+        ("implies_right_of_bullet_in_parens", 12),
+        ("or_at_and_bullet_in_parens", 20),
+        ("quantifier_body_in_parens", 14),
+        ("if_condition_in_parens", 13),
+        ("closing_paren_left_of_list", 8),
+        ("or_list_continued_twice", 30),
+        ("or_list_continued_twice_in_and_item", 15),
+        ("tab_and_spaces", 18),
+        ("tab_after_spaces", 18),
+    ];
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/junction_columns/{name}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, states, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// Every token of a junction-list item is right of the item's bullet, also what
+/// closes or continues a construct the item opens; SANY rejects these modules.
+#[test]
+fn test_should_error_junction_columns() {
+    let cases = [
+        ("closing_paren", "`)`", 6),
+        ("closing_paren_at_bullet", "`)`", 6),
+        ("comma", "`,`", 6),
+        ("then", "`THEN`", 6),
+        ("else", "`ELSE`", 6),
+        ("in", "`IN`", 6),
+        ("let_definition", "identifier `q`", 6),
+        ("operand", "identifier `b`", 6),
+        ("bullet_of_other_kind", "`\\/`", 7),
+        ("bullet_in_braces", "`/\\`", 6),
+    ];
+    for (name, token, line) in cases {
+        let path = format!("test_cases/should_error/junction_columns/{name}.tla");
+        let message = format!("{:?}", check_spec_file(Path::new(&path))).replace("\\\\", "\\");
+        assert!(
+            message.contains(&format!("{token} is not indented past the bullet"))
+                && message.contains(&format!("line {line}")),
             "{name}: {message}"
         );
     }

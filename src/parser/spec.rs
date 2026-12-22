@@ -77,7 +77,6 @@ impl Parser {
         let mut invariant_names = Vec::new();
 
         while *self.peek() != Token::Eof {
-            self.paren_depth = 0;
             self.list_col_stack.clear();
             self.let_scope.clear();
             self.let_instances.clear();

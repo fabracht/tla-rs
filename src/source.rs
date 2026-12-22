@@ -8,6 +8,7 @@ pub struct Source {
     name: Arc<str>,
     line_starts: Vec<u32>,
     wide_chars: Vec<(u32, u32)>,
+    tab_stops: Vec<(u32, u32)>,
 }
 
 impl Source {
@@ -15,11 +16,13 @@ impl Source {
         let text: Arc<str> = text.into();
         let line_starts = compute_line_starts(&text);
         let wide_chars = compute_wide_chars(&text);
+        let tab_stops = compute_tab_stops(&text);
         Self {
             text,
             name: name.into(),
             line_starts,
             wide_chars,
+            tab_stops,
         }
     }
 
@@ -52,13 +55,21 @@ impl Source {
         (line, column + 1)
     }
 
-    /// The 0-based column of `offset` in UTF-16 code units, the unit SANY uses to
-    /// align junction-list bullets.
+    /// The 0-based column of `offset` as SANY counts it to align junction-list
+    /// bullets: in UTF-16 code units, a tab advancing to the next multiple of 8.
     pub fn layout_column(&self, offset: u32) -> u32 {
         let (line, _) = self.line_col(offset);
         let line_start = self.line_starts.get(line - 1).copied().unwrap_or(0);
-        (offset - line_start)
-            - (self.wide_excess_before(offset) - self.wide_excess_before(line_start))
+        let (start, column) = self
+            .tab_stops
+            .partition_point(|&(end, _)| end <= offset)
+            .checked_sub(1)
+            .and_then(|last| self.tab_stops.get(last))
+            .filter(|&&(end, _)| end > line_start)
+            .copied()
+            .unwrap_or((line_start, 0));
+        column + (offset - start)
+            - (self.wide_excess_before(offset) - self.wide_excess_before(start))
     }
 
     fn wide_excess_before(&self, offset: u32) -> u32 {
@@ -109,6 +120,23 @@ fn compute_wide_chars(text: &str) -> Vec<(u32, u32)> {
         .map(|(offset, c)| {
             excess += (c.len_utf8() - c.len_utf16()) as u32;
             ((offset + c.len_utf8()) as u32, excess)
+        })
+        .collect()
+}
+
+const TAB_WIDTH: u32 = 8;
+
+/// The byte offset just past each tab, with the column the tab advances to.
+fn compute_tab_stops(text: &str) -> Vec<(u32, u32)> {
+    let mut column = 0;
+    text.char_indices()
+        .filter_map(|(offset, c)| {
+            column = match c {
+                '\n' => 0,
+                '\t' => (column / TAB_WIDTH + 1) * TAB_WIDTH,
+                _ => column + c.len_utf16() as u32,
+            };
+            (c == '\t').then_some((offset as u32 + 1, column))
         })
         .collect()
 }
@@ -176,5 +204,14 @@ mod tests {
         assert_eq!(src.layout_column(0), 0);
         assert_eq!(src.layout_column(1), 1);
         assert_eq!(src.layout_column(3), 1);
+    }
+    #[test]
+    fn layout_column_advances_a_tab_to_the_next_multiple_of_eight() {
+        let text = "\ta\n  \tb\tc\n12345678\td\n≜\t≜e\nf";
+        let src = Source::new("test.tla", text);
+        let column = |needle: &str| src.layout_column(text.find(needle).unwrap() as u32);
+        let columns = ["a", "b", "c", "d", "e", "f"].map(column);
+        assert_eq!(columns, [8, 8, 16, 16, 9, 0]);
+        assert_eq!(src.layout_column(0), 0);
     }
 }

@@ -941,6 +941,27 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
+    fn deeply_nested_lists_and_parentheses_do_not_overflow_the_stack() {
+        let lists = format!("{}TRUE", r"/\ \/ ".repeat(500));
+        assert!(parse_expr(&lists).is_ok());
+        let parentheses = format!("{}TRUE{}", "(".repeat(1000), ")".repeat(1000));
+        assert!(parse_expr(&parentheses).is_ok());
+    }
+
+    #[test]
+    fn first_label_of_a_list_labels_its_item() {
+        let Expr::Or(first, second) = parse_expr("\\/ l1 :: a\n\\/ l2 :: b").unwrap() else {
+            panic!("expected a two-item list");
+        };
+        for (item, label) in [(first, "l1"), (second, "l2")] {
+            assert!(
+                matches!(item.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == label),
+                "got {item:?}"
+            );
+        }
+    }
+
+    #[test]
     fn parse_inline_disjunctions_in_bulleted_list() {
         let input = r#"
             VARIABLES x

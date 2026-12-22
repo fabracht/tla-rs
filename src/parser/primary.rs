@@ -210,9 +210,7 @@ impl Parser {
             }
             Token::LParen => {
                 self.advance();
-                self.paren_depth += 1;
                 let expr = self.parse_expr()?;
-                self.paren_depth -= 1;
                 self.expect(Token::RParen)?;
                 Ok(expr)
             }
@@ -228,40 +226,8 @@ impl Parser {
                 self.advance();
                 self.parse_tuple()
             }
-            Token::And => {
-                let list_col = self.current_column();
-                let list_line = self.current_line();
-                self.advance();
-                let label = self.consume_label();
-                let first = self.parse_bullet_item(list_col)?;
-                let first = super::expr::wrap_with_label(first, label);
-                let mut result = first;
-                while *self.peek() == Token::And && !self.col_mismatch(list_col, list_line) {
-                    self.advance();
-                    let label = self.consume_label();
-                    let next = self.parse_bullet_item(list_col)?;
-                    let next = super::expr::wrap_with_label(next, label);
-                    result = Expr::And(Box::new(result), Box::new(next));
-                }
-                Ok(result)
-            }
-            Token::Or => {
-                let list_col = self.current_column();
-                let list_line = self.current_line();
-                self.advance();
-                let label = self.consume_label();
-                let first = self.parse_bullet_item(list_col)?;
-                let first = super::expr::wrap_with_label(first, label);
-                let mut result = first;
-                while *self.peek() == Token::Or && !self.col_mismatch(list_col, list_line) {
-                    self.advance();
-                    let label = self.consume_label();
-                    let next = self.parse_bullet_item(list_col)?;
-                    let next = super::expr::wrap_with_label(next, label);
-                    result = Expr::Or(Box::new(result), Box::new(next));
-                }
-                Ok(result)
-            }
+            Token::And => self.parse_junction_list(Expr::And),
+            Token::Or => self.parse_junction_list(Expr::Or),
             other => Err(ParseError::new(format!("unexpected {other}"))
                 .with_span(span)
                 .with_context("expression", format!("{other}"))),
@@ -363,10 +329,8 @@ impl Parser {
         let tokens = std::mem::replace(&mut self.tokens, application);
         let pos = std::mem::replace(&mut self.pos, 0);
         let list_cols = std::mem::take(&mut self.list_col_stack);
-        self.paren_depth += 1;
         let parsed = self.parse_expr();
         let consumed = *self.peek() == Token::Eof;
-        self.paren_depth -= 1;
         self.list_col_stack = list_cols;
         self.tokens = tokens;
         self.pos = pos;
@@ -871,10 +835,7 @@ impl Parser {
         match self.peek() {
             Token::LParen => {
                 self.advance();
-                self.paren_depth += 1;
-                let operand = self.parse_unchanged();
-                self.paren_depth -= 1;
-                let operand = operand?;
+                let operand = self.parse_unchanged()?;
                 self.expect(Token::RParen)?;
                 Ok(operand)
             }
@@ -1037,7 +998,7 @@ impl Parser {
         }
 
         self.expect(Token::Colon)?;
-        let body = self.parse_quantifier_body()?;
+        let body = self.parse_expr()?;
 
         let mut result = body;
         for (binder, domain) in bindings.into_iter().rev() {
@@ -1052,11 +1013,11 @@ impl Parser {
     }
 
     pub(super) fn parse_if(&mut self) -> Result<Expr> {
-        let cond = self.parse_if_condition()?;
+        let cond = self.parse_expr()?;
         self.expect(Token::Then)?;
-        let then_br = self.parse_single_expr()?;
+        let then_br = self.parse_expr()?;
         self.expect(Token::Else)?;
-        let else_br = self.parse_single_expr()?;
+        let else_br = self.parse_expr()?;
         Ok(Expr::If(
             Box::new(cond),
             Box::new(then_br),
@@ -1078,6 +1039,9 @@ impl Parser {
             self.expect_case_arrow()?;
             let result = self.parse_expr()?;
             branches.push((cond, result));
+            if self.at_enclosing_bullet() {
+                break;
+            }
             if *self.peek() == Token::Always {
                 self.advance();
             } else if *self.peek() == Token::LBracket {
