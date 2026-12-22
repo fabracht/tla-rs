@@ -60,9 +60,6 @@ pub enum Token {
     Intersect,
     SetMinus,
     Subseteq,
-    ProperSubset,
-    Supseteq,
-    ProperSupset,
     Times,
 
     Module,
@@ -260,9 +257,6 @@ impl std::fmt::Display for Token {
             Token::Intersect => write!(f, "`\\intersect`"),
             Token::SetMinus => write!(f, "`\\`"),
             Token::Subseteq => write!(f, "`\\subseteq`"),
-            Token::ProperSubset => write!(f, "`\\subset`"),
-            Token::Supseteq => write!(f, "`\\supseteq`"),
-            Token::ProperSupset => write!(f, "`\\supset`"),
             Token::Times => write!(f, "`\\X`"),
             Token::Module => write!(f, "`MODULE`"),
             Token::Extends => write!(f, "`EXTENDS`"),
@@ -735,9 +729,6 @@ impl<'a> Lexer<'a> {
             "union" | "cup" => Token::Union,
             "intersect" | "cap" => Token::Intersect,
             "subseteq" => Token::Subseteq,
-            "subset" => Token::ProperSubset,
-            "supseteq" => Token::Supseteq,
-            "supset" => Token::ProperSupset,
             "times" | "X" => Token::Times,
             "oplus" => Token::BagAdd,
             "ominus" => Token::BagSub,
@@ -951,13 +942,13 @@ impl<'a> Lexer<'a> {
             return Ok(Token::Subseteq);
         }
         if self.consume("⊂") {
-            return Ok(Token::ProperSubset);
+            return Ok(Token::CustomOp("subset".into()));
         }
         if self.consume("⊇") {
-            return Ok(Token::Supseteq);
+            return Ok(Token::CustomOp("supseteq".into()));
         }
         if self.consume("⊃") {
-            return Ok(Token::ProperSupset);
+            return Ok(Token::CustomOp("supset".into()));
         }
         if self.consume("×") {
             return Ok(Token::Times);

@@ -6,9 +6,11 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 
 use super::Definitions;
+use super::bounded_integers::Enumerations;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result, value_type_name};
 use super::helpers::{ResolvedDomain, eval_set};
+use super::infinite_sets::component;
 use crate::checker::format_value;
 
 /// A function definition `f[param \in domain] == body`, or the constructor
@@ -266,7 +268,9 @@ fn value_at(
     }
     let param = definition.param;
     let prev = env.insert(param.clone(), key.clone());
-    let result = eval_with_memo(definition.body, env, defs, function);
+    let before = Enumerations::so_far();
+    let result = eval_with_memo(definition.body, env, defs, function)
+        .and_then(|value| component(value, definition.body, before, env, defs));
     match prev {
         Some(old) => {
             env.insert(param.clone(), old);
@@ -363,16 +367,7 @@ fn eval_with_memo_inner(
         Expr::SetMinus(l, r) => {
             let lv = eval_with_memo(l, env, defs, function)?;
             let rv = eval_with_memo(r, env, defs, function)?;
-            match (lv, rv) {
-                (Value::Set(a), Value::Set(b)) => {
-                    Ok(Value::set(a.difference(&b).cloned().collect()))
-                }
-                (a, b) => Err(EvalError::domain_error(format!(
-                    "set minus requires Set \\ Set, got {} \\ {}",
-                    value_type_name(&a),
-                    value_type_name(&b)
-                ))),
-            }
+            super::core::difference_of_values(lv, rv)
         }
 
         Expr::SetEnum(elems) => {

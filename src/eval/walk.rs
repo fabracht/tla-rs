@@ -29,6 +29,7 @@ use super::error::{EvalError, Result};
 use super::helpers::{
     eval_bool, eval_set, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
+use super::infinite_sets::eval_component;
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
@@ -1080,7 +1081,7 @@ fn assign_or_constrain(
     run: &mut Run<'_>,
 ) -> Result<()> {
     let key = ctx.key_for(name);
-    let rhs_val = eval(rhs, env, ctx.defs)?;
+    let rhs_val = eval_component(rhs, env, ctx.defs)?;
 
     if keys.is_empty() {
         match env.get(&key).cloned() {

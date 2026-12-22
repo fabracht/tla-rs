@@ -1,5 +1,7 @@
 VARIABLES x, s
 
+A ⊂ B == A ⊆ B ∧ A ≠ B
+
 Init == x = 1 ∧ s = {1, 2, 3}
 
 Next == x ∈ {1, 2} ∧ x' = x + 1 ∧ s' = s

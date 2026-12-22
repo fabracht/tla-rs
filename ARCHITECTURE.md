@@ -48,6 +48,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `config.rs` | TLC `.cfg` parser (`parse_cfg`) and `apply_config`, constant value parser (`parse_constant_value`) |
 | `load.rs` | `prepare_from_path`: read + parse + EXTENDS merge + cfg discovery/application, used by the demo tooling, the presenter and integration tests |
 | `modules.rs` | `ModuleRegistry` (loads `<Name>.tla` next to the spec, with cycle detection, else a standard module shipped as TLA+ text in `src/standard_modules/`: `TLCExt`, `Randomization`, `Json`, `Toolbox`, `Reals`, `RealTime`, or a CommunityModules module in `src/community_modules/`), `resolve_instance_list`, `declared_instances`, `merge_extended_declarations` |
+| `integer_set.rs` | `IntegerSet`: the exact unions, intersections and differences of `Nat`, `Int` and finite sets |
 | `substitution.rs` | `substitute_expr` (capture-avoiding, renames bound variables via `fresh_name`) `apply_substitutions` for `INSTANCE ... WITH`, and `prime_distribute`, which pushes a prime into an expression for the parser and for a primed instance substitution |
 | `stdlib.rs` | Built-in modules: `BOOLEAN`, `STRING`, `Nat`, `Int`; recognizes `Naturals`, `Integers`, `Sequences`, `FiniteSets`, `TLC`, `Bags`, `Bits` as standard modules (their operators are `Expr` variants handled by the parser and evaluator) |
 | `level.rs` | `LevelAnalysis`: constant/state/action/temporal level of an expression, as SANY (`exact`) and as TLC's coarser bound (`bound`) |
@@ -185,7 +186,8 @@ pub enum Value {
 
 - Function values are canonicalized on construction: a map whose domain is `1..n` (including the empty map) becomes `Tuple`, one whose non-empty domain is all strings becomes `Record`, anything else stays `Fn`. A record, a sequence and the same function written with `:>`/`@@` are therefore one value, and the derived `Eq`/`Ord`/`Hash` used for deduplication are correct by construction.
 - `Model` values are distinct from strings: model value `n1` never equals `"n1"`.
-- `IntSet(IntDomain)` is an infinite set decided by membership only: `STRING` always, and `Nat`/`Int` under symbolic integers. Enumerating it is an error.
+- `IntSet(IntDomain)` is `Nat`, `Int` or `STRING`. Enumerating `STRING` is an error; `Nat` and `Int` are enumerated within a bound, or are an error under symbolic integers.
+- `InfiniteSet(IntegerSet)` is an infinite union, intersection or difference of `Nat`, `Int` and finite sets (`Nat \ {0}`, `Int \ Nat`, `Nat \cup {NoVal}`), held exactly by `integer_set.rs`, whose operations return the canonical value: a finite result is a `Set`, and `Nat \cup (Int \ Nat)` is `IntSet(Int)`.
 - Collections are behind `Arc`, so cloning a value is cheap.
 
 ### Expr
@@ -194,7 +196,7 @@ pub enum Value {
 
 - Literals and names: `Lit`, `Var`, `Prime`, `OldValue` (`@`), `Unparsed` (a definition that did not parse).
 - Logic, comparison and arithmetic: `And`, `Or`, `Not`, `Implies`, `Equiv`, `Eq`, `Neq`, `Lt`/`Le`/`Gt`/`Ge`, `In`, `NotIn`, `Add`, `Sub`, `Mul`, `Div`, `Mod`, `Exp`, `Neg`, `BitwiseAnd`.
-- Sets: `SetEnum`, `SetRange`, `SetFilter`, `SetMap`, `Union`, `Intersect`, `SetMinus`, `Cartesian`, `Subset`, `ProperSubset`, `Powerset`, `BigUnion`, `Cardinality`, `IsFiniteSet`.
+- Sets: `SetEnum`, `SetRange`, `SetFilter`, `SetMap`, `Union`, `Intersect`, `SetMinus`, `Cartesian`, `Subset`, `Powerset`, `BigUnion`, `Cardinality`, `IsFiniteSet`.
 - Binders: `Exists`, `Forall`, `Choose`, `ChooseUnbounded`, `Let`, `Lambda`.
 - Functions, records, tuples: `FnApp`, `FnDef`, `FnCall` (operator application), `FnMerge` (`@@`), `SingleFn` (`:>`), `Except`, `Domain`, `FunctionSet`, `RecordLit`, `RecordSet`, `RecordAccess`, `TupleLit`, `TupleAccess`, `CustomOp` (predefined backslash infix operators such as `\prec` or `\oplus`, and the symbol operators a module may define such as `**`, including user definitions of them at top level or in a `LET`).
 - Sequences, Bags and TLC module operators (`Len`, `Append`, `SubSeq`, `SelectSeq`, `SeqSet`, `BagAdd`, `SubBag`, …, `Print`, `Assert`, `Permutations`, `SortSeq`, `RandomElement`, `TLCGet`, `TLCSet`, `TLCEval`, `Any`, …) are dedicated variants.
@@ -247,7 +249,7 @@ Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 
 - `/\` and `\/` short-circuit; quantifiers stop at the first witness or counterexample.
 - `\div` and `%` use floored division (the result of `%` has the sign of the divisor).
-- `Nat` is `0..100` and `Int` is `-100..100` unless symbolic integers are on (`--symbolic-integers` or cfg `SYMBOLIC_INTEGERS TRUE`), in which case they are `IntSet` values: membership works, enumeration is an error. The bound applies only to enumeration: `eval::bounded_integers` identifies the two bounded sets by their allocation, `compare::set_contains` and `\subseteq` test membership in them as in `Nat` and `Int`, and `helpers::is_symbolic_set_expr` treats them as symbolic, so membership in sets built from them (`Nat \X Nat`, `{n \in Nat : P}`) is not enumerated either.
+- `Nat` and `Int` are infinite values, and only their enumeration is bounded: `eval::bounded_integers::set_elements` returns `0..100` or `-100..100` and notes the run's warning, or is an error under symbolic integers (`--symbolic-integers` or cfg `SYMBOLIC_INTEGERS TRUE`). A set built by enumerating one, such as `{n \in Nat : P}` or `[D -> Nat]`, has a truncated value, so whenever `Enumerations` shows that an evaluation enumerated an infinite set, membership, inclusion, equality, `\cap`, `\`, `Cardinality` and `IsFiniteSet` go through `eval::infinite_sets`, which answers from the expression or raises an error naming the infinite set. A truncated set is not held in a variable, set, tuple, record or function (`infinite_sets::component`), and a definition's argument or a `LET` that is one is substituted as an expression.
 - Membership in `SUBSET S`, `[S -> T]`, `Seq(S)`, record sets and set operations over them is decided symbolically without enumerating the set (`helpers::in_set_symbolic`).
 - `SUBSET`, `Permutations` and `SubBag` refuse to enumerate past configurable caps (`--max-powerset`, `--max-permutations`, `--max-subbag`).
 - An unbounded `CHOOSE` (`CHOOSE x : P`) is an error, as in TLC. A definition such as `NoVal == CHOOSE v : v \notin S` is replaced in the cfg by a model value (`CONSTANT NoVal = NoVal`).

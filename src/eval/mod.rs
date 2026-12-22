@@ -11,6 +11,7 @@ mod enumerate;
 mod error;
 mod global_state;
 mod helpers;
+mod infinite_sets;
 mod init;
 mod recursive;
 mod state;
@@ -75,13 +76,13 @@ pub(crate) use self::ast_utils::{
     references_state, refers_through_definitions, refers_to_let_instance,
     uses_run_dependent_builtin,
 };
-pub(crate) use self::bounded_integers::{bounded_int, bounded_nat};
+pub(crate) use self::bounded_integers::set_elements;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
     evaluate_trace_at, loads_tlcext, track_trace, with_state_vars,
 };
 pub(crate) use self::global_state::{
-    set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run, without_effects,
+    set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
 };
 pub(crate) use self::helpers::eval_set;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
@@ -125,7 +126,8 @@ pub(crate) fn instance_arguments(
     args.iter()
         .map(|arg| match vars {
             Some(vars) if !ast_utils::references_state(arg, vars, defs) => {
-                eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit)
+                infinite_sets::eval_component(arg, env, defs)
+                    .map_or_else(|_| arg.clone(), Expr::Lit)
             }
             _ => arg.clone(),
         })
@@ -581,9 +583,11 @@ mod tests {
             ),
             Expr::Powerset(Box::new(var_expr("Nat"))),
         ];
+        set_symbolic_integers(true);
         for expr in enumerating {
             assert!(eval(&expr, &mut env, &d).is_err());
         }
+        set_symbolic_integers(false);
     }
 
     #[test]

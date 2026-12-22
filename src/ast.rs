@@ -59,6 +59,8 @@ pub enum Value {
     Record(Arc<BTreeMap<Arc<str>, Value>>),
     Tuple(Arc<Vec<Value>>),
     IntSet(IntDomain),
+    /// An infinite set of integers other than `Nat` and `Int`, such as `Nat \ {0}`.
+    InfiniteSet(Arc<crate::integer_set::IntegerSet>),
 }
 
 impl Value {
@@ -369,7 +371,6 @@ pub enum Expr {
     SetMinus(Box<Expr>, Box<Expr>),
     Cartesian(Vec<Expr>),
     Subset(Box<Expr>, Box<Expr>),
-    ProperSubset(Box<Expr>, Box<Expr>),
     Powerset(Box<Expr>),
     Cardinality(Box<Expr>),
     IsFiniteSet(Box<Expr>),

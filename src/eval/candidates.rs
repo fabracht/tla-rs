@@ -5,6 +5,7 @@ use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::helpers::eval_set;
+use super::infinite_sets::eval_component;
 use crate::ast::{Env, Expr, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -94,7 +95,7 @@ fn try_indexed_prime_candidate<T: CandidateTarget>(
     {
         let key_vals: Option<Vec<Value>> = path.iter().map(|p| eval(p, env, defs).ok()).collect();
         if let Some(keys) = key_vals
-            && let Ok(new_val) = eval(value_side, env, defs)
+            && let Ok(new_val) = eval_component(value_side, env, defs)
             && let Some(current) = env.get(target.var_at(idx))
             && let Some(updated) = apply_update(current, &keys, new_val)
         {
@@ -298,7 +299,7 @@ fn assigned_value<T: CandidateTarget>(
     reached: bool,
     target: &mut T,
 ) -> Option<Value> {
-    match eval(value_side, env, defs) {
+    match eval_component(value_side, env, defs) {
         Ok(value) => Some(value),
         Err(error) => {
             if reached && !contains_prime_ref(value_side, defs) {

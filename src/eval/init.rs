@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::Definitions;
-use super::bounded_integers::note_enumeration;
+use super::bounded_integers::{is_infinite, set_elements};
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
@@ -12,7 +12,8 @@ use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{forget_walked_for_effects, without_effects};
-use super::helpers::eval_bool;
+use super::helpers::{eval_bool, eval_set};
+use super::infinite_sets::eval_component;
 use crate::ast::{Env, Expr, State, Value};
 
 pub struct InitialStates {
@@ -181,7 +182,7 @@ fn enter_call(
 ) -> CallBody {
     match args
         .iter()
-        .map(|arg| eval(arg, env, defs))
+        .map(|arg| eval_component(arg, env, defs))
         .collect::<Result<Vec<_>>>()
     {
         Ok(values) => CallBody::Bound(
@@ -230,7 +231,7 @@ impl Collector<'_> {
         defs: &Definitions,
         reached: bool,
     ) -> Option<Value> {
-        match eval(value_side, env, defs) {
+        match eval_component(value_side, env, defs) {
             Ok(value) => Some(value),
             Err(error) => {
                 if reached && self.settled(value_side, defs) {
@@ -303,14 +304,13 @@ impl Collector<'_> {
                 if let Expr::Var(name) = elem.as_ref()
                     && name == var
                 {
-                    match eval(set, env, defs) {
-                        Ok(Value::Set(s)) => {
-                            note_enumeration(&s);
-                            for val in s.iter() {
-                                self.candidates.insert(val.clone());
-                            }
-                        }
-                        Ok(other) => {
+                    match eval(set, env, defs).and_then(|value| match value {
+                        Value::Set(_) => set_elements(value).map(Ok),
+                        _ if is_infinite(&value) => set_elements(value).map(Ok),
+                        other => Ok(Err(other)),
+                    }) {
+                        Ok(Ok(elements)) => self.candidates.extend(elements),
+                        Ok(Err(other)) => {
                             self.not_enumerable.get_or_insert(format!(
                                 "{} \\in <set>: expected Set, got {}",
                                 name,
@@ -416,12 +416,12 @@ impl Collector<'_> {
             }
             Expr::Exists(bound, domain, body) => {
                 if may_assign(body, var, &[], &[], defs, &mut Vec::new())
-                    && let Ok(Value::Set(domain)) = eval(domain, env, defs)
+                    && let Ok(domain) = eval_set(domain, env, defs)
                 {
                     let prev = env.get(bound).cloned();
                     let mut collected = Ok(());
-                    for val in domain.iter() {
-                        env.insert(bound.clone(), val.clone());
+                    for val in domain {
+                        env.insert(bound.clone(), val);
                         collected = self.collect(body, env, defs, reached);
                         if collected.is_err() {
                             break;
@@ -458,7 +458,7 @@ impl Collector<'_> {
                     let mut local_defs = defs.clone();
                     local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
                     self.collect(body, env, &local_defs, reached)?;
-                } else if let Ok(val) = eval(binding, env, defs) {
+                } else if let Ok(val) = eval_component(binding, env, defs) {
                     let prev = env.insert(bound.clone(), val);
                     let collected = self.collect(body, env, defs, reached);
                     match prev {
@@ -562,7 +562,7 @@ fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions
         Expr::Eq(l, r) => {
             (is_var(l) && eval(r, env, defs).is_ok()) || (is_var(r) && eval(l, env, defs).is_ok())
         }
-        Expr::In(elem, set) => is_var(elem) && matches!(eval(set, env, defs), Ok(Value::Set(_))),
+        Expr::In(elem, set) => is_var(elem) && eval_set(set, env, defs).is_ok(),
         Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
         Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
         _ => false,

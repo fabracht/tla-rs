@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{State, Value};
+use crate::ast::{IntDomain, State, Value};
+use crate::integer_set::IntegerSet;
 
 pub fn value_to_json(v: &Value) -> serde_json::Value {
     match v {
@@ -10,6 +11,14 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
         Value::Str(s) => serde_json::Value::String(s.to_string()),
         Value::Model(m) => serde_json::json!({ "__model": m.to_string() }),
         Value::IntSet(d) => serde_json::json!({ "__symbolic_set": d.name() }),
+        Value::InfiniteSet(set) => {
+            let set = set.describe();
+            serde_json::json!({
+                "__symbolic_set": set.base,
+                "without": value_to_json(&Value::set(set.missing)),
+                "with": value_to_json(&Value::set(set.added)),
+            })
+        }
         Value::Set(set) => serde_json::Value::Array(set.iter().map(value_to_json).collect()),
         Value::Fn(map) => {
             let entries: Vec<serde_json::Value> = map
@@ -44,6 +53,18 @@ pub fn json_to_value(j: &serde_json::Value) -> Option<Value> {
         serde_json::Value::Object(obj) => {
             if let Some(m) = obj.get("__model") {
                 return Some(Value::Model(Arc::from(m.as_str()?)));
+            }
+            if let Some(base) = obj.get("__symbolic_set") {
+                let base = base.as_str()?;
+                if base == IntDomain::String.name() {
+                    return Some(Value::IntSet(IntDomain::String));
+                }
+                let listed = |key: &str| {
+                    obj.get(key)
+                        .map_or_else(|| Some(Value::set(BTreeSet::new())), json_to_value)
+                };
+                let set = IntegerSet::described(base, listed("without")?, listed("with")?)?;
+                return Some(set.into_value());
             }
             if let Some(fn_arr) = obj.get("__fn") {
                 let entries = fn_arr.as_array()?;
@@ -99,4 +120,30 @@ pub fn json_to_state(j: &serde_json::Value, vars: &[Arc<str>]) -> Option<State> 
         })
         .collect();
     Some(State { values })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_infinite_set_of_integers_is_read_back_as_it_was_written() {
+        let integers = |domain| IntegerSet::of(&Value::IntSet(domain)).expect("a set of integers");
+        let finite = |values: &[Value]| {
+            IntegerSet::of(&Value::set(values.iter().cloned().collect())).expect("a finite set")
+        };
+        let (nat, int) = (integers(IntDomain::Nat), integers(IntDomain::Int));
+        let idle = Value::Model(Arc::from("idle"));
+        for set in [
+            nat.clone(),
+            int.clone(),
+            nat.difference(&finite(&[Value::Int(0), Value::Int(1000)])),
+            nat.union(&finite(&[idle, Value::Int(-1)])),
+            int.difference(&nat),
+        ] {
+            let value = set.into_value();
+            let written = value_to_json(&value);
+            assert_eq!(json_to_value(&written), Some(value), "{written}");
+        }
+    }
 }

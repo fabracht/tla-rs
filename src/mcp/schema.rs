@@ -492,10 +492,13 @@ fn value_to_json(value: &Value) -> serde_json::Value {
             obj.insert("name".into(), J::String(m.to_string()));
             J::Object(obj)
         }
-        Value::IntSet(d) => {
+        Value::IntSet(_) | Value::InfiniteSet(_) => {
             let mut obj = Map::new();
             obj.insert("kind".into(), J::String("symbolic_set".into()));
-            obj.insert("name".into(), J::String(d.name().to_string()));
+            obj.insert(
+                "name".into(),
+                J::String(crate::checker::format_value(value)),
+            );
             J::Object(obj)
         }
         Value::Set(elems) => {

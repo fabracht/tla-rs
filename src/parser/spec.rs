@@ -1111,7 +1111,6 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Intersect(..)
         | Expr::SetMinus(..)
         | Expr::Subset(..)
-        | Expr::ProperSubset(..)
         | Expr::FnApp(..)
         | Expr::FnMerge(..)
         | Expr::SingleFn(..)

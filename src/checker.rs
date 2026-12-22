@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
@@ -1036,16 +1036,8 @@ pub fn prepare_spec(
         return Err(PrepareSpecError::MissingConstants(missing));
     }
 
-    let mut assume_domains = with_infinite_integers(&domains);
     for (idx, assume) in spec.assumes.iter().enumerate() {
-        let (symbolic, seen) =
-            crate::eval::without_effects(|| eval(assume, &mut assume_domains, &defs));
-        let value = match symbolic {
-            Ok(value) if !seen.effect_run => Ok(value),
-            Ok(_) => eval(assume, &mut assume_domains, &defs),
-            Err(_) => eval(assume, &mut domains, &defs),
-        };
-        match value {
+        match eval(assume, &mut domains, &defs) {
             Ok(Value::Bool(true)) => {}
             Ok(Value::Bool(false)) => return Err(PrepareSpecError::AssumeViolation(idx)),
             Ok(other) => {
@@ -1059,25 +1051,6 @@ pub fn prepare_spec(
     }
 
     Ok((domains, defs))
-}
-
-/// `domains` with `Nat` and `Int` as the infinite sets they are, where the run
-/// bounds them, for evaluating the ASSUMEs: they are constant, so membership in
-/// `Nat` or `Int` is decided exactly, as in TLC. An ASSUME that this makes fail
-/// to evaluate (it enumerates `Nat`, say) is evaluated over the bounded sets.
-fn with_infinite_integers(domains: &Env) -> Env {
-    let mut infinite = domains.clone();
-    let sets = [
-        ("Nat", crate::eval::bounded_nat(), IntDomain::Nat),
-        ("Int", crate::eval::bounded_int(), IntDomain::Int),
-    ];
-    for (name, bounded, domain) in sets {
-        let name: Arc<str> = Arc::from(name);
-        if domains.get(&name) == Some(&bounded) {
-            infinite.insert(name, Value::IntSet(domain));
-        }
-    }
-    infinite
 }
 
 fn needs_liveness_check(spec: &Spec, config: &CheckerConfig) -> bool {
@@ -3970,7 +3943,9 @@ fn quantifier_elements(
 ) -> Result<Vec<Value>, EvalError> {
     let mut env = domains.clone();
     match eval(domain, &mut env, defs)? {
-        Value::Set(set) => Ok(set.iter().cloned().collect()),
+        set @ (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_)) => {
+            Ok(crate::eval::set_elements(set)?.into_iter().collect())
+        }
         other => Err(EvalError::domain_error(format!(
             "quantified fairness/liveness domain must evaluate to a set, got {other:?}"
         ))),
@@ -4127,6 +4102,7 @@ pub fn format_value(val: &Value) -> String {
         Value::Str(s) => crate::ast::quote_string(s),
         Value::Model(m) => m.to_string(),
         Value::IntSet(d) => d.name().to_string(),
+        Value::InfiniteSet(set) => set.to_string(),
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(format_value).collect();
             format!("{{{}}}", elems.join(", "))
@@ -4221,7 +4197,7 @@ fn value_type_name(val: &Value) -> &'static str {
         Value::Int(_) => "Int",
         Value::Str(_) => "Str",
         Value::Model(_) => "ModelValue",
-        Value::Set(_) | Value::IntSet(_) => "Set",
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) => "Set",
         Value::Fn(_) => "Function",
         Value::Record(_) => "Record",
         Value::Tuple(_) => "Sequence",
@@ -4294,6 +4270,9 @@ pub fn value_to_json(val: &Value) -> String {
         Value::Str(s) => json_string(s),
         Value::Model(m) => format!("{{\"model_value\": {}}}", json_string(m)),
         Value::IntSet(d) => format!("{{\"symbolic_set\": \"{}\"}}", d.name()),
+        Value::InfiniteSet(set) => {
+            format!("{{\"symbolic_set\": {}}}", json_string(&set.to_string()))
+        }
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(value_to_json).collect();
             format!("[{}]", elems.join(", "))
@@ -4386,7 +4365,6 @@ fn is_boolean_shaped(expr: &Expr) -> bool {
             | Expr::In(_, _)
             | Expr::NotIn(_, _)
             | Expr::Subset(_, _)
-            | Expr::ProperSubset(_, _)
             | Expr::SqSubseteq(_, _)
             | Expr::BagIn(_, _)
             | Expr::IsABag(_)

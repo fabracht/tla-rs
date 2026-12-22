@@ -32,20 +32,12 @@ pub fn load_module(name: &str, env: &mut Env) {
 }
 
 fn load_naturals(env: &mut Env) {
-    if crate::eval::symbolic_integers() {
-        env.insert(Arc::from("Nat"), Value::IntSet(IntDomain::Nat));
-    } else {
-        env.insert(Arc::from("Nat"), crate::eval::bounded_nat());
-    }
+    env.insert(Arc::from("Nat"), Value::IntSet(IntDomain::Nat));
 }
 
 fn load_integers(env: &mut Env) {
     load_naturals(env);
-    if crate::eval::symbolic_integers() {
-        env.insert(Arc::from("Int"), Value::IntSet(IntDomain::Int));
-    } else {
-        env.insert(Arc::from("Int"), crate::eval::bounded_int());
-    }
+    env.insert(Arc::from("Int"), Value::IntSet(IntDomain::Int));
 }
 
 fn load_sequences(_env: &mut Env) {}

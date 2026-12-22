@@ -591,9 +591,6 @@ impl Parser {
             Token::In => Expr::In,
             Token::NotIn => Expr::NotIn,
             Token::Subseteq => Expr::Subset,
-            Token::ProperSubset => Expr::ProperSubset,
-            Token::Supseteq => |left, right| Expr::Subset(right, left),
-            Token::ProperSupset => |left, right| Expr::ProperSubset(right, left),
             Token::SqSubseteq => Expr::SqSubseteq,
             _ => return Ok(left),
         };

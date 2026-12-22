@@ -23,11 +23,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::Bound;
-use std::sync::Arc;
 
 use super::error::{EvalError, Result};
 use crate::ast::{IntDomain, Value};
-use crate::checker::format_value_capped;
+use crate::checker::{format_value, format_value_capped};
 
 /// What a comparison of values of different kinds evaluates to.
 #[derive(Clone)]
@@ -65,7 +64,7 @@ pub(crate) fn with_on_mismatch<T>(mode: OnMismatch, body: impl FnOnce() -> T) ->
     result
 }
 
-fn mismatch_is_false() -> bool {
+pub(crate) fn mismatch_is_false() -> bool {
     ON_MISMATCH.with(|cell| matches!(&*cell.borrow(), OnMismatch::False))
 }
 
@@ -120,12 +119,8 @@ pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
 
 /// `value \in set` for an enumerated set. On a miss, TLC's error only when
 /// `value` cannot be compared with any member: a member it is unequal to decides
-/// FALSE, whatever order the members are searched in. The bounded `Nat` and
-/// `Int` of the run are tested as the infinite sets they stand for.
-pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
-    if let Some(domain) = super::bounded_integers::unbounded_domain(set) {
-        return infinite_set_contains(domain, value);
-    }
+/// FALSE, whatever order the members are searched in.
+pub(crate) fn set_contains(set: &BTreeSet<Value>, value: &Value) -> Result<bool> {
     if set.contains(value) {
         return Ok(true);
     }
@@ -149,6 +144,21 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     match set.first().and_then(|member| mismatch(member, value, true)) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
+    }
+}
+
+/// `value \in set` for the value `set` of a set.
+pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
+    match (set, value) {
+        (Value::Set(elements), _) => set_contains(elements, value),
+        (Value::IntSet(domain), _) => infinite_set_contains(*domain, value),
+        (Value::InfiniteSet(set), Value::Int(n)) => Ok(set.contains_integer(*n)),
+        (Value::InfiniteSet(set), _) if !set.others().is_empty() => {
+            set_contains(set.others(), value)
+        }
+        (Value::InfiniteSet(_), Value::Model(_)) => Ok(false),
+        (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
+        _ => Err(EvalError::type_mismatch("Set", set.clone())),
     }
 }
 
@@ -181,13 +191,16 @@ pub(crate) fn infinite_set_contains(domain: IntDomain, value: &Value) -> Result<
             | (IntDomain::String, Value::Str(_))
     );
     if !comparable {
-        return Err(EvalError::incomparable(format!(
-            "Attempted to check if the value: {} is an element of {}.",
-            format_value_capped(value),
-            domain.name()
-        )));
+        return Err(not_in_infinite_set(value, domain.name()));
     }
     Ok(domain.contains(value))
+}
+
+fn not_in_infinite_set(value: &Value, set: &str) -> EvalError {
+    EvalError::incomparable(format!(
+        "Attempted to check if the value: {} is an element of {set}.",
+        format_value_capped(value)
+    ))
 }
 
 /// A set whose members are all of one kind, which TLC tests membership in without
@@ -265,8 +278,11 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
             )
         }),
         (Value::Set(l), Value::Set(r)) => sets_mismatch(l, r, describe),
-        (Value::Set(_) | Value::IntSet(_), Value::Set(_) | Value::IntSet(_)) => None,
-        (Value::Set(_) | Value::IntSet(_), _) => report(&|| {
+        (
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_),
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_),
+        ) => None,
+        (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_), _) => report(&|| {
             format!(
                 "Attempted to check equality of the set {} with the value: {}",
                 shown(left),
@@ -323,7 +339,7 @@ fn kind(value: &Value) -> Kind {
         Value::Int(_) => Kind::Int,
         Value::Str(_) => Kind::Str,
         Value::Model(_) => Kind::Model,
-        Value::Set(_) | Value::IntSet(_) => Kind::Set,
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) => Kind::Set,
         Value::Tuple(_) | Value::Fn(_) => Kind::Function,
         Value::Record(_) => Kind::Record,
     }
