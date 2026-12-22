@@ -462,12 +462,19 @@ fn in_next_state(
     })
 }
 
+/// Kept small so that it is inlined into [`eval`]: a call here is one more for
+/// every node evaluated.
 #[inline]
 fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     if is_costly(expr) {
-        return constant_value(expr, env, defs, |env| eval_node(expr, env, defs));
+        return eval_costly(expr, env, defs);
     }
     eval_node(expr, env, defs)
+}
+
+#[inline(never)]
+fn eval_costly(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    constant_value(expr, env, defs, |env| eval_node(expr, env, defs))
 }
 
 /// Evaluates one node by handing it to the function for its kind. Each kind
