@@ -217,8 +217,9 @@ fn a_let_operator_called_inside_another_operator_reads_its_own_names() {
 #[test]
 fn a_let_operator_is_an_argument_under_the_name_of_what_it_reads() {
     let definitions = "Apply(a(_), b) == a(b)\n\
+        Plus(f, b) == f + b\n\
         Reads(a, c) == LET b(k) == a + k IN Apply(b, c)\n\
-        Inv == Reads(x, 5) = x + 5";
+        Inv == Plus(Reads(x, 5), 1) = x + 6";
     assert_exit("LetOperatorArgument", definitions, INVARIANT, 0);
 }
 
