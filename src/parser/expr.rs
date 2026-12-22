@@ -16,6 +16,11 @@ enum TermOperator {
     Builtin(fn(Box<Expr>, Box<Expr>) -> Expr),
 }
 
+enum RelationOperator {
+    User(Arc<str>),
+    Builtin(fn(Box<Expr>, Box<Expr>) -> Expr),
+}
+
 impl TermOperator {
     fn builtin(token: &Token) -> Option<Self> {
         Some(Self::Builtin(match token {
@@ -196,6 +201,7 @@ impl Parser {
         let start = self.pos;
         self.list_col_stack.push(column);
         let item = self.parse_expr();
+        let ends_at_bullet = self.at_enclosing_bullet();
         self.list_col_stack.pop();
         let item = item?;
         let misplaced = self.tokens[start..self.pos]
@@ -207,7 +213,27 @@ impl Parser {
                 token.value
             ))
             .with_span(token.span)),
-            None => Ok(item),
+            None if ends_at_bullet => Ok(item),
+            None => self.reject_unread_operator().map(|()| item),
+        }
+    }
+
+    /// An operator right of the bullet belongs to the item. An item that stopped
+    /// before one, as before an infix `$` that no module defines, is an error here:
+    /// left to the parser around the list, the operator would apply to the whole
+    /// list.
+    fn reject_unread_operator(&self) -> Result<()> {
+        let token = self.peek();
+        let case_separator = *token == Token::LBracket && *self.peek_n(1) == Token::RBracket;
+        let selects = matches!(token, Token::LBracket | Token::Dot | Token::Bang);
+        let applies = selects
+            || precedence::operator(token, Fixity::Infix).is_some()
+            || precedence::operator(token, Fixity::Postfix).is_some();
+        match applies && !case_separator {
+            true => Err(ParseError::new(format!("unexpected {token}"))
+                .with_span(self.current_span())
+                .with_context("the end of the junction list item", format!("{token}"))),
+            false => Ok(()),
         }
     }
 
@@ -259,22 +285,29 @@ impl Parser {
         }))
     }
 
+    /// Two terms joined by a relation. The relations share one precedence and do
+    /// not associate, so a second one after the first is a precedence conflict,
+    /// which `advance_operator` reports.
     fn parse_comparison(&mut self) -> Result<Expr> {
-        if matches!(self.peek(), Token::Not) {
-            self.advance_operator(Fixity::Prefix)?;
-            let expr = self.parse_composition()?;
-            return Ok(Expr::Not(Box::new(expr)));
-        }
-        let left = self.parse_term()?;
-        if let Some((name, _)) = self
-            .peek_user_infix()
-            .filter(|(_, operator)| operator.is_relation())
-        {
+        let mut left = self.parse_term()?;
+        while let Some(relation) = self.peek_relation() {
             self.advance_operator(Fixity::Infix)?;
-            let right = self.parse_term()?;
-            return Ok(Expr::CustomOp(name, Box::new(left), Box::new(right)));
+            let right = Box::new(self.parse_term()?);
+            left = match relation {
+                RelationOperator::User(name) => Expr::CustomOp(name, Box::new(left), right),
+                RelationOperator::Builtin(combine) => combine(Box::new(left), right),
+            };
         }
-        let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek_operator() {
+        Ok(left)
+    }
+
+    fn peek_relation(&self) -> Option<RelationOperator> {
+        if let Some((name, operator)) = self.peek_user_infix() {
+            return operator
+                .is_relation()
+                .then_some(RelationOperator::User(name));
+        }
+        Some(RelationOperator::Builtin(match self.peek_operator() {
             Token::Eq => Expr::Eq,
             Token::Neq => Expr::Neq,
             Token::Lt => Expr::Lt,
@@ -288,11 +321,8 @@ impl Parser {
             Token::Supseteq => |left, right| Expr::Subset(right, left),
             Token::ProperSupset => |left, right| Expr::ProperSubset(right, left),
             Token::SqSubseteq => Expr::SqSubseteq,
-            _ => return Ok(left),
-        };
-        self.advance_operator(Fixity::Infix)?;
-        let right = self.parse_term()?;
-        Ok(combine(Box::new(left), Box::new(right)))
+            _ => return None,
+        }))
     }
 
     /// The user-definable infix operator at the current token, with its SANY
@@ -423,29 +453,11 @@ impl Parser {
         match self.peek() {
             Token::Not => {
                 self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
+                let expr = self.parse_composition()?;
                 Ok(Expr::Not(Box::new(expr)))
             }
-            Token::Minus if !self.at_infix_operator_call() => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Neg(Box::new(expr)))
-            }
-            Token::Domain => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Domain(Box::new(expr)))
-            }
-            Token::Subset => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Powerset(Box::new(expr)))
-            }
-            Token::BigUnion => {
-                self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_unary()?;
-                Ok(Expr::BigUnion(Box::new(expr)))
-            }
+            Token::Minus if !self.at_infix_operator_call() => self.parse_term_operand(),
+            Token::Domain | Token::Subset | Token::BigUnion => self.parse_term_operand(),
             Token::Cardinality => {
                 self.advance();
                 self.expect(Token::LParen)?;

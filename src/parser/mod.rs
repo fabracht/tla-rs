@@ -940,6 +940,109 @@ THEN x' = 1 ELSE x' = 2";
         assert_eq!(disjuncts(&parse_expr(input).unwrap()), 4);
     }
 
+    const RELATIONS: [&str; 26] = [
+        "=",
+        "#",
+        "<",
+        ">",
+        "<=",
+        ">=",
+        r"\in",
+        r"\notin",
+        r"\subseteq",
+        r"\subset",
+        r"\supseteq",
+        r"\supset",
+        r"\sqsubseteq",
+        r"\prec",
+        r"\preceq",
+        r"\succ",
+        r"\succeq",
+        r"\sim",
+        r"\approx",
+        r"\cong",
+        "|-",
+        "-|",
+        "|=",
+        "=|",
+        "::=",
+        ":=",
+    ];
+
+    const LAYOUTS: [&str; 7] = [
+        "@",
+        r"/\ @",
+        "/\\ p\n/\\ @",
+        "/\\ p\n/\\ \\/ q\n   \\/ @\n/\\ s",
+        "( /\\ p\n  /\\ @ )",
+        "( \\/ @\n  \\/ p )",
+        "{ y \\in S : /\\ p\n            /\\ @ }",
+    ];
+
+    #[test]
+    fn a_chain_of_two_relations_is_a_precedence_conflict_in_every_layout() {
+        for first in RELATIONS {
+            for second in RELATIONS {
+                for layout in LAYOUTS {
+                    let on_one_line = layout.replace('@', &format!("a {first} b {second} c"));
+                    let indent = " ".repeat(20);
+                    let continued =
+                        layout.replace('@', &format!("a {first} b\n{indent}{second} c"));
+                    for source in [on_one_line, continued] {
+                        let Err(error) = parse_expr(&source) else {
+                            panic!("{source} is accepted");
+                        };
+                        assert_eq!(
+                            error.message,
+                            format!(
+                                "precedence conflict between `{first}` and `{second}`: parenthesize"
+                            ),
+                            "{source}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_relation_takes_a_whole_negation_as_its_right_operand() {
+        for layout in ["a = ~b = c", "/\\ a = ~b = c", "/\\ a = ~b\n      = c"] {
+            let Expr::Eq(left, right) = parse_expr(layout).unwrap() else {
+                panic!("{layout}: expected a = (~(b = c))");
+            };
+            assert!(matches!(left.as_ref(), Expr::Var(_)), "{layout}: {left:?}");
+            let Expr::Not(negated) = right.as_ref() else {
+                panic!("{layout}: expected a negation, got {right:?}");
+            };
+            assert!(matches!(negated.as_ref(), Expr::Eq(..)), "{negated:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_that_stops_before_an_operator_is_an_error_at_the_operator() {
+        for operator in ["$", "|"] {
+            for source in [
+                format!("/\\ x {operator} y"),
+                format!("/\\ p\n/\\ x {operator} y"),
+                format!("/\\ p\n/\\ x\n   {operator} y"),
+                format!("( \\/ p\n  \\/ x {operator} y )"),
+            ] {
+                let error = parse_expr(&source).unwrap_err();
+                assert_eq!(
+                    error.message,
+                    format!("unexpected `{operator}`"),
+                    "{source}"
+                );
+                assert_eq!(
+                    error.expected.as_deref(),
+                    Some("the end of the junction list item"),
+                    "{source}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn deeply_nested_lists_and_parentheses_do_not_overflow_the_stack() {
         let lists = format!("{}TRUE", r"/\ \/ ".repeat(500));
