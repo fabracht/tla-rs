@@ -326,6 +326,10 @@ impl CommunityOperator {
     }
 }
 
+/// The name `@` has in the environment: [`Expr::OldValue`] reads the value it is
+/// bound to, that of the innermost `EXCEPT` update around it.
+pub(crate) const OLD_VALUE: &str = "@";
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     Lit(Value),

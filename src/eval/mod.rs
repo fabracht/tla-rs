@@ -507,6 +507,28 @@ mod tests {
         assert!(eval(&modulo(lit_int(1), lit_int(0)), &mut env, &d).is_err());
     }
 
+    /// `DOMAIN g` builds `g[x \in 1..2] == 6 \div (2 - @)` once for each `@`, so
+    /// the division by zero for `@ = 2` is raised also after `@ = 0` was fine.
+    #[test]
+    fn domain_builds_a_function_for_each_old_value() {
+        let quotient = div(
+            lit_int(6),
+            Expr::Sub(Box::new(lit_int(2)), Box::new(Expr::OldValue)),
+        );
+        let range = Expr::SetRange(Box::new(lit_int(1)), Box::new(lit_int(2)));
+        let function = Expr::FnDef(var("x"), Box::new(range), Box::new(quotient));
+        let mut d = defs();
+        d.insert(var("g"), (Vec::new(), Arc::new(function)));
+        let domain = Expr::Domain(Box::new(var_expr("g")));
+        global_state::with_state_vars(&[var("s")], || {
+            for (old, builds) in [(0, true), (0, true), (2, false), (1, true)] {
+                let mut env = Env::new();
+                env.insert(var(crate::ast::OLD_VALUE), Value::Int(old));
+                assert_eq!(eval(&domain, &mut env, &d).is_ok(), builds, "@ = {old}");
+            }
+        });
+    }
+
     fn symbolic_int_env() -> Env {
         let mut env = Env::new();
         env.insert(var("Nat"), Value::IntSet(IntDomain::Nat));

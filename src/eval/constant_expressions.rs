@@ -24,7 +24,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ use super::compare::mismatch_is_false;
 use super::error::Result;
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::RecursiveFunction;
-use crate::ast::{Env, Expr, TlcExtOperator, Value};
+use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, TlcExtOperator, Value};
 
 /// How many points of a constant function are kept between two applications: a
 /// function over an infinite domain can be applied to a new point in every state.
@@ -103,13 +103,13 @@ impl Hasher for AddressHasher {
 
 /// The expressions of a run by address, and its constants, each shared by the
 /// expressions written alike that read the same: the copies of a definition's
-/// body. `alike` finds the constants of an expression, and `kept` lists those that
+/// body. `alike` finds the constants of an expression by its [`Fingerprint`], and `kept` lists those that
 /// kept a value in the order they did.
 struct Run {
     run_definitions: usize,
     entries: HashMap<usize, Entry, BuildHasherDefault<AddressHasher>>,
     constants: Vec<Constant>,
-    alike: HashMap<Expr, Vec<usize>>,
+    alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
 }
 
@@ -129,6 +129,31 @@ impl Drop for ConstantExpressions<'_> {
         let enclosing = self.enclosing.take();
         RUN.with(|run| *run.borrow_mut() = enclosing);
     }
+}
+
+/// Stands for how an expression is written, in 128 bits: a copy of each costly
+/// expression would take, for nested ones, memory quadratic in their depth.
+type Fingerprint = (u64, u64);
+
+/// Two hashes in one pass, the second of the same bytes after a prefix.
+struct Fingerprinter(DefaultHasher, DefaultHasher);
+
+impl Hasher for Fingerprinter {
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+        self.1.write(bytes);
+    }
+}
+
+fn fingerprint(expr: &Expr) -> Fingerprint {
+    let mut hashers = Fingerprinter(DefaultHasher::new(), DefaultHasher::new());
+    hashers.1.write_u8(1);
+    expr.hash(&mut hashers);
+    (hashers.0.finish(), hashers.1.finish())
 }
 
 fn address(expr: &Expr) -> usize {
@@ -240,8 +265,9 @@ impl Run {
             self.entries.insert(address(expr), Entry::Varies);
             return None;
         };
+        let written = fingerprint(expr);
         let constants = &self.constants;
-        let shared = self.alike.get(expr).and_then(|alike| {
+        let shared = self.alike.get(&written).and_then(|alike| {
             alike.iter().copied().find(|&index| {
                 let constant = &constants[index];
                 constant.reads.are_those_of(&reads) && reads.are_unchanged(&constant.read, env)
@@ -255,7 +281,7 @@ impl Run {
                 reads,
                 known: None,
             });
-            self.alike.entry(expr.clone()).or_default().push(index);
+            self.alike.entry(written).or_default().push(index);
         }
         shared
     }
@@ -461,44 +487,172 @@ fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
             read.borrow_mut().insert(name.clone());
             vars.is_none_or(|vars| vars.contains(name))
         };
-        visit_subexpressions(body, &|e| match e {
-            Expr::Var(name) => reads_state(name),
-            Expr::FnCall(name, _) | Expr::CustomOp(name, _, _) => {
+        visit_subexpressions(body, &|e| match node_read(e) {
+            NodeRead::Nothing => false,
+            NodeRead::Name(name) => reads_state(name),
+            NodeRead::OldValue => reads_state(&Arc::from(OLD_VALUE)),
+            NodeRead::Operator(name) => {
                 called.borrow_mut().insert(name.clone());
                 false
             }
-            Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
-                if let Expr::Var(name) = operator.as_ref() {
-                    called.borrow_mut().insert(name.clone());
-                }
-                false
-            }
-            _ => reads_more_than_names(e),
+            NodeRead::Varies => true,
         })
     });
     let names = read.into_inner().into_iter().chain(called.into_inner());
     (!varies).then(|| names.filter(|name| !params.contains(name)).collect())
 }
 
-/// Whether evaluating `expr` itself, its subexpressions apart, reads the state,
-/// the run or an instance, or has an effect.
-fn reads_more_than_names(expr: &Expr) -> bool {
-    matches!(
-        expr,
+/// What evaluating one node reads beyond its subexpressions.
+enum NodeRead<'a> {
+    Nothing,
+    Name(&'a Arc<str>),
+    /// The value `@` is bound to.
+    OldValue,
+    /// The definition of an operator, by its name.
+    Operator(&'a Arc<str>),
+    /// The state, the run or an instance; or the node has an effect.
+    Varies,
+}
+
+/// What evaluating `expr` itself reads. A kind of expression that is not listed
+/// does not compile: whoever adds one decides here what a kept value depends on.
+fn node_read(expr: &Expr) -> NodeRead<'_> {
+    match expr {
+        Expr::Var(name) => NodeRead::Name(name),
+        Expr::OldValue => NodeRead::OldValue,
+        Expr::FnCall(name, _) | Expr::CustomOp(name, _, _) => NodeRead::Operator(name),
+        Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => match operator.as_ref() {
+            Expr::Var(name) => NodeRead::Operator(name),
+            _ => NodeRead::Nothing,
+        },
         Expr::Prime(_)
-            | Expr::Unchanged(_)
-            | Expr::EnabledOp(_)
-            | Expr::InstanceEnabled(..)
-            | Expr::QualifiedCall(..)
-            | Expr::TLCGet(_)
-            | Expr::TLCSet(..)
-            | Expr::Print(..)
-            | Expr::PrintT(_)
-            | Expr::RandomElement(_)
-            | Expr::JavaTime
-            | Expr::SystemTime
-            | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-    )
+        | Expr::Unchanged(_)
+        | Expr::EnabledOp(_)
+        | Expr::InstanceEnabled(..)
+        | Expr::BoxAction(..)
+        | Expr::DiamondAction(..)
+        | Expr::ActionCompose(..)
+        | Expr::Always(_)
+        | Expr::Eventually(_)
+        | Expr::LeadsTo(..)
+        | Expr::WeakFairness(..)
+        | Expr::StrongFairness(..)
+        | Expr::QualifiedCall(..)
+        | Expr::TLCGet(_)
+        | Expr::TLCSet(..)
+        | Expr::Print(..)
+        | Expr::PrintT(_)
+        | Expr::RandomElement(_)
+        | Expr::JavaTime
+        | Expr::SystemTime => NodeRead::Varies,
+        Expr::TLCExt(operator, _) => match operator {
+            TlcExtOperator::Trace | TlcExtOperator::GetOrDefault => NodeRead::Varies,
+            TlcExtOperator::ModelValue | TlcExtOperator::Defer => NodeRead::Nothing,
+        },
+        Expr::Community(operator, _) => match operator {
+            CommunityOperator::Unsupported(_) => NodeRead::Varies,
+            CommunityOperator::SimplePath(_)
+            | CommunityOperator::AreConnectedIn(_)
+            | CommunityOperator::IsStronglyConnected
+            | CommunityOperator::ConnectedComponents
+            | CommunityOperator::IoEnv
+            | CommunityOperator::Atoi
+            | CommunityOperator::FoldSet
+            | CommunityOperator::FoldFunction
+            | CommunityOperator::FoldFunctionOnSet
+            | CommunityOperator::FoldSeq
+            | CommunityOperator::FoldBag
+            | CommunityOperator::SetToSeq
+            | CommunityOperator::Contains
+            | CommunityOperator::Reduce => NodeRead::Nothing,
+        },
+        Expr::Lit(_)
+        | Expr::Unparsed(_)
+        | Expr::And(..)
+        | Expr::Or(..)
+        | Expr::Not(_)
+        | Expr::Implies(..)
+        | Expr::Equiv(..)
+        | Expr::Eq(..)
+        | Expr::Neq(..)
+        | Expr::In(..)
+        | Expr::NotIn(..)
+        | Expr::Add(..)
+        | Expr::Sub(..)
+        | Expr::Mul(..)
+        | Expr::Div(..)
+        | Expr::Mod(..)
+        | Expr::Exp(..)
+        | Expr::Neg(_)
+        | Expr::BitwiseAnd(..)
+        | Expr::TransitiveClosure(_)
+        | Expr::ReflexiveTransitiveClosure(_)
+        | Expr::Lt(..)
+        | Expr::Le(..)
+        | Expr::Gt(..)
+        | Expr::Ge(..)
+        | Expr::SetEnum(_)
+        | Expr::SetRange(..)
+        | Expr::SetFilter(..)
+        | Expr::SetMap(..)
+        | Expr::Union(..)
+        | Expr::Intersect(..)
+        | Expr::SetMinus(..)
+        | Expr::Cartesian(_)
+        | Expr::Subset(..)
+        | Expr::ProperSubset(..)
+        | Expr::Powerset(_)
+        | Expr::Cardinality(_)
+        | Expr::IsFiniteSet(_)
+        | Expr::BigUnion(_)
+        | Expr::Exists(..)
+        | Expr::Forall(..)
+        | Expr::Choose(..)
+        | Expr::ChooseUnbounded(..)
+        | Expr::Unbounded(..)
+        | Expr::FnApp(..)
+        | Expr::FnDef(..)
+        | Expr::Lambda(..)
+        | Expr::FnMerge(..)
+        | Expr::SingleFn(..)
+        | Expr::Except(..)
+        | Expr::Domain(_)
+        | Expr::FunctionSet(..)
+        | Expr::RecordLit(_)
+        | Expr::RecordSet(_)
+        | Expr::RecordAccess(..)
+        | Expr::TupleLit(_)
+        | Expr::TupleAccess(..)
+        | Expr::Len(_)
+        | Expr::Head(_)
+        | Expr::Tail(_)
+        | Expr::Append(..)
+        | Expr::Concat(..)
+        | Expr::SubSeq(..)
+        | Expr::SeqSet(_)
+        | Expr::Assert(..)
+        | Expr::Permutations(_)
+        | Expr::TLCToString(_)
+        | Expr::Any
+        | Expr::TLCEval(_)
+        | Expr::IsABag(_)
+        | Expr::BagToSet(_)
+        | Expr::SetToBag(_)
+        | Expr::BagIn(..)
+        | Expr::EmptyBag
+        | Expr::BagAdd(..)
+        | Expr::BagSub(..)
+        | Expr::BagUnion(_)
+        | Expr::SqSubseteq(..)
+        | Expr::SubBag(_)
+        | Expr::BagOfAll(..)
+        | Expr::BagCardinality(_)
+        | Expr::CopiesIn(..)
+        | Expr::If(..)
+        | Expr::Let(..)
+        | Expr::Case(_)
+        | Expr::LabeledAction(..) => NodeRead::Nothing,
+    }
 }
 
 #[cfg(test)]
@@ -588,6 +742,42 @@ mod tests {
                 "reads {read}"
             );
         }
+    }
+
+    /// `[f EXCEPT ![key] = value]`
+    fn except(key: Expr, value: Expr) -> Expr {
+        Expr::Except(Box::new(var("f")), vec![(vec![key], value)])
+    }
+
+    #[test]
+    fn a_value_is_not_reused_for_another_old_value() {
+        let states = [("@", 1), ("@", 1), ("@", 1), ("@", 2), ("@", 1)];
+        let defs = Definitions::from([(name("Op"), definition(powerset(Expr::OldValue)))]);
+        for reads_it in [
+            Expr::OldValue,
+            var("Op"),
+            except(Expr::OldValue, var("K")),
+            except(except(Expr::OldValue, var("K")), Expr::OldValue),
+        ] {
+            assert_eq!(
+                evaluations(&powerset(reads_it.clone()), &defs, &states),
+                ints(&[1, 2, 2, 3, 4]),
+                "{reads_it:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_value_bound_inside_is_no_read() {
+        let states = [("@", 1), ("@", 2), ("@", 3)];
+        assert_eq!(
+            evaluations(
+                &powerset(except(var("K"), powerset(Expr::OldValue))),
+                &Definitions::new(),
+                &states
+            ),
+            ints(&[1, 2, 2])
+        );
     }
 
     #[test]

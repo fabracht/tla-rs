@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::Definitions;
-use crate::ast::{Expr, TlcExtOperator, Value};
+use crate::ast::{Expr, OLD_VALUE, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 pub(crate) fn format_expr_brief(expr: &Expr) -> String {
@@ -1460,12 +1460,14 @@ pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {
     }
 }
 
+/// Whether `name` occurs free in `expr`. [`OLD_VALUE`] is a name too: `@` refers to
+/// it, and each value of an `EXCEPT` binds it.
 pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
     match expr {
         Expr::Var(n) => n == name,
+        Expr::OldValue => **name == *OLD_VALUE,
         Expr::Lit(_)
         | Expr::Prime(_)
-        | Expr::OldValue
         | Expr::Unbounded(..)
         | Expr::Unparsed(_)
         | Expr::Any
@@ -1574,7 +1576,8 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
         Expr::Except(b, u) => {
             expr_references(b, name)
                 || u.iter().any(|(path, val)| {
-                    path.iter().any(|p| expr_references(p, name)) || expr_references(val, name)
+                    path.iter().any(|p| expr_references(p, name))
+                        || (**name != *OLD_VALUE && expr_references(val, name))
                 })
         }
         Expr::FnCall(_, args) | Expr::TLCExt(_, args) | Expr::Community(_, args) => {

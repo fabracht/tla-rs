@@ -117,6 +117,47 @@ fn test_should_pass_constant_expression_reuse() {
     }
 }
 
+/// An expression that reads `@` and no state has another value for another `@`,
+/// also inside a `LAMBDA`, a `LET` operator or function and a function constructor,
+/// and where an `EXCEPT` in an `EXCEPT` binds `@` again: its key and base read the
+/// outer one. The counts are TLC's.
+#[test]
+fn test_should_pass_old_value_is_not_reused() {
+    for (spec, states) in [
+        ("chosen", 81),
+        ("filtered", 4096),
+        ("constructed", 25),
+        ("joined", 16),
+        ("nested", 183),
+        ("binders", 81),
+    ] {
+        let path = format!("test_cases/should_pass/old_value_reuse/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}: TLC finds {states} distinct states"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `DOMAIN g` builds the function `g`, which divides by zero for one value of `@`:
+/// an error, as in TLC, also after `g` was built for another `@`.
+#[test]
+fn test_should_error_domain_of_a_function_of_the_old_value() {
+    let path = "test_cases/should_error/old_value_reuse/domain.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("DivisionByZero"),
+            "inference={inference}: expected a division by zero, got: {message}"
+        );
+    }
+}
+
 /// Evaluating the constants of this spec again in each of its 2001 states takes
 /// 27 s in a release build.
 #[test]

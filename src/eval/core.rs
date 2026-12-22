@@ -23,7 +23,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, Value};
+use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, Value};
 use crate::checker::format_value;
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1686,7 +1686,7 @@ fn except_value(
         }
 
         let old_val = get_nested(&result, &key_vals)?;
-        let at_key: Arc<str> = "@".into();
+        let at_key: Arc<str> = OLD_VALUE.into();
         let prev_at = env.insert(at_key.clone(), old_val);
         let v = eval(val, env, defs)?;
         match prev_at {
@@ -1709,7 +1709,7 @@ fn except_value(
 }
 
 fn old_value_value(env: &mut Env) -> Result<Value> {
-    let at_key: Arc<str> = "@".into();
+    let at_key: Arc<str> = OLD_VALUE.into();
     env.get(&at_key)
         .cloned()
         .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
