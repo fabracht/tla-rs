@@ -10345,3 +10345,97 @@ fn test_should_pass_unreached_let_in_next() {
         );
     }
 }
+
+/// A module written after the root module's `====` in the same file resolves for
+/// `INSTANCE` (named, unnamed, parameterized), `EXTENDS`, a cfg `PROPERTY`,
+/// another trailing module and a module of another file, after a file of the
+/// same name, whatever text lies between the modules or an earlier module that
+/// does not lex, as if each module were in a file of its own (#599): a `====`
+/// inside a comment does not end it, a module commented out or nested in another
+/// module does not shadow a later top-level one, an indented header or one after
+/// a comment on its line opens a module as it would in its own file, a proof's
+/// `BY DEF MODULE M` opens none, and prose starting like a header without its
+/// closing dashes is not one. The counts are TLC's on the same modules
+/// split into files; TLC's extractor on the single file matches lines instead
+/// and differs for the nested, commented and indented cases.
+#[test]
+fn test_should_pass_trailing_modules() {
+    for (spec, states) in [
+        ("trailing_named_instance", 2),
+        ("trailing_unnamed_instance", 3),
+        ("trailing_parameterized_instance", 5),
+        ("trailing_extends", 4),
+        ("trailing_chain", 3),
+        ("trailing_file_wins", 6),
+        ("trailing_text_between", 3),
+        ("trailing_property", 2),
+        ("trailing_from_file", 4),
+        ("trailing_unterminated_string", 2),
+        ("trailing_nested_not_top_level", 2),
+        ("trailing_comment_closing", 2),
+        ("trailing_commented_between", 2),
+        ("trailing_indented_header", 2),
+        ("trailing_module_proof", 3),
+        ("trailing_root_module_proof", 3),
+        ("trailing_root_proof_text_after", 3),
+        ("trailing_prose_header", 3),
+        ("trailing_comment_before_header", 3),
+    ] {
+        let path = format!("test_cases/should_pass/trailing_modules/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}: TLC finds {states} distinct states"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A line after the root module that starts like a header but has no dashes
+/// after the name, `---- MODULE A`, does not open a module, as SANY's grammar
+/// requires them: `EXTENDS A` is not found, as in TLC (#599).
+#[test]
+fn test_should_error_trailing_module_header_without_dashes() {
+    let path = "test_cases/should_error/trailing_modules/trailing_header_no_dashes.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("module A not found"),
+            "inference engine: {inference}: expected A not found, got: {message}"
+        );
+    }
+}
+
+/// A parse error in a module written after the root module is an error, as in
+/// TLC, reported at its line in the root's file, where TLC gives the line in the
+/// module (#599).
+#[test]
+fn test_should_error_trailing_module_parse_error() {
+    let path = "test_cases/should_error/trailing_modules/trailing_parse_error.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("trailing_parse_error.tla/Broken.tla:10:"),
+            "inference engine: {inference}: expected the parse error at line 10, got: {message}"
+        );
+    }
+}
+
+/// A module written only inside a comment is not found: `INSTANCE Lib` fails
+/// as with no file `Lib.tla`. TLA+ does not define modules after the root, and
+/// tla-rs chose to ignore headers in comments, where TLC loads the commented-out
+/// text (open discussion in tlaplus/tlaplus#1104) (#599).
+#[test]
+fn test_should_error_trailing_module_commented_out() {
+    let path = "test_cases/should_error/trailing_modules/trailing_commented_out.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("not found"),
+            "inference engine: {inference}: expected Lib not found, got: {message}"
+        );
+    }
+}
