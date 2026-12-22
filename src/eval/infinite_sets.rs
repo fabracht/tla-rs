@@ -413,14 +413,12 @@ fn function_count(domain: usize, codomain: usize) -> Option<usize> {
 fn maps(domain: &BTreeSet<Value>, codomain: &BTreeSet<Value>) -> BTreeSet<Value> {
     let mut maps = vec![BTreeMap::new()];
     for key in domain {
-        maps = codomain
-            .iter()
-            .flat_map(|value| {
-                maps.iter().map(move |map| {
-                    let mut map = map.clone();
-                    map.insert(key.clone(), value.clone());
-                    map
-                })
+        maps = maps
+            .into_iter()
+            .flat_map(|map| std::iter::repeat_n(map, codomain.len()).zip(codomain))
+            .map(|(mut map, value)| {
+                map.insert(key.clone(), value.clone());
+                map
             })
             .collect();
     }

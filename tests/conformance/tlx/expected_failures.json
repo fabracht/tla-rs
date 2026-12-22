@@ -543,8 +543,8 @@
   "id": "LzSetAlgebra",
   "tlc": "pass 2",
   "observed": "error",
-  "group": "SUBSET of a large set is not enumerated",
-  "reason": "SUBSET of a large set is not enumerated: SUBSET of set with 40 elements is too large (max 20)"
+  "group": "operator of a shipped standard module is not supported",
+  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!TLCFP is not supported by tla-rs\""
  },
  {
   "id": "M2",
