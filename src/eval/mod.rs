@@ -575,6 +575,57 @@ mod tests {
         });
     }
 
+    /// `g[i \in 1..60] == I!Op`, where `Op` enumerates `Nat` and reads `read` through the
+    /// instance's definition `Inner`. `DOMAIN g` builds `g` again only when `read` is a
+    /// state variable or has another value.
+    #[test]
+    fn domain_builds_a_function_of_an_instance_operator_once_for_the_same_values() {
+        let some_natural = Expr::Exists(
+            var("d"),
+            Box::new(var_expr("Nat")),
+            Box::new(Expr::Eq(
+                Box::new(var_expr("d")),
+                Box::new(var_expr("I.Inner")),
+            )),
+        );
+        let function = Expr::FnDef(
+            var("i"),
+            Box::new(Expr::SetRange(Box::new(lit_int(1)), Box::new(lit_int(60)))),
+            Box::new(Expr::QualifiedCall(
+                Box::new(var_expr("I")),
+                var("Op"),
+                Vec::new(),
+            )),
+        );
+        let mut run_defs = defs();
+        run_defs.insert(var("g"), (Vec::new(), Arc::new(function)));
+        let domain = Expr::Domain(Box::new(var_expr("g")));
+        for (read, expected) in [("n", [60, 1, 60, 1]), ("s", [60, 60, 60, 60])] {
+            let op = (Vec::new(), Arc::new(some_natural.clone()));
+            let inner = (Vec::new(), Arc::new(var_expr(read)));
+            let instance = Definitions::from([
+                (var("Op"), op.clone()),
+                (var("I.Op"), op),
+                (var("I.Inner"), inner),
+            ]);
+            set_resolved_instances(ResolvedInstances::from([(var("I"), instance)]));
+            let run = keep_constant_expressions([&domain], &run_defs);
+            let enumerations = global_state::with_state_vars(&[var("s")], || {
+                [5, 5, 6, 6].map(|value| {
+                    let mut env = Env::new();
+                    crate::stdlib::load_module("Naturals", &mut env);
+                    env.insert(var(read), Value::Int(value));
+                    let before = bounded_integers::enumerations_ever();
+                    eval(&domain, &mut env, &run_defs).unwrap();
+                    bounded_integers::enumerations_ever() - before
+                })
+            });
+            drop(run);
+            clear_resolved_instances();
+            assert_eq!(enumerations, expected, "reads {read}");
+        }
+    }
+
     fn symbolic_int_env() -> Env {
         let mut env = Env::new();
         env.insert(var("Nat"), Value::IntSet(IntDomain::Nat));

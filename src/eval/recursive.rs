@@ -166,11 +166,17 @@ impl RecursiveFunction {
         is_same_value(known, key).then(|| value.clone())
     }
 
+    /// Remembers `value` at `key`, in the place of what is known at an equal one:
+    /// inserting alone would leave that key, which may stand for another set.
     fn remember_at(&self, key: Value, value: &Value) {
         if is_small_argument(&key) && is_small_value(value) {
             self.kept.points.borrow_mut().insert(key, value.clone());
         } else {
-            self.values.borrow_mut().insert(key, value.clone());
+            let mut values = self.values.borrow_mut();
+            if values.insert(key.clone(), value.clone()).is_some() {
+                values.remove(&key);
+                values.insert(key, value.clone());
+            }
         }
     }
 
@@ -656,6 +662,29 @@ mod tests {
             let expected = outlives.then_some(value);
             assert_eq!(next.known_at(&key), expected, "at {key:?}");
             assert_eq!(kept.points.borrow().len(), usize::from(outlives));
+        }
+    }
+
+    /// The bounded `Nat` equals `0..100` and stands for another set: what is known at the
+    /// one applied last is not known at the other.
+    #[test]
+    fn a_value_at_nat_takes_the_place_of_that_at_an_equal_interval() {
+        let interval = Value::set((0..=100).map(Value::Int).collect());
+        let nat = crate::eval::bounded_integers::bounded_nat();
+        assert_eq!(interval, nat);
+        let param: Arc<str> = Arc::from("s");
+        let expr = Expr::Var(param.clone());
+        let definition = FunctionDefinition {
+            param: &param,
+            domain: &expr,
+            body: &expr,
+        };
+        let function = RecursiveFunction::new(None, &definition, Rc::default());
+        for (applied, other) in [(&interval, &nat), (&nat, &interval), (&interval, &nat)] {
+            let value = Value::Bool(std::ptr::eq(applied, &nat));
+            function.remember_at(applied.clone(), &value);
+            assert_eq!(function.known_at(applied), Some(value));
+            assert_eq!(function.known_at(other), None);
         }
     }
 }

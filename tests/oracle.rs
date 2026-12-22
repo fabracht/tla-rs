@@ -164,17 +164,23 @@ fn test_should_error_domain_of_a_function_of_the_old_value() {
 
 /// A value found for `0..100` is not the one for `Nat`, which holds 500 as well, though
 /// the bounded set that stands for `Nat` equals `0..100`: as an operand, inside a tuple
-/// and as the argument of a function definition. The counts are TLC's, but for `points`:
-/// TLC cannot decide `Nat \in SUBSET Int`, which is TRUE.
+/// and as the argument of a function definition, also when the two are applied in turn. The
+/// counts are TLC's, but for `points` and `alternating`: TLC cannot decide
+/// `Nat \in SUBSET Int`, which is TRUE.
 #[test]
 fn test_should_pass_a_value_for_an_interval_is_not_reused_for_nat() {
-    for spec in ["operand", "member", "points"] {
+    for (spec, states) in [
+        ("operand", 6),
+        ("member", 6),
+        ("points", 6),
+        ("alternating", 4),
+    ] {
         let path = format!("test_cases/should_pass/nat_value_reuse/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
             match result {
                 CheckResult::Ok(stats) => assert_eq!(
-                    stats.distinct_states, 6,
-                    "{spec} inference={inference}: TLC finds 6 distinct states"
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}: TLC finds {states} distinct states"
                 ),
                 other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
             }

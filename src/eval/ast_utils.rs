@@ -657,7 +657,7 @@ fn primes_any(
 
 /// The operator `op` of the instance `I` or `P(args)`, under the key the
 /// instance's definitions know it by, as written in the instanced module.
-fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<str>, Definition)> {
+pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<str>, Definition)> {
     use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
     match instance {
         Expr::Var(name) => RESOLVED_INSTANCES.with(|instances| {
@@ -1144,13 +1144,16 @@ fn refers_through_operator(
 }
 
 /// An operator's parameters and body.
-type Definition = (Vec<Arc<str>>, Arc<Expr>);
+pub(super) type Definition = (Vec<Arc<str>>, Arc<Expr>);
 
 /// The definition `name` of `defs`, or one that `defs` lacks under the
 /// [`instance_key`](crate::ast::instance_key) of a resolved instance: the body
 /// of an instance's operator refers to the instance's other definitions by
 /// those keys.
-fn definition<'a>(defs: &'a Definitions, name: &Arc<str>) -> Option<Cow<'a, Definition>> {
+pub(super) fn definition<'a>(
+    defs: &'a Definitions,
+    name: &Arc<str>,
+) -> Option<Cow<'a, Definition>> {
     if let Some(found) = defs.get(name) {
         return Some(Cow::Borrowed(found));
     }

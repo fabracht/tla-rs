@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::Definitions;
-use super::ast_utils::{expr_references, visit_subexpressions};
+use super::ast_utils::{definition, expr_references, instance_operator, visit_subexpressions};
 use super::bounded_integers::{
     enumerations_ever, is_same_scalar, is_same_value, repeat_enumeration,
 };
@@ -289,7 +289,7 @@ impl Run {
     /// The constant that `expr`, evaluated for the first time, shares with an
     /// expression evaluated before, or `None` when there is none.
     fn visit(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Option<usize> {
-        let Some(reads) = Reads::of(expr, defs) else {
+        let Some(reads) = Reads::of(expr, defs, InstanceOperators::Vary) else {
             self.entries.insert(address(expr), Entry::Varies);
             return None;
         };
@@ -445,68 +445,116 @@ impl WrittenBody {
     }
 }
 
-/// A function definition that `DOMAIN` built without an error, with what it read each
-/// time, or one that reads the state (`None`), which is built at every use.
+/// A function definition that `DOMAIN` built without an error, with what it reads, or
+/// one that reads the state (`None`), which is built at every use.
 struct BuiltFunction {
     function: WrittenBody,
-    reads: Option<Vec<BuiltFrom>>,
+    reads: Option<BuiltReads>,
 }
 
-/// What building a function read. `lenient` when it was built where a mismatch is
-/// FALSE, which shows nothing for where it is an error.
-struct BuiltFrom {
+/// The names a built function reads, the definition behind each, and what they stood
+/// for each time.
+struct BuiltReads {
     names: Vec<Arc<str>>,
     definitions: Vec<Option<(Vec<Arc<str>>, WrittenBody)>>,
+    from: Vec<BuiltFrom>,
+}
+
+/// The values of [`BuiltReads::names`] a function was built from. `lenient` when it was
+/// built where a mismatch is FALSE, which shows nothing for where it is an error.
+struct BuiltFrom {
     values: ReadValues,
     enumerated: bool,
     lenient: bool,
 }
 
-impl BuiltFrom {
-    fn of(function: &Expr, env: &Env, defs: &Definitions, enumerated: bool) -> Option<Self> {
-        let reads = Reads::of(function, defs)?;
-        Some(BuiltFrom {
-            values: reads.values(env),
-            definitions: reads
-                .names
-                .iter()
-                .map(|name| {
-                    defs.get(name)
-                        .map(|(params, body)| (params.clone(), WrittenBody::of(body)))
-                })
-                .collect(),
-            names: reads.names,
-            enumerated,
-            lenient: mismatch_is_false(),
+impl BuiltFunction {
+    fn of(function: &Arc<Expr>, defs: &Definitions) -> Self {
+        let reads = Reads::of(function, defs, InstanceOperators::Followed);
+        BuiltFunction {
+            function: WrittenBody::of(function),
+            reads: reads.map(|reads| BuiltReads {
+                definitions: reads
+                    .names
+                    .iter()
+                    .map(|name| {
+                        defs.get(name)
+                            .map(|(params, body)| (params.clone(), WrittenBody::of(body)))
+                    })
+                    .collect(),
+                names: reads.names,
+                from: Vec::new(),
+            }),
+        }
+    }
+
+    /// Whether this is `function`, written alike, with the same definitions of what it
+    /// reads: equal ones, since a `LET` around it is evaluated again at each use.
+    fn is(&self, function: &Arc<Expr>, defs: &Definitions) -> bool {
+        self.function.is(function)
+            && self
+                .reads
+                .as_ref()
+                .is_none_or(|reads| reads.are_defined_alike(defs))
+    }
+}
+
+impl BuiltReads {
+    fn are_defined_alike(&self, defs: &Definitions) -> bool {
+        self.names
+            .iter()
+            .zip(&self.definitions)
+            .all(|(name, definition)| match (definition, defs.get(name)) {
+                (Some((params, body)), Some((found_params, found))) => {
+                    body.is(found) && params == found_params
+                }
+                (definition, found) => definition.is_none() && found.is_none(),
+            })
+    }
+
+    /// What the function was built from when it was from the values in `env`.
+    fn built_from(&self, env: &Env) -> Option<&BuiltFrom> {
+        let found: Vec<Option<&Value>> = self.names.iter().map(|name| env.get(name)).collect();
+        self.from.iter().rev().find(|from| {
+            (!from.lenient || mismatch_is_false())
+                && from
+                    .values
+                    .iter()
+                    .zip(&found)
+                    .all(|(read, found)| match (read, found) {
+                        (Some(read), Some(found)) => is_same_value(read, found),
+                        (read, found) => read.is_none() && found.is_none(),
+                    })
         })
     }
 
-    fn is_small(&self) -> bool {
-        self.values.iter().flatten().all(is_small_value)
-    }
-
-    /// Whether the function would be built from the same values and definitions again:
-    /// equal ones, since a `LET` around it is evaluated again at each use.
-    fn holds_again(&self, env: &Env, defs: &Definitions) -> bool {
-        let same_values =
-            self.names
-                .iter()
-                .zip(&self.values)
-                .all(|(name, read)| match (read, env.get(name)) {
-                    (Some(read), Some(found)) => is_same_value(read, found),
-                    (read, found) => read.is_none() && found.is_none(),
-                });
-        same_values
-            && self
+    fn note(&mut self, env: &Env, enumerated: bool) {
+        let from = BuiltFrom {
+            values: self
                 .names
                 .iter()
-                .zip(&self.definitions)
-                .all(|(name, definition)| match (definition, defs.get(name)) {
-                    (Some((params, body)), Some((found_params, found))) => {
-                        body.is(found) && params == found_params
-                    }
-                    (definition, found) => definition.is_none() && found.is_none(),
-                })
+                .map(|name| env.get(name).cloned())
+                .collect(),
+            enumerated,
+            lenient: mismatch_is_false(),
+        };
+        if self.from.len() >= BUILT_FROM {
+            self.from.clear();
+        }
+        let is_large = |from: &BuiltFrom| !from.is_small();
+        if is_large(&from)
+            && self.from.iter().filter(|from| is_large(from)).count() >= BUILT_FROM_LARGE
+            && let Some(oldest) = self.from.iter().position(is_large)
+        {
+            self.from.remove(oldest);
+        }
+        self.from.push(from);
+    }
+}
+
+impl BuiltFrom {
+    fn is_small(&self) -> bool {
+        self.values.iter().flatten().all(is_small_value)
     }
 }
 
@@ -515,8 +563,10 @@ impl BuiltFrom {
 const BUILT_FUNCTIONS: usize = 8;
 
 /// From how many values of what it reads a function is remembered to have been built.
-/// Of those that are large collections only the last is held.
-const BUILT_FROM: usize = 64;
+const BUILT_FROM: usize = 256;
+
+/// How many of these may be large collections.
+const BUILT_FROM_LARGE: usize = 4;
 
 /// Whether `DOMAIN` built the function `name`, defined as `function`, in this run without
 /// an error, and would build it from the same values again. Only that is remembered, not
@@ -530,12 +580,9 @@ pub(super) fn was_built(
     let enumerated = RUN.with(|run| {
         let run = run.borrow();
         let built = run.as_ref()?.built.get(name)?;
-        built
-            .iter()
-            .filter(|built| built.function.is(function))
-            .flat_map(|built| built.reads.iter().flatten())
-            .find(|read| (!read.lenient || mismatch_is_false()) && read.holds_again(env, defs))
-            .map(|read| read.enumerated)
+        let built = built.iter().find(|built| built.is(function, defs))?;
+        let from = built.reads.as_ref()?.built_from(env)?;
+        Some(from.enumerated)
     });
     if enumerated == Some(true) {
         repeat_enumeration();
@@ -561,31 +608,16 @@ pub(super) fn build_and_note(
             return;
         };
         let built = run.built.entry(name.clone()).or_default();
-        let position = built.iter().position(|built| built.function.is(function));
-        if position.is_some_and(|position| built[position].reads.is_none()) {
-            return;
-        }
-        let read = BuiltFrom::of(function, env, defs, enumerated);
-        match (position.map(|position| &mut built[position].reads), read) {
-            (Some(Some(reads)), Some(read)) => {
-                if reads.len() >= BUILT_FROM {
-                    reads.clear();
-                }
-                if !read.is_small() {
-                    reads.retain(BuiltFrom::is_small);
-                }
-                reads.push(read);
+        let known = built.iter().position(|built| built.is(function, defs));
+        let position = known.unwrap_or_else(|| {
+            if built.len() >= BUILT_FUNCTIONS {
+                built.clear();
             }
-            (Some(reads), read) => *reads = read.map(|read| vec![read]),
-            (None, read) => {
-                if built.len() >= BUILT_FUNCTIONS {
-                    built.clear();
-                }
-                built.push(BuiltFunction {
-                    function: WrittenBody::of(function),
-                    reads: read.map(|read| vec![read]),
-                });
-            }
+            built.push(BuiltFunction::of(function, defs));
+            built.len() - 1
+        });
+        if let Some(reads) = &mut built[position].reads {
+            reads.note(env, enumerated);
         }
     });
     Ok(value)
@@ -594,14 +626,15 @@ pub(super) fn build_and_note(
 impl Reads {
     /// What evaluating `expr` in `defs` reads, or `None` when it reads the state
     /// or anything else that is no name, or has an effect.
-    fn of(expr: &Expr, defs: &Definitions) -> Option<Self> {
-        let mut names = names_read(expr, &[])?;
+    fn of(expr: &Expr, defs: &Definitions, instances: InstanceOperators) -> Option<Self> {
+        let mut names = names_read(expr, &[], instances)?;
         let mut pending: Vec<Arc<str>> = names.iter().cloned().collect();
         while let Some(name) = pending.pop() {
-            let Some((params, body)) = defs.get(&name) else {
+            let Some(found) = definition(defs, &name) else {
                 continue;
             };
-            for read in names_read(body, params)? {
+            let (params, body) = found.as_ref();
+            for read in names_read(body, params, instances)? {
                 if names.insert(read.clone()) {
                     pending.push(read);
                 }
@@ -701,7 +734,11 @@ fn is_same_definition(left: Option<&Arc<Expr>>, right: Option<&Arc<Expr>>) -> bo
 /// `None` when it reads a state variable or anything else that is no name, or has
 /// an effect. A name `body` binds may be that of a state variable, as in an
 /// extended module that does not know the variable.
-fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
+fn names_read(
+    body: &Expr,
+    params: &[Arc<str>],
+    instances: InstanceOperators,
+) -> Option<BTreeSet<Arc<str>>> {
     let bound: RefCell<BTreeSet<Arc<str>>> = RefCell::new(params.iter().cloned().collect());
     let read: RefCell<BTreeSet<Arc<str>>> = RefCell::new(BTreeSet::new());
     let called: RefCell<BTreeSet<Arc<str>>> = RefCell::new(BTreeSet::new());
@@ -725,11 +762,40 @@ fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
                 called.borrow_mut().insert(name.clone());
                 false
             }
+            NodeRead::InstanceOperator(instance, op) => match instances {
+                InstanceOperators::Vary => true,
+                InstanceOperators::Followed => match resolved_operator(instance, op) {
+                    Some(key) => {
+                        called.borrow_mut().insert(key);
+                        false
+                    }
+                    None => true,
+                },
+            },
             NodeRead::Varies => true,
         })
     });
     let names = read.into_inner().into_iter().chain(called.into_inner());
     (!varies).then(|| names.filter(|name| !params.contains(name)).collect())
+}
+
+/// Whether what an operator of an instance reads is looked for, or taken to vary.
+#[derive(Clone, Copy)]
+enum InstanceOperators {
+    Followed,
+    Vary,
+}
+
+/// The key of the operator `op` of the resolved `instance` among its definitions, which
+/// stay the same for the run. `None` for an instance with parameters, whose definitions
+/// are made at each call.
+fn resolved_operator(instance: &Expr, op: &Arc<str>) -> Option<Arc<str>> {
+    match instance {
+        Expr::Var(_) => instance_operator(instance, op)
+            .map(|(key, _)| key)
+            .filter(|key| definition(&Definitions::new(), key).is_some()),
+        _ => None,
+    }
 }
 
 /// What evaluating one node reads beyond its subexpressions.
@@ -740,7 +806,9 @@ enum NodeRead<'a> {
     OldValue,
     /// The definition of an operator, by its name.
     Operator(&'a Arc<str>),
-    /// The state, the run or an instance; or the node has an effect.
+    /// An operator of an instance.
+    InstanceOperator(&'a Expr, &'a Arc<str>),
+    /// The state or the run; or the node has an effect.
     Varies,
 }
 
@@ -755,6 +823,7 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
             Expr::Var(name) => NodeRead::Operator(name),
             _ => NodeRead::Nothing,
         },
+        Expr::QualifiedCall(instance, op, _) => NodeRead::InstanceOperator(instance, op),
         Expr::Prime(_)
         | Expr::Unchanged(_)
         | Expr::EnabledOp(_)
@@ -767,7 +836,6 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
         | Expr::LeadsTo(..)
         | Expr::WeakFairness(..)
         | Expr::StrongFairness(..)
-        | Expr::QualifiedCall(..)
         | Expr::TLCGet(_)
         | Expr::TLCSet(..)
         | Expr::Print(..)
@@ -1303,17 +1371,21 @@ mod tests {
         assert!(leniently(BUILDS.known));
     }
 
+    /// A cycle through 200 small values, or through 4 large ones, finds each again.
     #[test]
-    fn only_the_last_large_value_a_function_was_built_from_is_held() {
+    fn many_small_and_a_few_large_values_a_function_was_built_from_are_held() {
         let defs = Definitions::new();
         let _run = keep_constant_expressions([], &defs);
         let up_to = |last: i64| Value::set((0..last).map(Value::Int).collect());
-        for last in [1, 1000, 2000, 3000] {
+        for small in 1..=200 {
+            (BUILDS.note)(Value::Int(small), 5);
+        }
+        for last in [1000, 2000, 3000, 4000, 5000] {
             (BUILDS.note)(up_to(last), 5);
         }
-        assert!((BUILDS.known)(up_to(1), 5));
-        assert!((BUILDS.known)(up_to(3000), 5));
-        assert!(!(BUILDS.known)(up_to(2000), 5));
+        assert!((1..=200).all(|small| (BUILDS.known)(Value::Int(small), 5)));
+        let large = [1000, 2000, 3000, 4000, 5000].map(|last| (BUILDS.known)(up_to(last), 5));
+        assert_eq!(large, [false, true, true, true, true]);
     }
 
     /// How often `expr` was evaluated for `uses` uses of it, with `Nat` bound.
