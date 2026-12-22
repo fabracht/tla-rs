@@ -1,7 +1,6 @@
 use super::Definitions;
 use super::combinatorics::{
-    detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
-    permutations,
+    allowed_sizes, at_most_the_empty_subset, enumerate_subbags, permutations, subsets_of_sizes,
 };
 use super::compare::{lenient_membership, operands_equal};
 use super::error::{EvalError, Result};
@@ -1177,17 +1176,18 @@ fn set_filter_value(
     defs: &Definitions,
 ) -> Result<Value> {
     if let Expr::Powerset(inner) = domain
-        && let Some(constraint) = detect_cardinality_constraint(predicate, var, env, defs)
+        && let Some(sizes) = allowed_sizes(predicate, var, env, defs)
     {
         let base = eval(inner, env, defs)?;
         if is_infinite(&base) {
+            if let Some(subsets) = at_most_the_empty_subset(sizes) {
+                return Ok(Value::set(subsets));
+            }
             let subsets = infinite_sets::subsets(base)?;
             return Ok(infinite_sets::filter(var, subsets, predicate, env, defs));
         }
         let elements: Vec<_> = infinite_sets::listed(base)?.into_iter().collect();
-        return Ok(Value::set(generate_subsets_with_constraint(
-            &elements, constraint,
-        )));
+        return Ok(Value::set(subsets_of_sizes(&elements, sizes)));
     }
 
     let domain = eval(domain, env, defs)?;

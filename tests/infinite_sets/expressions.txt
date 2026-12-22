@@ -960,3 +960,17 @@ Inv == Cardinality([Nat -> {1}]) = 1
 Inv == [{1} -> Nat] = [{1} -> Nat]
 ---- holds (TLC holds)
 Inv == Nat \X {1} # Int \X {1}
+---- holds (TLC error)
+Inv == {s \in SUBSET Nat : Cardinality(s) = 0} = {{}}
+---- holds (TLC error)
+Inv == LET N == {n \in Nat : n > 5} IN Cardinality({s \in SUBSET N : 1 > Cardinality(s)}) = 1
+---- holds (TLC error)
+Inv == {s \in SUBSET Nat : Cardinality(s) < 0} = {}
+---- error (TLC error)
+Inv == Cardinality({s \in SUBSET Nat : Cardinality(s) = 1}) = 1
+---- holds (TLC holds)
+Inv == {1, 2} \in {s \in SUBSET Nat : Cardinality(s) = 2}
+---- holds (TLC error), FiniteSetsExt
+Inv == Cardinality(kSubset(0, Nat)) = 1 /\ kSubset(0, Nat) = {{}} /\ kSubset(-1, Nat) = {}
+---- holds (TLC error), FiniteSetsExt
+Inv == {1} \in kSubset(1, Nat) /\ {} \notin kSubset(1, Nat) /\ IsFiniteSet(kSubset(0, Nat))

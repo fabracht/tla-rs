@@ -18,7 +18,7 @@ use std::sync::Arc;
 use super::Definitions;
 use super::ast_utils::{expr_references, names_read};
 use super::bounded_integers::{Listing, integers};
-use super::combinatorics::{detect_cardinality_constraint, generate_subsets_with_constraint};
+use super::combinatorics::{allowed_sizes, subsets_of_sizes};
 use super::compare::{
     MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
     values_equal,
@@ -559,7 +559,7 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
         LazySet::Filter(domain, predicate) => {
             if let Value::LazySet(whole) = domain
                 && let LazySet::Subsets(base) = whole.as_ref()
-                && let Some(constraint) = detect_cardinality_constraint(
+                && let Some(sizes) = allowed_sizes(
                     &predicate.body,
                     &predicate.param,
                     &mut predicate.env.clone(),
@@ -567,7 +567,7 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
                 )
             {
                 let base: Vec<Value> = elements(base, listing)?.into_iter().collect();
-                return Ok(generate_subsets_with_constraint(&base, constraint));
+                return Ok(subsets_of_sizes(&base, sizes));
             }
             let mut kept = BTreeSet::new();
             each_applied(
