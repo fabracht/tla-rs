@@ -3,8 +3,7 @@
 //! TLC compares an integer only with an integer, a string only with a string, a
 //! boolean only with a boolean, a set only with a set and a function (tuple,
 //! record or function) only with a function; any other pair is an error, except
-//! that a model value compares unequal with anything. A record compares only with
-//! a record or the empty sequence.
+//! that a model value compares unequal with anything.
 //!
 //! TLC compares the parts of two sets or functions in an order this checker does
 //! not know (it orders strings by their first use in the run), and stops at the
@@ -26,7 +25,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use super::error::{EvalError, Result};
-use crate::ast::{IntDomain, Value};
+use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::format_value_capped;
 
 /// What a comparison of values of different kinds evaluates to.
@@ -115,6 +114,63 @@ pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
     match mismatch(left, right, true) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
+    }
+}
+
+/// Whether some tuple of the shape `pattern` equals a value, decided as `=` decides it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TupleMatch {
+    Equal,
+    Different,
+    Incomparable,
+}
+
+fn tuple_match(value: &Value, pattern: &TuplePattern) -> TupleMatch {
+    let TuplePattern::Tuple(parts) = pattern else {
+        return TupleMatch::Equal;
+    };
+    match value {
+        Value::Tuple(elements) if elements.len() != parts.len() => TupleMatch::Different,
+        Value::Tuple(elements) => elements
+            .iter()
+            .zip(parts)
+            .map(|(element, part)| tuple_match(element, part))
+            .fold(TupleMatch::Equal, |whole, part| match (whole, part) {
+                (TupleMatch::Different, _) | (_, TupleMatch::Different) => TupleMatch::Different,
+                (TupleMatch::Equal, TupleMatch::Equal) => TupleMatch::Equal,
+                _ => TupleMatch::Incomparable,
+            }),
+        other => {
+            let positions = (1..=parts.len() as i64).map(Value::Int).collect();
+            match mismatch(other, &Value::tuple(positions), false) {
+                Some(_) => TupleMatch::Incomparable,
+                None => TupleMatch::Different,
+            }
+        }
+    }
+}
+
+/// `value`, a member of the set a tuple of names `pattern` is bound over, equals
+/// a tuple of that shape. A value `=` cannot compare with one is TLC's error, and
+/// so is any other value where the binding expression gives the names no value.
+pub(crate) fn matches_tuple(
+    value: &Value,
+    pattern: &TuplePattern,
+    unmatched: Unmatched,
+) -> Result<bool> {
+    match (tuple_match(value, pattern), unmatched) {
+        (TupleMatch::Equal, _) => Ok(true),
+        (TupleMatch::Different, Unmatched::Skipped) => Ok(false),
+        (TupleMatch::Incomparable, Unmatched::Skipped) => {
+            lenient(Err(EvalError::incomparable(format!(
+                "Attempted to check if the value: {} is a tuple of the form {pattern}",
+                format_value_capped(value)
+            ))))
+        }
+        (_, Unmatched::Unspecified) => Err(EvalError::domain_error(format!(
+            "the value {} is not a tuple of the form {pattern}, so the names bound to it have no value",
+            format_value_capped(value)
+        ))),
     }
 }
 
@@ -273,8 +329,10 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
                 shown(right)
             )
         }),
-        (Value::Record(_), Value::Record(_)) => functions_mismatch(left, right, describe),
-        (Value::Record(_), Value::Tuple(t)) if t.is_empty() => None,
+        (
+            Value::Tuple(_) | Value::Fn(_) | Value::Record(_),
+            Value::Tuple(_) | Value::Fn(_) | Value::Record(_),
+        ) => functions_mismatch(left, right, describe),
         (Value::Record(_), _) => report(&|| {
             format!(
                 "Attempted to check equality of record: {} with non-record {}",
@@ -282,9 +340,6 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
                 shown(right)
             )
         }),
-        (Value::Tuple(_) | Value::Fn(_), Value::Tuple(_) | Value::Fn(_) | Value::Record(_)) => {
-            functions_mismatch(left, right, describe)
-        }
         (Value::Tuple(_) | Value::Fn(_), _) => report(&|| {
             format!(
                 "Attempted to check equality of the function {} with the value: {}",
@@ -304,17 +359,15 @@ enum Kind {
     Model,
     Set,
     Function,
-    Record,
 }
 
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 6] = [
     Kind::Bool,
     Kind::Int,
     Kind::Str,
     Kind::Model,
     Kind::Set,
     Kind::Function,
-    Kind::Record,
 ];
 
 fn kind(value: &Value) -> Kind {
@@ -324,8 +377,7 @@ fn kind(value: &Value) -> Kind {
         Value::Str(_) => Kind::Str,
         Value::Model(_) => Kind::Model,
         Value::Set(_) | Value::IntSet(_) => Kind::Set,
-        Value::Tuple(_) | Value::Fn(_) => Kind::Function,
-        Value::Record(_) => Kind::Record,
+        Value::Tuple(_) | Value::Fn(_) | Value::Record(_) => Kind::Function,
     }
 }
 
@@ -335,9 +387,7 @@ fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
     match (left, right) {
         (Kind::Model, _) | (_, Kind::Model) => Some(false),
         (Kind::Bool, Kind::Bool) | (Kind::Int, Kind::Int) | (Kind::Str, Kind::Str) => Some(false),
-        (Kind::Set, Kind::Set)
-        | (Kind::Record, Kind::Record | Kind::Function)
-        | (Kind::Function, Kind::Function | Kind::Record) => None,
+        (Kind::Set, Kind::Set) | (Kind::Function, Kind::Function) => None,
         _ => Some(true),
     }
 }

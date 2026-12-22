@@ -326,6 +326,42 @@ impl CommunityOperator {
     }
 }
 
+/// The shape of a bound tuple of names: `<<x, y>>`, or `<<x, <<y, z>>>>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuplePattern {
+    Name,
+    Tuple(Vec<TuplePattern>),
+}
+
+impl std::fmt::Display for TuplePattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let TuplePattern::Tuple(parts) = self else {
+            return f.write_str("_");
+        };
+        f.write_str("<<")?;
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{part}")?;
+        }
+        f.write_str(">>")
+    }
+}
+
+/// What a value that is not a tuple of the pattern's shape is to the expression
+/// that binds the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmatched {
+    /// Not one of the values bound, as in a quantifier, `CHOOSE` or
+    /// `{<<x, y>> \in S : P}`, whose definitions range over the tuples in `S`.
+    Skipped,
+    /// A value that leaves the names without a specified value, as in
+    /// `{e : <<x, y>> \in S}` and `[<<x, y>> \in S |-> e]`, whose definitions
+    /// range over all of `S`.
+    Unspecified,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Lit(Value),
@@ -398,6 +434,8 @@ pub enum Expr {
 
     TupleLit(Vec<Expr>),
     TupleAccess(Box<Expr>, usize),
+    /// Whether a value is a tuple of the pattern's shape.
+    MatchesTuple(Box<Expr>, TuplePattern, Unmatched),
 
     Len(Box<Expr>),
     Head(Box<Expr>),

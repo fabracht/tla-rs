@@ -4,7 +4,7 @@ use super::combinatorics::{
     detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
     permutations,
 };
-use super::compare::{lenient_membership, operands_equal};
+use super::compare::{lenient_membership, matches_tuple, operands_equal};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -621,6 +621,11 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
         Expr::TupleAccess(tup, idx) => tuple_access_value(tup, *idx, env, defs),
 
+        Expr::MatchesTuple(value, pattern, unmatched) => {
+            let value = eval(value, env, defs)?;
+            Ok(Value::Bool(matches_tuple(&value, pattern, *unmatched)?))
+        }
+
         Expr::Len(seq) => Ok(Value::Int(
             Sequence::from_value(eval(seq, env, defs)?)?.len() as i64,
         )),
@@ -1184,6 +1189,22 @@ fn set_filter_value(
         return Ok(Value::set(generate_subsets_with_constraint(
             &elements, constraint,
         )));
+    }
+
+    if let Expr::MatchesTuple(subject, pattern, unmatched) = predicate
+        && matches!(subject.as_ref(), Expr::Var(name) if name == var)
+    {
+        let mut members = eval_set(domain, env, defs)?;
+        let mut others = Vec::new();
+        for member in &members {
+            if !matches_tuple(member, pattern, *unmatched)? {
+                others.push(member.clone());
+            }
+        }
+        for other in &others {
+            members.remove(other);
+        }
+        return Ok(Value::set(members));
     }
 
     let domain_vals = eval_set(domain, env, defs)?;

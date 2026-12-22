@@ -3060,10 +3060,10 @@ impl TlcShapes {
                 Some(Value::Bool(false)) => self.form(else_branch, scope),
                 _ => TlcSet::Unknown("an IF whose condition is not constant"),
             },
-            Expr::Case(arms) => match arms
-                .iter()
-                .find(|(test, _)| matches!(condition(test), Some(Value::Bool(true))))
-            {
+            Expr::Case(arms) => match arms.iter().find(|(test, _)| {
+                matches!(test, Expr::MatchesTuple(..))
+                    || matches!(condition(test), Some(Value::Bool(true)))
+            }) {
                 Some((_, body)) => self.form(body, scope),
                 None => TlcSet::Unknown("a CASE with no constant arm that holds"),
             },

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ast::{Expr, InstanceDecl, Value};
+use crate::ast::{Expr, InstanceDecl, TuplePattern, Unmatched, Value};
 use crate::lexer::Token;
 use crate::span::{Span, Spanned};
 
@@ -28,6 +28,63 @@ pub(super) fn extract_binder(expr: &Expr) -> Option<Binder> {
         }
         _ => None,
     }
+}
+
+impl Binder {
+    fn pattern(&self) -> TuplePattern {
+        match self {
+            Binder::Name(_) => TuplePattern::Name,
+            Binder::Tuple(parts) => TuplePattern::Tuple(parts.iter().map(Self::pattern).collect()),
+        }
+    }
+
+    /// Whether `domain` is written so that every element of it matches this
+    /// binder: any set for a name, `S \X T` for a pair of names.
+    fn matches_all_of(&self, domain: &Expr) -> bool {
+        match (self, domain) {
+            (Binder::Name(_), _) => true,
+            (Binder::Tuple(parts), Expr::Cartesian(factors)) => {
+                parts.len() == factors.len()
+                    && parts
+                        .iter()
+                        .zip(factors)
+                        .all(|(part, factor)| part.matches_all_of(factor))
+            }
+            (Binder::Tuple(_), _) => false,
+        }
+    }
+
+    /// The pattern the elements of `domain` have to be tested against; `None` when
+    /// every one of them matches.
+    fn pattern_to_test(&self, domain: &Expr) -> Option<TuplePattern> {
+        (!self.matches_all_of(domain)).then(|| self.pattern())
+    }
+}
+
+fn matches_tuple(var: &Arc<str>, pattern: TuplePattern, unmatched: Unmatched) -> Expr {
+    Expr::MatchesTuple(Box::new(Expr::Var(var.clone())), pattern, unmatched)
+}
+
+/// The variable, domain and body of an expression that binds `binder` over the
+/// elements of `domain` it matches.
+fn bind_matching(
+    parser: &mut Parser,
+    binder: Binder,
+    domain: Expr,
+    body: Expr,
+    unmatched: Unmatched,
+) -> Result<(Arc<str>, Box<Expr>, Box<Expr>)> {
+    let pattern = binder.pattern_to_test(&domain);
+    let (var, body) = wrap_binder(parser, binder, body)?;
+    let domain = match pattern {
+        Some(pattern) => Expr::SetFilter(
+            var.clone(),
+            Box::new(domain),
+            Box::new(matches_tuple(&var, pattern, unmatched)),
+        ),
+        None => domain,
+    };
+    Ok((var, Box::new(domain), Box::new(body)))
 }
 
 pub(super) fn wrap_binder(
@@ -512,9 +569,16 @@ impl Parser {
                     && let Some(binder) = extract_binder(var_expr)
                 {
                     self.expect(Token::RBrace)?;
-                    let domain = domain.as_ref().clone();
-                    let (var, wrapped) = wrap_binder(self, binder, after_colon)?;
-                    return Ok(Expr::SetFilter(var, Box::new(domain), Box::new(wrapped)));
+                    let pattern = binder.pattern_to_test(domain);
+                    let (var, predicate) = wrap_binder(self, binder, after_colon)?;
+                    let predicate = match pattern {
+                        Some(pattern) => Expr::And(
+                            Box::new(matches_tuple(&var, pattern, Unmatched::Skipped)),
+                            Box::new(predicate),
+                        ),
+                        None => predicate,
+                    };
+                    return Ok(Expr::SetFilter(var, domain.clone(), Box::new(predicate)));
                 }
                 let mut bounds = vec![(after_colon_span, after_colon)];
                 while *self.peek() == Token::Comma {
@@ -543,15 +607,13 @@ impl Parser {
     fn build_set_map(&mut self, body: Expr, bounds: Vec<(Span, Expr)>) -> Result<Expr> {
         let mut iter = self.group_bounds(bounds)?.into_iter().rev();
         let (binder, domain) = iter.next().ok_or_else(|| self.set_map_error())?;
-        let (var, wrapped) = wrap_binder(self, binder, body)?;
-        let mut result = Expr::SetMap(var, Box::new(domain), Box::new(wrapped));
+        let (var, domain, body) =
+            bind_matching(self, binder, domain, body, Unmatched::Unspecified)?;
+        let mut result = Expr::SetMap(var, domain, body);
         for (binder, domain) in iter {
-            let (var, wrapped) = wrap_binder(self, binder, result)?;
-            result = Expr::BigUnion(Box::new(Expr::SetMap(
-                var,
-                Box::new(domain),
-                Box::new(wrapped),
-            )));
+            let (var, domain, body) =
+                bind_matching(self, binder, domain, result, Unmatched::Unspecified)?;
+            result = Expr::BigUnion(Box::new(Expr::SetMap(var, domain, body)));
         }
         Ok(result)
     }
@@ -632,7 +694,8 @@ impl Parser {
 
     /// The function of `binders` with value `body`: one bound variable ranges over
     /// its domain, and several over the product of their domains, so the function
-    /// is applied to the tuple of their values, as in `f[a, b]`.
+    /// is applied to the tuple of their values, as in `f[a, b]`. Its value at a
+    /// point a tuple of names does not match is an error where it is evaluated.
     pub(super) fn function_of(
         &mut self,
         mut binders: Vec<(Binder, Expr)>,
@@ -645,7 +708,15 @@ impl Parser {
                 (Binder::Tuple(binders), Expr::Cartesian(domains))
             }
         };
+        let pattern = binder.pattern_to_test(&domain);
         let (var, body) = wrap_binder(self, binder, body)?;
+        let body = match pattern {
+            Some(pattern) => Expr::Case(vec![(
+                matches_tuple(&var, pattern, Unmatched::Unspecified),
+                body,
+            )]),
+            None => body,
+        };
         Ok(Expr::FnDef(var, Box::new(domain), Box::new(body)))
     }
 
@@ -692,8 +763,7 @@ impl Parser {
                 self.advance();
                 let body = self.parse_expr()?;
                 self.expect(Token::RBracket)?;
-                let (var, wrapped) = wrap_binder(self, binder, body)?;
-                return Ok(Expr::FnDef(var, Box::new(domain), Box::new(wrapped)));
+                return self.function_of(vec![(binder, domain)], body);
             }
             self.pos = start_pos;
         } else if *self.peek() == Token::RBracket {
@@ -976,8 +1046,9 @@ impl Parser {
             let domain = self.parse_bound_domain()?;
             self.expect(Token::Colon)?;
             let body = self.parse_expr()?;
-            let (var, wrapped) = wrap_binder(self, binder, body)?;
-            Ok(Expr::Choose(var, Box::new(domain), Box::new(wrapped)))
+            let (var, domain, body) =
+                bind_matching(self, binder, domain, body, Unmatched::Skipped)?;
+            Ok(Expr::Choose(var, domain, body))
         } else if *self.peek() == Token::Colon {
             self.advance();
             let body = self.parse_expr()?;
@@ -1041,12 +1112,13 @@ impl Parser {
 
         let mut result = body;
         for (binder, domain) in bindings.into_iter().rev() {
-            let (var, wrapped) = wrap_binder(self, binder, result)?;
-            if exists {
-                result = Expr::Exists(var, Box::new(domain), Box::new(wrapped));
+            let (var, domain, body) =
+                bind_matching(self, binder, domain, result, Unmatched::Skipped)?;
+            result = if exists {
+                Expr::Exists(var, domain, body)
             } else {
-                result = Expr::Forall(var, Box::new(domain), Box::new(wrapped));
-            }
+                Expr::Forall(var, domain, body)
+            };
         }
         Ok(result)
     }

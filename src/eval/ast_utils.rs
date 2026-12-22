@@ -1254,7 +1254,7 @@ fn refers_through_defs(
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => fields
             .iter()
             .any(|(_, e)| refers_through_defs(e, defs, visited, leaf, scope)),
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => {
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) | Expr::MatchesTuple(r, ..) => {
             refers_through_defs(r, defs, visited, leaf, scope)
         }
         Expr::Except(b, u) => {
@@ -1528,7 +1528,9 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
             fields.iter().any(|(_, e)| expr_references(e, name))
         }
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => expr_references(r, name),
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) | Expr::MatchesTuple(r, ..) => {
+            expr_references(r, name)
+        }
         Expr::Except(b, u) => {
             expr_references(b, name)
                 || u.iter().any(|(path, val)| {
@@ -1667,7 +1669,9 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
             fields.iter().any(|(_, e)| expr_contains(e, needle))
         }
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => expr_contains(r, needle),
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) | Expr::MatchesTuple(r, ..) => {
+            expr_contains(r, needle)
+        }
         Expr::Except(b, u) => {
             expr_contains(b, needle)
                 || u.iter().any(|(path, val)| {
