@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 
 use super::Definitions;
-use super::bounded_integers::{enumerations_ever, repeat_enumeration};
+use super::bounded_integers::{enumerations_ever, holds_bounded_set, repeat_enumeration};
 use super::constant_expressions::with_constant_function;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result, value_type_name};
@@ -79,6 +79,19 @@ impl RecursiveFunction {
         let mut values = self.values.borrow_mut();
         if values.len() > limit {
             values.clear();
+        }
+    }
+
+    /// The value computed at `key`. A key that holds the bounded `Nat` or `Int` is not
+    /// the one of an equal key written out, which stands for another set.
+    fn kept_at(&self, key: &Value) -> Option<Value> {
+        let kept = self.values.borrow().get(key).cloned();
+        kept.filter(|_| !holds_bounded_set(key))
+    }
+
+    fn keep_at(&self, key: Value, value: &Value) {
+        if !holds_bounded_set(&key) {
+            self.values.borrow_mut().insert(key, value.clone());
         }
     }
 
@@ -313,7 +326,7 @@ fn apply_memoized(
     function: &RecursiveFunction,
 ) -> Result<Value> {
     function.repeat_enumerations();
-    let cached = function.values.borrow().get(&key).cloned();
+    let cached = function.kept_at(&key);
     if let Some(value) = cached {
         return Ok(value);
     }
@@ -334,7 +347,7 @@ fn value_at(
     defs: &Definitions,
     function: &RecursiveFunction,
 ) -> Result<Value> {
-    let cached = function.values.borrow().get(&key).cloned();
+    let cached = function.kept_at(&key);
     if let Some(value) = cached {
         return Ok(value);
     }
@@ -350,7 +363,7 @@ fn value_at(
         }
     }
     let value = result?;
-    function.values.borrow_mut().insert(key, value.clone());
+    function.keep_at(key, &value);
     Ok(value)
 }
 

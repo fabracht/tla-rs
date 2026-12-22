@@ -77,6 +77,33 @@ pub(crate) fn is_nat_or_int(value: &Value) -> bool {
     }
 }
 
+/// Whether the bounded `Nat` or `Int` is `value` or inside it, so that `value` stands
+/// for more than the values equal to it. The members of a set are in order, scalars
+/// first, so a set whose last one is a scalar holds no other.
+pub(crate) fn holds_bounded_set(value: &Value) -> bool {
+    match value {
+        Value::Set(set) => {
+            unbounded_domain(set).is_some()
+                || (set.last().is_some_and(is_collection) && set.iter().any(holds_bounded_set))
+        }
+        Value::Fn(function) => function
+            .iter()
+            .any(|(key, value)| holds_bounded_set(key) || holds_bounded_set(value)),
+        Value::Record(record) => record.values().any(holds_bounded_set),
+        Value::Tuple(tuple) => tuple.iter().any(holds_bounded_set),
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
+            false
+        }
+    }
+}
+
+fn is_collection(value: &Value) -> bool {
+    !matches!(
+        value,
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)
+    )
+}
+
 fn may_be_bounded(set: &BTreeSet<Value>) -> bool {
     let len = set.len() as i64;
     len == BOUND + 1 || len == 2 * BOUND + 1

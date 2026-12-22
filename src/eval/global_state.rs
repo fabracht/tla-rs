@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
@@ -325,14 +325,6 @@ pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
     VALUE_BOUND_NAMES.with(|names| names.borrow().contains(name))
 }
 
-/// A function definition, by name and the address of its body.
-pub(crate) type FunctionKey = (Arc<str>, usize);
-
-/// A function definition that reads no state, with the values of the names it
-/// reads from the environment (constants, and the bound variables and operator
-/// parameters around a `LET` definition).
-pub(crate) type BuiltFunction = (FunctionKey, Vec<Value>);
-
 thread_local! {
     static SUBSTITUTED_CONSTANTS: RefCell<BTreeMap<Arc<str>, Arc<str>>> = const { RefCell::new(BTreeMap::new()) };
 }
@@ -346,32 +338,6 @@ pub fn set_substituted_constants(substituted: BTreeMap<Arc<str>, Arc<str>>) {
 /// The definition the cfg substitutes for the constant `name`, if any.
 pub(crate) fn substituted_constant(name: &Arc<str>) -> Option<Arc<str>> {
     SUBSTITUTED_CONSTANTS.with(|known| known.borrow().get(name).cloned())
-}
-
-thread_local! {
-    static CONSTANT_FUNCTIONS: RefCell<BTreeMap<FunctionKey, bool>> = const { RefCell::new(BTreeMap::new()) };
-    static BUILT_FUNCTIONS: RefCell<BTreeSet<BuiltFunction>> = const { RefCell::new(BTreeSet::new()) };
-}
-
-/// Whether the function definition `key` reads no state, decided by `reads_no_state`
-/// the first time it is asked in a run.
-pub(crate) fn constant_function(key: &FunctionKey, reads_no_state: impl FnOnce() -> bool) -> bool {
-    if let Some(constant) = CONSTANT_FUNCTIONS.with(|known| known.borrow().get(key).copied()) {
-        return constant;
-    }
-    let constant = reads_no_state();
-    CONSTANT_FUNCTIONS.with(|known| known.borrow_mut().insert(key.clone(), constant));
-    constant
-}
-
-/// Whether `DOMAIN` built the constant function `built` without an error in this run.
-pub(crate) fn constant_function_built(built: &BuiltFunction) -> bool {
-    BUILT_FUNCTIONS.with(|known| known.borrow().contains(built))
-}
-
-/// Records that `DOMAIN` built the constant function `built` without an error.
-pub(crate) fn note_constant_function_built(built: BuiltFunction) {
-    BUILT_FUNCTIONS.with(|known| known.borrow_mut().insert(built));
 }
 
 thread_local! {
@@ -514,8 +480,6 @@ pub fn set_random_seed(seed: u64) {
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
-    CONSTANT_FUNCTIONS.with(|known| known.borrow_mut().clear());
-    BUILT_FUNCTIONS.with(|known| known.borrow_mut().clear());
     SUBSTITUTED_CONSTANTS.with(|known| known.borrow_mut().clear());
 }
 

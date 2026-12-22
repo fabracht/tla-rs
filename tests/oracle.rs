@@ -144,18 +144,75 @@ fn test_should_pass_old_value_is_not_reused() {
     }
 }
 
-/// `DOMAIN g` builds the function `g`, which divides by zero for one value of `@`:
-/// an error, as in TLC, also after `g` was built for another `@`.
+/// `DOMAIN g` builds the function `g`, which divides by zero for one value of `@`,
+/// read by `g` itself or by an operator it calls: an error, as in TLC, also after `g`
+/// was built for another `@`. A `g` known by the address of its body can pass here by
+/// chance; `domain_builds_a_function_for_each_old_value` in `eval` cannot.
 #[test]
 fn test_should_error_domain_of_a_function_of_the_old_value() {
-    let path = "test_cases/should_error/old_value_reuse/domain.tla";
-    for (inference, result) in check_on_both_engines(path) {
-        let message = format!("{result:?}");
-        assert!(
-            message.contains("DivisionByZero"),
-            "inference={inference}: expected a division by zero, got: {message}"
-        );
+    for spec in ["domain", "domain_through_operator"] {
+        let path = format!("test_cases/should_error/old_value_reuse/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            let message = format!("{result:?}");
+            assert!(
+                message.contains("DivisionByZero"),
+                "{spec} inference={inference}: expected a division by zero, got: {message}"
+            );
+        }
     }
+}
+
+/// A value found for `0..100` is not the one for `Nat`, which holds 500 as well, though
+/// the bounded set that stands for `Nat` equals `0..100`: as an operand, inside a tuple
+/// and as the argument of a function definition. The counts are TLC's, but for `points`:
+/// TLC cannot decide `Nat \in SUBSET Int`, which is TRUE.
+#[test]
+fn test_should_pass_a_value_for_an_interval_is_not_reused_for_nat() {
+    for spec in ["operand", "member", "points"] {
+        let path = format!("test_cases/should_pass/nat_value_reuse/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, 6,
+                    "{spec} inference={inference}: TLC finds 6 distinct states"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// The limit is `0..100` in the first four states and `Nat` in the fifth, where TLC
+/// reports `Inv` violated.
+#[test]
+fn test_should_violate_a_limit_that_becomes_nat() {
+    let path = "test_cases/should_violate/nat_value_reuse/limit.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantViolation(counterexample, _) => assert_eq!(
+                counterexample.trace.len(),
+                5,
+                "inference={inference}: TLC finds the violation at depth 5"
+            ),
+            other => panic!("Inv is violated, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
+/// The filter over `Nat` in the fifth state is an enumeration of `Nat` even after the
+/// same filter over `0..100`, so the search warns about it.
+#[test]
+fn test_enumerating_nat_after_an_equal_interval_is_noted() {
+    let path = Path::new("test_cases/should_pass/nat_value_reuse/enumerated.tla");
+    tla_checker::eval::reset_bounded_integer_notes();
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+    let warnings = tla_checker::eval::bounded_integer_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("Nat was enumerated"),
+        "{warnings:?}"
+    );
 }
 
 /// Evaluating the constants of this spec again in each of its 2001 states takes

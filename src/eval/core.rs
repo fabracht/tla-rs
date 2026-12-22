@@ -1725,8 +1725,7 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
 /// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
 /// taken without evaluating its values only for a recursive function definition
 /// and over a domain that cannot be enumerated (`[n \in Nat |-> e]`); otherwise
-/// the function is built, so an error in one of its values is raised. A function
-/// definition that reads no state is built once per run.
+/// the function is built, so an error in one of its values is raised.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let definition = match f {
         Expr::Var(name) if !env.contains_key(name) => {
@@ -1741,33 +1740,10 @@ fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let Some((definition, recursive)) = definition else {
         return domain_of_value(eval(f, env, defs)?);
     };
-    let built_once = match f {
-        Expr::Var(name) => defs.get(name).and_then(|(_, body)| {
-            let vars = super::global_state::state_vars_in_scope()?;
-            let key = (name.clone(), Arc::as_ptr(body) as usize);
-            let constant = super::global_state::constant_function(&key, || {
-                !super::ast_utils::references_state(body, &vars, defs)
-            });
-            let read: Vec<Value> = env
-                .iter()
-                .filter(|(bound, _)| super::ast_utils::expr_references(body, bound))
-                .map(|(_, value)| value.clone())
-                .collect();
-            constant.then_some((key, read))
-        }),
-        _ => None,
-    };
-    let checked = built_once
-        .as_ref()
-        .is_some_and(super::global_state::constant_function_built);
-    if checked || recursive || is_unenumerated_domain(definition.domain, env, defs)? {
+    if recursive || is_unenumerated_domain(definition.domain, env, defs)? {
         return eval(definition.domain, env, defs);
     }
-    let domain = domain_of_value(eval(f, env, defs)?)?;
-    if let Some(key) = built_once {
-        super::global_state::note_constant_function_built(key);
-    }
-    Ok(domain)
+    domain_of_value(eval(f, env, defs)?)
 }
 
 /// The domain of the function, sequence or record `fv`.

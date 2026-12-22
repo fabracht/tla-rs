@@ -8,8 +8,8 @@
 //!
 //! A value is reused only where the expression would evaluate to it again: every
 //! name the evaluation reads from the environment, through the definitions it
-//! uses, must have the value it had, and every definition it uses must be the
-//! same. The value `@` stands for in an `EXCEPT` is read under a name as well. An
+//! uses, must have the value it had, for a collection the very one and not an equal
+//! one, and every definition it uses must be the same. The value `@` stands for in an `EXCEPT` is read under a name as well. An
 //! evaluation that fails is not kept, so it fails again at each use. Neither is a
 //! value found by enumerating the bounded `Nat` or `Int`, which may be only a part
 //! of the value: what uses it must see the enumeration each time.
@@ -150,10 +150,23 @@ impl Hasher for Fingerprinter {
     }
 }
 
+/// The fingerprint of `expr`. A collection written into it as a value, as a constant
+/// of the cfg may be, counts as itself, not as those equal to it ([`is_known_same`]);
+/// the expressions of a run hold theirs, so no other one has its address.
 fn fingerprint(expr: &Expr) -> Fingerprint {
     let mut hashers = Fingerprinter(DefaultHasher::new(), DefaultHasher::new());
     hashers.1.write_u8(1);
     expr.hash(&mut hashers);
+    let hashers = RefCell::new(hashers);
+    visit_subexpressions(expr, &|e| {
+        if let Expr::Lit(value) = e
+            && let Some(address) = collection_address(value)
+        {
+            address.hash(&mut *hashers.borrow_mut());
+        }
+        false
+    });
+    let hashers = hashers.into_inner();
     (hashers.0.finish(), hashers.1.finish())
 }
 
@@ -439,7 +452,10 @@ impl Reads {
         self.names
             .iter()
             .zip(read)
-            .all(|(name, value)| env.get(name) == value.as_ref())
+            .all(|(name, value)| match (env.get(name), value) {
+                (Some(now), Some(then)) => is_known_same(now, then),
+                (now, then) => now.is_none() && then.is_none(),
+            })
     }
 
     /// Whether each name read has the definition in `defs` that it had, or none as
@@ -457,6 +473,38 @@ impl Reads {
             });
         self.in_run_definitions |= alike && in_run_definitions;
         alike
+    }
+}
+
+/// Whether `left` and `right` are one value to every evaluation: two scalars that are
+/// equal, or two uses of one collection. Collections that are only equal are not: the
+/// bounded `Nat` equals `0..100`, inside another collection as well, and stands for
+/// another set ([`super::bounded_integers`]). Telling them apart by their members
+/// would also take time in proportion to their size at every use.
+fn is_known_same(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Set(left), Value::Set(right)) => Arc::ptr_eq(left, right),
+        (Value::Fn(left), Value::Fn(right)) => Arc::ptr_eq(left, right),
+        (Value::Record(left), Value::Record(right)) => Arc::ptr_eq(left, right),
+        (Value::Tuple(left), Value::Tuple(right)) => Arc::ptr_eq(left, right),
+        (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::Int(left), Value::Int(right)) => left == right,
+        (Value::Str(left), Value::Str(right)) | (Value::Model(left), Value::Model(right)) => {
+            left == right
+        }
+        (Value::IntSet(left), Value::IntSet(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// The address of a collection, `None` for a scalar.
+fn collection_address(value: &Value) -> Option<usize> {
+    match value {
+        Value::Set(set) => Some(Arc::as_ptr(set) as usize),
+        Value::Fn(function) => Some(Arc::as_ptr(function) as usize),
+        Value::Record(record) => Some(Arc::as_ptr(record) as usize),
+        Value::Tuple(tuple) => Some(Arc::as_ptr(tuple) as usize),
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
     }
 }
 
@@ -659,6 +707,7 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::bounded_integers::bounded_nat;
     use crate::eval::compare::{OnMismatch, with_on_mismatch};
     use crate::eval::error::EvalError;
     use crate::eval::global_state::with_state_vars;
@@ -867,6 +916,84 @@ mod tests {
                 .collect()
         });
         assert_eq!(values, ints(&[1, 2, 2, 2]));
+    }
+
+    fn zero_to_100() -> Value {
+        Value::set((0..=100).map(Value::Int).collect())
+    }
+
+    /// The numbers of the evaluations whose values `expr` had with `n` bound to each of
+    /// `values` in turn.
+    fn evaluations_for(expr: &Expr, values: &[&Value]) -> Vec<Value> {
+        let count = Cell::new(0);
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([expr], &defs);
+        with_state_vars(&[], || {
+            values
+                .iter()
+                .map(|value| {
+                    let mut env = Env::new();
+                    env.insert(name("n"), (*value).clone());
+                    constant_value(expr, &mut env, &defs, |_| numbered(&count)).unwrap()
+                })
+                .collect()
+        })
+    }
+
+    /// The bounded `Nat` equals `0..100` and stands for another set, inside another
+    /// collection as well.
+    #[test]
+    fn a_value_for_an_interval_is_not_reused_for_the_equal_nat() {
+        let (nat, interval) = (bounded_nat(), zero_to_100());
+        assert_eq!(nat, interval);
+        let expr = powerset(var("n"));
+        let inside: [fn(Value) -> Value; 4] = [
+            |set| set,
+            |set| Value::set([set].into()),
+            |set| Value::tuple(vec![Value::Int(1), set]),
+            |set| Value::record([(name("a"), set)].into()),
+        ];
+        for holding in inside {
+            let (nat, interval) = (holding(nat.clone()), holding(interval.clone()));
+            for (first, second) in [(&nat, &interval), (&interval, &nat)] {
+                assert_eq!(
+                    evaluations_for(&expr, &[first, first, first, second]),
+                    ints(&[1, 2, 2, 3])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn literals_of_nat_and_of_an_equal_interval_do_not_share_a_value() {
+        let [nat, interval] = [bounded_nat(), zero_to_100()].map(|set| powerset(Expr::Lit(set)));
+        assert_eq!(nat, interval);
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let _run = keep_constant_expressions([&nat, &interval], &defs);
+        let values: Vec<Value> = with_state_vars(&[], || {
+            [&nat, &nat, &nat, &interval, &interval, &interval]
+                .into_iter()
+                .map(|expr| {
+                    constant_value(expr, &mut Env::new(), &defs, |_| numbered(&count)).unwrap()
+                })
+                .collect()
+        });
+        assert_eq!(values, ints(&[1, 2, 2, 3, 4, 4]));
+    }
+
+    /// Finding that two sets are equal reads all their members, at every use: a set built
+    /// again counts as another value.
+    #[test]
+    fn a_value_is_not_reused_for_an_equal_set_built_again() {
+        let (first, again) = (zero_to_100(), zero_to_100());
+        assert_eq!(
+            evaluations_for(
+                &powerset(var("n")),
+                &[&first, &first, &first, &again, &first]
+            ),
+            ints(&[1, 2, 2, 3, 4])
+        );
     }
 
     #[test]
