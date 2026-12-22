@@ -537,50 +537,52 @@ pub(crate) fn operator_primes_parameter(
     primed
 }
 
+/// A name whose uses in an operator's body or in the body of a `LET` are looked at
+/// for one that a step may prime.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Followed {
+    Parameter(Arc<str>, Arc<str>),
+    LetName(usize, Arc<str>),
+}
+
+/// Whether `body` primes one of `params` itself or through the names it passes
+/// them to. `followed` holds the names followed so far for one question: one that
+/// is met again was found to reach nothing, or is being looked at, so each is
+/// followed once.
 fn primes_any(
     body: &Expr,
     params: &[Arc<str>],
     defs: &Definitions,
     through_instances: bool,
-    callees: &RefCell<BTreeSet<Arc<str>>>,
+    followed: &RefCell<BTreeSet<Followed>>,
 ) -> bool {
-    let no_defs = Definitions::new();
-    let opaque = Walk {
-        substitutes_operators: true,
-        lets: LetScope::Opaque,
-        unknown_calls_match: false,
-        operator_parameters_match: false,
-        skips_enabled: false,
-        skips_deferred: false,
-        follows_definitions: true,
-    };
     let is_param = |name: &Arc<str>| params.contains(name);
     let mentions = |e: &Expr| {
-        refers_through_defs(
+        visit_subexpressions(
             e,
-            &no_defs,
-            &mut Visits::default(),
-            &|leaf: &Expr| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
-            opaque,
+            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
         )
+    };
+    let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
+        followed.borrow_mut().insert(name)
+            && primes_any(
+                body,
+                std::slice::from_ref(param),
+                defs,
+                through_instances,
+                followed,
+            )
     };
     let passes_to_reaching =
         |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
-            if !callees.borrow_mut().insert(callee.clone()) {
-                return false;
-            }
-            let primed = args.iter().zip(callee_params).any(|(arg, param)| {
+            args.iter().zip(callee_params).any(|(arg, param)| {
                 mentions(arg)
-                    && primes_any(
+                    && follow(
+                        Followed::Parameter(callee.clone(), param.clone()),
+                        param,
                         callee_body,
-                        std::slice::from_ref(param),
-                        defs,
-                        through_instances,
-                        callees,
                     )
-            });
-            callees.borrow_mut().remove(callee);
-            primed
+            })
         };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
@@ -595,12 +597,10 @@ fn primes_any(
         },
         Expr::Let(name, binding, let_body) if through_instances => {
             mentions(binding)
-                && primes_any(
+                && follow(
+                    Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
+                    name,
                     let_body,
-                    std::slice::from_ref(name),
-                    defs,
-                    through_instances,
-                    callees,
                 )
         }
         Expr::QualifiedCall(instance, op, args) if through_instances => {
@@ -618,7 +618,7 @@ fn primes_any(
         }
         _ => false,
     };
-    refers_through_defs(body, &no_defs, &mut Visits::default(), &primes, opaque)
+    visit_subexpressions(body, &primes)
 }
 
 /// The operator `op` of the instance `I` or `P(args)`, under the key the

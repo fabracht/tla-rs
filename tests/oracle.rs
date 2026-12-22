@@ -131,6 +131,20 @@ fn test_should_pass_costly_constant_expressions_are_evaluated_once() {
     assert!(elapsed.as_secs() < 10, "took {elapsed:?}");
 }
 
+/// Looking at each `LET` of a chain of calls again for every call around it takes
+/// 27 s in a release build, and twice as long for each further call.
+#[test]
+fn test_should_pass_let_chain_with_instance() {
+    let path = Path::new("test_cases/should_pass/let_chain_with_instance/Chain.tla");
+    let started = std::time::Instant::now();
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 61),
+        other => panic!("TLC finds 61 states and no error, got: {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 10, "took {elapsed:?}");
+}
+
 #[test]
 fn test_should_pass_let_recursive_after_definition() {
     let path = Path::new("test_cases/should_pass/let_recursive_after_definition.tla");
