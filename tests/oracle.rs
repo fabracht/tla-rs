@@ -162,10 +162,9 @@ fn test_should_error_domain_of_a_function_of_the_old_value() {
     }
 }
 
-/// A value found for `0..100` is not the one for `Nat`, which holds 500 as well, though
-/// the bounded set that stands for `Nat` equals `0..100`: as an operand, inside a tuple
-/// and as the argument of a function definition, also when the two are applied in turn. The
-/// counts are TLC's, but for `points` and `alternating`: TLC cannot decide
+/// A value found for `0..100` is not the one for `Nat`, which holds 500 as well and is
+/// enumerated within that range: as an operand, inside a tuple and as the argument of a
+/// function definition, also when the two are applied in turn. The counts are TLC's, but for `points` and `alternating`: TLC cannot decide
 /// `Nat \in SUBSET Int`, which is TRUE.
 #[test]
 fn test_should_pass_a_value_for_an_interval_is_not_reused_for_nat() {
@@ -205,8 +204,8 @@ fn test_should_violate_a_limit_that_becomes_nat() {
     }
 }
 
-/// The filter over `Nat` in the fifth state is an enumeration of `Nat` even after the
-/// same filter over `0..100`, so the search warns about it.
+/// The quantifier over `Nat` in the fifth state enumerates `Nat` even after the same one
+/// over `0..100`, so the search warns about it.
 #[test]
 fn test_enumerating_nat_after_an_equal_interval_is_noted() {
     let path = Path::new("test_cases/should_pass/nat_value_reuse/enumerated.tla");
@@ -4730,6 +4729,64 @@ fn test_should_pass_exact_integer_membership() {
             matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
             "inference engine: {inference}: TLC finds 3 distinct states, got: {result:?}"
         );
+    }
+}
+
+/// Sets built from `Nat`, `Int`, `STRING`, `SUBSET Nat` or `Seq(S)` are decided
+/// without the bound (#654, #655): an intersection or difference from its finite
+/// side, membership through a filter, `LET`, `IF`, `CASE`, definition or `DOMAIN`.
+/// TLC: 2 distinct states, no error.
+#[test]
+fn test_should_pass_infinite_set_operators() {
+    let path = "test_cases/should_pass/infinite_integer_sets/InfiniteSetOperators.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {inference}: TLC finds 2 distinct states, got: {result:?}"
+        );
+    }
+    let (_, warnings) = bounded_integer_warnings_after(path, false);
+    assert!(warnings.is_empty(), "got: {warnings:?}");
+}
+
+/// A variable cannot hold `{n \in Nat : P}`, whose elements beyond the bound would
+/// be lost: `1000 \in s` was FALSE (#654). TLC fails to enumerate it too.
+#[test]
+fn test_should_error_truncated_set_in_variable() {
+    for name in ["TruncatedInInit", "TruncatedInNext"] {
+        let path = format!("test_cases/should_error/truncated_set_in_variable/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            let error = match &result {
+                CheckResult::InitError(error) | CheckResult::NextError(error, ..) => {
+                    error.to_string()
+                }
+                other => panic!("{name} inference={inference}: expected an error, got: {other:?}"),
+            };
+            assert!(
+                error.contains("built from the infinite set Nat"),
+                "{name} inference={inference}: {error}"
+            );
+        }
+    }
+}
+
+/// `\subset`, `\supset` and `\supseteq` have no meaning of their own in TLA+: a
+/// module defines them (#657), and a use of one it does not define fails.
+#[test]
+fn test_subset_symbols_are_user_defined() {
+    let defined = Path::new("test_cases/should_pass/infinite_integer_sets/UserSubset.tla");
+    let result = check_spec_file(defined);
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+        "TLC finds 1 distinct state, got: {result:?}"
+    );
+    let undefined = Path::new("test_cases/should_error/undefined_subset/UndefinedSubset.tla");
+    match check_spec_file(undefined) {
+        CheckResult::InvariantError(error, ..) => assert!(
+            error.to_string().contains(r"\subset"),
+            "the error names the operator, got: {error}"
+        ),
+        other => panic!("an undefined operator is an error, got: {other:?}"),
     }
 }
 

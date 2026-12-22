@@ -41,87 +41,54 @@ pub(crate) fn enumerate_subbags(
     }
 }
 
+/// The sizes `min..=max` a predicate such as `Cardinality(s) <= 2` allows.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum CardinalityConstraint {
-    GreaterThan(usize),
-    GreaterThanOrEq(usize),
-    Equals(usize),
-    LessThan(usize),
-    LessThanOrEq(usize),
+pub(crate) struct AllowedSizes {
+    min: i64,
+    max: i64,
 }
 
-pub(crate) fn detect_cardinality_constraint(
+/// The sizes `predicate` allows when it compares `Cardinality(var)`, or twice it,
+/// with an integer.
+pub(crate) fn allowed_sizes(
     predicate: &Expr,
     var: &Arc<str>,
     env: &mut Env,
     defs: &Definitions,
-) -> Option<CardinalityConstraint> {
-    fn is_cardinality_of_var(expr: &Expr, var: &Arc<str>) -> bool {
-        matches!(expr, Expr::Cardinality(inner) if matches!(inner.as_ref(), Expr::Var(v) if v == var))
-    }
-
-    fn try_eval_int(expr: &Expr, env: &mut Env, defs: &Definitions) -> Option<i64> {
-        match eval(expr, env, defs) {
-            Ok(Value::Int(n)) => Some(n),
-            _ => None,
-        }
-    }
-
+) -> Option<AllowedSizes> {
+    let is_size = |expr: &Expr| {
+        matches!(expr, Expr::Cardinality(inner)
+            if matches!(inner.as_ref(), Expr::Var(name) if name == var))
+    };
+    let mut integer = |expr: &Expr| match eval(expr, env, defs) {
+        Ok(Value::Int(n)) => Some(n),
+        _ => None,
+    };
+    let at_least = |min| AllowedSizes { min, max: i64::MAX };
+    let at_most = AllowedSizes::at_most;
     match predicate {
-        Expr::Gt(l, r) => {
-            if is_cardinality_of_var(l, var) {
-                try_eval_int(r, env, defs).map(|n| CardinalityConstraint::GreaterThan(n as usize))
-            } else if is_cardinality_of_var(r, var) {
-                try_eval_int(l, env, defs).map(|n| CardinalityConstraint::LessThan(n as usize))
-            } else if let Expr::Mul(card, two) = l.as_ref()
-                && is_cardinality_of_var(card, var)
-                && let (Some(mult), Some(rhs)) =
-                    (try_eval_int(two, env, defs), try_eval_int(r, env, defs))
-                && mult == 2
-            {
-                Some(CardinalityConstraint::GreaterThan((rhs / 2) as usize))
-            } else {
-                None
+        Expr::Gt(l, r) if is_size(l) => Some(at_least(integer(r)?.saturating_add(1))),
+        Expr::Gt(l, r) if is_size(r) => Some(at_most(integer(l)?.saturating_sub(1))),
+        Expr::Gt(l, r) => match l.as_ref() {
+            Expr::Mul(size, two) if is_size(size) && integer(two)? == 2 => {
+                Some(at_least(integer(r)?.div_euclid(2).saturating_add(1)))
             }
-        }
-        Expr::Ge(l, r) => {
-            if is_cardinality_of_var(l, var) {
-                try_eval_int(r, env, defs)
-                    .map(|n| CardinalityConstraint::GreaterThanOrEq(n as usize))
-            } else if is_cardinality_of_var(r, var) {
-                try_eval_int(l, env, defs).map(|n| CardinalityConstraint::LessThanOrEq(n as usize))
-            } else {
-                None
-            }
-        }
-        Expr::Lt(l, r) => {
-            if is_cardinality_of_var(l, var) {
-                try_eval_int(r, env, defs).map(|n| CardinalityConstraint::LessThan(n as usize))
-            } else if is_cardinality_of_var(r, var) {
-                try_eval_int(l, env, defs).map(|n| CardinalityConstraint::GreaterThan(n as usize))
-            } else {
-                None
-            }
-        }
-        Expr::Le(l, r) => {
-            if is_cardinality_of_var(l, var) {
-                try_eval_int(r, env, defs).map(|n| CardinalityConstraint::LessThanOrEq(n as usize))
-            } else if is_cardinality_of_var(r, var) {
-                try_eval_int(l, env, defs)
-                    .map(|n| CardinalityConstraint::GreaterThanOrEq(n as usize))
-            } else {
-                None
-            }
-        }
-        Expr::Eq(l, r) => {
-            if is_cardinality_of_var(l, var) {
-                try_eval_int(r, env, defs).map(|n| CardinalityConstraint::Equals(n as usize))
-            } else if is_cardinality_of_var(r, var) {
-                try_eval_int(l, env, defs).map(|n| CardinalityConstraint::Equals(n as usize))
-            } else {
-                None
-            }
-        }
+            _ => None,
+        },
+        Expr::Ge(l, r) if is_size(l) => Some(at_least(integer(r)?)),
+        Expr::Ge(l, r) if is_size(r) => Some(at_most(integer(l)?)),
+        Expr::Lt(l, r) if is_size(l) => Some(at_most(integer(r)?.saturating_sub(1))),
+        Expr::Lt(l, r) if is_size(r) => Some(at_least(integer(l)?.saturating_add(1))),
+        Expr::Le(l, r) if is_size(l) => Some(at_most(integer(r)?)),
+        Expr::Le(l, r) if is_size(r) => Some(at_least(integer(l)?)),
+        Expr::Eq(l, r) if is_size(l) => integer(r).map(|size| AllowedSizes {
+            min: size,
+            max: size,
+        }),
+        Expr::Eq(l, r) if is_size(r) => integer(l).map(|size| AllowedSizes {
+            min: size,
+            max: size,
+        }),
         _ => None,
     }
 }
@@ -160,25 +127,112 @@ pub(crate) fn k_combinations<T: Clone>(elements: &[T], k: usize) -> Vec<Vec<T>> 
     result
 }
 
-pub(crate) fn generate_subsets_with_constraint(
-    elements: &[Value],
-    constraint: CardinalityConstraint,
-) -> BTreeSet<Value> {
-    let n = elements.len();
-    let (min_k, max_k) = match constraint {
-        CardinalityConstraint::GreaterThan(k) => (k + 1, n),
-        CardinalityConstraint::GreaterThanOrEq(k) => (k, n),
-        CardinalityConstraint::Equals(k) => (k, k),
-        CardinalityConstraint::LessThan(k) => (0, k.saturating_sub(1)),
-        CardinalityConstraint::LessThanOrEq(k) => (0, k),
-    };
+impl AllowedSizes {
+    pub(crate) fn at_most(max: i64) -> Self {
+        AllowedSizes { min: 0, max }
+    }
 
-    let mut result = BTreeSet::new();
-    for k in min_k..=max_k.min(n) {
-        for combo in k_combinations(elements, k) {
-            let subset: BTreeSet<Value> = combo.into_iter().collect();
-            result.insert(Value::set(subset));
+    /// The allowed sizes of the subsets of a set of `length` elements.
+    fn within(self, length: usize) -> std::ops::Range<usize> {
+        let min = usize::try_from(self.min).unwrap_or(0);
+        let max = usize::try_from(self.max).map_or(0, |max| max.saturating_add(1));
+        min..max.min(length + 1)
+    }
+}
+
+/// How many subsets of a set of `length` elements have an allowed size, at most
+/// `usize::MAX`.
+pub(crate) fn subset_count(length: usize, sizes: AllowedSizes) -> usize {
+    let choices = |size: usize| {
+        (0..size.min(length - size)).fold(1usize, |count, i| {
+            count
+                .checked_mul(length - i)
+                .map_or(usize::MAX, |count| count / (i + 1))
+        })
+    };
+    sizes
+        .within(length)
+        .map(choices)
+        .fold(0, usize::saturating_add)
+}
+
+/// The subsets of `elements` whose size is allowed.
+pub(crate) fn subsets_of_sizes(elements: &[Value], sizes: AllowedSizes) -> BTreeSet<Value> {
+    sizes
+        .within(elements.len())
+        .flat_map(|size| k_combinations(elements, size))
+        .map(|subset| Value::set(subset.into_iter().collect()))
+        .collect()
+}
+
+/// The subsets of any set whose size is allowed, when at most the empty one is.
+pub(crate) fn at_most_the_empty_subset(sizes: AllowedSizes) -> Option<BTreeSet<Value>> {
+    (sizes.max <= 0).then(|| subsets_of_sizes(&[], sizes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subsets_are_counted_without_listing_them() {
+        let elements: Vec<Value> = (0..10).map(Value::Int).collect();
+        for (min, max) in [(0, 2), (3, 7), (9, i64::MAX), (-5, 0), (4, 3), (11, 20)] {
+            let sizes = AllowedSizes { min, max };
+            assert_eq!(
+                subset_count(elements.len(), sizes),
+                subsets_of_sizes(&elements, sizes).len(),
+                "{min}..={max}"
+            );
+        }
+        assert_eq!(subset_count(101, AllowedSizes::at_most(3)), 171_802);
+        assert_eq!(subset_count(101, AllowedSizes::at_most(100)), usize::MAX);
+    }
+
+    #[test]
+    fn subsets_are_chosen_by_every_comparison_of_their_size() {
+        let elements = [Value::Int(1), Value::Int(2), Value::Int(3)];
+        let subset: Arc<str> = Arc::from("s");
+        let size = || Box::new(Expr::Cardinality(Box::new(Expr::Var(subset.clone()))));
+        type Comparison = (fn(Box<Expr>, Box<Expr>) -> Expr, fn(&i64, &i64) -> bool);
+        let comparisons: [Comparison; 5] = [
+            (Expr::Eq, i64::eq),
+            (Expr::Lt, i64::lt),
+            (Expr::Le, i64::le),
+            (Expr::Gt, i64::gt),
+            (Expr::Ge, i64::ge),
+        ];
+        let count = |predicate: &Expr| {
+            let sizes = allowed_sizes(predicate, &subset, &mut Env::new(), &Definitions::default());
+            subsets_of_sizes(&elements, sizes.expect("a comparison of the size")).len()
+        };
+        for bound in [i64::MIN, -2, -1, 0, 1, 2, 3, 4, i64::MAX] {
+            let literal = |n| Box::new(Expr::Lit(Value::Int(n)));
+            let expected = |holds: &dyn Fn(i64) -> bool| {
+                [(0, 1), (1, 3), (2, 3), (3, 1)]
+                    .iter()
+                    .filter(|(size, _)| holds(*size))
+                    .map(|(_, count)| count)
+                    .sum::<usize>()
+            };
+            for (compare, holds) in comparisons {
+                assert_eq!(
+                    count(&compare(size(), literal(bound))),
+                    expected(&|size| holds(&size, &bound)),
+                    "the size on the left of {bound}"
+                );
+                assert_eq!(
+                    count(&compare(literal(bound), size())),
+                    expected(&|size| holds(&bound, &size)),
+                    "the size on the right of {bound}"
+                );
+            }
+            let twice = Box::new(Expr::Mul(size(), literal(2)));
+            assert_eq!(
+                count(&Expr::Gt(twice, literal(bound))),
+                expected(&|size| size * 2 > bound),
+                "twice the size > {bound}"
+            );
         }
     }
-    result
 }

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::ast::{State, Value};
 
@@ -248,11 +249,17 @@ impl SymmetryConfig {
             return true;
         }
         let tag = match value {
-            Value::Set(_) => SET_TAG,
+            Value::Set(_) | Value::InfiniteSet(_) => SET_TAG,
             Value::Fn(_) => FN_TAG,
             Value::Record(_) => RECORD_TAG,
             Value::Tuple(_) => TUPLE_TAG,
-            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::IntSet(_)
+            | Value::LazySet(_)
+            | Value::LazyFn(_) => {
                 tree.nodes.push(Node {
                     parent,
                     position,
@@ -271,6 +278,17 @@ impl SymmetryConfig {
             Value::Set(s) => s
                 .iter()
                 .fold(false, |holds, e| self.flatten(e, me, 0, tree) | holds),
+            Value::InfiniteSet(set) => {
+                let integers = Value::InfiniteSet(Arc::new(set.with_others(BTreeSet::new())));
+                tree.nodes.push(Node {
+                    parent: me,
+                    position: 1,
+                    content: Content::Leaf(leaf_hash(&integers)),
+                });
+                set.others()
+                    .iter()
+                    .fold(false, |holds, e| self.flatten(e, me, 0, tree) | holds)
+            }
             Value::Fn(f) => f.iter().fold(false, |holds, (k, v)| {
                 self.flatten_pair(k, v, me, tree) | holds
             }),
@@ -280,9 +298,13 @@ impl SymmetryConfig {
             Value::Tuple(t) => t.iter().enumerate().fold(false, |holds, (i, e)| {
                 self.flatten(e, me, i as u64, tree) | holds
             }),
-            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
-                false
-            }
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::IntSet(_)
+            | Value::LazySet(_)
+            | Value::LazyFn(_) => false,
         };
         if !holds {
             tree.nodes.truncate(index + 1);
@@ -467,9 +489,19 @@ fn renamed(value: &Value, mapping: &Permutation) -> Option<Value> {
         return Some(image.clone());
     }
     match value {
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Model(_)
+        | Value::IntSet(_)
+        | Value::LazySet(_)
+        | Value::LazyFn(_) => None,
         Value::Set(s) => {
             renamed_items(s.iter(), |e| renamed(e, mapping), Value::clone).map(Value::set)
+        }
+        Value::InfiniteSet(set) => {
+            renamed_items(set.others().iter(), |e| renamed(e, mapping), Value::clone)
+                .map(|others| Value::InfiniteSet(Arc::new(set.with_others(others))))
         }
         Value::Fn(f) => renamed_items(
             f.iter(),
@@ -543,6 +575,10 @@ fn collect_members(value: &Value, members: &BTreeSet<Value>, held: &mut BTreeSet
     }
     match value {
         Value::Set(s) => s.iter().for_each(|e| collect_members(e, members, held)),
+        Value::InfiniteSet(set) => set
+            .others()
+            .iter()
+            .for_each(|e| collect_members(e, members, held)),
         Value::Fn(f) => f.iter().for_each(|(k, v)| {
             collect_members(k, members, held);
             collect_members(v, members, held);
@@ -551,7 +587,13 @@ fn collect_members(value: &Value, members: &BTreeSet<Value>, held: &mut BTreeSet
             .iter()
             .for_each(|(_, v)| collect_members(v, members, held)),
         Value::Tuple(t) => t.iter().for_each(|e| collect_members(e, members, held)),
-        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {}
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Model(_)
+        | Value::IntSet(_)
+        | Value::LazySet(_)
+        | Value::LazyFn(_) => {}
     }
 }
 
@@ -873,6 +915,27 @@ mod tests {
             one_cycle,
             "two 6-cycles are not a renaming of one 12-cycle"
         );
+    }
+
+    #[test]
+    fn a_symmetric_element_added_to_an_infinite_set_is_renamed() {
+        let set = [mv("a"), mv("b"), mv("c")];
+        let mut config = SymmetryConfig::new();
+        config.add_symmetric_set(set.iter().cloned().collect());
+        let nat = Value::IntSet(crate::ast::IntDomain::Nat);
+        let nat = crate::integer_set::IntegerSet::of(&nat).expect("a set of integers");
+        let states: Vec<State> = set
+            .iter()
+            .flat_map(|added| {
+                let with_added = nat
+                    .with_others(BTreeSet::from([added.clone()]))
+                    .into_value();
+                set.iter().map(move |other| State {
+                    values: vec![with_added.clone(), other.clone()],
+                })
+            })
+            .collect();
+        assert_one_canonical_form_per_orbit(&config, &states);
     }
 
     #[test]

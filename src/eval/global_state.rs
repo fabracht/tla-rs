@@ -326,21 +326,6 @@ pub(crate) fn is_value_bound_name(name: &Arc<str>) -> bool {
 }
 
 thread_local! {
-    static SUBSTITUTED_CONSTANTS: RefCell<BTreeMap<Arc<str>, Arc<str>>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-/// Records the constants the cfg substitutes by a definition (`S <- Pos`) for
-/// the run, by name and the definition's name.
-pub fn set_substituted_constants(substituted: BTreeMap<Arc<str>, Arc<str>>) {
-    SUBSTITUTED_CONSTANTS.with(|known| *known.borrow_mut() = substituted);
-}
-
-/// The definition the cfg substitutes for the constant `name`, if any.
-pub(crate) fn substituted_constant(name: &Arc<str>) -> Option<Arc<str>> {
-    SUBSTITUTED_CONSTANTS.with(|known| known.borrow().get(name).cloned())
-}
-
-thread_local! {
     static DEFERRED_ERRORS: RefCell<Vec<(Arc<str>, EvalError)>> = const { RefCell::new(Vec::new()) };
     static DEFERRED_ERRORS_MADE: Cell<u64> = const { Cell::new(0) };
 }
@@ -480,7 +465,7 @@ pub fn set_random_seed(seed: u64) {
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
-    SUBSTITUTED_CONSTANTS.with(|known| known.borrow_mut().clear());
+    crate::lazy_value::take_undecided();
 }
 
 pub fn update_checker_stats(stats: CheckerStats) {

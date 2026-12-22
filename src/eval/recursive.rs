@@ -6,12 +6,14 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 
 use super::Definitions;
-use super::bounded_integers::{enumerations_ever, is_same_value, repeat_enumeration};
+use super::bounded_integers::{enumerations_ever, repeat_enumeration};
 use super::constant_expressions::with_constant_function;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result, value_type_name};
-use super::helpers::{ResolvedDomain, eval_set};
+use super::helpers::ResolvedDomain;
+use super::infinite_sets::{self, is_infinite};
 use crate::checker::format_value;
+use crate::lazy_value::{is_undecided_noted, without_noting};
 
 /// A function definition `f[param \in domain] == body`, or the constructor
 /// `[param \in domain |-> body]`.
@@ -106,7 +108,8 @@ pub(super) fn is_small_value(value: &Value) -> bool {
 }
 
 /// What is left of `limit` after counting `value` and every value inside it, `None`
-/// when there are more.
+/// when there are more, or it is held by its parts,
+/// which are not counted.
 fn parts_within(value: &Value, limit: usize) -> Option<usize> {
     let rest = limit.checked_sub(1)?;
     let count = |rest: usize, inner: &Value| parts_within(inner, rest);
@@ -121,6 +124,7 @@ fn parts_within(value: &Value, limit: usize) -> Option<usize> {
         Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
             Some(rest)
         }
+        Value::InfiniteSet(_) | Value::LazySet(_) | Value::LazyFn(_) => None,
     }
 }
 
@@ -155,28 +159,25 @@ impl RecursiveFunction {
         }
     }
 
-    /// The value computed at `key`: at that very point, not at an equal one that stands
-    /// for another set, as `0..100` for `Nat`.
+    /// The value computed at `key`. A set or function held by its parts is looked up
+    /// by them: one that only might be equal to another is no error here.
     fn known_at(&self, key: &Value) -> Option<Value> {
         if let Some(value) = self.kept.known_at(key) {
             return Some(value);
         }
-        let values = self.values.borrow();
-        let (known, value) = values.get_key_value(key)?;
-        is_same_value(known, key).then(|| value.clone())
+        without_noting(|| self.values.borrow().get(key).cloned())
     }
 
-    /// Remembers `value` at `key`, in the place of what is known at an equal one:
-    /// inserting alone would leave that key, which may stand for another set.
+    /// Remembers `value` at `key`, unless a comparison made for it was undecided, which
+    /// is an error where the value is used.
     fn remember_at(&self, key: Value, value: &Value) {
+        if is_undecided_noted() {
+            return;
+        }
         if is_small_argument(&key) && is_small_value(value) {
             self.kept.points.borrow_mut().insert(key, value.clone());
         } else {
-            let mut values = self.values.borrow_mut();
-            if values.insert(key.clone(), value.clone()).is_some() {
-                values.remove(&key);
-                values.insert(key, value.clone());
-            }
+            without_noting(|| self.values.borrow_mut().insert(key, value.clone()));
         }
     }
 
@@ -272,7 +273,8 @@ pub(crate) fn with_function<T>(name: &Arc<str>, defs: &Definitions, body: impl F
     result
 }
 
-/// The whole function `definition`, built over its domain, with the values an
+/// The whole function `definition`, built over its domain unless that is a set that
+/// is not enumerated, with the values an
 /// active evaluation of it has computed.
 pub(crate) fn function_value(
     name: Option<&Arc<str>>,
@@ -367,19 +369,26 @@ fn build_function(
             "`{name}` is used as a whole value in its own definition"
         )));
     }
-    let domain = function.noting(|| eval_set(definition.domain, env, defs));
+    let domain = function.noting(|| eval(definition.domain, env, defs));
     let result = domain.and_then(|domain| {
-        domain
+        if is_infinite(&domain) {
+            let FunctionDefinition { param, body, .. } = definition;
+            return Ok(infinite_sets::function(param, domain, body, env, defs));
+        }
+        infinite_sets::listed(domain)?
             .into_iter()
             .try_fold(BTreeMap::new(), |mut values, key| {
                 let value = value_at(definition, key.clone(), env, defs, function)?;
                 values.insert(key, value);
                 Ok(values)
             })
+            .map(Value::func)
     });
     function.building.set(false);
-    let whole = Value::func(result?);
-    function.kept.whole.replace(Some(whole.clone()));
+    let whole = result?;
+    if !is_undecided_noted() {
+        function.kept.whole.replace(Some(whole.clone()));
+    }
     Ok(whole)
 }
 
@@ -574,16 +583,7 @@ fn eval_with_memo_inner(
         Expr::SetMinus(l, r) => {
             let lv = eval_with_memo(l, env, defs, function)?;
             let rv = eval_with_memo(r, env, defs, function)?;
-            match (lv, rv) {
-                (Value::Set(a), Value::Set(b)) => {
-                    Ok(Value::set(a.difference(&b).cloned().collect()))
-                }
-                (a, b) => Err(EvalError::domain_error(format!(
-                    "set minus requires Set \\ Set, got {} \\ {}",
-                    value_type_name(&a),
-                    value_type_name(&b)
-                ))),
-            }
+            infinite_sets::difference(lv, rv)
         }
 
         Expr::SetEnum(elems) => {
@@ -665,14 +665,22 @@ mod tests {
         }
     }
 
-    /// The bounded `Nat` equals `0..100` and stands for another set: what is known at the
-    /// one applied last is not known at the other.
+    /// A recursive function applied to one filter of `Nat` after another looks each up
+    /// among the others, which is no comparison that ends the evaluation.
     #[test]
-    fn a_value_at_nat_takes_the_place_of_that_at_an_equal_interval() {
-        let interval = Value::set((0..=100).map(Value::Int).collect());
-        let nat = crate::eval::bounded_integers::bounded_nat();
-        assert_eq!(interval, nat);
-        let param: Arc<str> = Arc::from("s");
+    fn points_at_sets_held_by_their_parts_are_told_apart() {
+        let param: Arc<str> = Arc::from("m");
+        let nat = Value::IntSet(crate::ast::IntDomain::Nat);
+        let points: Vec<Value> = (0..20)
+            .map(|least| {
+                let above = Expr::Gt(
+                    Box::new(Expr::Var(param.clone())),
+                    Box::new(Expr::Lit(Value::Int(least))),
+                );
+                let (env, defs) = (Env::new(), Definitions::new());
+                infinite_sets::filter(&param, nat.clone(), &above, &env, &defs)
+            })
+            .collect();
         let expr = Expr::Var(param.clone());
         let definition = FunctionDefinition {
             param: &param,
@@ -680,11 +688,14 @@ mod tests {
             body: &expr,
         };
         let function = RecursiveFunction::new(None, &definition, Rc::default());
-        for (applied, other) in [(&interval, &nat), (&nat, &interval), (&interval, &nat)] {
-            let value = Value::Bool(std::ptr::eq(applied, &nat));
-            function.remember_at(applied.clone(), &value);
-            assert_eq!(function.known_at(applied), Some(value));
-            assert_eq!(function.known_at(other), None);
+        for (index, point) in points.iter().enumerate() {
+            assert_eq!(function.known_at(point), None);
+            function.remember_at(point.clone(), &Value::Int(index as i64));
+            assert!(!is_undecided_noted());
         }
+        for (index, point) in points.iter().enumerate() {
+            assert_eq!(function.known_at(point), Some(Value::Int(index as i64)));
+        }
+        assert!(!is_undecided_noted());
     }
 }

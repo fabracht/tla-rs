@@ -48,7 +48,10 @@ pub fn quote_string(text: &str) -> String {
     quoted
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A value of TLA+. Values are ordered by kind, then by content, and compared by
+/// content; a comparison that the parts of a lazy set or function do not decide is
+/// noted ([`crate::lazy_value`]).
+#[derive(Debug, Clone)]
 pub enum Value {
     Bool(bool),
     Int(i64),
@@ -59,9 +62,101 @@ pub enum Value {
     Record(Arc<BTreeMap<Arc<str>, Value>>),
     Tuple(Arc<Vec<Value>>),
     IntSet(IntDomain),
+    /// An infinite set of integers other than `Nat` and `Int`, such as `Nat \ {0}`.
+    InfiniteSet(Arc<crate::integer_set::IntegerSet>),
+    /// Any other set built from an infinite set, such as `{n \in Nat : n > 5}`.
+    LazySet(Arc<crate::lazy_value::LazySet>),
+    /// A function whose domain is not enumerated, such as `[n \in Nat |-> 0]`.
+    LazyFn(Arc<crate::lazy_value::LazyFunction>),
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Bool(l), Value::Bool(r)) => l == r,
+            (Value::Int(l), Value::Int(r)) => l == r,
+            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l == r,
+            (Value::Set(l), Value::Set(r)) => l == r,
+            (Value::Fn(l), Value::Fn(r)) => l == r,
+            (Value::Record(l), Value::Record(r)) => l == r,
+            (Value::Tuple(l), Value::Tuple(r)) => l == r,
+            (Value::IntSet(l), Value::IntSet(r)) => l == r,
+            (Value::InfiniteSet(l), Value::InfiniteSet(r)) => l == r,
+            (Value::LazySet(_) | Value::LazyFn(_), _)
+            | (_, Value::LazySet(_) | Value::LazyFn(_)) => {
+                crate::lazy_value::compare_lazy(self, other).is_eq()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Value {}
+
+impl PartialOrd for Value {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Value {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Value::Bool(l), Value::Bool(r)) => l.cmp(r),
+            (Value::Int(l), Value::Int(r)) => l.cmp(r),
+            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l.cmp(r),
+            (Value::Set(l), Value::Set(r)) => l.cmp(r),
+            (Value::Fn(l), Value::Fn(r)) => l.cmp(r),
+            (Value::Record(l), Value::Record(r)) => l.cmp(r),
+            (Value::Tuple(l), Value::Tuple(r)) => l.cmp(r),
+            (Value::IntSet(l), Value::IntSet(r)) => l.cmp(r),
+            (Value::InfiniteSet(l), Value::InfiniteSet(r)) => l.cmp(r),
+            (Value::LazySet(_) | Value::LazyFn(_), _)
+            | (_, Value::LazySet(_) | Value::LazyFn(_)) => {
+                crate::lazy_value::compare_lazy(self, other)
+            }
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl std::hash::Hash for Value {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.rank().hash(state);
+        match self {
+            Value::Bool(b) => b.hash(state),
+            Value::Int(n) => n.hash(state),
+            Value::Str(text) | Value::Model(text) => text.hash(state),
+            Value::Set(elements) => elements.hash(state),
+            Value::Fn(map) => map.hash(state),
+            Value::Record(fields) => fields.hash(state),
+            Value::Tuple(elements) => elements.hash(state),
+            Value::IntSet(domain) => domain.hash(state),
+            Value::InfiniteSet(set) => set.hash(state),
+            Value::LazySet(_) | Value::LazyFn(_) => {}
+        }
+    }
 }
 
 impl Value {
+    /// The place of the kind of the value in the order of values.
+    pub(crate) fn rank(&self) -> isize {
+        match self {
+            Value::Bool(_) => 0,
+            Value::Int(_) => 1,
+            Value::Str(_) => 2,
+            Value::Model(_) => 3,
+            Value::Set(_) => 4,
+            Value::Fn(_) => 5,
+            Value::Record(_) => 6,
+            Value::Tuple(_) => 7,
+            Value::IntSet(_) => 8,
+            Value::InfiniteSet(_) => 9,
+            Value::LazySet(_) => 10,
+            Value::LazyFn(_) => 11,
+        }
+    }
+
     pub fn set(s: BTreeSet<Value>) -> Self {
         Value::Set(Arc::new(s))
     }
@@ -95,35 +190,56 @@ impl Value {
     }
 
     pub fn is_function(&self) -> bool {
-        matches!(self, Value::Fn(_) | Value::Record(_) | Value::Tuple(_))
+        matches!(
+            self,
+            Value::Fn(_) | Value::Record(_) | Value::Tuple(_) | Value::LazyFn(_)
+        )
     }
 
-    pub fn as_function_map(&self) -> Option<BTreeMap<Value, Value>> {
+    pub fn as_function(&self) -> AsFunction<'_> {
         match self {
-            Value::Fn(f) => Some((**f).clone()),
-            Value::Record(r) => Some(
+            Value::Fn(f) => AsFunction::Listed((**f).clone()),
+            Value::Record(r) => AsFunction::Listed(
                 r.iter()
                     .map(|(k, v)| (Value::Str(k.clone()), v.clone()))
                     .collect(),
             ),
-            Value::Tuple(t) => Some(
+            Value::Tuple(t) => AsFunction::Listed(
                 t.iter()
                     .enumerate()
                     .map(|(i, v)| (Value::Int(i as i64 + 1), v.clone()))
                     .collect(),
             ),
-            _ => None,
+            Value::LazyFn(function) => AsFunction::Unlisted(function),
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Str(_)
+            | Value::Model(_)
+            | Value::Set(_)
+            | Value::IntSet(_)
+            | Value::InfiniteSet(_)
+            | Value::LazySet(_) => AsFunction::NotAFunction,
         }
     }
 
-    pub fn function_domain(&self) -> Option<BTreeSet<Value>> {
-        match self {
-            Value::Fn(f) => Some(f.keys().cloned().collect()),
-            Value::Record(r) => Some(r.keys().map(|k| Value::Str(k.clone())).collect()),
-            Value::Tuple(t) => Some((1..=t.len()).map(|i| Value::Int(i as i64)).collect()),
-            _ => None,
+    /// The set that is the domain of a function, tuple or record.
+    pub fn function_domain(&self) -> Option<Value> {
+        match self.as_function() {
+            AsFunction::Listed(map) => Some(Value::set(map.into_keys().collect())),
+            AsFunction::Unlisted(function) => Some(function.domain.clone()),
+            AsFunction::NotAFunction => None,
         }
     }
+}
+
+/// What a value is as a function.
+#[derive(Debug)]
+pub enum AsFunction<'a> {
+    /// A function, tuple or record, as its value at each element of its domain.
+    Listed(BTreeMap<Value, Value>),
+    /// A function whose domain is not a list of elements.
+    Unlisted(&'a crate::lazy_value::LazyFunction),
+    NotAFunction,
 }
 
 fn is_seq_domain(m: &BTreeMap<Value, Value>) -> bool {
@@ -373,7 +489,6 @@ pub enum Expr {
     SetMinus(Box<Expr>, Box<Expr>),
     Cartesian(Vec<Expr>),
     Subset(Box<Expr>, Box<Expr>),
-    ProperSubset(Box<Expr>, Box<Expr>),
     Powerset(Box<Expr>),
     Cardinality(Box<Expr>),
     IsFiniteSet(Box<Expr>),

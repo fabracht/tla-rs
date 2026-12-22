@@ -9,10 +9,12 @@
 //! A value is reused only where the expression would evaluate to it again: every
 //! name the evaluation reads from the environment, through the definitions it
 //! uses, must have the value it had, for a collection the very one and not an equal
-//! one, and every definition it uses must be the same. The value `@` stands for in an `EXCEPT` is read under a name as well. An
-//! evaluation that fails is not kept, so it fails again at each use. Neither is a
-//! value found by enumerating the bounded `Nat` or `Int`, which may be only a part
-//! of the value: what uses it must see the enumeration each time.
+//! one, and every definition it uses must be the same. The value `@` stands for in an
+//! `EXCEPT` is read under a name as well. An evaluation that fails is not kept, so it
+//! fails again at each use, nor is one that compared sets held by their parts and could
+//! not decide ([`crate::lazy_value`]). Neither is a value found by enumerating `Nat` or
+//! `Int` within the bound, which may be only a part of the value: what uses it must see
+//! the enumeration each time.
 //! An expression whose names change value between two evaluations is not looked
 //! up any more: it depends on a bound variable or parameter.
 //!
@@ -35,14 +37,13 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{definition, expr_references, instance_operator, visit_subexpressions};
-use super::bounded_integers::{
-    enumerations_ever, is_same_scalar, is_same_value, repeat_enumeration,
-};
+use super::bounded_integers::{enumerations_ever, repeat_enumeration};
 use super::compare::mismatch_is_false;
 use super::error::Result;
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::{KeptFunction, is_small_value};
 use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, TlcExtOperator, Value};
+use crate::lazy_value::{is_undecided_noted, lazy_part};
 
 /// How many points of a constant function are kept between two applications: a
 /// function over an infinite domain can be applied to a new point in every state.
@@ -380,6 +381,9 @@ pub(super) fn constant_value(
             let kept_before = kept_so_far();
             let enumerations = enumerations_ever();
             let value = evaluate(env)?;
+            if is_undecided_noted() {
+                return Ok(value);
+            }
             if enumerations_ever() == enumerations {
                 keep(expr, Known::Value(value.clone()), kept_before);
             } else {
@@ -424,7 +428,7 @@ pub(super) fn with_constant_function(
 
 /// The body of a definition, held so that no other one takes its address. `alike` when
 /// one that is equal may stand for it: not when it holds a collection written into it as
-/// a value, which may equal one that stands for another set ([`is_same_value`]).
+/// a value, which [`is_known_same`] would not compare.
 struct WrittenBody {
     body: Arc<Expr>,
     alike: bool,
@@ -696,19 +700,34 @@ impl Reads {
     }
 }
 
-/// Whether `left` and `right` are one value to every evaluation: two scalars that are
-/// equal, or two uses of one collection. Collections that are only equal are not: the
-/// bounded `Nat` equals `0..100`, inside another collection as well, and stands for
-/// another set ([`super::bounded_integers`]). Telling them apart by their members
-/// would also take time in proportion to their size at every use.
+/// Whether `left` and `right` are one value, found without comparing collections: two
+/// scalars that are equal, or two uses of one collection. Comparing collections by their
+/// members would take time in proportion to their size at every use, and those held by
+/// their parts cannot always be compared.
 fn is_known_same(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Set(left), Value::Set(right)) => Arc::ptr_eq(left, right),
         (Value::Fn(left), Value::Fn(right)) => Arc::ptr_eq(left, right),
         (Value::Record(left), Value::Record(right)) => Arc::ptr_eq(left, right),
         (Value::Tuple(left), Value::Tuple(right)) => Arc::ptr_eq(left, right),
-        _ => is_same_scalar(left, right),
+        (Value::InfiniteSet(left), Value::InfiniteSet(right)) => Arc::ptr_eq(left, right),
+        (Value::LazySet(left), Value::LazySet(right)) => Arc::ptr_eq(left, right),
+        (Value::LazyFn(left), Value::LazyFn(right)) => Arc::ptr_eq(left, right),
+        (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::Int(left), Value::Int(right)) => left == right,
+        (Value::Str(left), Value::Str(right)) | (Value::Model(left), Value::Model(right)) => {
+            left == right
+        }
+        (Value::IntSet(left), Value::IntSet(right)) => left == right,
+        _ => false,
     }
+}
+
+/// Whether `left` and `right` are equal, without comparing the parts of one that holds a
+/// set or function by them.
+fn is_same_value(left: &Value, right: &Value) -> bool {
+    is_known_same(left, right)
+        || (lazy_part(left).is_none() && lazy_part(right).is_none() && left == right)
 }
 
 /// The address of a collection, `None` for a scalar.
@@ -718,6 +737,9 @@ fn collection_address(value: &Value) -> Option<usize> {
         Value::Fn(function) => Some(Arc::as_ptr(function) as usize),
         Value::Record(record) => Some(Arc::as_ptr(record) as usize),
         Value::Tuple(tuple) => Some(Arc::as_ptr(tuple) as usize),
+        Value::InfiniteSet(set) => Some(Arc::as_ptr(set) as usize),
+        Value::LazySet(set) => Some(Arc::as_ptr(set) as usize),
+        Value::LazyFn(function) => Some(Arc::as_ptr(function) as usize),
         Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
     }
 }
@@ -898,7 +920,6 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
         | Expr::SetMinus(..)
         | Expr::Cartesian(_)
         | Expr::Subset(..)
-        | Expr::ProperSubset(..)
         | Expr::Powerset(_)
         | Expr::Cardinality(_)
         | Expr::IsFiniteSet(_)
@@ -956,10 +977,11 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::bounded_integers::bounded_nat;
     use crate::eval::compare::{OnMismatch, with_on_mismatch};
     use crate::eval::error::EvalError;
     use crate::eval::global_state::with_state_vars;
+    use crate::eval::infinite_sets;
+    use crate::lazy_value::take_undecided;
     use std::cell::Cell;
 
     fn name(text: &str) -> Arc<str> {
@@ -1189,46 +1211,55 @@ mod tests {
         })
     }
 
-    /// The bounded `Nat` equals `0..100` and stands for another set, inside another
-    /// collection as well.
+    fn above_in_nat(least: i64) -> Value {
+        let above = Expr::Gt(Box::new(var("m")), Box::new(Expr::Lit(Value::Int(least))));
+        let nat = Value::IntSet(crate::ast::IntDomain::Nat);
+        infinite_sets::filter(&name("m"), nat, &above, &Env::new(), &Definitions::new())
+    }
+
+    /// Whether two sets held by their parts are equal is an error to ask, which looking up
+    /// a value must not raise.
     #[test]
-    fn a_value_for_an_interval_is_not_reused_for_the_equal_nat() {
-        let (nat, interval) = (bounded_nat(), zero_to_100());
-        assert_eq!(nat, interval);
-        let expr = powerset(var("n"));
-        let inside: [fn(Value) -> Value; 4] = [
+    fn sets_held_by_their_parts_are_told_apart_without_an_undecided_comparison() {
+        let inside: [fn(Value) -> Value; 3] = [
             |set| set,
             |set| Value::set([set].into()),
             |set| Value::tuple(vec![Value::Int(1), set]),
-            |set| Value::record([(name("a"), set)].into()),
         ];
         for holding in inside {
-            let (nat, interval) = (holding(nat.clone()), holding(interval.clone()));
-            for (first, second) in [(&nat, &interval), (&interval, &nat)] {
-                assert_eq!(
-                    evaluations_for(&expr, &[first, first, first, second]),
-                    ints(&[1, 2, 2, 3])
-                );
-            }
+            let [first, second] = [5, 6].map(|least| holding(above_in_nat(least)));
+            assert_eq!(
+                evaluations_for(&powerset(var("n")), &[&first, &first, &first, &second]),
+                ints(&[1, 2, 2, 3])
+            );
+            assert!(!is_undecided_noted());
+            let defs = Definitions::new();
+            let _run = keep_constant_expressions([], &defs);
+            (BUILDS.note)(first.clone(), 5);
+            assert!((BUILDS.known)(first, 5));
+            assert!(!(BUILDS.known)(second, 5));
+            assert!(!is_undecided_noted());
         }
     }
 
+    /// An undecided comparison is an error where the evaluation ends, so what was found
+    /// with one is not kept.
     #[test]
-    fn literals_of_nat_and_of_an_equal_interval_do_not_share_a_value() {
-        let [nat, interval] = [bounded_nat(), zero_to_100()].map(|set| powerset(Expr::Lit(set)));
-        assert_eq!(nat, interval);
+    fn a_value_found_with_an_undecided_comparison_is_not_kept() {
+        let expr = powerset(var("K"));
         let defs = Definitions::new();
         let count = Cell::new(0);
-        let _run = keep_constant_expressions([&nat, &interval], &defs);
-        let values: Vec<Value> = with_state_vars(&[], || {
-            [&nat, &nat, &nat, &interval, &interval, &interval]
-                .into_iter()
-                .map(|expr| {
-                    constant_value(expr, &mut Env::new(), &defs, |_| numbered(&count)).unwrap()
-                })
-                .collect()
+        let _run = keep_constant_expressions([&expr], &defs);
+        with_state_vars(&[], || {
+            for evaluation in 1..=4 {
+                let value = constant_value(&expr, &mut Env::new(), &defs, |_| {
+                    let _ = above_in_nat(5) == above_in_nat(6);
+                    numbered(&count)
+                });
+                assert_eq!(value.unwrap(), Value::Int(evaluation));
+                assert!(take_undecided().is_some());
+            }
         });
-        assert_eq!(values, ints(&[1, 2, 2, 3, 4, 4]));
     }
 
     /// Finding that two sets are equal reads all their members, at every use: a set built
@@ -1346,7 +1377,6 @@ mod tests {
         assert!(!(BUILDS.known)(Value::Int(1), 6), "another definition used");
         (BUILDS.note)(zero_to_100(), 5);
         assert!((BUILDS.known)(zero_to_100(), 5), "an equal set built again");
-        assert!(!(BUILDS.known)(bounded_nat(), 5), "Nat equals the set");
     }
 
     #[test]
@@ -1448,16 +1478,28 @@ mod tests {
         )
     }
 
+    /// `{n \in 0..9 : \E m \in domain : m = n}`
+    fn those_in(domain: Expr) -> Expr {
+        let equal = Expr::Eq(Box::new(var("m")), Box::new(var("n")));
+        let found = Expr::Exists(name("m"), Box::new(domain), Box::new(equal));
+        Expr::SetFilter(name("n"), Box::new(up_to(9)), Box::new(found))
+    }
+
     #[test]
     fn a_value_found_by_enumerating_nat_is_not_kept() {
-        let defs = Definitions::from([(name("S"), definition(above(var("Nat"))))]);
-        assert_eq!(evaluations_with_nat(&above(up_to(9)), &defs, 4), 2);
-        assert_eq!(evaluations_with_nat(&above(var("Nat")), &defs, 4), 4);
-        assert_eq!(
-            evaluations_with_nat(&powerset(above(above(up_to(9)))), &defs, 4),
-            2
-        );
-        assert_eq!(evaluations_with_nat(&above(var("S")), &defs, 4), 4);
+        let defs = Definitions::from([(name("S"), definition(those_in(var("Nat"))))]);
+        for (expr, evaluations) in [
+            (those_in(up_to(9)), 2),
+            (those_in(var("Nat")), 4),
+            (above(var("S")), 4),
+            (above(var("Nat")), 2),
+        ] {
+            assert_eq!(
+                evaluations_with_nat(&expr, &defs, 4),
+                evaluations,
+                "{expr:?}"
+            );
+        }
     }
 
     #[test]

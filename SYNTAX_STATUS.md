@@ -53,14 +53,12 @@ Cross-checked against:
 | `\in` | ∈ | Membership |
 | `\notin` | ∉ | Non-membership |
 | `\subseteq` | ⊆ | Subset or equal |
-| `\subset` | ⊂ | Proper subset |
-| `\supseteq` | ⊇ | Superset or equal |
-| `\supset` | ⊃ | Proper superset |
+| `\subset`, `\supseteq`, `\supset` | ⊂, ⊇, ⊃ | No meaning of their own, as in TLA+: a spec defines them (`A \subset B == A \subseteq B /\ A # B`) or their use is an error |
 | `\union`, `\cup` | ∪ | Union |
 | `\intersect`, `\cap` | ∩ | Intersection |
 | `\` | | Set difference |
 | `\times`, `\X` | × | Cartesian product; `A \X B \X C` is a set of triples, and a parenthesized product is one component: `(A \X B) \X C` is a set of pairs whose first element is a pair |
-| `SUBSET` | | Powerset (of a set of at most 20 elements by default; `--max-powerset`) |
+| `SUBSET` | | Powerset. Its elements are listed for a set of at most 20 elements by default (`--max-powerset`); membership, inclusion, `Cardinality` and `IsFiniteSet` work above that |
 | `UNION` | | Distributed union |
 | `{x \in S : P}` | | Set filter |
 | `{e : x \in S}` | | Set map |
@@ -68,7 +66,7 @@ Cross-checked against:
 | `{e : <<x, y>> \in S}` | | Set map with tuple binder |
 | `{e : x, y \in S, z \in T}` | | Set map with several names per bound, each ranging over its set; a name bound twice, or a tuple binder sharing its `\in` with other names, is an error, as in SANY |
 | `Cardinality(S)` | | Set cardinality (FiniteSets) |
-| `IsFiniteSet(S)` | | Finiteness test (FiniteSets): TRUE for every set tla-rs can enumerate, including the default bounded `Nat` and `Int`; FALSE for `STRING`, and for `Nat`/`Int` under `--symbolic-integers`; an error for `Seq(S)` |
+| `IsFiniteSet(S)` | | Finiteness test (FiniteSets): FALSE for `Nat`, `Int`, `STRING`, an infinite union, intersection or difference of them such as `Nat \ {0}`, and for `Seq(S)`, `SUBSET S`, `S \X T`, `[a : S]` or `[S -> T]` when its parts show it is infinite (`Seq({1})`, `SUBSET Nat`); TRUE when its parts show it is finite, however large it is (`[1..30 -> 1..30]`, `SUBSET (1..70)`, `[Nat -> {5}]`, `Nat \X {}`, `Seq({})`); an error for a set that only its elements could tell, such as `{n \in Nat : P}` |
 | `BOOLEAN` | | The set `{FALSE, TRUE}` |
 | `STRING` | | The set of all strings: membership only (`s \in STRING`); enumerating it is an error, as in TLC |
 | `"a\"b"` | | String literal; `\"`, `\\`, `\n`, `\t`, `\r` and `\f` are escapes, any other escape is an error |
@@ -206,7 +204,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `EXTENDS` | Import module |
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |
-| `ASSUME` | Evaluated at startup, the ASSUMEs of the modules the spec extends first (also those of a file next to the spec named like a standard module, which TLC loads in its place, with the constants it declares), as in TLC; aborts if any constraint is FALSE, naming its module, line and column. `ASSUME Name == e` also defines `Name`. `Nat` and `Int` are infinite there, so membership in them is exact, as in TLC; an ASSUME that then fails to evaluate (it enumerates `Nat`) is evaluated over the bounded sets. `ASSUMPTION` is a synonym; an `AXIOM` is not evaluated, as in TLC, and `AXIOM Name == e` only defines `Name`. A module without variables is checked by its ASSUMEs and, as in TLC, by the cfg conditions that are constants, each evaluated once: an `INVARIANT` must be TRUE; a FALSE `CONSTRAINT`, `ACTION_CONSTRAINT` or state-predicate `PROPERTY` is an error, a constraint that is not a constant Boolean is ignored, and an invariant or property that is not (it fails to evaluate, uses `ENABLED`, or is a property that is not a Boolean), or a temporal `PROPERTY`, is checked on the states of the run and needs an initial predicate. A conjunct of a `SPECIFICATION`'s initial predicate written as the name of a definition or constant, or as `TRUE` or `FALSE`, must not be FALSE (the error names it as written) and is dropped when TRUE; one written as an expression is evaluated in the initial state (0 states when FALSE, the empty state and its successors when TRUE). Without such a conjunct the run passes with 0 states, or fails for want of an initial predicate when a condition was kept. A cfg `INIT`, `NEXT` or `VIEW` (other than a number or string) is a cfg error; a definition named `Init` or `Next` does not define a behavior there |
+| `ASSUME` | Evaluated at startup, the ASSUMEs of the modules the spec extends first (also those of a file next to the spec named like a standard module, which TLC loads in its place, with the constants it declares), as in TLC; aborts if any constraint is FALSE, naming its module, line and column. `ASSUME Name == e` also defines `Name`. `Nat` and `Int` are treated there as in the rest of the spec. `ASSUMPTION` is a synonym; an `AXIOM` is not evaluated, as in TLC, and `AXIOM Name == e` only defines `Name`. A module without variables is checked by its ASSUMEs and, as in TLC, by the cfg conditions that are constants, each evaluated once: an `INVARIANT` must be TRUE; a FALSE `CONSTRAINT`, `ACTION_CONSTRAINT` or state-predicate `PROPERTY` is an error, a constraint that is not a constant Boolean is ignored, and an invariant or property that is not (it fails to evaluate, uses `ENABLED`, or is a property that is not a Boolean), or a temporal `PROPERTY`, is checked on the states of the run and needs an initial predicate. A conjunct of a `SPECIFICATION`'s initial predicate written as the name of a definition or constant, or as `TRUE` or `FALSE`, must not be FALSE (the error names it as written) and is dropped when TRUE; one written as an expression is evaluated in the initial state (0 states when FALSE, the empty state and its successors when TRUE). Without such a conjunct the run passes with 0 states, or fails for want of an initial predicate when a condition was kept. A cfg `INIT`, `NEXT` or `VIEW` (other than a number or string) is a cfg error; a definition named `Init` or `Next` does not define a behavior there |
 | `RECURSIVE` | Recursive operator (stack overflow protected via `stacker`), at the top level or anywhere in a `LET`; in a `LET`, a name defined or declared twice, or declared and not defined with the declared arguments, is an error, as in SANY |
 | `Op(F(_, _), _ \oplus _, x) == e` | Operator parameters, also infix ones named by a symbol a module may define (`_ \oplus _`, `_ \prec _`, `_ ** _`); the argument for one is an operator name, a `LAMBDA`, or an infix operator written alone (`Op(\cup, +, 1)`) |
 | `INSTANCE M WITH p <- e` | Static module instantiation with substitutions; M's definitions are imported into the module that declares it, in the root or in a module it extends, and keep M's scope |
@@ -388,8 +386,8 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 Everything listed under **Fully Implemented** above parses and evaluates, with these exceptions, each described in its row or section:
 
 - `JavaTime` is not supported, and `TLCGet` supports only seven string keys.
-- `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
-- `Nat` and `Int` are bounded unless symbolic integers are enabled, except in ASSUMEs; a run warns when the bound changes a membership test or `Nat`/`Int` is enumerated.
+- Listing the elements of `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
+- `Nat` and `Int` are enumerated within a bound unless symbolic integers are enabled; a run warns when one of them is enumerated.
 - `Seq(S)` and `STRING` support membership only.
 - The temporal operators cannot be evaluated as actions.
 - The constructs listed under **Not Implemented** and the Unicode forms under **Not Supported** are not available.
@@ -398,11 +396,18 @@ Everything listed under **Fully Implemented** above parses and evaluates, with t
 
 ## Known Differences from TLC
 
-Current behavior where tla-rs and TLC disagree on the same input:
+Current behavior where tla-rs and TLC disagree on the same input. For the operators on `Nat` and `Int`, the case of [CONFORMANCE.md](CONFORMANCE.md#when-tla-rs-and-tlc-differ) that applies is "TLA+ or its grammar settles it": a set TLC cannot enumerate is a documented limit of TLC, so tla-rs keeps the right answer where it can compute it and reports an error where it cannot.
 
 | Input | tla-rs | TLC |
 |-------|--------|-----|
-| `Nat`, `Int` | Enumerated as `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `\A n \in Nat : P` checks only `0..100`, `IsFiniteSet(Nat)` is TRUE, `Cardinality(Nat) = 101`, and a run warns once when `Nat` or `Int` is enumerated. Membership is exact, as in TLC: `1000 \in Nat` and `-1000 \in Int` are TRUE, also through `\notin`, `\subseteq`, a definition such as `S == Nat`, `SUBSET Nat`, `[a : Nat]`, `[D -> Nat]`, `Seq(Nat)`, `Nat \X Nat`, `Nat \ S`, `Nat \cup S`, `{n \in Nat : P}` and the domain of a recursive function `f[n \in Nat]` | Infinite sets; enumerating them is an error |
+| `Nat`, `Int` | Enumerated as `0..100` and `-100..100` unless `--symbolic-integers` (or cfg `SYMBOLIC_INTEGERS TRUE`): `\A n \in Nat : P` checks only `0..100`, and a run warns once when `Nat` or `Int` is enumerated by a quantifier, `CHOOSE`, or an assignment (`x' \in Nat`) over it or over a set built from it. What such an enumeration finds depends on the bound. Every other question is answered exactly or with an error that names the infinite set. Membership is exact, as in TLC: `1000 \in Nat` and `-1000 \in Int` are TRUE, also through `\notin`, `\subseteq`, a definition such as `S == Nat`, `SUBSET Nat`, `[a : Nat]`, `[D -> Nat]`, `Seq(Nat)`, `Nat \X Nat`, `Nat \ S`, `Nat \cup S`, `{n \in Nat : P}` and the domain of a function `f[n \in Nat]`. `Nat \cap S` and `S \ Nat` are built from the elements of `S`, and `Cardinality(Nat)` is an error | Infinite sets; enumerating them is an error |
+| A union, intersection or difference of `Nat`, `Int` and finite sets | The infinite set it is, which can be compared and enumerated like `Nat`: `Nat \cap Int = Nat` and `Nat \cup {5} = Nat` are TRUE | Error when the result is compared or enumerated |
+| `S \subseteq T`, `S \in SUBSET T` and `S = T` with an infinite `S` or `T` | Decided when both are sets of integers (`Nat \subseteq Int` is TRUE, `Nat \subseteq 0..100` and `Nat = 0..100` are FALSE), when the way they are built shows it (`{n \in Nat : P} \subseteq Int`, `Seq(Nat) \subseteq Seq(Int)`, `Nat \X Nat \subseteq Int \X Int`), or when an element within the bound tells them apart. Otherwise an error: `{n \in Nat : n < 5} = 0..4` needs every natural, and so does ordering two such sets in a set of them, as in `{A, B}` | Error: enumerating `S`, or comparing `Nat` with a set that is not overridden |
+| `Nat` or `Int` in the value of a state variable, such as `Init == s = Nat` | Accepted: `1000 \in s` is TRUE | Error: "the value of a variable contains Nat" |
+| `v \in {e : n \in Nat}` or `v \in UNION S` with an infinite `S` | TRUE when an element within the bound shows it, otherwise an error: `1000 \in {2 * n : n \in Nat}` | Error: the set is not enumerable |
+| `[n \in Nat \|-> 0] = [n \in Nat \|-> 0]`, `f \in [Nat -> S]` with an `f` over `Nat` | Decided for a function whose expression is constant, such as `[s \in STRING \|-> 5]`: it is in `[STRING -> T]` exactly when `5 \in T`, and equals another such function when the values are equal. For any other function, TRUE only for the equality of two built the same way, FALSE when a value within the bound tells, and otherwise an error | Error: computing the number of elements of `Nat` |
+| A function over an infinite set where a sequence, record or bag is expected | What reads one element works (`CopiesIn(3, b)`, `BagUnion({b})[3]`, `FoldFunctionOnSet(+, 0, f, 1..3)`), and so do `IsABag` of a function whose expression is constant and `BagToSet`. What needs every element (`BagCardinality`, `(+)`, `Len`) is an error, and so is asking whether `[n \in {m \in Nat : P} \|-> e]` is a pair or a sequence | `BagUnion` of one bag and `FoldFunctionOnSet` work; the other operators on bags are an error |
+| `v \in S \X T` where `v` is not a function, such as `5 \in Nat \X Nat` | Error, as in TLC; a function that is not a pair, such as `[a \|-> 1]`, gives FALSE | Error for a record too |
 | An integer below -2^31 or above 2^31 - 1, such as `3000000000` or `65536 * 65536` | Used like any other integer: integers have 64 bits, and `+`, `-`, `*` and `^` report an error when the result needs more | Error: "TLC can't handle a number this big" or "Overflow when computing", a documented limit |
 | `x + 1 = x'` in `Next`, `0 = x` in `Init` (the variable on the right) | Assigns it, as `x' = x + 1` and `x = 0` do | Error: the variable is undefined; TLC assigns only a variable on the left of `=` |
 | `\E <<p, q>> \in S : P`, `\A` and `{e : <<p, q>> \in S}` where a member of `S` is a pair written as a function, such as `[k \in {1, 2} \|-> 0]` | Bound like `<<0, 0>>`, which it equals | Error: "Argument mismatch in operator application" |

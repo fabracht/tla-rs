@@ -10,7 +10,7 @@ use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{remember_walked_for_effects, walked_for_effects, without_effects};
-use super::helpers::{eval_bool, eval_set};
+use super::helpers::{eval_bool, eval_set_within_bound};
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
 use std::sync::Arc;
@@ -286,7 +286,7 @@ fn expand_and_enumerate_inner(
 ) -> Result<()> {
     match expr {
         Expr::Exists(var, domain, body) => {
-            let dom = eval_set(domain, env, ctx.defs)?;
+            let dom = eval_set_within_bound(domain, env, ctx.defs)?;
             let var = var.clone();
             let expanded = dom.into_iter().try_for_each(|val| {
                 env.insert(var.clone(), val);
@@ -455,7 +455,7 @@ fn enumerate_combinations(
     if idx >= ctx.vars.len() {
         if eval_with_candidates(next, env, ctx.defs)? {
             results.push(Transition {
-                state: next_state_keeping_unassigned(env, ctx),
+                state: next_state_keeping_unassigned(env, ctx)?,
                 action: action.clone(),
             });
         }
@@ -479,15 +479,14 @@ fn enumerate_combinations(
 /// The successor `env` binds, with each variable the action leaves unassigned
 /// (its primed name unbound, so reading it is an error, as in TLC) at its
 /// current value.
-fn next_state_keeping_unassigned(env: &Env, ctx: &EnumCtx<'_>) -> State {
-    State {
-        values: ctx
-            .vars
-            .iter()
-            .zip(ctx.primed_vars)
-            .filter_map(|(var, primed)| env.get(primed).or_else(|| env.get(var)).cloned())
-            .collect(),
-    }
+fn next_state_keeping_unassigned(env: &Env, ctx: &EnumCtx<'_>) -> Result<State> {
+    let values = ctx
+        .vars
+        .iter()
+        .zip(ctx.primed_vars)
+        .filter_map(|(var, primed)| env.get(primed).or_else(|| env.get(var)).cloned())
+        .collect();
+    super::infinite_sets::state_of(ctx.vars, values)
 }
 
 /// `next` with its primed variables bound to candidate successor values, which
