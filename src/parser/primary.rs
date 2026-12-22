@@ -414,16 +414,14 @@ impl Parser {
             let captured = args
                 .iter()
                 .enumerate()
-                .any(|(other, a)| other != index && crate::eval::expr_references(a, param));
+                .any(|(other, a)| other != index && crate::eval::mentions(a, param));
             match self.operator_argument(arg, body) {
                 Some(operator) => substitutions.push((param.clone(), operator)),
                 None if primes(param) => substitutions.push((param.clone(), arg.clone())),
                 None if captured => {
                     let fresh = crate::substitution::fresh_name(param, |candidate| {
-                        crate::eval::expr_references(body, candidate)
-                            || args
-                                .iter()
-                                .any(|a| crate::eval::expr_references(a, candidate))
+                        crate::eval::mentions(body, candidate)
+                            || args.iter().any(|a| crate::eval::mentions(a, candidate))
                             || params.contains(candidate)
                     });
                     substitutions.push((param.clone(), Expr::Var(fresh.clone())));

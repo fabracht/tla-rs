@@ -1596,7 +1596,7 @@ fn a_recursive_let_operator_is_expanded_however_it_reaches_itself() {
         )
     };
     let nested = "(LET RECURSIVE R(_) \
-        R(k) == LET S(i) == IF i = 0 THEN @ ELSE R(i - 1) IN S(k) IN R(2))";
+        R(k) == LET S(i) == IF i = 0 THEN @ ELSE \\A j \\in 0..(i - 1) : R(j) IN S(k) IN R(2))";
     let captured = "(LET RECURSIVE R(_) \
         R(k) == IF k = 0 THEN @ ELSE Wrap(R(k - 1), 1) IN R(2))";
     let hidden = "(LET RECURSIVE R(_) \
@@ -1645,11 +1645,263 @@ fn a_recursive_let_operator_is_expanded_however_it_reaches_itself() {
     }
 }
 
+/// A module where `x` counts to 3 and `t` toggles, so a property about `x` needs the
+/// fairness of `Go`, with an extended module and an instance.
+fn check_counter(
+    engine: LivenessEngine,
+    name: &str,
+    definitions: &str,
+    fairness: &str,
+    property: &str,
+) -> CheckResult {
+    let module = format!(
+        "---- MODULE {name} ----\n\
+        EXTENDS Naturals, {name}Lib\n\
+        VARIABLES x, t\n\
+        v == <<x, t>>\n\
+        Init == x = 0 /\\ t = 0\n\
+        Go == x < 3 /\\ x' = x + 1 /\\ t' = t\n\
+        Tog == t' = 1 - t /\\ x' = x\n\
+        Next == Go \\/ Tog\n\
+        I(k) == INSTANCE {name}Sets WITH w <- x\n\
+        {definitions}\n\
+        Spec == Init /\\ [][Next]_v /\\ ({fairness})\n\
+        Prop == {property}\n\
+        ====\n"
+    );
+    let library = format!(
+        "---- MODULE {name}Lib ----\n\
+        EXTENDS Naturals\n\
+        Up(x) == 1..x\n\
+        Low == {{t \\in 1..3 : t < 3}}\n\
+        Local == LET x == 2 IN 1..x\n\
+        Shift(t) == {{x + 1 : x \\in 0..t}}\n\
+        Table == [x \\in 1..2 |-> x]\n\
+        ====\n"
+    );
+    let sets = format!(
+        "---- MODULE {name}Sets ----\n\
+        EXTENDS Naturals\n\
+        CONSTANT k\n\
+        VARIABLE w\n\
+        Nodes(x) == {{t \\in 1..5 : t <= x + k}}\n\
+        Below == 0..w\n\
+        ====\n"
+    );
+    check_modules(
+        engine,
+        &[
+            (name, &module),
+            (&format!("{name}Lib"), &library),
+            (&format!("{name}Sets"), &sets),
+        ],
+        Some("SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n"),
+    )
+}
+
+fn assert_verdict(name: &str, engine: LivenessEngine, result: &CheckResult, holds: bool) {
+    match result {
+        CheckResult::Ok(_) if holds => {}
+        CheckResult::LivenessViolation(..) if !holds => {}
+        other => panic!("{name}, {engine:?}: {other:?}"),
+    }
+}
+
+/// The body of a `LET` operator refers to the names visible where it is written, also
+/// when the operator it is passed to binds the same name.
+#[test]
+fn a_let_operator_keeps_its_names_under_a_binder_of_another_operator() {
+    let definitions = r"St(k, i) == x = 0 /\ k = 1 /\ i = 1 /\ Go
+AllT(P(_)) == \A i \in 0..2 : P(i)
+AllP(p) == \A i \in 1..2 : <>(p /\ x >= 0 * i)
+Inner(n) == \A i \in {n} : LET S(k) == WF_v(St(k, i)) IN AllT(S)";
+    let fair = "WF_v(Go)";
+    let assumed =
+        |element: usize| format!(r"\A i \in {{{element}}} : LET S(k) == WF_v(St(k, i)) IN AllT(S)");
+    let nested = |outer: usize, inner: usize| format!(r"\A i \in {{{outer}}} : Inner({inner})");
+    let checked =
+        |element: usize| format!(r"\A i \in {{{element}}} : LET S(k) == x = k + i IN AllP(S(1))");
+    for engine in ENGINES {
+        for (name, fairness, property, holds) in [
+            ("KeptAssumedOne", assumed(1), "<>(x = 1)".to_string(), true),
+            ("KeptAssumedTwo", assumed(2), "<>(x = 1)".to_string(), false),
+            ("KeptNestedOne", nested(2, 1), "<>(x = 1)".to_string(), true),
+            (
+                "KeptNestedTwo",
+                nested(1, 2),
+                "<>(x = 1)".to_string(),
+                false,
+            ),
+            ("KeptCheckedTwo", fair.to_string(), checked(2), true),
+            ("KeptCheckedThree", fair.to_string(), checked(3), false),
+        ] {
+            let result = check_counter(engine, name, definitions, &fairness, &property);
+            assert_verdict(name, engine, &result, holds);
+        }
+    }
+    let reused = r"Each(F(_)) == \A k \in 1..3 : []<>(x >= k)
+Over(F(_)) == \A k \in 1..4 : []<>(x >= k)
+Low(F(_), n) == \A i \in 0..n : <>F(i)
+Call(i(_), n) == Low(LAMBDA k : i(k), n)
+Pair(p, k) == <>(p /\ x >= k)
+Swap(k(_), n) == \A i \in {n} : Pair(k(0), i)";
+    for (name, property, holds) in [
+        (
+            "BinderHolds",
+            "LET k(p) == <>(x = p) IN Each(LAMBDA p : x >= p) /\\ k(1)",
+            true,
+        ),
+        (
+            "BinderFails",
+            "LET k(p) == <>(x = p) IN Over(LAMBDA p : x >= p) /\\ k(1)",
+            false,
+        ),
+        ("CalleeHolds", "Call(LAMBDA p : x = p, 3)", true),
+        ("CalleeFails", "Call(LAMBDA p : x = p, 4)", false),
+        ("ArgumentHolds", "Swap(LAMBDA p : x >= p, 3)", true),
+        ("ArgumentFails", "Swap(LAMBDA p : x >= p, 4)", false),
+    ] {
+        for engine in ENGINES {
+            let result = check_counter(engine, name, reused, fair, property);
+            assert_verdict(name, engine, &result, holds);
+        }
+    }
+    let each = r"All(P(_)) == \A i \in 1..2 : []<>P(i)";
+    for (name, element, holds) in [("KeptEachOne", 1, true), ("KeptEachTwo", 2, false)] {
+        let property =
+            format!(r"\E i \in {{{element}}} : LET S(k) == x = 3 /\ k + i <= 3 IN All(S)");
+        let engine = LivenessEngine::Tableau;
+        let result = check_counter(engine, name, each, fair, &property);
+        assert_verdict(name, engine, &result, holds);
+    }
+}
+
+/// A set is constant when its value is, whatever the parameters and bound names of the
+/// operators it calls are called.
+#[test]
+fn a_quantifier_ranges_over_a_set_whose_operators_reuse_variable_names() {
+    let sets = [
+        ("Parameter", "Up(2)"),
+        ("Bound", "Low"),
+        ("LocalValue", "Local"),
+        ("Mapped", "Shift(1)"),
+        ("Function", "DOMAIN Table"),
+        ("Instance", "I(1)!Nodes(1)"),
+    ];
+    for engine in ENGINES {
+        for (name, set) in sets {
+            for (role, fairness, property, holds) in [
+                ("Assumed", r"WF_v(Go /\ i = i)", "<>(x = 3)", true),
+                ("Unfair", r"WF_v(Go /\ i = 3)", "<>(x = 3)", false),
+                ("Checked", "WF_v(Go)", r"<>(x = 3 /\ i <= 2)", true),
+                ("Refuted", "WF_v(Go)", "<>(x = i + 2)", false),
+            ] {
+                let name = format!("{name}{role}");
+                let over = |formula: &str| format!(r"\A i \in {set} : {formula}");
+                let (fairness, property) = if fairness.contains('i') {
+                    (over(fairness), property.to_string())
+                } else {
+                    (fairness.to_string(), over(property))
+                };
+                let result = check_counter(engine, &name, "", &fairness, &property);
+                assert_verdict(&name, engine, &result, holds);
+            }
+        }
+    }
+}
+
+/// A set that reads a state variable through an operator or an instance is an error, as an
+/// assumption and as a property.
+#[test]
+fn a_quantifier_over_a_set_that_reads_the_state_is_an_error() {
+    let definitions = r"Near(n) == n..x";
+    for (name, set) in [
+        ("StateVariable", "0..x"),
+        ("StateArgument", "Up(x)"),
+        ("StateOperator", "Near(0)"),
+        ("StateInstance", "I(1)!Below"),
+        ("StateInstanceArgument", "I(1)!Nodes(x)"),
+        ("StateInstanceParameter", "I(x)!Nodes(1)"),
+    ] {
+        for engine in ENGINES {
+            let fairness = format!(r"\A i \in {set} : WF_v(Go /\ i = i)");
+            let result = check_counter(engine, name, definitions, &fairness, "<>(x = 3)");
+            match &result {
+                CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message)) => assert!(
+                    message.contains("must be constant, and it depends on the state variable `x`"),
+                    "{name}, {engine:?}: {message}"
+                ),
+                other => panic!("{name}, {engine:?}: {other:?}"),
+            }
+        }
+        if set.contains('!') {
+            continue;
+        }
+        let module = format!(
+            "---- MODULE {name} ----\nEXTENDS Naturals\nVARIABLE x\n{definitions}\n\
+            Up(n) == 1..n\nInit == x = 0\nNext == x' = 1 - x\n\
+            Prop == \\A i \\in {set} : <>(x = i)\n====\n"
+        );
+        let mut spec = parse(&module).unwrap();
+        let cfg = parse_cfg("INIT Init\nNEXT Next\nPROPERTY Prop\n").unwrap();
+        let (mut domains, mut config) = (Env::new(), CheckerConfig::default());
+        let error =
+            apply_config(&cfg, &mut spec, &mut domains, &mut config, &[], &[], false).unwrap_err();
+        assert!(
+            format!("{error:?}").contains("does not depend on the state"),
+            "{name}: {error:?}"
+        );
+    }
+}
+
+/// Two recursive `LET` operators with one name are two operators.
+#[test]
+fn recursive_let_operators_with_one_name_are_told_apart() {
+    let definitions = |base: &str| {
+        format!(
+            "M1(m) == LET RECURSIVE R(_) R(j) == IF j = 0 THEN {base} ELSE R(j - 1) IN R(m)\n\
+             M2(n) == LET RECURSIVE R(_) R(k) == IF k = 0 THEN M1(n) ELSE R(k - 1) IN R(n)"
+        )
+    };
+    for engine in ENGINES {
+        let assumed = definitions("WF_v(Go)");
+        let result = check_counter(engine, "SameNameAssumed", &assumed, "M2(1)", "<>(x = 3)");
+        assert_verdict("SameNameAssumed", engine, &result, true);
+        let result = check_counter(
+            engine,
+            "SameNameParameter",
+            r"Fair(m) == \A k \in {m} : WF_v(Go /\ k = m)",
+            "LET RECURSIVE m(_) m(p) == IF p = 0 THEN Fair(0) ELSE m(p - 1) IN m(1)",
+            "<>(x = 3)",
+        );
+        assert_verdict("SameNameParameter", engine, &result, true);
+        let result = check_counter(
+            engine,
+            "SameNameInstance",
+            "Count(i) == LET RECURSIVE k(_) \
+                 k(m) == IF m = 0 THEN WF_v(Go /\\ i = i) ELSE k(m - 1) IN k(1)\n\
+                 Each(k) == \\A m \\in I(k)!Nodes(0) : Count(1)\n\
+                 Same(m) == Each(m)",
+            "Same(1)",
+            "<>(x = 3)",
+        );
+        assert_verdict("SameNameInstance", engine, &result, true);
+    }
+    let engine = LivenessEngine::Tableau;
+    for (name, base, holds) in [
+        ("SameNameHolds", "<>(x = 3)", true),
+        ("SameNameFails", "<>(x = 4)", false),
+    ] {
+        let result = check_counter(engine, name, &definitions(base), "WF_v(Go)", "M2(1)");
+        assert_verdict(name, engine, &result, holds);
+    }
+}
+
 /// An assumption that cannot be applied stops a run that checks a liveness property, with
 /// an error that names it, and not one that checks only safety properties, as in TLC.
 #[test]
 fn an_assumption_is_translated_only_when_a_liveness_property_is_checked() {
-    let constant = "must be constant, and it depends on the state";
+    let constant = "must be constant, and it depends on the state variable `x`";
     for engine in ENGINES {
         for (name, conjunct, shown, reason) in [
             (

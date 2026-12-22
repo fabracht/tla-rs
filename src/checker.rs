@@ -4036,15 +4036,7 @@ fn quantifier_elements(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<Value>, EvalError> {
-    if crate::eval::references_state(domain, vars, defs) {
-        return Err(EvalError::domain_error(format!(
-            "the set `{}` a quantifier around a temporal formula ranges over must be constant, \
-             and it depends on the state",
-            crate::eval::format_expr_brief(domain)
-        )));
-    }
-    let mut env = domains.clone();
-    match eval(domain, &mut env, defs)? {
+    match crate::eval::eval_constant_domain(domain, vars, domains, defs)? {
         Value::Set(set) => Ok(set.iter().cloned().collect()),
         other => Err(EvalError::domain_error(format!(
             "quantified fairness/liveness domain must evaluate to a set, got {other:?}"

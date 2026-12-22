@@ -717,14 +717,82 @@ pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions
     refers_to_state(expr, vars, defs, false)
 }
 
-fn refers_to_state(
+/// [`references_state`], with `call` deciding for a call of an instance's operator, and
+/// a call to an unknown operator not counted.
+pub(crate) fn references_state_through(
     expr: &Expr,
     vars: &[Arc<str>],
     defs: &Definitions,
-    counts_run_dependent: bool,
+    call: &dyn Fn(&Expr) -> bool,
 ) -> bool {
-    let mut visited = Visits::default();
-    let is_state = |e: &Expr| match e {
+    refers_through_defs(
+        expr,
+        defs,
+        &mut Visits::default(),
+        &|e| reads_state_itself(e, vars, true) || call(e),
+        Walk {
+            substitutes_operators: true,
+            lets: LetScope::Resolved,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+        },
+    )
+}
+
+/// The names `expr` binds, in quantifiers and the like, `LET`s, `LAMBDA`s and the
+/// parameters of `LET` operators, without the ones the parser makes up.
+pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
+    let names = RefCell::new(BTreeSet::new());
+    let collect = |e: &Expr| {
+        let mut names = names.borrow_mut();
+        match e {
+            Expr::Forall(name, ..)
+            | Expr::Exists(name, ..)
+            | Expr::Choose(name, ..)
+            | Expr::ChooseUnbounded(name, _)
+            | Expr::FnDef(name, ..)
+            | Expr::SetFilter(name, ..)
+            | Expr::SetMap(name, ..) => {
+                names.insert(name.clone());
+            }
+            Expr::Lambda(params, _) => names.extend(params.iter().cloned()),
+            Expr::Let(name, binding, _) => {
+                if let Some((params, _)) = parameterized_let_op(binding) {
+                    names.extend(params);
+                }
+                if name.as_ref() != "_params" {
+                    names.insert(name.clone());
+                }
+            }
+            _ => {}
+        }
+        false
+    };
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut Visits::default(),
+        &collect,
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+        },
+    );
+    let mut names = names.into_inner();
+    names.retain(|name| {
+        !name.starts_with('$') && !name.ends_with('$') && !crate::ast::is_let_instance_alias(name)
+    });
+    names
+}
+
+fn reads_state_itself(e: &Expr, vars: &[Arc<str>], counts_run_dependent: bool) -> bool {
+    match e {
         Expr::Prime(_) | Expr::Unchanged(_) | Expr::EnabledOp(_) | Expr::InstanceEnabled(..) => {
             true
         }
@@ -737,7 +805,17 @@ fn refers_to_state(
         }
         Expr::Var(name) => vars.contains(name),
         _ => false,
-    };
+    }
+}
+
+fn refers_to_state(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+    counts_run_dependent: bool,
+) -> bool {
+    let mut visited = Visits::default();
+    let is_state = |e: &Expr| reads_state_itself(e, vars, counts_run_dependent);
     refers_through_defs(
         expr,
         defs,
@@ -1396,12 +1474,13 @@ fn refers_through_defs(
                     if visited.contains(&key) || visited.explored(defs, &key) {
                         return false;
                     }
-                    if visited.contains(name) && calls_itself(name, body, defs) {
+                    let definition: Arc<str> = format!("{name}#{:p}", Arc::as_ptr(body)).into();
+                    if visited.contains(&definition) && calls_itself(name, body, defs) {
                         return operators.iter().any(|(_, operator)| {
                             refers_through_operator(operator, defs, visited, leaf, scope)
                         });
                     }
-                    let entered = visited.insert(name.clone());
+                    let entered = visited.insert(definition.clone());
                     visited.insert(key.clone());
                     let result = if operators.is_empty() {
                         refers_through_defs(body, defs, visited, leaf, scope)
@@ -1416,7 +1495,7 @@ fn refers_through_defs(
                     };
                     visited.remove(&key);
                     if entered {
-                        visited.remove(name);
+                        visited.remove(&definition);
                     }
                     if !result {
                         visited.mark_explored(defs, key);
@@ -1506,6 +1585,22 @@ pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {
 }
 
 pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
+    refers_to_name(expr, name, false)
+}
+
+/// Whether `expr` refers to `name`, as a value or as the operator of a call, so that a
+/// binder of `name` around `expr` would capture it.
+pub(crate) fn mentions(expr: &Expr, name: &Arc<str>) -> bool {
+    refers_to_name(expr, name, true)
+}
+
+/// Whether the name a `LET` gives `binding` stands for the definition itself inside
+/// `binding`: a function, which can be recursive, or an operator with parameters.
+fn refers_to_itself(binding: &Expr) -> bool {
+    matches!(binding, Expr::FnDef(..)) || parameterized_let_op(binding).is_some()
+}
+
+fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
     match expr {
         Expr::Var(n) => n == name,
         Expr::Lit(_)
@@ -1545,12 +1640,12 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
         | Expr::BagCardinality(e)
         | Expr::Always(e)
         | Expr::Eventually(e)
-        | Expr::EnabledOp(e) => expr_references(e, name),
+        | Expr::EnabledOp(e) => refers_to_name(e, name, counts_calls),
         Expr::InstanceEnabled(bindings, action) => {
             bindings
                 .iter()
-                .any(|(_, value)| expr_references(value, name))
-                || expr_references(action, name)
+                .any(|(_, value)| refers_to_name(value, name, counts_calls))
+                || refers_to_name(action, name, counts_calls)
         }
         Expr::And(l, r)
         | Expr::Or(l, r)
@@ -1595,9 +1690,13 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
         | Expr::BagOfAll(l, r)
         | Expr::CopiesIn(l, r)
         | Expr::SqSubseteq(l, r)
-        | Expr::LeadsTo(l, r) => expr_references(l, name) || expr_references(r, name),
+        | Expr::LeadsTo(l, r) => {
+            refers_to_name(l, name, counts_calls) || refers_to_name(r, name, counts_calls)
+        }
         Expr::If(c, t, e) | Expr::SubSeq(c, t, e) => {
-            expr_references(c, name) || expr_references(t, name) || expr_references(e, name)
+            refers_to_name(c, name, counts_calls)
+                || refers_to_name(t, name, counts_calls)
+                || refers_to_name(e, name, counts_calls)
         }
         Expr::Forall(v, d, b)
         | Expr::Exists(v, d, b)
@@ -1606,40 +1705,50 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
         | Expr::SetFilter(v, d, b)
         | Expr::SetMap(v, d, b)
         | Expr::CustomOp(v, d, b) => {
-            expr_references(d, name) || (v != name && expr_references(b, name))
+            refers_to_name(d, name, counts_calls)
+                || (v != name && refers_to_name(b, name, counts_calls))
         }
-        Expr::ChooseUnbounded(v, b) => v != name && expr_references(b, name),
+        Expr::ChooseUnbounded(v, b) => v != name && refers_to_name(b, name, counts_calls),
         Expr::SetEnum(elems) | Expr::TupleLit(elems) | Expr::Cartesian(elems) => {
-            elems.iter().any(|e| expr_references(e, name))
+            elems.iter().any(|e| refers_to_name(e, name, counts_calls))
         }
-        Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
-            fields.iter().any(|(_, e)| expr_references(e, name))
-        }
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => expr_references(r, name),
+        Expr::RecordLit(fields) | Expr::RecordSet(fields) => fields
+            .iter()
+            .any(|(_, e)| refers_to_name(e, name, counts_calls)),
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => refers_to_name(r, name, counts_calls),
         Expr::Except(b, u) => {
-            expr_references(b, name)
+            refers_to_name(b, name, counts_calls)
                 || u.iter().any(|(path, val)| {
-                    path.iter().any(|p| expr_references(p, name)) || expr_references(val, name)
+                    path.iter().any(|p| refers_to_name(p, name, counts_calls))
+                        || refers_to_name(val, name, counts_calls)
                 })
         }
+        Expr::FnCall(callee, _) if counts_calls && callee == name => true,
         Expr::FnCall(_, args) | Expr::TLCExt(_, args) | Expr::Community(_, args) => {
-            args.iter().any(|a| expr_references(a, name))
+            args.iter().any(|a| refers_to_name(a, name, counts_calls))
         }
         Expr::QualifiedCall(instance, _, args) => {
-            expr_references(instance, name) || args.iter().any(|a| expr_references(a, name))
+            refers_to_name(instance, name, counts_calls)
+                || args.iter().any(|a| refers_to_name(a, name, counts_calls))
         }
-        Expr::Lambda(params, body) => !params.contains(name) && expr_references(body, name),
+        Expr::Lambda(params, body) => {
+            !params.contains(name) && refers_to_name(body, name, counts_calls)
+        }
+        Expr::Let(v, binding, _) if counts_calls && v == name && refers_to_itself(binding) => false,
         Expr::Let(v, binding, body) => {
-            expr_references(binding, name) || (v != name && expr_references(body, name))
+            refers_to_name(binding, name, counts_calls)
+                || (v != name && refers_to_name(body, name, counts_calls))
         }
-        Expr::Case(branches) => branches
-            .iter()
-            .any(|(c, r)| expr_references(c, name) || expr_references(r, name)),
-        Expr::LabeledAction(_, a) => expr_references(a, name),
+        Expr::Case(branches) => branches.iter().any(|(c, r)| {
+            refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
+        }),
+        Expr::LabeledAction(_, a) => refers_to_name(a, name, counts_calls),
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
-        | Expr::DiamondAction(a, b) => expr_references(a, name) || expr_references(b, name),
+        | Expr::DiamondAction(a, b) => {
+            refers_to_name(a, name, counts_calls) || refers_to_name(b, name, counts_calls)
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::ast::Expr;
-use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, expr_references};
+use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, mentions};
 
 /// A `$`-suffixed name derived from `base` that no `clashes` predicate rejects.
 /// The `$` cannot appear in a source identifier, so a name that also avoids every
@@ -20,11 +20,57 @@ pub(crate) fn fresh_name(base: &Arc<str>, clashes: impl Fn(&Arc<str>) -> bool) -
 
 /// Whether `expr` names `operator`, alone or in a call.
 fn names_operator(expr: &Expr, operator: &Arc<str>) -> bool {
+    reaches_operator(expr, operator, &Definitions::new())
+}
+
+/// Whether `expr` names `operator`, directly or through the definitions of `scope`.
+fn reaches_operator(expr: &Expr, operator: &Arc<str>, scope: &Definitions) -> bool {
     crate::eval::refers_through_definitions(
         expr,
-        &Definitions::new(),
+        scope,
         &|e| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator),
     )
+}
+
+/// Whether a `LET` operator's `name` is an identifier, which [`names_operator`] finds,
+/// rather than an infix operator or the alias of an instance.
+fn is_identifier(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && !crate::ast::is_let_instance_alias(name)
+}
+
+/// `LET operator == binding IN body`, or `body` alone when it does not use `operator`,
+/// directly or through the definitions of `scope`.
+pub(crate) fn bind_let_operator(
+    operator: &Arc<str>,
+    binding: &Expr,
+    body: Expr,
+    scope: &Definitions,
+) -> Expr {
+    if is_identifier(operator) && !reaches_operator(&body, operator, scope) {
+        return body;
+    }
+    Expr::Let(operator.clone(), Box::new(binding.clone()), Box::new(body))
+}
+
+/// The operators with parameters that the `LET`s `expr` starts with declare, each with
+/// its binding, and what is left inside them.
+fn let_operators(expr: &Expr) -> (Vec<(&Arc<str>, &Expr)>, &Expr) {
+    let mut operators = Vec::new();
+    let mut rest = expr;
+    while let Expr::Let(name, binding, body) = rest
+        && crate::eval::parameterized_let_op(binding).is_some()
+    {
+        operators.push((name, binding.as_ref()));
+        rest = body;
+    }
+    (operators, rest)
+}
+
+/// The names bound inside the `LET` operators `expr` starts with. The inlined body of
+/// another operator can bind one of theirs, which it does not refer to there.
+pub(crate) fn names_bound_in_let(expr: &Expr) -> std::collections::BTreeSet<Arc<str>> {
+    crate::eval::binder_names(let_operators(expr).1)
 }
 
 /// `expr`, a `LET` that declares operators with parameters, with those whose name
@@ -34,18 +80,7 @@ pub(crate) fn rename_let_operators(
     expr: &Expr,
     clashes: &dyn Fn(&Arc<str>) -> bool,
 ) -> Option<Expr> {
-    let is_identifier = |name: &str| {
-        name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-            && !crate::ast::is_let_instance_alias(name)
-    };
-    let mut names = Vec::new();
-    let mut rest = expr;
-    while let Expr::Let(name, binding, body) = rest
-        && crate::eval::parameterized_let_op(binding).is_some()
-    {
-        names.push((name, binding.as_ref()));
-        rest = body;
-    }
+    let (names, rest) = let_operators(expr);
     let renames: Vec<(Arc<str>, Expr)> = names
         .iter()
         .filter(|(name, _)| is_identifier(name) && clashes(name))
@@ -86,6 +121,48 @@ pub(crate) fn rename_let_operators(
     )
 }
 
+/// The name of the substitution [`operator_apart`] makes, which no expression holds.
+const HIDDEN: &str = "$hidden";
+
+/// `body` with `subs` applied and its binders with a name `clashes` holds for renamed, so
+/// that they capture neither a name a replacement uses nor one it reaches through the
+/// definition of an operator it names.
+pub(crate) fn substitute_apart(
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+    clashes: &dyn Fn(&Arc<str>) -> bool,
+) -> Expr {
+    substitute_expr(&operator_apart(&[], body, clashes).1, subs)
+}
+
+/// The operator `params` `body` with its parameters and binders with a name `clashes`
+/// holds for renamed. A substitution renames the binders its replacement refers to, so
+/// one that replaces nothing and refers to every clashing name renames them; the names
+/// it chooses are checked in turn.
+pub(crate) fn operator_apart(
+    params: &[Arc<str>],
+    body: &Expr,
+    clashes: &dyn Fn(&Arc<str>) -> bool,
+) -> (Vec<Arc<str>>, Expr) {
+    let mut operator = (params.to_vec(), body.clone());
+    let mut avoided = Vec::new();
+    loop {
+        let known = avoided.len();
+        avoided.extend(
+            crate::eval::binder_names(&operator.1)
+                .iter()
+                .chain(&operator.0)
+                .filter(|name| clashes(name))
+                .map(|name| Expr::Var(name.clone())),
+        );
+        if avoided.len() == known {
+            return operator;
+        }
+        let renaming = [(Arc::from(HIDDEN), Expr::TupleLit(avoided.clone()))];
+        operator = substitute_operator(&operator.0, &operator.1, &renaming);
+    }
+}
+
 /// Substitute into the body of a binder that binds `var`, avoiding capture.
 /// `subs` must already exclude any substitution of `var` itself. If `var` occurs
 /// free in a replacement, binding it here would capture that occurrence (`{c \in S
@@ -103,14 +180,11 @@ fn substitute_bound_body(
     body: &Expr,
     subs: &[(Arc<str>, Expr)],
 ) -> (Arc<str>, Expr) {
-    if !subs.iter().any(|(_, repl)| expr_references(repl, var)) {
+    if !subs.iter().any(|(_, repl)| mentions(repl, var)) {
         return (var.clone(), substitute_expr(body, subs));
     }
     let fresh = fresh_name(var, |cand| {
-        expr_references(body, cand)
-            || subs
-                .iter()
-                .any(|(p, r)| p == cand || expr_references(r, cand))
+        mentions(body, cand) || subs.iter().any(|(p, r)| p == cand || mentions(r, cand))
     });
     let renamed = substitute_expr(body, &[(var.clone(), Expr::Var(fresh.clone()))]);
     (fresh, substitute_expr(&renamed, subs))
@@ -177,16 +251,14 @@ fn substitute_operator_body(
     let mut body = body.clone();
     let mut renamed = Vec::with_capacity(params.len());
     for param in params {
-        if !free.iter().any(|(_, repl)| expr_references(repl, param)) {
+        if !free.iter().any(|(_, repl)| mentions(repl, param)) {
             renamed.push(param.clone());
             continue;
         }
         let fresh = fresh_name(param, |cand| {
-            expr_references(&body, cand)
+            mentions(&body, cand)
                 || params.contains(cand)
-                || free
-                    .iter()
-                    .any(|(p, r)| p == cand || expr_references(r, cand))
+                || free.iter().any(|(p, r)| p == cand || mentions(r, cand))
         });
         body = substitute_expr(&body, &[(param.clone(), Expr::Var(fresh.clone()))]);
         renamed.push(fresh);
@@ -233,16 +305,14 @@ fn substitute_instance_enabled(
     let mut action = action.clone();
     let mut names = Vec::with_capacity(bindings.len());
     for (name, _) in bindings {
-        if !free.iter().any(|(_, repl)| expr_references(repl, name)) {
+        if !free.iter().any(|(_, repl)| mentions(repl, name)) {
             names.push(name.clone());
             continue;
         }
         let fresh = fresh_name(name, |cand| {
-            expr_references(&action, cand)
+            mentions(&action, cand)
                 || bindings.iter().any(|(other, _)| other == cand)
-                || free
-                    .iter()
-                    .any(|(p, r)| p == cand || expr_references(r, cand))
+                || free.iter().any(|(p, r)| p == cand || mentions(r, cand))
         });
         action = substitute_expr(&action, &[(name.clone(), Expr::Var(fresh.clone()))]);
         names.push(fresh);
@@ -1033,7 +1103,7 @@ pub(crate) fn primed_call(expr: &Expr) -> Option<&Expr> {
 fn reads_in_next_state(expr: &Expr, names: &[Arc<str>]) -> bool {
     crate::eval::refers_through_definitions(expr, &Definitions::new(), &|node| {
         primed_operand(node)
-            .is_some_and(|operator| names.iter().any(|name| expr_references(operator, name)))
+            .is_some_and(|operator| names.iter().any(|name| mentions(operator, name)))
     })
 }
 
@@ -1306,13 +1376,13 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             let mut renames: Vec<(Arc<str>, Expr)> = Vec::new();
             let mut new_params: Vec<Arc<str>> = Vec::with_capacity(params.len());
             for prm in params {
-                if filtered_subs.iter().any(|(_, r)| expr_references(r, prm)) {
+                if filtered_subs.iter().any(|(_, r)| mentions(r, prm)) {
                     let fresh = fresh_name(prm, |cand| {
-                        expr_references(body, cand)
+                        mentions(body, cand)
                             || new_params.contains(cand)
                             || filtered_subs
                                 .iter()
-                                .any(|(p, r)| p == cand || expr_references(r, cand))
+                                .any(|(p, r)| p == cand || mentions(r, cand))
                     });
                     renames.push((prm.clone(), Expr::Var(fresh.clone())));
                     new_params.push(fresh);
@@ -1437,14 +1507,24 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::Let(var, binding, body) => {
             if crate::eval::parameterized_let_op(binding).is_some()
                 && let Some(renamed) = rename_let_operators(expr, &|operator| {
-                    subs.iter()
-                        .any(|(_, replacement)| names_operator(replacement, operator))
+                    subs.iter().any(|(target, replacement)| {
+                        target == operator || names_operator(replacement, operator)
+                    })
                 })
             {
                 return substitute_expr(&renamed, subs);
             }
-            let binding = substitute_expr(binding, subs);
             let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            if matches!(**binding, Expr::FnDef(..)) {
+                let inside = Expr::TupleLit(vec![(**binding).clone(), (**body).clone()]);
+                if let (nvar, Expr::TupleLit(parts)) =
+                    substitute_bound(var, &inside, &filtered_subs)
+                    && let [nbinding, nbody] = parts.as_slice()
+                {
+                    return Expr::Let(nvar, Box::new(nbinding.clone()), Box::new(nbody.clone()));
+                }
+            }
+            let binding = substitute_expr(binding, subs);
             if matches!(binding, Expr::Lambda(_, _)) {
                 let mut with_operator = filtered_subs;
                 with_operator.push((var.clone(), binding));
@@ -1608,6 +1688,64 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 mod tests {
     use super::*;
     use crate::ast::Value;
+
+    #[test]
+    fn a_substitution_leaves_the_calls_of_a_let_operator_with_its_targets_name() {
+        let operator = |name: &str| {
+            let call = |argument| Expr::FnCall(var(name), vec![argument]);
+            let binding = Expr::Let(
+                var("_params"),
+                Box::new(Expr::TupleLit(vec![Expr::Var(var("m"))])),
+                Box::new(call(Expr::Var(var("m")))),
+            );
+            Expr::Let(var(name), Box::new(binding), Box::new(call(lit_int(1))))
+        };
+        assert_eq!(
+            substitute_expr(&operator("k"), &[(var("k"), Expr::Var(var("n")))]),
+            operator("k$0")
+        );
+    }
+
+    #[test]
+    fn a_recursive_function_of_a_let_is_renamed_whole() {
+        let function = |name: &str, body: &str| {
+            let applied =
+                |argument| Expr::FnApp(Box::new(Expr::Var(var(name))), Box::new(argument));
+            let sum =
+                |argument| Expr::Add(Box::new(applied(argument)), Box::new(Expr::Var(var(body))));
+            Expr::Let(
+                var(name),
+                Box::new(Expr::FnDef(
+                    var("i"),
+                    Box::new(Expr::Var(var("S"))),
+                    Box::new(sum(Expr::Var(var("i")))),
+                )),
+                Box::new(sum(lit_int(1))),
+            )
+        };
+        assert_eq!(
+            substitute_expr(&function("F", "n"), &[(var("n"), Expr::Var(var("F")))]),
+            function("F$0", "F")
+        );
+    }
+
+    #[test]
+    fn a_let_operator_is_bound_only_where_it_is_used() {
+        let binding = Expr::Lit(Value::Int(1));
+        let call = |name: &str| Expr::FnCall(var(name), vec![lit_int(0)]);
+        let bind = |body: &Expr, scope: &Definitions| {
+            bind_let_operator(&var("S"), &binding, body.clone(), scope)
+        };
+        let bound =
+            |body: &Expr| Expr::Let(var("S"), Box::new(binding.clone()), Box::new(body.clone()));
+        let empty = Definitions::new();
+        let through: Definitions = [(var("T"), (vec![var("i")], Arc::new(call("S"))))]
+            .into_iter()
+            .collect();
+        assert_eq!(bind(&call("T"), &empty), call("T"));
+        assert_eq!(bind(&call("S"), &empty), bound(&call("S")));
+        assert_eq!(bind(&call("T"), &through), bound(&call("T")));
+    }
 
     #[test]
     fn a_call_of_a_parameter_bound_to_an_operator_calls_the_operator() {
