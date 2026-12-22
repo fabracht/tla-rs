@@ -125,7 +125,8 @@ impl EvalError {
             .filter(|candidate| {
                 !crate::substitution::InstanceAbstraction::is_fresh_variable(candidate)
             });
-        let suggestion = find_similar(&name, candidates, 2).map(|s| s.into());
+        let suggestion = find_similar(&name, candidates, 2)
+            .map(|s| crate::substitution::InstanceAbstraction::written_variable(s).into());
         Self::UndefinedVar {
             name,
             suggestion,

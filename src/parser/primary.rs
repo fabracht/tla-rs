@@ -375,7 +375,9 @@ impl Parser {
     /// which a bound value has lost, so that argument is substituted too. A value
     /// parameter whose name occurs in another argument is renamed first, so its
     /// `LET` cannot capture that occurrence (`Pair(a, b) == <<a, b>>` called as
-    /// `Pair(b, 1)`); otherwise the call keeps the shape that names its action.
+    /// `Pair(b, 1)`), and so is one whose name occurs in its own argument when that is
+    /// a function, which the `LET` would make a recursive definition (`Sum(f)` called
+    /// as `Sum([i \in S |-> f[i] + 1])`); otherwise the call keeps the shape that names its action.
     pub(super) fn inline_call(&self, params: &[Arc<str>], body: &Expr, args: Vec<Expr>) -> Expr {
         let no_defs = crate::eval::Definitions::new();
         let primes = |param: &Arc<str>| {
@@ -387,7 +389,8 @@ impl Parser {
             let captured = args
                 .iter()
                 .enumerate()
-                .any(|(other, a)| other != index && crate::eval::mentions(a, param));
+                .any(|(other, a)| other != index && crate::eval::mentions(a, param))
+                || (matches!(arg, Expr::FnDef(..)) && crate::eval::mentions(arg, param));
             match self.operator_argument(arg, body) {
                 Some(operator) => substitutions.push((param.clone(), operator)),
                 None if primes(param) => substitutions.push((param.clone(), arg.clone())),
@@ -1135,6 +1138,7 @@ impl Parser {
     /// declared `RECURSIVE` once in it, and every operator declared `RECURSIVE`
     /// is defined there with the arguments it is declared with.
     fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
+        let start = self.pos;
         let mut bindings = Vec::new();
         let mut defined: Vec<Arc<str>> = Vec::new();
         let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
@@ -1278,7 +1282,10 @@ impl Parser {
 
         self.expect(Token::Def)?;
         let body = self.parse_expr()?;
-        Ok((bindings, body))
+        let recursive: Vec<Arc<str>> = declared.into_iter().map(|(name, ..)| name).collect();
+        Ok(crate::substitution::naming_forward_uses(
+            bindings, body, &recursive, start,
+        ))
     }
 
     /// The argument count of the `LET` definition whose name was just read: the

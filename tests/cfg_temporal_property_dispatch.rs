@@ -1686,6 +1686,7 @@ fn check_counter(
         VARIABLE w\n\
         Nodes(x) == {{t \\in 1..5 : t <= x + k}}\n\
         Below == 0..w\n\
+        Ev(a) == <>(w = a + k)\n\
         ====\n"
     );
     check_modules(
@@ -1940,6 +1941,40 @@ fn an_assumption_is_translated_only_when_a_liveness_property_is_checked() {
                 }
                 other => panic!("{name}, {engine:?}: {other:?}"),
             }
+        }
+    }
+}
+
+/// A `LAMBDA` parameter keeps its value in the arguments of an instance's operator under
+/// the binders of the operators it is passed to, and a function argument in a temporal
+/// formula reads the name of its parameter outside the call.
+#[test]
+fn an_argument_of_a_temporal_operator_keeps_its_names_under_other_binders() {
+    let definitions = r"Two(P(_)) == LET h(k) == P(1) IN h(0)
+Pair(z, P(_)) == \A a \in {z} : P(a) /\ (LET b(k) == P(a) IN b(0))
+Sum(f) == <>(f[1] + f[2] = x)
+Outer(f) == Sum([i \in 1..2 |-> f[i] + 1])
+Reaches(k) == LET f[n \in 0..k] == IF n = 0 THEN 1 ELSE f[n - 1] + 1 IN
+              LET G(n) == <>(x = f[n]) IN G(k)";
+    for engine in ENGINES {
+        for (name, property, holds) in [
+            (
+                "NestedLambda",
+                r"Two(LAMBDA c : Two(LAMBDA d : I(0)!Ev(d)))",
+                true,
+            ),
+            (
+                "NestedLambdaBound",
+                r"Pair(1, LAMBDA a : Pair(a, LAMBDA b : I(b)!Ev(a)))",
+                true,
+            ),
+            ("FunctionArgument", r"Outer([i \in 1..2 |-> 0])", true),
+            ("FunctionArgumentFails", r"Outer([i \in 1..2 |-> 1])", false),
+            ("RecursiveFunction", "Reaches(2)", true),
+            ("RecursiveFunctionFails", "Reaches(3)", false),
+        ] {
+            let result = check_counter(engine, name, definitions, "WF_v(Go)", property);
+            assert_verdict(name, engine, &result, holds);
         }
     }
 }

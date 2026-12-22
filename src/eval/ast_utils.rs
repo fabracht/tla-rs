@@ -8,14 +8,15 @@ use crate::ast::{Expr, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 pub(crate) fn format_expr_brief(expr: &Expr) -> String {
+    let written = crate::substitution::InstanceAbstraction::written_variable;
     match expr {
         Expr::Lit(Value::Bool(true)) => "TRUE".to_string(),
         Expr::Lit(Value::Bool(false)) => "FALSE".to_string(),
         Expr::Lit(Value::Int(n)) => n.to_string(),
         Expr::Lit(Value::Str(s)) => crate::ast::quote_string(s),
         Expr::Lit(v) => format_value(v),
-        Expr::Var(name) => name.to_string(),
-        Expr::Prime(name) => format!("{name}'"),
+        Expr::Var(name) => written(name).into_owned(),
+        Expr::Prime(name) => format!("{}'", written(name)),
         Expr::Eq(l, r) => format!("{} = {}", format_expr_brief(l), format_expr_brief(r)),
         Expr::Neq(l, r) => format!("{} # {}", format_expr_brief(l), format_expr_brief(r)),
         Expr::Lt(l, r) => format!("{} < {}", format_expr_brief(l), format_expr_brief(r)),
@@ -30,21 +31,21 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         Expr::FnCall(name, args) => {
             let args_str: Vec<_> = args.iter().map(format_expr_brief).collect();
             if args_str.is_empty() {
-                name.to_string()
+                written(name).into_owned()
             } else {
-                format!("{}({})", name, args_str.join(", "))
+                format!("{}({})", written(name), args_str.join(", "))
             }
         }
         Expr::FnApp(f, arg) => format!("{}[{}]", format_expr_brief(f), format_expr_brief(arg)),
         Expr::Forall(v, d, b) => format!(
             "\\A {} \\in {}: {}",
-            v,
+            written(v),
             format_expr_brief(d),
             format_expr_brief(b)
         ),
         Expr::Exists(v, d, b) => format!(
             "\\E {} \\in {}: {}",
-            v,
+            written(v),
             format_expr_brief(d),
             format_expr_brief(b)
         ),
@@ -778,37 +779,59 @@ pub(crate) fn references_state_through(
 /// The names `expr` binds, in quantifiers and the like, `LET`s, `LAMBDA`s and the
 /// parameters of `LET` operators, without the ones the parser makes up.
 pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
-    let names = RefCell::new(BTreeSet::new());
-    let collect = |e: &Expr| {
-        let mut names = names.borrow_mut();
-        match e {
-            Expr::Forall(name, ..)
-            | Expr::Exists(name, ..)
-            | Expr::Choose(name, ..)
-            | Expr::ChooseUnbounded(name, _)
-            | Expr::FnDef(name, ..)
-            | Expr::SetFilter(name, ..)
-            | Expr::SetMap(name, ..) => {
+    let mut names = collected_names(expr, &|e, names| match e {
+        Expr::Forall(name, ..)
+        | Expr::Exists(name, ..)
+        | Expr::Choose(name, ..)
+        | Expr::ChooseUnbounded(name, _)
+        | Expr::FnDef(name, ..)
+        | Expr::SetFilter(name, ..)
+        | Expr::SetMap(name, ..) => {
+            names.insert(name.clone());
+        }
+        Expr::Lambda(params, _) => names.extend(params.iter().cloned()),
+        Expr::Let(name, binding, _) => {
+            if let Some((params, _)) = parameterized_let_op(binding) {
+                names.extend(params);
+            }
+            if name.as_ref() != "_params" {
                 names.insert(name.clone());
             }
-            Expr::Lambda(params, _) => names.extend(params.iter().cloned()),
-            Expr::Let(name, binding, _) => {
-                if let Some((params, _)) = parameterized_let_op(binding) {
-                    names.extend(params);
-                }
-                if name.as_ref() != "_params" {
-                    names.insert(name.clone());
-                }
-            }
-            _ => {}
         }
-        false
-    };
+        _ => {}
+    });
+    names.retain(|name| {
+        !name.starts_with('$') && !name.ends_with('$') && !crate::ast::is_let_instance_alias(name)
+    });
+    names
+}
+
+/// The names `expr` uses as a value or as the operator of a call, those it binds itself
+/// included.
+pub(crate) fn names_in(expr: &Expr) -> BTreeSet<Arc<str>> {
+    collected_names(expr, &|e, names| match e {
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => {
+            names.insert(name.clone());
+        }
+        Expr::Unchanged(vars) => names.extend(vars.iter().cloned()),
+        _ => {}
+    })
+}
+
+/// The names `collect` adds for each part of `expr`.
+fn collected_names(
+    expr: &Expr,
+    collect: &dyn Fn(&Expr, &mut BTreeSet<Arc<str>>),
+) -> BTreeSet<Arc<str>> {
+    let names = RefCell::new(BTreeSet::new());
     refers_through_defs(
         expr,
         &Definitions::new(),
         &mut Visits::default(),
-        &collect,
+        &|e| {
+            collect(e, &mut names.borrow_mut());
+            false
+        },
         Walk {
             substitutes_operators: false,
             lets: LetScope::Opaque,
@@ -818,11 +841,7 @@ pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
             skips_deferred: false,
         },
     );
-    let mut names = names.into_inner();
-    names.retain(|name| {
-        !name.starts_with('$') && !name.ends_with('$') && !crate::ast::is_let_instance_alias(name)
-    });
-    names
+    names.into_inner()
 }
 
 fn reads_state_itself(e: &Expr, vars: &[Arc<str>], counts_run_dependent: bool) -> bool {
@@ -1508,13 +1527,12 @@ fn refers_through_defs(
                     if visited.contains(&key) || visited.explored(defs, &key) {
                         return false;
                     }
-                    let definition: Arc<str> = format!("{name}#{:p}", Arc::as_ptr(body)).into();
-                    if visited.contains(&definition) && calls_itself(name, body, defs) {
+                    if visited.contains(name) && calls_itself(name, body, defs) {
                         return operators.iter().any(|(_, operator)| {
                             refers_through_operator(operator, defs, visited, leaf, scope)
                         });
                     }
-                    let entered = visited.insert(definition.clone());
+                    let entered = visited.insert(name.clone());
                     visited.insert(key.clone());
                     let result = if operators.is_empty() {
                         refers_through_defs(body, defs, visited, leaf, scope)
@@ -1529,7 +1547,7 @@ fn refers_through_defs(
                     };
                     visited.remove(&key);
                     if entered {
-                        visited.remove(&definition);
+                        visited.remove(name);
                     }
                     if !result {
                         visited.mark_explored(defs, key);
@@ -1626,12 +1644,6 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
 /// binder of `name` around `expr` would capture it.
 pub(crate) fn mentions(expr: &Expr, name: &Arc<str>) -> bool {
     refers_to_name(expr, name, true)
-}
-
-/// Whether the name a `LET` gives `binding` stands for the definition itself inside
-/// `binding`: a function, which can be recursive, or an operator with parameters.
-fn refers_to_itself(binding: &Expr) -> bool {
-    matches!(binding, Expr::FnDef(..)) || parameterized_let_op(binding).is_some()
 }
 
 fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
@@ -1768,7 +1780,6 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::Lambda(params, body) => {
             !params.contains(name) && refers_to_name(body, name, counts_calls)
         }
-        Expr::Let(v, binding, _) if counts_calls && v == name && refers_to_itself(binding) => false,
         Expr::Let(v, binding, body) => {
             refers_to_name(binding, name, counts_calls)
                 || (v != name && refers_to_name(body, name, counts_calls))
