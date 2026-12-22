@@ -145,6 +145,42 @@ fn distribute_exists(expr: &Expr, defs: &Definitions) -> Option<Vec<(Expr, Optio
     )
 }
 
+/// The disjuncts of the labelled action `label :: action`, each with its innermost
+/// label: `a :: A \/ b :: B` is `a :: (A \/ (b :: B))`, whose steps are named `a`
+/// and `b`. The action stays whole when no other label is on one of its disjuncts.
+fn labelled_disjuncts<'a>(
+    label: &Arc<str>,
+    action: &'a Expr,
+) -> Vec<(Cow<'a, Expr>, Option<Arc<str>>)> {
+    match action {
+        Expr::LabeledAction(inner, labelled) => labelled_disjuncts(inner, labelled),
+        Expr::Or(left, right) if labels_a_disjunct(action) => labelled_disjuncts(label, left)
+            .into_iter()
+            .chain(labelled_disjuncts(label, right))
+            .collect(),
+        Expr::Exists(var, domain, body) if labels_a_disjunct(body) => {
+            labelled_disjuncts(label, body)
+                .into_iter()
+                .map(|(branch, branch_label)| {
+                    let quantified =
+                        Expr::Exists(var.clone(), domain.clone(), Box::new(branch.into_owned()));
+                    (Cow::Owned(quantified), branch_label)
+                })
+                .collect()
+        }
+        _ => vec![(Cow::Borrowed(action), Some(label.clone()))],
+    }
+}
+
+fn labels_a_disjunct(action: &Expr) -> bool {
+    match action {
+        Expr::LabeledAction(_, _) => true,
+        Expr::Or(left, right) => labels_a_disjunct(left) || labels_a_disjunct(right),
+        Expr::Exists(_, _, body) => labels_a_disjunct(body),
+        _ => false,
+    }
+}
+
 pub(crate) fn collect_disjuncts_with_labels<'a>(
     expr: &'a Expr,
     defs: &Definitions,
@@ -155,9 +191,7 @@ pub(crate) fn collect_disjuncts_with_labels<'a>(
             result.extend(collect_disjuncts_with_labels(r, defs));
             result
         }
-        Expr::LabeledAction(label, action) => {
-            vec![(Cow::Borrowed(action.as_ref()), Some(label.clone()))]
-        }
+        Expr::LabeledAction(label, action) => labelled_disjuncts(label, action),
         Expr::Var(name) => vec![(Cow::Borrowed(expr), Some(name.clone()))],
         Expr::FnCall(name, _) => vec![(Cow::Borrowed(expr), Some(name.clone()))],
         Expr::Exists(_, _, _) => match distribute_exists(expr, defs) {

@@ -45,8 +45,14 @@ pub enum Token {
     At,
     Bang,
 
+    /// `/\` or its Unicode form, which also starts an item of a junction list.
     And,
+    /// `\/` or its Unicode form, which also starts an item of a junction list.
     Or,
+    /// `\land`, the infix operator only: as in SANY it is never a bullet.
+    Land,
+    /// `\lor`, the infix operator only: as in SANY it is never a bullet.
+    Lor,
     Not,
     Implies,
     Equiv,
@@ -247,6 +253,8 @@ impl std::fmt::Display for Token {
             Token::Bang => write!(f, "`!`"),
             Token::And => write!(f, "`/\\`"),
             Token::Or => write!(f, "`\\/`"),
+            Token::Land => write!(f, "`\\land`"),
+            Token::Lor => write!(f, "`\\lor`"),
             Token::Not => write!(f, "`~`"),
             Token::Implies => write!(f, "`=>`"),
             Token::Equiv => write!(f, "`<=>`"),
@@ -811,8 +819,8 @@ impl<'a> Lexer<'a> {
         Some(match *name {
             "leq" => Token::Le,
             "geq" => Token::Ge,
-            "land" => Token::And,
-            "lor" => Token::Or,
+            "land" => Token::Land,
+            "lor" => Token::Lor,
             "notin" => Token::NotIn,
             "in" => Token::In,
             "union" | "cup" => Token::Union,
