@@ -226,53 +226,40 @@
   "reason": "TLC reports an error, tla-rs passes: ok: TLC's IsInjective override rejects a record; tla-rs stores a function with a string domain as a record, so it evaluates the module definition (agreed before only because Functions was not shipped)"
  },
  {
-  "id": "InstEnabledAlias",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "constant reported missing",
-  "reason": "constant reported missing: missing_constants:"
- },
- {
-  "id": "InstNested",
-  "tlc": "pass 6",
-  "observed": "error",
-  "group": "constant reported missing",
-  "reason": "constant reported missing: missing_constants:"
- },
- {
-  "id": "InstOpChoose",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "constant reported missing",
-  "reason": "constant reported missing: Warning: could not load module M: no file M.tla in spec directory error: missing constant values: G"
- },
- {
   "id": "InstOpParam",
   "tlc": "pass 4",
   "observed": "error",
   "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: Warning: multiple declarations of `F`; it is declared once --> InstOpParam.tla:16:10 Warning: failed to parse operator 'Inv': unexpected `)` (expected expression, found `)`) --> InstOpParam.tla:83:17"
+  "reason": "module syntax not accepted: Warning: failed to parse operator 'Inv': unexpected `)` (expected expression, found `)`) --> InstOpParam.tla:83:17"
+ },
+ {
+  "id": "InstOpSubLevel",
+  "tlc": "error",
+  "observed": "pass 1",
+  "group": "TLC reports an error, tla-rs passes",
+  "reason": "TLC reports an error, tla-rs passes: a state-level operator substituted for a constant operator of a module with variables is not rejected",
+  "issue": 548
  },
  {
   "id": "InstOpSubSelectSeqOk",
   "tlc": "pass 128",
   "observed": "error",
-  "group": "constant reported missing",
-  "reason": "constant reported missing: missing_constants:"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: instance S not found: an operator of an instance passed as an argument to a parameterized instance is not resolved"
  },
  {
   "id": "InstPassOp",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "constant reported missing",
-  "reason": "constant reported missing: missing_constants:"
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: instance O not found: an operator of an instance passed as an argument to a parameterized instance is not resolved"
  },
  {
   "id": "InstPassOpReexport",
   "tlc": "pass 1",
   "observed": "error",
-  "group": "module syntax not accepted",
-  "reason": "module syntax not accepted: Warning: failed to parse operator 'Read': unexpected `::` (expected `)`, found `::`) --> InstPassOpReexport.tla:10:14 Warning: multiple declarations of `F`; it is declared once --> InstPassOpReexport."
+  "group": "evaluation error where TLC passes",
+  "reason": "evaluation error where TLC passes: instance S not found: an operator of an instance passed as an argument to a parameterized instance is not resolved"
  },
  {
   "id": "K10",
@@ -335,13 +322,6 @@
   "group": "TLC reports an error, tla-rs reports a violation",
   "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
   "issue": 435
- },
- {
-  "id": "LI1",
-  "tlc": "pass 2",
-  "observed": "error",
-  "group": "constant reported missing",
-  "reason": "constant reported missing: missing_constants:"
  },
  {
   "id": "LS3",
@@ -896,19 +876,12 @@
   "reason": "module syntax not accepted: error: unexpected operator `++` --> TSFCfgOps.tla:7:11 | 6 | EXTENDS Naturals, Sequences 7 | CONSTANT _++_, Plus(_, _) | ^^ expected definition or declaration, found operator `++`"
  },
  {
-  "id": "TSFNest",
-  "tlc": "pass 5",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: init_error: variable(s) not assigned: y (pass --allow-unassigned-stutter to treat as UNCHANGED)"
- },
- {
   "id": "TSFNestOrder",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
-  "issue": 323
+  "reason": "TLC reports an error, tla-rs reports a violation: deadlock: a nested module that uses a definition written after it is accepted, as any use before the definition is",
+  "issue": 335
  },
  {
   "id": "TSFOpTable",
@@ -956,9 +929,9 @@
  {
   "id": "TSFSpecWrap",
   "tlc": "pass 12",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: init_error: parameterized instance C not found"
+  "observed": "violation property",
+  "group": "false alarm: TLC passes",
+  "reason": "false alarm: TLC passes: liveness_violation: Live: the WF conjunct of a SPECIFICATION whose body is a LET is dropped"
  },
  {
   "id": "TSRPropForallInv",
