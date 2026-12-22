@@ -477,8 +477,8 @@ pub(crate) fn in_set_symbolic(
         Expr::Union(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
             match membership_in_both(val, l, r, env, defs)? {
                 (Ok(true), _) | (_, Ok(true)) => Ok(true),
-                (Ok(false), _) | (_, Ok(false)) => Ok(false),
-                (incomparable, _) => incomparable,
+                (Ok(false), Ok(false)) => Ok(false),
+                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
             }
         }
         Expr::Intersect(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {

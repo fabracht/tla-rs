@@ -1,10 +1,12 @@
 use super::Definitions;
-use super::bounded_integers::is_subset_of;
 use super::combinatorics::{
     detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
     permutations,
 };
-use super::compare::{lenient_membership, matches_tuple, operands_equal};
+use super::compare::{
+    every_part_contained, infinite_set_contains, is_subset, lenient_membership, matches_tuple,
+    operands_equal,
+};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -22,7 +24,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, Value};
+use crate::ast::{CommunityOperator, Env, Expr, IntDomain, Quantifier, TlcExtOperator, Value};
 use crate::checker::format_value;
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1293,17 +1295,12 @@ fn cartesian_value(operands: &[Expr], env: &mut Env, defs: &Definitions) -> Resu
 fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     if is_symbolic_set_expr(r, env, defs)? {
         let ls = eval_set(l, env, defs)?;
-        for elem in &ls {
-            if !in_set_symbolic(elem, r, env, defs)? {
-                return Ok(Value::Bool(false));
-            }
-        }
-        return Ok(Value::Bool(true));
+        return symbolic_superset(&ls, r, env, defs).map(Value::Bool);
     }
     let ls = eval_set(l, env, defs)?;
     match eval(r, env, defs)? {
-        Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs))),
-        Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
+        Value::Set(rs) => Ok(Value::Bool(is_subset(&ls, &rs)?)),
+        Value::IntSet(domain) => infinite_superset(&ls, domain).map(Value::Bool),
         other => Err(EvalError::type_mismatch("Set", other)),
     }
 }
@@ -1311,19 +1308,42 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
 fn proper_subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     if is_symbolic_set_expr(r, env, defs)? {
         let ls = eval_set(l, env, defs)?;
-        for elem in &ls {
-            if !in_set_symbolic(elem, r, env, defs)? {
-                return Ok(Value::Bool(false));
-            }
-        }
-        return Ok(Value::Bool(true));
+        return symbolic_superset(&ls, r, env, defs).map(Value::Bool);
     }
     let ls = eval_set(l, env, defs)?;
     match eval(r, env, defs)? {
-        Value::Set(rs) => Ok(Value::Bool(is_subset_of(&ls, &rs) && *rs != ls)),
-        Value::IntSet(domain) => Ok(Value::Bool(ls.iter().all(|e| domain.contains(e)))),
+        Value::Set(rs) => {
+            let proper = is_subset(&ls, &rs)? && !operands_equal(&Value::Set(rs), &Value::set(ls))?;
+            Ok(Value::Bool(proper))
+        }
+        Value::IntSet(domain) => infinite_superset(&ls, domain).map(Value::Bool),
         other => Err(EvalError::type_mismatch("Set", other)),
     }
+}
+
+fn symbolic_superset(
+    subset: &BTreeSet<Value>,
+    set: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    lenient_membership(|| {
+        every_part_contained(
+            subset
+                .iter()
+                .map(|member| in_set_symbolic(member, set, env, defs)),
+        )
+    })
+}
+
+fn infinite_superset(subset: &BTreeSet<Value>, domain: IntDomain) -> Result<bool> {
+    lenient_membership(|| {
+        every_part_contained(
+            subset
+                .iter()
+                .map(|member| infinite_set_contains(domain, member)),
+        )
+    })
 }
 
 fn powerset_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {

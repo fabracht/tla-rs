@@ -58,8 +58,8 @@ fn only_tuples_of_the_pattern_length_take_steps() {
     );
 }
 
-/// Whether a string, a number, a set or a record of two fields equals a pair is
-/// not specified: TLC's error.
+/// A string, a number, a set or a record of two fields cannot be compared with a
+/// pair: TLC's error.
 #[test]
 fn an_element_not_comparable_with_a_tuple_is_an_error() {
     for (definition, value) in [

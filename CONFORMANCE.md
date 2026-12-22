@@ -187,8 +187,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   works.
 - "tuple binder over a function equal to a tuple": `[k \in {1, 2} |-> 0]` and `<<0, 0>>` are
   the same value (page 306), in TLC too, but TLC refuses the first in
-  `\E <<p, q>> \in S : P`, which is defined by `<<p, q>> \in S` (page 294). A value
-  that is not a pair is not covered: tla-rs matches some of those by mistake (#664).
+  `\E <<p, q>> \in S : P`, which is defined by `<<p, q>> \in S` (page 294).
 - "fairness of an action that leaves a variable free": `ENABLED <<A>>_v` asks whether some
   next state exists (pages 312-313), so `WF_v(A)` has a meaning when `A` does not mention
   the primed value of a variable in `v`. TLC needs that value to evaluate `v` in the next
@@ -207,12 +206,26 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
 
-Two kept differences have no corpus case:
+Three kept differences have no corpus case:
 
 - `x + 1 = x'` assigns `x'`, as `x' = x + 1` does, and `0 = x` in the initial predicate
   assigns `x`: equality is symmetric. TLC assigns only a variable on the left (page 238) and
   reports an unassigned variable. Fixture:
   `test_cases/should_pass/equality_assigns_right_prime.tla`.
+- `\E <<p, q>> \in S : P`, `\A`, `CHOOSE` and `{<<p, q>> \in S : P}` bind only the pairs in
+  `S`: they are defined by `<<p, q>> \in S` (page 294) or `y = <<p, q>>` (pages 296 and 301),
+  so a member that is not equal to any pair, such as `<<1, 2, 3>>`, `[k \in {2, 3} |-> 0]` or a
+  model value, is passed over. TLC does this for a tuple of another length in the set filter
+  it enumerates. In a quantifier, in `CHOOSE` and in a filter over a set such as `Seq(S)`, it
+  reports an error for any member that is not a pair, if it reaches it before the result is
+  decided. So with `S == {<<1>>, <<4, 5>>}`, `{<<p, q>> \in S : p = 4} = {<<4, 5>>}` passes in
+  TLC and `\E <<p, q>> \in S : p = 4` is an error. Whether a number, a set or a record with two
+  fields equals a pair is not specified, and a string is a tuple of characters (page 307)
+  whose values neither checker has, so both report an error.
+  `{e : <<p, q>> \in S}` and `[<<p, q>> \in S |-> e]` are defined over every member of `S`
+  (pages 301 and 304), and one that is not a pair leaves `p` and `q` unspecified: both report
+  an error there too, also when `e` does not use them, the function only at that point. Fixture:
+  `test_cases/should_pass/tuple_pattern_length.tla`.
 - Two functions, records or tuples that differ in a part of comparable kinds are unequal,
   whatever the other parts are (page 303), and so are two sets when one has a member that
   differs in this way from every member of the other, because equal sets have the same
@@ -220,9 +233,9 @@ Two kept differences have no corpus case:
   reports an error when it reaches a part it cannot compare first: writing the fields of a
   record in another order changes its answer. Fixtures:
   `test_cases/should_pass/equality_kinds_missed_tuple_order.tla` and
-  `equality_kinds_missed_model_value_order.tla`. A membership test that misses, with a
-  member it cannot compare, is not covered, and neither is `{1, "a"} = {1}`: they are errors
-  in any order (#491).
+  `equality_kinds_missed_model_value_order.tla`. Where no comparable part decides, as in
+  `{1, "a"} = {1}` or a membership test that misses with a member it cannot compare, the
+  answer depends on whether `1 = "a"`, and both report an error in any order.
 
 ## Adding a corpus
 

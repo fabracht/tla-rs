@@ -93,15 +93,6 @@ pub(crate) fn unbounded_domain(set: &Arc<BTreeSet<Value>>) -> Option<IntDomain> 
     bounded_set_kind(set).map(BoundedSet::domain)
 }
 
-/// `subset \subseteq set`, decided against `Nat` or `Int` when `set` is one of
-/// the bounded sets.
-pub(crate) fn is_subset_of(subset: &BTreeSet<Value>, set: &Arc<BTreeSet<Value>>) -> bool {
-    match unbounded_domain(set) {
-        Some(domain) => subset.iter().all(|value| domain.contains(value)),
-        None => subset.is_subset(set),
-    }
-}
-
 thread_local! {
     static ENUMERATED: Cell<Option<BoundedSet>> = const { Cell::new(None) };
 }
@@ -145,6 +136,7 @@ pub fn bounded_integer_warnings() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::compare::is_subset;
 
     fn bounded(set: Value) -> Arc<BTreeSet<Value>> {
         let Value::Set(set) = set else {
@@ -171,9 +163,9 @@ mod tests {
         let int = bounded(bounded_int());
         let large: BTreeSet<Value> = [Value::Int(1), Value::Int(1000)].into();
         let negative: BTreeSet<Value> = [Value::Int(-1000)].into();
-        assert!(is_subset_of(&large, &nat));
-        assert!(!is_subset_of(&negative, &nat));
-        assert!(is_subset_of(&negative, &int));
+        assert!(matches!(is_subset(&large, &nat), Ok(true)));
+        assert!(matches!(is_subset(&negative, &nat), Ok(false)));
+        assert!(matches!(is_subset(&negative, &int), Ok(true)));
     }
 
     #[test]
@@ -182,7 +174,7 @@ mod tests {
         let written: Arc<BTreeSet<Value>> = Arc::new((0..=BOUND).map(Value::Int).collect());
         assert_eq!(unbounded_domain(&written), None);
         let large: BTreeSet<Value> = [Value::Int(1000)].into();
-        assert!(!is_subset_of(&large, &written));
+        assert!(matches!(is_subset(&large, &written), Ok(false)));
         note_enumeration(&written);
         assert!(bounded_integer_warnings().is_empty());
     }

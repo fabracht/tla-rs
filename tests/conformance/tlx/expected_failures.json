@@ -797,22 +797,6 @@
   "issue": 440
  },
  {
-  "id": "SN21",
-  "tlc": "error",
-  "observed": "violation deadlock",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
-  "issue": 491
- },
- {
-  "id": "SN22",
-  "tlc": "error",
-  "observed": "violation deadlock",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
-  "issue": 491
- },
- {
   "id": "SN3",
   "tlc": "pass 4",
   "observed": "error",

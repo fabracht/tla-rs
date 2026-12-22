@@ -5,23 +5,27 @@
 //! record or function) only with a function; any other pair is an error, except
 //! that a model value compares unequal with anything.
 //!
-//! TLC compares the parts of two sets or functions in an order this checker does
-//! not know (it orders strings by their first use in the run), and stops at the
-//! first pair that differs. So the error is raised only when no order could find
-//! the values unequal first: sets of different sizes, functions on different
-//! domains (unless every element of one domain's difference is incomparable with
-//! every element of the other's) and records with different fields are unequal;
-//! two sets of the same size give the error only when every member of one's
-//! difference is incomparable with every member of the other's; two functions on
-//! the same domain only when every pair of differing values is. Such a comparison
-//! may miss an error TLC reports, never report one TLC does not.
+//! So `1 = "a"` has no specified value, and neither has a comparison that depends
+//! on it: that is an error too. A comparison is unequal, not an error, when a
+//! difference between comparable values settles it. A tuple, record or function
+//! differs from another in an element of comparable kinds, or in its domain. A set
+//! differs from another when one of its members is comparable with every member of
+//! the other and equal to none, or when it holds more members, all comparable with
+//! each other and so different, than the other has. A value is outside a set when
+//! it is comparable with every member and equal to none.
+//!
+//! TLC compares the parts in an order this checker does not know (it orders strings
+//! by their first use in the run), and stops at the first pair that differs, so it
+//! also reports an error when it reaches an incomparable pair before the comparable
+//! difference. Two sets, functions or records it finds unequal are found unequal
+//! here.
 //!
 //! Values equal under `==` are equal in TLC too, so the kinds are only looked at
 //! once `==` has said the values differ.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
-use std::ops::Bound;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::error::{EvalError, Result};
@@ -174,10 +178,10 @@ pub(crate) fn matches_tuple(
     }
 }
 
-/// `value \in set` for an enumerated set. On a miss, TLC's error only when
-/// `value` cannot be compared with any member: a member it is unequal to decides
-/// FALSE, whatever order the members are searched in. The bounded `Nat` and
-/// `Int` of the run are tested as the infinite sets they stand for.
+/// `value \in set` for an enumerated set. On a miss, TLC's error when `value`
+/// cannot be compared with some member: whether they are equal is not specified,
+/// and TLC compares `value` with every member before it finds a miss. The bounded
+/// `Nat` and `Int` of the run are tested as the infinite sets they stand for.
 pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
     if let Some(domain) = super::bounded_integers::unbounded_domain(set) {
         return infinite_set_contains(domain, value);
@@ -185,27 +189,18 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     if set.contains(value) {
         return Ok(true);
     }
-    let below = set.range::<Value, _>(..value).next_back();
-    let above = set
-        .range::<Value, _>((Bound::Excluded(value), Bound::Unbounded))
-        .next();
-    if below
-        .into_iter()
-        .chain(above)
-        .any(|member| mismatch(member, value, false).is_none())
-    {
-        return Ok(false);
-    }
-    if set
-        .iter()
-        .any(|member| mismatch(member, value, false).is_none())
-    {
-        return Ok(false);
-    }
-    match set.first().and_then(|member| mismatch(member, value, true)) {
+    match incomparable_member(value, set).and_then(|member| mismatch(member, value, true)) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
+}
+
+/// `subset \subseteq set` for enumerated sets: a member definitely outside `set`
+/// decides FALSE, otherwise one that cannot be compared with a member is an error.
+pub(crate) fn is_subset(subset: &BTreeSet<Value>, set: &Arc<BTreeSet<Value>>) -> Result<bool> {
+    lenient_membership(|| {
+        every_part_contained(subset.iter().map(|member| set_contains(set, member)))
+    })
 }
 
 /// Whether every part of a value is in its set, as `[a : S, b : T]`, `[D -> R]`,
@@ -283,8 +278,8 @@ pub(crate) fn not_in_interval(value: &Value, lo: i64, hi: i64) -> EvalError {
     ))
 }
 
-/// TLC's error when no order of comparing the parts of `left` and `right` finds
-/// them unequal, given `left != right`; `None` when they are unequal. Without
+/// The error of comparing `left` and `right`, given `left != right`, when whether
+/// they are equal is not specified; `None` when they are unequal. Without
 /// `describe` the error is an empty message, so a search over many pairs formats
 /// only the one it reports.
 fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
@@ -361,15 +356,6 @@ enum Kind {
     Function,
 }
 
-const KINDS: [Kind; 6] = [
-    Kind::Bool,
-    Kind::Int,
-    Kind::Str,
-    Kind::Model,
-    Kind::Set,
-    Kind::Function,
-];
-
 fn kind(value: &Value) -> Kind {
     match value {
         Value::Bool(_) => Kind::Bool,
@@ -392,33 +378,171 @@ fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
     }
 }
 
+/// The kind of every member of `set`, when they are all booleans, integers,
+/// strings or model values, which `Value`'s order groups by kind.
+fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
+    let (first, last) = (kind(set.first()?), kind(set.last()?));
+    let atom = matches!(first, Kind::Bool | Kind::Int | Kind::Str | Kind::Model);
+    (atom && first == last).then_some(first)
+}
+
+/// A set with more members is searched through its order.
+const SCANNED_MEMBERS: usize = 32;
+
+/// The first member of `set` that `value`, which is not in it, cannot be compared
+/// with.
+fn incomparable_member<'a>(value: &Value, set: &'a BTreeSet<Value>) -> Option<&'a Value> {
+    let incomparable = |member: &&Value| mismatch(member, value, false).is_some();
+    match atom_kind(set).map(|atom| kinds_incomparable(kind(value), atom)) {
+        Some(Some(false)) => None,
+        Some(Some(true)) => set.first(),
+        _ if set.len() <= SCANNED_MEMBERS => set.iter().find(incomparable),
+        _ => match (value, set.first(), set.last()) {
+            (Value::Tuple(parts), Some(Value::Tuple(_)), Some(Value::Tuple(_))) => {
+                incomparable_in_order(set, value, parts.as_ref())
+            }
+            (Value::Record(fields), Some(Value::Record(_)), Some(Value::Record(_))) => {
+                incomparable_in_order(set, value, fields.as_ref())
+            }
+            _ => set.iter().find(incomparable),
+        },
+    }
+}
+
+/// The parts of a tuple or record in the order `Value` compares them.
+trait OrderedParts {
+    fn parts(&self) -> impl Iterator<Item = &Value>;
+    /// The first `count` parts of `self`, followed by `part` in place of the next.
+    fn with_part(&self, count: usize, part: Value) -> Value;
+    /// The part of `member` at `index`, when the parts before it and its field are
+    /// those of `self`.
+    fn part_after_same<'a>(&self, member: &'a Value, index: usize) -> Option<&'a Value>;
+}
+
+impl OrderedParts for Vec<Value> {
+    fn parts(&self) -> impl Iterator<Item = &Value> {
+        self.iter()
+    }
+
+    fn with_part(&self, count: usize, part: Value) -> Value {
+        Value::Tuple(Arc::new(
+            self.iter().take(count).cloned().chain([part]).collect(),
+        ))
+    }
+
+    fn part_after_same<'a>(&self, member: &'a Value, index: usize) -> Option<&'a Value> {
+        match member {
+            Value::Tuple(parts) if parts.get(..index) == self.get(..index) => parts.get(index),
+            _ => None,
+        }
+    }
+}
+
+impl OrderedParts for BTreeMap<Arc<str>, Value> {
+    fn parts(&self) -> impl Iterator<Item = &Value> {
+        self.values()
+    }
+
+    fn with_part(&self, count: usize, part: Value) -> Value {
+        let same = self
+            .iter()
+            .take(count)
+            .map(|(field, value)| (field.clone(), value.clone()));
+        let next = self.keys().nth(count).map(|field| (field.clone(), part));
+        Value::Record(Arc::new(same.chain(next).collect()))
+    }
+
+    fn part_after_same<'a>(&self, member: &'a Value, index: usize) -> Option<&'a Value> {
+        let Value::Record(fields) = member else {
+            return None;
+        };
+        let (field, part) = fields.iter().nth(index)?;
+        (self.keys().nth(index) == Some(field)
+            && fields.iter().take(index).eq(self.iter().take(index)))
+        .then_some(part)
+    }
+}
+
+/// `incomparable_member` in a set of tuples or of records. Members that agree with
+/// `value` up to a part are next to each other, ordered by the kind of that part.
+/// Where all of them hold an atom comparable with an atom of `value`, those that
+/// differ there are different values, and only the ones equal there are left to
+/// search. Otherwise the members that agree so far are compared one by one.
+fn incomparable_in_order<'a>(
+    set: &'a BTreeSet<Value>,
+    value: &Value,
+    ordered: &impl OrderedParts,
+) -> Option<&'a Value> {
+    for (index, part) in ordered.parts().enumerate() {
+        let agreeing = |from: Value| {
+            set.range(ordered.with_part(index, from)..)
+                .map_while(move |member| {
+                    ordered
+                        .part_after_same(member, index)
+                        .map(|other| (member, other))
+                })
+        };
+        let least = Value::Bool(false);
+        let after_kind = match part {
+            Value::Bool(_) => Some(Value::Int(i64::MIN)),
+            Value::Int(_) => Some(Value::Str("".into())),
+            Value::Str(_) | Value::Model(_) => Some(Value::set(BTreeSet::new())),
+            _ => None,
+        };
+        let all_comparable = after_kind.is_some_and(|after| {
+            let first = agreeing(least.clone()).next();
+            first
+                .is_none_or(|(_, other)| kinds_incomparable(kind(part), kind(other)) == Some(false))
+                && agreeing(after).next().is_none()
+        });
+        if !all_comparable {
+            return agreeing(least)
+                .map(|(member, _)| member)
+                .find(|member| mismatch(member, value, false).is_some());
+        }
+    }
+    None
+}
+
+/// Whether the members of `set` are all comparable, and so different values.
+fn members_all_differ(set: &BTreeSet<Value>) -> bool {
+    set.iter().enumerate().all(|(index, member)| {
+        set.iter()
+            .skip(index + 1)
+            .all(|other| mismatch(member, other, false).is_none())
+    })
+}
+
 fn sets_mismatch(
     left: &BTreeSet<Value>,
     right: &BTreeSet<Value>,
     describe: bool,
 ) -> Option<String> {
-    if left.len() != right.len() {
+    let larger = match left.len().cmp(&right.len()) {
+        Ordering::Less => Some(right),
+        Ordering::Equal => None,
+        Ordering::Greater => Some(left),
+    };
+    if larger.is_some_and(|set| atom_kind(set).is_some()) {
         return None;
     }
-    let left_only: Vec<&Value> = left.difference(right).collect();
-    let right_only: Vec<&Value> = right.difference(left).collect();
-    let present = |values: &[&Value], wanted: Kind| values.iter().any(|v| kind(v) == wanted);
-    for left_kind in KINDS.into_iter().filter(|k| present(&left_only, *k)) {
-        for right_kind in KINDS.into_iter().filter(|k| present(&right_only, *k)) {
-            match kinds_incomparable(left_kind, right_kind) {
-                Some(true) => {}
-                Some(false) => return None,
-                None => {
-                    for l in left_only.iter().filter(|v| kind(v) == left_kind) {
-                        for r in right_only.iter().filter(|v| kind(v) == right_kind) {
-                            mismatch(l, r, false)?;
-                        }
-                    }
-                }
-            }
+    let has_comparable_difference = |set: &BTreeSet<Value>, other: &BTreeSet<Value>| {
+        set.difference(other)
+            .any(|member| incomparable_member(member, other).is_none())
+    };
+    if has_comparable_difference(left, right)
+        || has_comparable_difference(right, left)
+        || larger.is_some_and(members_all_differ)
+    {
+        return None;
+    }
+    match left.difference(right).next() {
+        Some(member) => mismatch(member, incomparable_member(member, right)?, describe),
+        None => {
+            let member = right.difference(left).next()?;
+            mismatch(incomparable_member(member, left)?, member, describe)
         }
     }
-    mismatch(left_only.first()?, right_only.first()?, describe)
 }
 
 pub(crate) fn set_values_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> Result<bool> {
@@ -474,24 +598,108 @@ fn functions_mismatch(left: &Value, right: &Value, describe: bool) -> Option<Str
         }
         _ => {
             let (l, r) = (function_entries(left), function_entries(right));
-            if l.len() != r.len() {
-                return None;
-            }
             if l.iter().map(|(k, _)| k).eq(r.iter().map(|(k, _)| k)) {
                 return every_difference_mismatches(
                     l.iter().zip(&r).map(|((_, lv), (_, rv))| (*lv, *rv)),
                     describe,
                 );
             }
-            let only_in =
-                |entries: &[(Value, &Value)], other: &[(Value, &Value)]| -> BTreeSet<Value> {
-                    entries
-                        .iter()
-                        .filter(|(k, _)| other.binary_search_by(|(o, _)| o.cmp(k)).is_err())
-                        .map(|(k, _)| k.clone())
-                        .collect()
-                };
-            sets_mismatch(&only_in(&l, &r), &only_in(&r, &l), describe)
+            let domain = |entries: &[(Value, &Value)]| -> BTreeSet<Value> {
+                entries.iter().map(|(key, _)| key.clone()).collect()
+            };
+            sets_mismatch(&domain(&l), &domain(&r), describe)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choices() -> Vec<Value> {
+        vec![
+            Value::Bool(true),
+            Value::Int(1),
+            Value::Int(2),
+            Value::Str("a".into()),
+            Value::Str("b".into()),
+            Value::Model("m".into()),
+            Value::set(BTreeSet::from([Value::Int(1)])),
+            Value::set(BTreeSet::from([Value::Str("a".into())])),
+        ]
+    }
+
+    fn tuples() -> Vec<Value> {
+        let triples = choices().into_iter().flat_map(|a| {
+            choices().into_iter().flat_map(move |b| {
+                let a = a.clone();
+                [Value::Int(1), Value::Str("a".into())]
+                    .into_iter()
+                    .map(move |c| Value::Tuple(Arc::new(vec![a.clone(), b.clone(), c])))
+            })
+        });
+        let shorter = choices()
+            .into_iter()
+            .map(|a| Value::Tuple(Arc::new(vec![a])));
+        triples.chain(shorter).collect()
+    }
+
+    fn records() -> Vec<Value> {
+        let names: [[&str; 2]; 3] = [["f", "g"], ["f", "h"], ["e", "g"]];
+        names
+            .into_iter()
+            .flat_map(|[first, second]| {
+                choices().into_iter().flat_map(move |a| {
+                    choices().into_iter().map(move |b| {
+                        Value::Record(Arc::new(BTreeMap::from([
+                            (first.into(), a.clone()),
+                            (second.into(), b),
+                        ])))
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// Every set tried holds the values left by dropping some of them, in several
+    /// patterns, so that the members around `value` hold parts of one or many kinds.
+    #[test]
+    fn a_search_through_the_order_finds_what_comparing_every_member_finds() {
+        for values in [tuples(), records()] {
+            for value in &values {
+                for step in 1..=3 {
+                    for skipped_kind in [None, Some(Kind::Bool), Some(Kind::Str), Some(Kind::Set)] {
+                        let set: BTreeSet<Value> = values
+                            .iter()
+                            .filter(|member| *member != value)
+                            .filter(|member| match member {
+                                Value::Tuple(parts) => {
+                                    parts.iter().all(|part| Some(kind(part)) != skipped_kind)
+                                }
+                                Value::Record(fields) => {
+                                    fields.values().all(|part| Some(kind(part)) != skipped_kind)
+                                }
+                                _ => true,
+                            })
+                            .step_by(step)
+                            .cloned()
+                            .collect();
+                        let compared = set
+                            .iter()
+                            .find(|member| mismatch(member, value, false).is_some());
+                        let found = match value {
+                            Value::Tuple(parts) => {
+                                incomparable_in_order(&set, value, parts.as_ref())
+                            }
+                            Value::Record(fields) => {
+                                incomparable_in_order(&set, value, fields.as_ref())
+                            }
+                            _ => compared,
+                        };
+                        assert_eq!(found, compared, "{value:?} in {set:?}");
+                    }
+                }
+            }
         }
     }
 }
