@@ -1,5 +1,6 @@
 //! Sets and functions built from an infinite set, held as the parts they are
-//! built from.
+//! built from. A set of functions between finite sets that has too many elements
+//! to list is held in the same way.
 //!
 //! `{n \in Nat : P}`, `SUBSET Nat` or `[n \in Nat |-> e]` has no finite list of
 //! elements, so its value is its parts: the values of the sets it is built from
@@ -44,7 +45,8 @@ impl PartialEq for Closure {
     }
 }
 
-/// A set built from an infinite set, by the operator that builds it.
+/// A set built from an infinite set, by the operator that builds it, or a set of
+/// functions that is too large to list.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LazySet {
     /// `Seq(S)`
@@ -197,13 +199,22 @@ pub fn is_infinite_set(value: &Value) -> bool {
     }
 }
 
-/// The infinite set `value` is or is built from, as an error names it.
-pub fn infinite_part(value: &Value) -> Option<String> {
+/// The set without a list of elements that `value` is or is built from, as an
+/// error names it.
+pub fn unlisted_part(value: &Value) -> Option<String> {
     match value {
-        Value::IntSet(_) | Value::InfiniteSet(_) => Some(format_value(value)),
-        Value::LazySet(set) => one_level(|| set.parts().into_iter().find_map(infinite_part))
-            .or_else(|| Some(format_value(value))),
-        Value::LazyFn(function) => infinite_part(&function.domain),
+        Value::IntSet(_) | Value::InfiniteSet(_) => {
+            Some(format!("the infinite set {}", format_value(value)))
+        }
+        Value::LazySet(set) => one_level(|| set.parts().into_iter().find_map(unlisted_part))
+            .or_else(|| {
+                let shown = format_value(value);
+                Some(match set.is_infinite() {
+                    true => format!("the infinite set {shown}"),
+                    false => format!("the set {shown}, which is too large to enumerate"),
+                })
+            }),
+        Value::LazyFn(function) => unlisted_part(&function.domain),
         _ => None,
     }
 }
@@ -275,7 +286,7 @@ fn undecided_between(left: &Value, right: &Value) -> Option<String> {
         _ => is_set(left) && is_set(right),
     };
     undecided
-        .then(|| infinite_part(left).or_else(|| infinite_part(right)))
+        .then(|| unlisted_part(left).or_else(|| unlisted_part(right)))
         .flatten()
 }
 

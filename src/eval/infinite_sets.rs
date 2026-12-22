@@ -32,9 +32,13 @@ use crate::ast::{Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
 use crate::lazy_value::{
-    Closure, LazyFunction, LazySet, infinite_part, is_infinite_set, lazy_part, one_level,
+    Closure, LazyFunction, LazySet, is_infinite_set, lazy_part, one_level, unlisted_part,
     without_noting,
 };
+
+/// The most functions `[S -> T]` lists: a set of more would take the memory of the
+/// machine, and is held by its parts like an infinite one.
+const MAX_LISTED_FUNCTIONS: usize = 1 << 24;
 
 /// The most elements a product or function set lists as witnesses.
 const MAX_WITNESSES: usize = 20_000;
@@ -55,38 +59,35 @@ fn is_empty(value: &Value) -> bool {
     matches!(value, Value::Set(elements) if elements.is_empty())
 }
 
-/// The error for `question`, which only every element of the infinite set
-/// `infinite` could answer.
-pub(crate) fn undecided(question: &str, infinite: &str) -> EvalError {
+/// The error for `question`, which only every element of `unlisted`, a set as
+/// [`unlisted_part`] names it, could answer.
+pub(crate) fn undecided(question: &str, unlisted: &str) -> EvalError {
     EvalError::Undecided {
-        message: format!(
-            "cannot decide {question}: that needs every element of the infinite set {infinite}"
-        ),
+        message: format!("cannot decide {question}: that needs every element of {unlisted}"),
         span: None,
     }
 }
 
 fn undecided_about(question: &str, values: &[&Value]) -> EvalError {
-    let infinite = values.iter().find_map(|value| infinite_part(value));
-    undecided(question, &infinite.unwrap_or_default())
+    let unlisted = values.iter().find_map(|value| unlisted_part(value));
+    undecided(question, &unlisted.unwrap_or_default())
 }
 
 /// The error for enumerating `set`.
 pub(crate) fn not_enumerable(set: &Value) -> EvalError {
+    let unlisted = unlisted_part(set).unwrap_or_default();
     let shown = format_value(set);
-    EvalError::domain_error(match (set, infinite_part(set)) {
-        (Value::LazySet(_), Some(name)) if name != shown => {
-            format!("cannot enumerate {shown}, which is built from the infinite set {name}")
-        }
-        _ => format!("cannot enumerate the infinite set {shown}"),
+    EvalError::domain_error(match unlisted.contains(&shown) {
+        true => format!("cannot enumerate {unlisted}"),
+        false => format!("cannot enumerate {shown}, which is built from {unlisted}"),
     })
 }
 
 /// The error for a value that needs every point of the lazy function `function`.
 pub(crate) fn function_not_enumerable(function: &LazyFunction) -> EvalError {
-    let name = infinite_part(&function.domain).unwrap_or_default();
+    let name = unlisted_part(&function.domain).unwrap_or_default();
     EvalError::domain_error(format!(
-        "cannot enumerate the function {function}: its domain is built from the infinite set {name}"
+        "cannot enumerate the function {function}: its domain is built from {name}"
     ))
 }
 
@@ -96,9 +97,9 @@ pub(crate) fn state_value(holder: &str, value: Value) -> Result<Value> {
     let Some(held) = lazy_part(&value) else {
         return Ok(value);
     };
-    let name = infinite_part(held).unwrap_or_default();
+    let name = unlisted_part(held).unwrap_or_default();
     Err(EvalError::domain_error(format!(
-        "{holder} holds {}, built from the infinite set {name}: states are compared by \
+        "{holder} holds {}, built from {name}: states are compared by \
          their values, and only its elements could tell two such values apart",
         format_value(held)
     )))
@@ -378,8 +379,8 @@ pub(crate) fn records(fields: Vec<(Arc<str>, Value)>) -> Result<Value> {
     Ok(Value::set(records.into_iter().map(Value::record).collect()))
 }
 
-/// `[domain -> codomain]`: listed when both sets are, and when one of them being
-/// empty decides it.
+/// `[domain -> codomain]`: listed when both sets are and there are at most
+/// [`MAX_LISTED_FUNCTIONS`] functions, and when one of them being empty decides it.
 pub(crate) fn functions(domain: Value, codomain: Value) -> Result<Value> {
     sets_or_error(&domain, &codomain)?;
     if is_empty(&domain) {
@@ -389,11 +390,18 @@ pub(crate) fn functions(domain: Value, codomain: Value) -> Result<Value> {
         return Ok(Value::set(BTreeSet::new()));
     }
     match (domain, codomain) {
-        (Value::Set(domain), Value::Set(codomain)) => {
+        (Value::Set(domain), Value::Set(codomain))
+            if function_count(domain.len(), codomain.len())
+                .is_some_and(|count| count <= MAX_LISTED_FUNCTIONS) =>
+        {
             Ok(Value::set(maps(domain.as_ref(), codomain.as_ref())))
         }
         (domain, codomain) => Ok(LazySet::Functions(domain, codomain).into_value()),
     }
+}
+
+fn function_count(domain: usize, codomain: usize) -> Option<usize> {
+    codomain.checked_pow(u32::try_from(domain).ok()?)
 }
 
 fn maps(domain: &BTreeSet<Value>, codomain: &BTreeSet<Value>) -> BTreeSet<Value> {
@@ -499,7 +507,14 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
         }
         LazySet::Functions(Value::Set(domain), codomain) => {
             let codomain = elements(codomain, listing)?;
-            if too_many(&vec![codomain.len(); domain.len()]) {
+            let count = function_count(domain.len(), codomain.len());
+            if listing == Listing::Witnesses && count.is_none_or(|count| count > MAX_WITNESSES) {
+                return Ok(codomain
+                    .iter()
+                    .flat_map(|value| maps(domain, &BTreeSet::from([value.clone()])))
+                    .collect());
+            }
+            if count.is_none_or(|count| count > MAX_LISTED_FUNCTIONS) {
                 return Err(not_enumerable(set));
             }
             Ok(maps(domain, &codomain))
@@ -781,7 +796,7 @@ pub(crate) fn size(set: &Value) -> Option<usize> {
             LazySet::Functions(domain, codomain) => match size(codomain)? {
                 0 => is_infinite_set(domain).then_some(0),
                 1 => Some(1),
-                images => images.checked_pow(u32::try_from(size(domain)?).ok()?),
+                images => function_count(size(domain)?, images),
             },
             LazySet::Product(sets) => sets
                 .iter()
@@ -934,6 +949,11 @@ pub(crate) fn sets_equal(left: &Value, right: &Value) -> Result<bool> {
     }
     let finite = |value: &Value| matches!(value, Value::Set(_));
     if (is_infinite_set(left) && finite(right)) || (finite(left) && is_infinite_set(right)) {
+        return Ok(false);
+    }
+    if let (Some(left), Some(right)) = (size(left), size(right))
+        && left != right
+    {
         return Ok(false);
     }
     if !finite(left) && !finite(right) && included(left, right)? && included(right, left)? {
@@ -1099,7 +1119,28 @@ mod tests {
         assert!(value_contains(&left, &Value::Int(1_000_000)).expect("a verdict"));
         assert!(!value_contains(&left, &Value::Int(500)).expect("a verdict"));
         assert!(is_infinite_set(&left));
-        assert_eq!(infinite_part(&left).as_deref(), Some("Nat"));
+        assert_eq!(
+            unlisted_part(&left).as_deref(),
+            Some("the infinite set Nat")
+        );
+    }
+
+    #[test]
+    fn a_set_of_too_many_functions_is_held_by_its_parts() {
+        for (source, expected) in [
+            (r"[i \in 1..20 |-> i] \in [1..20 -> 1..20]", true),
+            (r"[i \in 1..20 |-> i] \in [1..20 -> 1..19]", false),
+            (r"[1..20 -> 1..20] = [1..20 -> 1..20]", true),
+            (r"[1..20 -> 1..20] \subseteq [1..20 -> Nat]", true),
+            (r"[1..20 -> 1..20] # {}", true),
+            (r"IsFiniteSet([1..10 -> 1..20])", true),
+            (r"Cardinality([1..10 -> 1..20]) = 20^10", true),
+            (r"[1..3 -> 1..2] = [1..3 -> {1, 2}]", true),
+        ] {
+            assert_eq!(holds(source), Ok(expected), "{source}");
+        }
+        let error = holds(r"\E f \in [1..20 -> 1..20] : f[1] = 1").expect_err("no list");
+        assert!(error.contains("too large to enumerate"), "{error}");
     }
 
     #[test]
