@@ -122,23 +122,6 @@ fn standard_module_source(path: &Path) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
-/// The text of the module at `path`: a file, a standard module, or a module
-/// written after the root module, that [`ModuleRegistry::find_module`]
-/// resolved to its source.
-fn read_module_source(path: &Path) -> std::io::Result<String> {
-    if let Some(source) = standard_module_source(path) {
-        return Ok(source.to_string());
-    }
-    let root = root_file(path);
-    if root == path {
-        return std::fs::read_to_string(path);
-    }
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .and_then(|name| trailing_module_source(name, root))
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
-}
-
 /// The root file of a module path: the file itself, or for a module written
 /// after the root module, named by the root's path followed by `Name.tla`, the
 /// root's path.
@@ -148,23 +131,41 @@ fn root_file(path: &Path) -> &Path {
         .unwrap_or(path)
 }
 
-/// The text of module `name`, written after the root module in the root file
-/// `root_path` ([`crate::lexer::trailing_modules`]), with everything before its
-/// header blanked byte for byte and line for line, so that its spans and error
-/// lines are those of the file; `None` when the file holds no such module.
-fn trailing_module_source(name: &str, root_path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(root_path).ok()?;
-    let (_, start) = crate::lexer::trailing_modules(&content)
-        .into_iter()
-        .find(|(module, _)| &**module == name)?;
-    let blanked: String = content[..start]
-        .bytes()
-        .map(|byte| match byte {
-            b'\n' => '\n',
-            _ => ' ',
-        })
-        .collect();
-    Some(blanked + &content[start..])
+/// A root file's text with the modules written after its root module
+/// ([`crate::lexer::trailing_modules`]), read and listed once per registry.
+struct TrailingFile {
+    content: String,
+    modules: Vec<(Arc<str>, usize)>,
+}
+
+impl TrailingFile {
+    fn read(root_path: &Path) -> Option<Self> {
+        let content = std::fs::read_to_string(root_path).ok()?;
+        let modules = crate::lexer::trailing_modules(&content);
+        Some(Self { content, modules })
+    }
+
+    fn header(&self, name: &str) -> Option<usize> {
+        self.modules
+            .iter()
+            .find(|(module, _)| &**module == name)
+            .map(|(_, start)| *start)
+    }
+
+    /// The text of module `name` with everything before its header blanked
+    /// byte for byte and line for line, so that its spans and error lines are
+    /// those of the file.
+    fn source(&self, name: &str) -> Option<String> {
+        let start = self.header(name)?;
+        let blanked: String = self.content[..start]
+            .bytes()
+            .map(|byte| match byte {
+                b'\n' => '\n',
+                _ => ' ',
+            })
+            .collect();
+        Some(blanked + &self.content[start..])
+    }
 }
 
 /// A module's text parsed with the cfg's operator substitutions and the infix
@@ -318,6 +319,7 @@ pub struct ModuleRegistry {
     overrides: parser::OperatorOverrides,
     selections: BTreeSet<Selection>,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
+    trailing_files: RefCell<BTreeMap<PathBuf, Option<Arc<TrailingFile>>>>,
 }
 
 /// The definitions of a loaded module that a cfg substitution replaces, as an
@@ -346,6 +348,7 @@ impl ModuleRegistry {
             overrides,
             selections: BTreeSet::new(),
             written: BTreeMap::new(),
+            trailing_files: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -363,6 +366,34 @@ impl ModuleRegistry {
             .flat_map(|module| module.selections.iter())
     }
 
+    /// The modules written after the root module of `root`, read from the file
+    /// the first time they are asked for.
+    fn trailing_file(&self, root: &Path) -> Option<Arc<TrailingFile>> {
+        self.trailing_files
+            .borrow_mut()
+            .entry(root.to_path_buf())
+            .or_insert_with(|| TrailingFile::read(root).map(Arc::new))
+            .clone()
+    }
+
+    /// The text of the module at `path`: a file, a standard module, or a module
+    /// written after the root module, that [`ModuleRegistry::find_module`]
+    /// resolved to its source.
+    fn module_source(&self, path: &Path) -> std::io::Result<String> {
+        if let Some(source) = standard_module_source(path) {
+            return Ok(source.to_string());
+        }
+        let root = root_file(path);
+        if root == path {
+            return std::fs::read_to_string(path);
+        }
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .zip(self.trailing_file(root))
+            .and_then(|(name, file)| file.source(name))
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+    }
+
     pub fn add_search_path(&mut self, path: PathBuf) {
         self.search_paths.push(path);
     }
@@ -375,7 +406,8 @@ impl ModuleRegistry {
         }
 
         let file_path = self.find_module(&name, base_path)?;
-        let content = read_module_source(&file_path)
+        let content = self
+            .module_source(&file_path)
             .map_err(|e| ModuleError::IoError(format!("{}: {}", file_path.display(), e)))?;
 
         let file: Arc<str> = file_path.display().to_string().into();
@@ -407,7 +439,7 @@ impl ModuleRegistry {
     /// module `base_path` or on a search path, then a standard module, then a
     /// module written after the root module in the root's file, the order in
     /// which TLC resolves a name. The last is named by the root's path followed
-    /// by `name.tla`, which [`read_module_source`] reads.
+    /// by `name.tla`, which [`ModuleRegistry::module_source`] reads.
     fn find_module(&self, name: &str, base_path: &Path) -> Result<PathBuf, ModuleError> {
         let filename = format!("{}.tla", name);
         let root = root_file(base_path);
@@ -429,7 +461,8 @@ impl ModuleRegistry {
             return Ok(standard);
         }
 
-        trailing_module_source(name, root)
+        self.trailing_file(root)
+            .and_then(|file| file.header(name))
             .map(|_| root.join(&filename))
             .ok_or_else(|| ModuleError::NotFound(name.into()))
     }
@@ -449,12 +482,16 @@ impl ModuleRegistry {
         let source_path = self
             .find_module(name, base_path)
             .map_err(|error| error.describe(name))?;
+        let content = self
+            .module_source(&source_path)
+            .map_err(|error| format!("{}: {error}", source_path.display()))?;
         let module = self
             .modules
             .get(name)
             .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(name))?;
         let (reparsed, _) = reparse_with_infix_symbols(
             module,
+            &content,
             &self.overrides,
             &self.selections,
             base_path,
@@ -518,7 +555,8 @@ impl ModuleRegistry {
                 (overridden.clone(), replacements)
             })
             .collect();
-        let content = read_module_source(source_path)
+        let content = self
+            .module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         let (mut written, _) =
             parse_module_source(&content, &uses_only, &BTreeSet::new(), &self.selections)
@@ -713,10 +751,11 @@ fn locate_unparsed(spec: &mut Spec, file: &Arc<str>) {
     }
 }
 
-/// `spec` parsed again from `source_path` with its uses of the built-in infix
-/// `symbols` applying the definitions it extends.
+/// `spec` parsed again from its text `content`, read from `source_path`, with
+/// its uses of the built-in infix `symbols` applying the definitions it extends.
 fn reparse_with_infix_symbols(
     spec: &Spec,
+    content: &str,
     overrides: &parser::OperatorOverrides,
     selections: &BTreeSet<Selection>,
     spec_path: &Path,
@@ -724,9 +763,8 @@ fn reparse_with_infix_symbols(
     symbols: BTreeSet<Arc<str>>,
 ) -> Result<ParsedModule, String> {
     let file: Arc<str> = source_path.display().to_string().into();
-    let content = read_module_source(source_path).map_err(|e| format!("{file}: {e}"))?;
     let symbols = spec.infix_symbols.iter().cloned().chain(symbols).collect();
-    let (mut reparsed, warnings) = parse_module_source(&content, overrides, &symbols, selections)
+    let (mut reparsed, warnings) = parse_module_source(content, overrides, &symbols, selections)
         .map_err(|e| format!("{file}: {e}"))?;
     reparsed.operator_overrides = spec.operator_overrides.clone();
     for (selection, site) in &spec.selections {
@@ -783,9 +821,9 @@ fn reject_slash_out_of_scope(
     if !spec.slash_uses.defined && !closure.iter().any(|(_, uses)| uses.defined) {
         return Ok(());
     }
-    let located = |path: &Path, span: crate::span::Span| {
+    let located = |registry: &ModuleRegistry, path: &Path, span: crate::span::Span| {
         let file = path.display().to_string();
-        let location = match read_module_source(path) {
+        let location = match registry.module_source(path) {
             Ok(content) => {
                 let (line, column) = crate::source::Source::new(file.as_str(), content.as_str())
                     .line_char_col(span.start);
@@ -796,7 +834,7 @@ fn reject_slash_out_of_scope(
         format!("{location}: {}", parser::SLASH_OUT_OF_SCOPE)
     };
     if let Some(span) = spec.slash_uses.integer_division {
-        return Err(located(source_path, span));
+        return Err(located(&resolver.registry, source_path, span));
     }
     for (name, uses) in &closure {
         let Some(span) = uses.integer_division else {
@@ -813,7 +851,9 @@ fn reject_slash_out_of_scope(
             .registry
             .find_module(name, source_path)
             .map_err(|error| error.describe(name))?;
-        return Err(ModuleError::ParseError(located(&path, span)).describe(name));
+        return Err(
+            ModuleError::ParseError(located(&resolver.registry, &path, span)).describe(name),
+        );
     }
     Ok(())
 }
@@ -909,8 +949,13 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     .cloned()
     .collect();
     if !inherited.is_empty() {
+        let content = resolver
+            .registry
+            .module_source(source_path)
+            .map_err(|error| format!("{}: {error}", source_path.display()))?;
         let (reparsed, warnings) = reparse_with_infix_symbols(
             spec,
+            &content,
             &spec.operator_overrides,
             &BTreeSet::new(),
             spec_path,
@@ -1050,7 +1095,7 @@ fn declares_local(registry: &ModuleRegistry, module: &str, name: &str, spec_path
     let Ok(path) = registry.find_module(module, spec_path) else {
         return false;
     };
-    let Ok(content) = read_module_source(&path) else {
+    let Ok(content) = registry.module_source(&path) else {
         return false;
     };
     let Ok(tokens) = crate::lexer::Lexer::new(&content).tokenize() else {

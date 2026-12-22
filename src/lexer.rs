@@ -473,6 +473,7 @@ pub struct Lexer<'a> {
     module_ended: bool,
     nested_module_bounds: Vec<NestedModuleBound>,
     nested_module_names: BTreeSet<Arc<str>>,
+    after_separator: bool,
 }
 
 /// The offset of the first line that opens a module (`----` dashes, then
@@ -522,21 +523,22 @@ pub fn trailing_modules(input: &str) -> Vec<(Arc<str>, usize)> {
 }
 
 /// The first module header at or after `from` that is not inside a comment,
-/// by its name and the offset of its dashes: a line whose first non-blank text
-/// is four or more dashes followed by `MODULE` and the name, as the lexer opens
-/// a module.
+/// by its name and the offset of its dashes: four or more dashes, `MODULE`,
+/// the name and four or more dashes on one line ([`header_line_name`]), with
+/// only blanks or comments before them on that line.
 fn next_module_header(input: &str, from: usize) -> Option<(Arc<str>, usize)> {
     let mut depth = 0usize;
     let mut offset = from;
     for line in input[from..].split_inclusive('\n') {
-        let content = line.trim_start();
-        if depth == 0
-            && let Some(name) = header_line_name(content)
-        {
-            return Some((name.into(), offset + line.len() - content.len()));
-        }
+        let mut clean = true;
         let mut rest = line;
         while !rest.is_empty() {
+            if depth == 0
+                && clean
+                && let Some(name) = header_line_name(rest)
+            {
+                return Some((name.into(), offset + line.len() - rest.len()));
+            }
             if depth == 0 && rest.starts_with("\\*") {
                 break;
             }
@@ -548,6 +550,7 @@ fn next_module_header(input: &str, from: usize) -> Option<(Arc<str>, usize)> {
                 rest = &rest[2..];
             } else {
                 let skipped = rest.chars().next().map_or(1, char::len_utf8);
+                clean &= depth > 0 || rest[..skipped].trim().is_empty();
                 rest = &rest[skipped..];
             }
         }
@@ -556,20 +559,21 @@ fn next_module_header(input: &str, from: usize) -> Option<(Arc<str>, usize)> {
     None
 }
 
-/// The module a line opens when it starts with four or more dashes followed by
-/// `MODULE` and a name, the form the lexer opens a module on.
-fn header_line_name(content: &str) -> Option<&str> {
-    let rest = content.trim_start_matches('-');
-    if content.len() - rest.len() < 4 {
+/// The module that `text` opens when it starts with a header written in full
+/// on its line, as SANY's grammar requires one (`BeginModule`, the name, then a
+/// `SEPARATOR` of four or more dashes): `---- MODULE Name ----`.
+fn header_line_name(text: &str) -> Option<&str> {
+    let line = text.lines().next()?;
+    let rest = line.trim_start_matches('-');
+    if line.len() - rest.len() < 4 {
         return None;
     }
-    let mut words = rest
-        .lines()
-        .next()?
-        .split(|c: char| c == '-' || c.is_whitespace())
-        .filter(|word| !word.is_empty());
-    (words.next()? == "MODULE").then_some(())?;
-    words.next()
+    header_end(rest)?;
+    let after_keyword = rest.trim_start().strip_prefix("MODULE")?;
+    let name = after_keyword.trim_start();
+    (name.len() < after_keyword.len()).then_some(())?;
+    name.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
 }
 
 /// The length of a module header's rest after its opening dashes,
@@ -608,6 +612,7 @@ impl<'a> Lexer<'a> {
             module_ended: false,
             nested_module_bounds: Vec::new(),
             nested_module_names: BTreeSet::new(),
+            after_separator: false,
         }
     }
 
@@ -722,6 +727,7 @@ impl<'a> Lexer<'a> {
                     .filter(|&line_end| {
                         self.input[self.pos..line_end].split_whitespace().next() == Some("MODULE")
                     });
+                self.after_separator = module_line_end.is_none();
                 if let Some(line_end) = module_line_end {
                     self.open_modules += 1;
                     self.header_modules += 1;
@@ -946,7 +952,12 @@ impl<'a> Lexer<'a> {
         Ok(Spanned::new(token, Span::new(start, end)))
     }
 
+    /// The next token at the current position. A `MODULE` opens a module only
+    /// right after a separator line of four or more dashes, as in SANY's
+    /// `BeginModule`; elsewhere, as in a proof's `BY DEF MODULE M`, it is the
+    /// keyword alone.
     fn next_token_inner(&mut self) -> Result<Token, LexError> {
+        let separated = std::mem::take(&mut self.after_separator);
         if let Some(token) = self.unicode_operator() {
             return Ok(token);
         }
@@ -1291,7 +1302,9 @@ impl<'a> Lexer<'a> {
                 "TRUE" => Token::True,
                 "FALSE" => Token::False,
                 "MODULE" => {
-                    self.open_modules += 1;
+                    if separated {
+                        self.open_modules += 1;
+                    }
                     Token::Module
                 }
                 "EXTENDS" => Token::Extends,
@@ -1470,15 +1483,19 @@ mod tests {
                      ---- MODULE B ----\n(* a banner\n====\n*)\nV == 2\n====\n\
                      ---- MODULE E ----\nS == \"unterminated\n====\n\
                      \x20 ------ MODULE F ------ trailing text\nW == \"====\"\n====\n\
+                     ---- MODULE sizes are listed here\n\
+                     ---- MODULE P ----\nTHEOREM T == TRUE\nBY DEF MODULE P\n====\n\
+                     (* c *) ---- MODULE G ----\n====\n\
                      ---- MODULE H ----\n(* never closed\n====\n---- MODULE I ----\n====\n";
         let found: Vec<(String, &str)> = trailing_modules(input)
             .into_iter()
             .map(|(name, offset)| (name.to_string(), &input[offset..]))
             .collect();
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["A", "B", "E", "F", "H"]);
+        assert_eq!(names, ["A", "B", "E", "F", "P", "G", "H"]);
         assert!(found[1].1.starts_with("---- MODULE B ----\n(* a banner"));
         assert!(found[3].1.starts_with("------ MODULE F ------"));
+        assert!(found[5].1.starts_with("---- MODULE G ----"));
     }
 
     #[test]

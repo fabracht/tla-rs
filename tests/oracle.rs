@@ -10336,8 +10336,10 @@ fn test_should_pass_unreached_let_in_next() {
 /// same name, whatever text lies between the modules or an earlier module that
 /// does not lex, as if each module were in a file of its own (#599): a `====`
 /// inside a comment does not end it, a module commented out or nested in another
-/// module does not shadow a later top-level one, and an indented header opens a
-/// module as it would in its own file. The counts are TLC's on the same modules
+/// module does not shadow a later top-level one, an indented header or one after
+/// a comment on its line opens a module as it would in its own file, a proof's
+/// `BY DEF MODULE M` opens none, and prose starting like a header without its
+/// closing dashes is not one. The counts are TLC's on the same modules
 /// split into files; TLC's extractor on the single file matches lines instead
 /// and differs for the nested, commented and indented cases.
 #[test]
@@ -10357,6 +10359,11 @@ fn test_should_pass_trailing_modules() {
         ("trailing_comment_closing", 2),
         ("trailing_commented_between", 2),
         ("trailing_indented_header", 2),
+        ("trailing_module_proof", 3),
+        ("trailing_root_module_proof", 3),
+        ("trailing_root_proof_text_after", 3),
+        ("trailing_prose_header", 3),
+        ("trailing_comment_before_header", 3),
     ] {
         let path = format!("test_cases/should_pass/trailing_modules/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -10368,6 +10375,21 @@ fn test_should_pass_trailing_modules() {
                 other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
             }
         }
+    }
+}
+
+/// A line after the root module that starts like a header but has no dashes
+/// after the name, `---- MODULE A`, does not open a module, as SANY's grammar
+/// requires them: `EXTENDS A` is not found, as in TLC (#599).
+#[test]
+fn test_should_error_trailing_module_header_without_dashes() {
+    let path = "test_cases/should_error/trailing_modules/trailing_header_no_dashes.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        let message = format!("{result:?}");
+        assert!(
+            message.contains("module A not found"),
+            "inference engine: {inference}: expected A not found, got: {message}"
+        );
     }
 }
 
