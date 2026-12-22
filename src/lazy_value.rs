@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::ast::{DefinitionMap, Env, Expr, Value};
 use crate::checker::format_value;
+use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 
 /// An expression with one name left open, and the values and definitions the rest
 /// of it reads.
@@ -139,6 +140,43 @@ impl LazySet {
     }
 }
 
+/// Runs `step`, one level of a walk through sets built from sets, on a new stack
+/// segment when the current one runs out: a recursive operator nests them as deep
+/// as it recurses.
+pub(crate) fn one_level<T>(step: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, step)
+}
+
+impl Drop for LazySet {
+    fn drop(&mut self) {
+        let parts: Vec<Value> = match self {
+            LazySet::Sequences(set)
+            | LazySet::Subsets(set)
+            | LazySet::Filter(set, _)
+            | LazySet::Image(set, _)
+            | LazySet::UnionOf(set) => vec![take(set)],
+            LazySet::Functions(left, right)
+            | LazySet::Union(left, right)
+            | LazySet::Intersection(left, right)
+            | LazySet::Difference(left, right) => vec![take(left), take(right)],
+            LazySet::Product(sets) => std::mem::take(sets),
+            LazySet::Records(fields) => std::mem::take(fields).into_values().collect(),
+        };
+        one_level(|| drop(parts));
+    }
+}
+
+impl Drop for Closure {
+    fn drop(&mut self) {
+        let env = std::mem::take(&mut self.env);
+        one_level(|| drop(env));
+    }
+}
+
+fn take(value: &mut Value) -> Value {
+    std::mem::replace(value, Value::Bool(false))
+}
+
 impl LazyFunction {
     pub fn into_value(self) -> Value {
         ANY_BUILT.store(true, Relaxed);
@@ -154,7 +192,7 @@ fn has_elements(set: &Value, count: usize) -> bool {
 pub fn is_infinite_set(value: &Value) -> bool {
     match value {
         Value::IntSet(_) | Value::InfiniteSet(_) => true,
-        Value::LazySet(set) => set.is_infinite(),
+        Value::LazySet(set) => one_level(|| set.is_infinite()),
         _ => false,
     }
 }
@@ -163,10 +201,7 @@ pub fn is_infinite_set(value: &Value) -> bool {
 pub fn infinite_part(value: &Value) -> Option<String> {
     match value {
         Value::IntSet(_) | Value::InfiniteSet(_) => Some(format_value(value)),
-        Value::LazySet(set) => set
-            .parts()
-            .into_iter()
-            .find_map(infinite_part)
+        Value::LazySet(set) => one_level(|| set.parts().into_iter().find_map(infinite_part))
             .or_else(|| Some(format_value(value))),
         Value::LazyFn(function) => infinite_part(&function.domain),
         _ => None,
@@ -198,13 +233,13 @@ pub fn lazy_part(value: &Value) -> Option<&Value> {
 pub(crate) fn compare_lazy(left: &Value, right: &Value) -> Ordering {
     let order = match (left, right) {
         (Value::LazySet(l), Value::LazySet(r)) => {
-            if Arc::ptr_eq(l, r) || l == r {
+            if Arc::ptr_eq(l, r) || one_level(|| l == r) {
                 return Ordering::Equal;
             }
             Arc::as_ptr(l).cmp(&Arc::as_ptr(r))
         }
         (Value::LazyFn(l), Value::LazyFn(r)) => {
-            if Arc::ptr_eq(l, r) || l == r {
+            if Arc::ptr_eq(l, r) || one_level(|| l == r) {
                 return Ordering::Equal;
             }
             Arc::as_ptr(l).cmp(&Arc::as_ptr(r))

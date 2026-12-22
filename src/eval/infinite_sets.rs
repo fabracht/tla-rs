@@ -23,7 +23,7 @@ use super::compare::{
     MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
     values_equal,
 };
-use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
+use super::core::eval;
 use super::error::{EvalError, Result};
 use super::helpers::{
     MembershipOf, cartesian_product_records, combine, fn_as_tuple, is_membership_error,
@@ -32,7 +32,8 @@ use crate::ast::{Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
 use crate::lazy_value::{
-    Closure, LazyFunction, LazySet, infinite_part, is_infinite_set, lazy_part, without_noting,
+    Closure, LazyFunction, LazySet, infinite_part, is_infinite_set, lazy_part, one_level,
+    without_noting,
 };
 
 /// The most elements a product or function set lists as witnesses.
@@ -475,9 +476,7 @@ pub(crate) fn elements(set: &Value, listing: Listing) -> Result<BTreeSet<Value>>
         Value::IntSet(_) | Value::InfiniteSet(_) => {
             integers(set, listing).ok_or_else(|| not_enumerable(set))
         }
-        Value::LazySet(lazy) => stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
-            lazy_elements(lazy, set, listing)
-        }),
+        Value::LazySet(lazy) => one_level(|| lazy_elements(lazy, set, listing)),
         other => Err(EvalError::type_mismatch("Set", other.clone())),
     }
 }
@@ -641,7 +640,7 @@ pub(crate) fn is_listed_within_bound(set: &Value) -> bool {
 
 /// `value \in set`, decided from the parts of `set`.
 pub(crate) fn contains(set: &LazySet, value: &Value) -> Result<bool> {
-    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || contains_inner(set, value))
+    one_level(|| contains_inner(set, value))
 }
 
 fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
@@ -730,7 +729,12 @@ fn combined(of: MembershipOf, value: &Value, left: &Value, right: &Value) -> Res
         Err(error) if !is_membership_error(&error) => Err(error),
         kept => Ok(kept),
     };
-    combine(of, side(left)?, side(right)?)
+    let left = side(left)?;
+    let settles = matches!(of, MembershipOf::Union);
+    match left {
+        Ok(contained) if contained == settles => Ok(settles),
+        left => combine(of, left, side(right)?),
+    }
 }
 
 /// `value \in [domain -> codomain]`.
@@ -822,6 +826,10 @@ pub(crate) fn is_finite(set: &Value) -> Result<bool> {
 /// integers and finite sets, and where the operators are monotonic (`{n \in S : P}`
 /// is in what `S` is in, `Seq(S)` in `Seq(T)` when `S` is in `T`).
 fn included(left: &Value, right: &Value) -> Result<bool> {
+    one_level(|| included_by_parts(left, right))
+}
+
+fn included_by_parts(left: &Value, right: &Value) -> Result<bool> {
     if without_noting(|| left == right) {
         return Ok(true);
     }
@@ -1074,6 +1082,24 @@ mod tests {
         ] {
             assert_eq!(holds(source), Ok(true), "{source}");
         }
+    }
+
+    #[test]
+    fn a_set_nested_as_deep_as_an_operator_recurses_is_no_stack_overflow() {
+        let nested = || {
+            (0..200_000).fold(Value::IntSet(crate::ast::IntDomain::Nat), |set, i| {
+                match i % 2 {
+                    0 => LazySet::Difference(set, Value::set([Value::Int(i)].into())).into_value(),
+                    _ => LazySet::Union(set, Value::set([Value::Int(-i)].into())).into_value(),
+                }
+            })
+        };
+        let (left, right) = (nested(), nested());
+        assert!(left == right);
+        assert!(value_contains(&left, &Value::Int(1_000_000)).expect("a verdict"));
+        assert!(!value_contains(&left, &Value::Int(500)).expect("a verdict"));
+        assert!(is_infinite_set(&left));
+        assert_eq!(infinite_part(&left).as_deref(), Some("Nat"));
     }
 
     #[test]

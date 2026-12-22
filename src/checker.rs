@@ -4104,7 +4104,7 @@ pub fn format_value(val: &Value) -> String {
         Value::Model(m) => m.to_string(),
         Value::IntSet(d) => d.name().to_string(),
         Value::InfiniteSet(set) => set.to_string(),
-        Value::LazySet(set) => set.to_string(),
+        Value::LazySet(set) => crate::lazy_value::one_level(|| set.to_string()),
         Value::LazyFn(function) => function.to_string(),
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(format_value).collect();
