@@ -503,6 +503,8 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
             .try_fold(1usize, |product, size| product.checked_mul(*size));
         listing == Listing::Witnesses && product.is_none_or(|product| product > MAX_WITNESSES)
     };
+    let enough =
+        |found: &BTreeSet<Value>| listing == Listing::Witnesses && found.len() > MAX_WITNESSES;
     match lazy {
         LazySet::Sequences(_) => Err(EvalError::domain_error(format!(
             "{} cannot be enumerated (infinite set); use for membership tests only",
@@ -609,7 +611,9 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
         }
         LazySet::Union(left, right) => {
             let mut all = elements(left, listing)?;
-            all.extend(elements(right, listing)?);
+            if !enough(&all) {
+                all.extend(elements(right, listing)?);
+            }
             Ok(all)
         }
         LazySet::Intersection(left, right) => {
@@ -628,7 +632,7 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
             let mut all = BTreeSet::new();
             for set in elements(sets, listing)? {
                 all.extend(elements(&set, listing)?);
-                if listing == Listing::Witnesses && all.len() > MAX_WITNESSES {
+                if enough(&all) {
                     break;
                 }
             }
@@ -1325,7 +1329,8 @@ mod tests {
         for source in [
             r"{s \in SUBSET Nat : Cardinality(s) <= 3}",
             r"SUBSET {n \in Nat : n < 18}",
-            r"UNION {{<<n, m, k>> : k \in Nat} : <<n, m>> \in Nat \X (0..5)}",
+            r"UNION {[{n} -> Nat] : n \in 0..299}",
+            r"UNION {(n * 1000)..(n * 1000 + 300) : n \in Nat}",
             r"Nat \X Nat \X Nat",
             r"[1..3 -> Nat]",
         ] {
