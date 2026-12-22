@@ -230,13 +230,15 @@ Other types in `ast.rs`: `Transition { state, action }`, `FairnessConstraint::{W
 
 A recursive-descent parser. Expression precedence, lowest to highest (`parser/expr.rs`):
 
-1. `=>`, `<=>`, `~>`
-2. `\/` (aligned bullet lists and labels `l :: e`)
-3. `/\` (aligned bullet lists)
+1. `=>`, then `<=>` and `~>`
+2. infix `/\` and `\/`, equal in rank: mixing them is a precedence conflict
+3. `\cdot`
 4. relations (`parse_comparison`): `=`, `#`, `<`, `<=`, `>`, `>=`, `\in`, `\notin`, `\subseteq`, …, and user-defined relations such as `\prec`
 5. terms (`parse_term`): every infix operator from `@@` to `^`, built-in or user-defined, nested by its SANY precedence range from `parser/precedence.rs` (an operand of `P` takes `Q` only when `P`'s range lies below `Q`'s, so `..` binds tighter than `\cup` and `*` tighter than `%`); a combination SANY rejects is a precedence conflict reported by the operator segment. A term's operands (`parse_term_operand`) include the prefix `-`, `DOMAIN`, `SUBSET` and `UNION`, which take only the infix operators above their own SANY range (`-a * b` is `-(a * b)`; `SUBSET` and `UNION` are 8-8 and `DOMAIN` 9-9, as in SANY since tlaplus/tlaplus#892, so `SUBSET S \X T` is `SUBSET (S \X T)`)
 6. other prefix operators: `~`, `ENABLED`, `[]`, `<>`, …
 7. postfix: `'`, `[...]`, `.field`, `^+`, `^*`, `!`
+
+A `/\` or `\/` where an operand starts is the first bullet of a junction list (`parse_junction_list`), which is itself an operand. `\land` and `\lor` have their own tokens, `Token::Land` and `Token::Lor`, since SANY reads them as infix operators only. As in SANY, brackets do not change this: `list_col_stack` holds the bullet columns of the lists being parsed, `peek_operator` offers no operator at or left of the innermost one, so that operator applies to the whole list, and `parse_bullet_item` rejects an item with a token at or left of its bullet. Columns count a tab as advancing to the next multiple of 8 (`Source::layout_column`).
 
 Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 

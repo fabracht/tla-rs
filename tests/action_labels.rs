@@ -99,3 +99,24 @@ fn angle_action_disjuncts_take_the_name_of_their_action() {
         );
     }
 }
+
+#[test]
+fn a_step_takes_the_innermost_label_of_its_disjunct() {
+    for next in [
+        r"\/ inc :: (x = 0 /\ x' = 1) \/ dbl :: (x = 1 /\ x' = 2) \/ top :: (x = 2 /\ x' = 0)",
+        r"inc :: (x = 0 /\ x' = 1) \/ dbl :: (x = 1 /\ x' = 2) \/ top :: (x = 2 /\ x' = 0)",
+        r"inc :: \E n \in {0} : (x = n /\ x' = 1) \/ dbl :: (x = 1 /\ x' = 2) \/ top :: (x = 2 /\ x' = n)",
+        r"\E n \in {0} : inc :: (x = n /\ x' = 1) \/ dbl :: (x = 1 /\ x' = 2) \/ top :: (x = 2 /\ x' = n)",
+        r"(FALSE /\ x' = x) \/ inc :: (x = 0 /\ x' = 1) \/ dbl :: (x = 1 /\ x' = 2) \/ top :: (x = 2 /\ x' = 0)",
+    ] {
+        let source =
+            format!("---- MODULE nested ----\nVARIABLE x\nInit == x = 0\nNext == {next}\n====");
+        for use_inference_engine in [false, true] {
+            assert_eq!(
+                labels(&source, use_inference_engine),
+                BTreeSet::from(["inc".to_string(), "dbl".to_string(), "top".to_string()]),
+                "{next}, inference engine: {use_inference_engine}"
+            );
+        }
+    }
+}

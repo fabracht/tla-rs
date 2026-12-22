@@ -213,8 +213,12 @@ fn infer_next_states(
         return Ok(Successors::distinct(results));
     }
 
-    let action = infer_action_name(effective, defs);
     let mut results = Vec::new();
+    if let Expr::LabeledAction(_, _) = effective {
+        expand_and_enumerate(effective, base_env, ctx, None, &mut results)?;
+        return Ok(Successors::distinct(results));
+    }
+    let action = infer_action_name(effective, defs);
     enumerate_next(effective, base_env, ctx, action, &mut results)?;
     Ok(Successors::all(results))
 }
@@ -291,7 +295,7 @@ fn expand_and_enumerate_inner(
             env.remove(&var);
             expanded
         }
-        Expr::Or(_, _) => {
+        Expr::Or(_, _) | Expr::LabeledAction(_, _) => {
             let disjuncts = collect_disjuncts_with_labels(expr, ctx.defs);
             for (disjunct, sub_action) in &disjuncts {
                 let disjunct = disjunct.as_ref();
