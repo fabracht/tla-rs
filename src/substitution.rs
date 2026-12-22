@@ -783,7 +783,6 @@ impl PrimeDistribution<'_> {
             Intersect(l, r) => Intersect(un(l, bound), un(r, bound)),
             SetMinus(l, r) => SetMinus(un(l, bound), un(r, bound)),
             Subset(l, r) => Subset(un(l, bound), un(r, bound)),
-            ProperSubset(l, r) => ProperSubset(un(l, bound), un(r, bound)),
             FnApp(l, r) => FnApp(un(l, bound), un(r, bound)),
             FnMerge(l, r) => FnMerge(un(l, bound), un(r, bound)),
             SingleFn(l, r) => SingleFn(un(l, bound), un(r, bound)),
@@ -1154,10 +1153,6 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Expr::Cartesian(sets.iter().map(|e| substitute_expr(e, subs)).collect())
         }
         Expr::Subset(l, r) => Expr::Subset(
-            Box::new(substitute_expr(l, subs)),
-            Box::new(substitute_expr(r, subs)),
-        ),
-        Expr::ProperSubset(l, r) => Expr::ProperSubset(
             Box::new(substitute_expr(l, subs)),
             Box::new(substitute_expr(r, subs)),
         ),
