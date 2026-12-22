@@ -35,6 +35,8 @@ pub struct Parser {
     /// scope here must not be inlined from the top-level definitions — the local
     /// `LET` binding shadows it, and inlining would use the wrong (top-level) body.
     pub(super) let_scope: Vec<Arc<str>>,
+    /// The first number no name of `with_own_names` holds yet.
+    pub(super) named_levels: std::cell::Cell<usize>,
     pub(super) let_instances: Vec<(Arc<str>, Arc<str>)>,
     pub(super) let_arities: Vec<(Arc<str>, usize)>,
     pub(super) call_arguments: Option<(usize, usize)>,
@@ -160,6 +162,7 @@ impl Parser {
             warnings: Vec::new(),
             fresh_counter: 0,
             let_scope: Vec::new(),
+            named_levels: std::cell::Cell::new(0),
             let_instances: Vec::new(),
             let_arities: Vec::new(),
             call_arguments: None,

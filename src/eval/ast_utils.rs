@@ -162,8 +162,7 @@ fn match_def_body(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
 pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
     match expr {
         Expr::LabeledAction(label, _) => Some(label.clone()),
-        Expr::Var(name) => Some(name.clone()),
-        Expr::FnCall(name, _) => Some(name.clone()),
+        Expr::Var(name) | Expr::FnCall(name, _) => Some(crate::ast::written_name(name).into()),
         Expr::Let(_, _, _) => infer_name_from_let_chain(expr, defs),
         Expr::Exists(_, _, body) => {
             infer_action_name(body, defs).or_else(|| match_def_body(expr, defs))
@@ -260,8 +259,9 @@ pub(crate) fn collect_disjuncts_with_labels<'a>(
             result
         }
         Expr::LabeledAction(label, action) => labelled_disjuncts(label, action),
-        Expr::Var(name) => vec![(Cow::Borrowed(expr), Some(name.clone()))],
-        Expr::FnCall(name, _) => vec![(Cow::Borrowed(expr), Some(name.clone()))],
+        Expr::Var(_) | Expr::FnCall(_, _) => {
+            vec![(Cow::Borrowed(expr), infer_action_name(expr, defs))]
+        }
         Expr::Exists(_, _, _) => match distribute_exists(expr, defs) {
             Some(branches) => branches
                 .into_iter()

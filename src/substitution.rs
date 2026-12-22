@@ -1930,6 +1930,29 @@ mod tests {
     }
 
     #[test]
+    fn a_value_replaced_by_a_function_that_mentions_its_name_is_not_made_recursive() {
+        let applied = |name: &str| {
+            Expr::FnApp(
+                Box::new(Expr::Var(var(name))),
+                Box::new(Expr::Var(var("i"))),
+            )
+        };
+        let bound = |name: &str, value: &Expr| {
+            Expr::Let(var(name), Box::new(value.clone()), Box::new(applied(name)))
+        };
+        let function = Expr::FnDef(
+            var("i"),
+            Box::new(Expr::Var(var("S"))),
+            Box::new(applied("f")),
+        );
+        let subs = [(var("f"), function.clone())];
+        assert_eq!(
+            substitute_expr(&bound("f", &Expr::Var(var("f"))), &subs),
+            bound("f$0", &function)
+        );
+    }
+
+    #[test]
     fn a_let_operator_is_bound_only_where_it_is_used() {
         let binding = Expr::Lit(Value::Int(1));
         let call = |name: &str| Expr::FnCall(var(name), vec![lit_int(0)]);

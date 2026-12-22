@@ -183,3 +183,56 @@ fn the_actions_of_an_expanded_specification_keep_their_names() {
         assert_eq!(output.matches("[ Fill ]").count(), 2, "{output}");
     }
 }
+
+/// An operator argument can bring a call of a `LET` operator into another operator, which
+/// then has the names that `LET` operator reads for something else.
+#[test]
+fn a_let_operator_called_inside_another_operator_reads_its_own_names() {
+    let recursive = "Op(G(_), m) == LET RECURSIVE a(_), b(_)\n\
+              a(i) == IF i = 0 THEN G(m) ELSE b(i - 1)\n\
+              b(i) == IF i = 0 THEN m + 1 ELSE a(i - 1)\n\
+           IN G(a(1))\n\
+        Oq(G(_), m) == LET RECURSIVE a(_), b(_)\n\
+              a(i) == IF i = 0 THEN G(m) ELSE b(i - 1)\n\
+              b(i) == IF i = 0 THEN m ELSE a(i - 1)\n\
+           IN G(m)\n\
+        P(k) == Op(LAMBDA u : Oq(LAMBDA v : u, u), k)\n\
+        Inv == P(x) # 2";
+    assert_exit("LetOperatorRecursive", recursive, INVARIANT, VIOLATED);
+    let nested = "Op(G(_), m) == LET b(i) == m\n\
+              a(i) == b(i) + 1\n\
+           IN G(a(1))\n\
+        Oq(G(_), j) == LET b(i) == G(j) IN b(1)\n\
+        P(k) == Op(LAMBDA u : Oq(LAMBDA v : u, 5), k)\n\
+        Inv == P(x) = x + 1";
+    assert_exit("LetOperatorNested", nested, INVARIANT, 0);
+    let parameter = "Given(G(_), m) == G(m)\n\
+        Reads(G(_), m) == LET a(i) == m IN G(a(1))\n\
+        Inv == Reads(LAMBDA u : Given(LAMBDA v : u, 7), x) = x";
+    assert_exit("LetOperatorParameter", parameter, INVARIANT, 0);
+}
+
+/// The name of a `LET` operator given as an argument stands for that operator, whatever the
+/// parameter it is given for is called.
+#[test]
+fn a_let_operator_is_an_argument_under_the_name_of_what_it_reads() {
+    let definitions = "Apply(a(_), b) == a(b)\n\
+        Reads(a, c) == LET b(k) == a + k IN Apply(b, c)\n\
+        Inv == Reads(x, 5) = x + 5";
+    assert_exit("LetOperatorArgument", definitions, INVARIANT, 0);
+}
+
+/// An action that is a call of a `LET` operator is named as the module names the operator.
+#[test]
+fn the_action_of_a_let_operator_has_its_written_name() {
+    let definitions = "Step(m) == LET RECURSIVE a(_), b(_)\n\
+              a(i) == IF i = 0 THEN x' = m + 1 ELSE b(i - 1)\n\
+              b(i) == IF i = 0 THEN x' = m + 2 ELSE a(i - 1)\n\
+           IN a(2) \\/ b(2)\n\
+        Init == x = 1\n\
+        Next == Step(x)\n\
+        Inv == x < 3";
+    let output = assert_exit("LetOperatorAction", definitions, INVARIANT, VIOLATED);
+    let named = output.contains("--[ a ]-->") || output.contains("--[ b ]-->");
+    assert!(named && !output.contains('$'), "{output}");
+}
