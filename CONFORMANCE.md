@@ -187,14 +187,15 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   works.
 - "tuple binder over a function equal to a tuple": `[k \in {1, 2} |-> 0]` and `<<0, 0>>` are
   the same value (page 306), in TLC too, but TLC refuses the first in
-  `\E <<p, q>> \in S : P`, which is defined by `<<p, q>> \in S` (page 294). A tuple of
-  another length is not covered.
+  `\E <<p, q>> \in S : P`, which is defined by `<<p, q>> \in S` (page 294). A value
+  that is not a pair is not covered: tla-rs matches some of those by mistake (#664).
 - "fairness of an action that leaves a variable free": `ENABLED <<A>>_v` asks whether some
   next state exists (pages 312-313), so `WF_v(A)` has a meaning when `A` does not mention
   the primed value of a variable in `v`. TLC needs that value to evaluate `v` in the next
-  state, and reports an error for a primed variable that has none (page 238). tla-rs reads
-  enabledness from the steps in the state graph, and reports the same error as TLC in a
-  state where they do not settle it.
+  state, and reports an error for a primed variable that has none (pages 238 and 240). For
+  the fairness of the `SPECIFICATION`, tla-rs reads enabledness from the steps in the state
+  graph, and reports the same error as TLC in a state where they do not settle it. In a
+  `PROPERTY` it always reports TLC's error.
 - "temporal formula TLC calls a tautology": a property that every behavior satisfies is
   satisfied, and one that holds trivially does not hide the violation of another. TLC
   refuses it only when its simplification happens to reduce the negation to `FALSE`:
@@ -214,12 +215,14 @@ Two kept differences have no corpus case:
   `test_cases/should_pass/equality_assigns_right_prime.tla`.
 - Two functions, records or tuples that differ in a part of comparable kinds are unequal,
   whatever the other parts are (page 303), and so are two sets when one has a member that
-  differs in this way from every member of the other. TLC visits the parts in its order and
+  differs in this way from every member of the other, because equal sets have the same
+  members. TLC visits the parts in its order and
   reports an error when it reaches a part it cannot compare first: writing the fields of a
   record in another order changes its answer. Fixtures:
   `test_cases/should_pass/equality_kinds_missed_tuple_order.tla` and
   `equality_kinds_missed_model_value_order.tla`. A membership test that misses, with a
-  member it cannot compare, is not covered: it is an error in any order (#491).
+  member it cannot compare, is not covered, and neither is `{1, "a"} = {1}`: they are errors
+  in any order (#491).
 
 ## Adding a corpus
 

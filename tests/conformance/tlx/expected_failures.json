@@ -301,7 +301,7 @@
   "tlc": "error",
   "observed": "pass 3",
   "group": "fairness of an action that leaves a variable free (documented difference)",
-  "reason": "fairness of an action that leaves a variable free (documented difference): ENABLED A holds when some next state makes A true (Specifying Systems pages 312-313), so WF_<<x, y>>(Inc) has a meaning although Inc does not mention y', and with it every behavior reaches x = 2; TLC evaluates the subscript in the next state, reports an error for a primed variable that has no value yet (page 238), and passes when Inc also says y' \\in 0..1; tla-rs takes enabledness from the graph, and reports TLC's error in a state where the graph does not show it",
+  "reason": "fairness of an action that leaves a variable free (documented difference): ENABLED A holds when some next state makes A true (Specifying Systems pages 312-313), so WF_<<x, y>>(Inc) has a meaning although Inc does not mention y', and with it every behavior reaches x = 2; TLC evaluates the subscript in the next state, reports an error for a primed variable that has no value yet (pages 238 and 240), and passes when Inc also says y' \\in 0..1; tla-rs takes enabledness from the graph, and reports TLC's error in a state where the graph does not show it",
   "issue": 436
  },
  {
