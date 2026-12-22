@@ -94,25 +94,31 @@ pub(crate) fn function_not_enumerable(function: &LazyFunction) -> EvalError {
 /// `value` as the value of `holder`, a variable or the `VIEW`: an error when it is
 /// or holds a lazy set or function, as states are told apart by their values.
 pub(crate) fn state_value(holder: &str, value: Value) -> Result<Value> {
-    let Some(held) = lazy_part(&value) else {
-        return Ok(value);
-    };
+    match lazy_part(&value) {
+        Some(held) => Err(held_in_a_state(holder, held)),
+        None => Ok(value),
+    }
+}
+
+fn held_in_a_state(holder: &str, held: &Value) -> EvalError {
     let name = unlisted_part(held).unwrap_or_default();
-    Err(EvalError::domain_error(format!(
+    EvalError::domain_error(format!(
         "{holder} holds {}, built from {name}: states are compared by \
          their values, and only its elements could tell two such values apart",
         format_value(held)
-    )))
+    ))
 }
 
 /// The state giving each of `vars` its value.
 pub(crate) fn state_of(vars: &[Arc<str>], values: Vec<Value>) -> Result<State> {
-    let values = vars
+    let lazy = vars
         .iter()
-        .zip(values)
-        .map(|(var, value)| state_value(&format!("variable {var}"), value))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(State { values })
+        .zip(&values)
+        .find_map(|(var, value)| Some((var, lazy_part(value)?)));
+    match lazy {
+        Some((var, held)) => Err(held_in_a_state(&format!("variable {var}"), held)),
+        None => Ok(State { values }),
+    }
 }
 
 /// `body` with `param` open, and what the rest of it reads in `env` and `defs`:
