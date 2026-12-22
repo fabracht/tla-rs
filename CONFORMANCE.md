@@ -24,12 +24,13 @@ that applies:
    domain, `1 \div 0`, an integer compared with a string): follow TLC's error, because it
    usually exposes a mistake in the spec. This holds even if the whole formula is true
    whatever that value is, such as `(1 \div 0 = 1) \/ TRUE`. If TLC raises no error, tla-rs
-   raises none either, unless only the order in which a set is visited decides it (case 3):
-   `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an expression that is
-   never needed raises no error. In the initial predicate and the next-state action TLC can
-   also explore the disjuncts after a true one, so check those with a TLC run. `EXCEPT` with
-   a key outside the domain is specified and returns the function unchanged, but a key that
-   cannot be compared with the domain's elements is an error.
+   raises none either: `/\`, `\/`, `=>` and `IF` are evaluated from left to right, and an
+   expression that is never needed raises no error. In the initial predicate and the
+   next-state action TLC can also explore the disjuncts after a true one, so check those
+   with a TLC run. `EXCEPT` with a key outside the domain is specified and returns the
+   function unchanged, but a key that cannot be compared with the domain's elements is an
+   error. Where only the order in which a set is visited decides whether the error is
+   reached, case 3 applies, whether or not TLC raises it.
 2. **TLA+ or its grammar settles it:** give that answer, whether or not TLC does. This
    includes an operator that TLC implements in Java but a module defines in TLA+, and
    whether a spec satisfies a property: `SYMMETRY`, which only reduces the search, must not
@@ -169,6 +170,59 @@ cfg names no initial predicate or next-state relation; tla-rs takes the definiti
 Cases in the group "precedence of SUBSET, UNION and DOMAIN changed in TLC 2026.12" were
 recorded with TLC 2026.10. TLC 2026.12 rejects their unparenthesized operators as a
 precedence conflict, and so does tla-rs when it evaluates the definition.
+
+The groups below hold errors in TLC where TLA+ gives a value. Page numbers are those of
+*Specifying Systems*. Each was reproduced on TLC 2026.10.03 and on v1.8.0 (revision
+7c00e6c, 2026-12-16).
+
+- "integer over 32 bits": TLC handles only the integers from -2^31 to 2^31 - 1, a
+  documented limit (page 262). The integers of tla-rs have 64 bits.
+- "(+) on a function that is not a bag": the Bags module defines `(+)` as the function that
+  adds the counts of its two arguments (page 343), so `[x |-> 1] (+) [x |-> 0]` is
+  `[x |-> 1]`. TLC refuses a count below 1, and does not with a copy of the definition. A
+  count that is not an integer is not covered: adding it has no specified value (#440).
+- "literal body of an operator argument": `BagOfAll(LAMBDA x : 2, EmptyBag)` is `EmptyBag`
+  by the module's definition. TLC hands an operator whose body is a numeral or a string to
+  its Java code as a value, and then reports that it is not an operator; `LAMBDA x : 1 + 1`
+  works.
+- "tuple binder over a function equal to a tuple": `[k \in {1, 2} |-> 0]` and `<<0, 0>>` are
+  the same value (page 306), in TLC too, but TLC refuses the first in
+  `\E <<p, q>> \in S : P`, which is defined by `<<p, q>> \in S` (page 294). A value
+  that is not a pair is not covered: tla-rs matches some of those by mistake (#664).
+- "fairness of an action that leaves a variable free": `ENABLED <<A>>_v` asks whether some
+  next state exists (pages 312-313), so `WF_v(A)` has a meaning when `A` does not mention
+  the primed value of a variable in `v`. TLC needs that value to evaluate `v` in the next
+  state, and reports an error for a primed variable that has none (pages 238 and 240). For
+  the fairness of the `SPECIFICATION`, tla-rs reads enabledness from the steps in the state
+  graph, and reports the same error as TLC in a state where they do not settle it. In a
+  `PROPERTY` it always reports TLC's error.
+- "temporal formula TLC calls a tautology": a property that every behavior satisfies is
+  satisfied, and one that holds trivially does not hide the violation of another. TLC
+  refuses it only when its simplification happens to reduce the negation to `FALSE`:
+  `<>[]TRUE => TRUE` is refused and `<>[]TRUE` passes.
+- "temporal formula too large for TLC's normal form": TLC expands the fairness conditions
+  and the negated property into a disjunctive normal form and stops when it is too large
+  (tlaplus/tlaplus#1251).
+- "constant invariant equal to FALSE": the invariant is violated in the first initial state.
+  TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
+  `1 > 2 /\ x = x`. Both answers tell the user the same thing.
+
+Two kept differences have no corpus case:
+
+- `x + 1 = x'` assigns `x'`, as `x' = x + 1` does, and `0 = x` in the initial predicate
+  assigns `x`: equality is symmetric. TLC assigns only a variable on the left (page 238) and
+  reports an unassigned variable. Fixture:
+  `test_cases/should_pass/equality_assigns_right_prime.tla`.
+- Two functions, records or tuples that differ in a part of comparable kinds are unequal,
+  whatever the other parts are (page 303), and so are two sets when one has a member that
+  differs in this way from every member of the other, because equal sets have the same
+  members. TLC visits the parts in its order and
+  reports an error when it reaches a part it cannot compare first: writing the fields of a
+  record in another order changes its answer. Fixtures:
+  `test_cases/should_pass/equality_kinds_missed_tuple_order.tla` and
+  `equality_kinds_missed_model_value_order.tla`. A membership test that misses, with a
+  member it cannot compare, is not covered, and neither is `{1, "a"} = {1}`: they are errors
+  in any order (#491).
 
 ## Adding a corpus
 
