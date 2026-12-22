@@ -908,7 +908,7 @@ impl Parser {
 
     fn parse_unchanged_expression(&mut self) -> Result<Expr> {
         let span = self.current_span();
-        let operand = self.parse_unary()?;
+        let operand = self.parse_prefix_operand()?;
         if crate::eval::contains_free_prime_ref(&operand, &crate::eval::Definitions::new()) {
             return Err(primed_unchanged_operand(span.merge(self.previous_span())));
         }

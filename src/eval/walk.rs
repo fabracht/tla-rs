@@ -451,7 +451,7 @@ fn walk_inner(
             walk(l, &Cont::Cons(r, mark, cont), env, ctx, run)
         }
 
-        Expr::Or(_, _) if run.action.is_none() && !walks_primeless => {
+        Expr::Or(_, _) | Expr::LabeledAction(_, _) if run.action.is_none() && !walks_primeless => {
             for (disjunct, label) in collect_disjuncts_with_labels(node, ctx.defs) {
                 match label {
                     Some(name) => walk_named(name, disjunct.as_ref(), cont, env, ctx, run)?,
@@ -499,8 +499,7 @@ fn walk_inner(
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
-        Expr::LabeledAction(_, inner) if walks_primeless => walk(inner, cont, env, ctx, run),
-        Expr::LabeledAction(label, inner) => walk_named(label.clone(), inner, cont, env, ctx, run),
+        Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
         }

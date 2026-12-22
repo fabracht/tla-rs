@@ -8307,7 +8307,6 @@ fn test_should_error_junction_columns() {
         ("in", "`IN`", 6),
         ("let_definition", "identifier `q`", 6),
         ("operand", "identifier `b`", 6),
-        ("bullet_of_other_kind", "`\\/`", 7),
         ("bullet_in_braces", "`/\\`", 6),
     ];
     for (name, token, line) in cases {
@@ -8319,6 +8318,16 @@ fn test_should_error_junction_columns() {
             "{name}: {message}"
         );
     }
+}
+
+#[test]
+fn test_should_error_empty_junction_list_item() {
+    let path = "test_cases/should_error/junction_columns/bullet_of_other_kind.tla";
+    let message = format!("{:?}", check_spec_file(Path::new(path)));
+    assert!(
+        message.contains("line 6, column 3: the junction list item of this bullet is empty"),
+        "{message}"
+    );
 }
 
 #[test]

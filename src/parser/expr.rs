@@ -53,9 +53,20 @@ impl Parser {
 
     fn in_own_segment(&mut self, parse: fn(&mut Self) -> Result<Expr>) -> Result<Expr> {
         self.operator_segments.push(OperatorSegment::default());
-        let parsed = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || parse(self));
+        let parsed = self.on_grown_stack(parse);
         self.operator_segments.pop();
         parsed
+    }
+
+    fn on_grown_stack(&mut self, parse: impl FnOnce(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || parse(self))
+    }
+
+    /// The operand of a prefix operator, which may be another prefix operator, and
+    /// so on: the one recursion of the grammar that does not pass a whole
+    /// expression, so it grows the stack itself.
+    pub(super) fn parse_prefix_operand(&mut self) -> Result<Expr> {
+        self.on_grown_stack(Self::parse_unary)
     }
 
     pub(super) fn parse_bound_domain(&mut self) -> Result<Expr> {
@@ -196,8 +207,16 @@ impl Parser {
     /// ends before the first operator at or left of `column`. As in SANY, every
     /// token of the item is right of `column`, also the `)`, `,` or `THEN` of a
     /// construct the item opens; those that end a construct around the list are
-    /// not part of the item and may be anywhere.
+    /// not part of the item and may be anywhere. The `!` of a qualified name is not
+    /// an operator, so it belongs to the item it follows and cannot apply to the
+    /// list.
     fn parse_bullet_item(&mut self, column: u32) -> Result<Expr> {
+        if self.at_end_of_bullet_item(column) {
+            return Err(
+                ParseError::new("the junction list item of this bullet is empty")
+                    .with_span(self.previous_span()),
+            );
+        }
         let start = self.pos;
         self.list_col_stack.push(column);
         let item = self.parse_expr();
@@ -206,7 +225,12 @@ impl Parser {
         let item = item?;
         let misplaced = self.tokens[start..self.pos]
             .iter()
-            .find(|token| self.column_of(token.span.start) <= column);
+            .find(|token| self.column_of(token.span.start) <= column)
+            .or_else(|| {
+                self.tokens
+                    .get(self.pos)
+                    .filter(|token| ends_at_bullet && token.value == Token::Bang)
+            });
         match misplaced {
             Some(token) => Err(ParseError::new(format!(
                 "{} is not indented past the bullet of the junction list item it belongs to",
@@ -216,6 +240,26 @@ impl Parser {
             None if ends_at_bullet => Ok(item),
             None => self.reject_unread_operator().map(|()| item),
         }
+    }
+
+    /// Whether nothing of an item follows the bullet at `column`: the next token is
+    /// at or left of the bullet, ends a construct around the list, or starts the
+    /// next definition.
+    fn at_end_of_bullet_item(&self, column: u32) -> bool {
+        self.current_column() <= column
+            || matches!(
+                self.peek(),
+                Token::Eof
+                    | Token::RParen
+                    | Token::RBracket
+                    | Token::RBrace
+                    | Token::RAngle
+                    | Token::Comma
+                    | Token::Then
+                    | Token::Else
+                    | Token::In
+            )
+            || (matches!(self.peek(), Token::Ident(_)) && self.at_unit_start())
     }
 
     /// An operator right of the bullet belongs to the item. An item that stopped
@@ -424,11 +468,11 @@ impl Parser {
             return self.parse_unary();
         };
         self.advance_operator(Fixity::Prefix)?;
-        let operand = self.parse_term_within(Some(operator))?;
+        let operand = self.on_grown_stack(|parser| parser.parse_term_within(Some(operator)))?;
         Ok(apply(Box::new(operand)))
     }
 
-    pub(super) fn parse_unary(&mut self) -> Result<Expr> {
+    fn parse_unary(&mut self) -> Result<Expr> {
         if let Some((name, arity)) = crate::lexer::builtin_operator(self.peek())
             && self.overrides_here(name)
         {
@@ -453,7 +497,7 @@ impl Parser {
         match self.peek() {
             Token::Not => {
                 self.advance_operator(Fixity::Prefix)?;
-                let expr = self.parse_composition()?;
+                let expr = self.on_grown_stack(Self::parse_composition)?;
                 Ok(Expr::Not(Box::new(expr)))
             }
             Token::Minus if !self.at_infix_operator_call() => self.parse_term_operand(),
@@ -745,7 +789,7 @@ impl Parser {
             }
             Token::Eventually => {
                 self.advance_operator(Fixity::Prefix)?;
-                let inner = self.parse_unary()?;
+                let inner = self.parse_prefix_operand()?;
                 Ok(Expr::Eventually(Box::new(inner)))
             }
             Token::Always => {
@@ -761,12 +805,12 @@ impl Parser {
                 if let Some(box_action) = self.parse_parenthesized_box_action() {
                     return Ok(box_action);
                 }
-                let inner = self.parse_unary()?;
+                let inner = self.parse_prefix_operand()?;
                 Ok(Expr::Always(Box::new(inner)))
             }
             Token::Enabled => {
                 self.advance_operator(Fixity::Prefix)?;
-                let action = self.parse_unary()?;
+                let action = self.parse_prefix_operand()?;
                 Ok(Expr::EnabledOp(Box::new(action)))
             }
             _ => self.parse_postfix(),

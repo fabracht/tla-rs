@@ -1051,6 +1051,74 @@ THEN x' = 1 ELSE x' = 2";
         assert!(parse_expr(&parentheses).is_ok());
     }
 
+    /// The tree is leaked: dropping one this deep recurses, which the 2 MiB stack
+    /// of a test thread does not hold in a debug build, and only parsing is tested.
+    fn parses_without_dropping(source: &str) -> bool {
+        parse_expr(source).map(std::mem::forget).is_ok()
+    }
+
+    #[test]
+    fn long_chains_of_each_prefix_operator_do_not_overflow_the_stack() {
+        for operator in [
+            "~", "- ", "[]", "<>", "ENABLED ", "SUBSET ", "UNION ", "DOMAIN ",
+        ] {
+            let chain = format!("{}x", operator.repeat(20_000));
+            assert!(parses_without_dropping(&chain), "{operator}");
+        }
+        let mixed = format!("{}x", "~[]<>ENABLED ".repeat(5_000));
+        assert!(parses_without_dropping(&mixed));
+    }
+
+    fn parse_error_at(source: &str) -> (String, usize) {
+        let error = parse_expr(source).expect_err(source);
+        let start = error.span.expect("a span").start;
+        (error.message, start as usize)
+    }
+
+    #[test]
+    fn a_junction_list_item_without_an_expression_is_reported_at_its_bullet() {
+        for (source, bullet) in [
+            ("/\\ a\n/\\\nQ == b", 5),
+            ("/\\ a\n/\\\n   Q == b", 5),
+            ("/\\ a\n/\\", 5),
+            ("/\\\n/\\ b", 0),
+            ("/\\ a\n/\\\n/\\ b", 5),
+            ("( /\\ a\n  /\\ )", 9),
+            ("IF /\\ a\n   /\\ THEN b ELSE c", 11),
+        ] {
+            assert_eq!(
+                parse_error_at(source),
+                (
+                    "the junction list item of this bullet is empty".to_string(),
+                    bullet
+                ),
+                "{source}"
+            );
+        }
+        assert!(parse_expr("/\\ a\n/\\\n   b").is_ok());
+        assert!(parse_expr("/\\ a\n/\\\n   /\\ b").is_ok());
+    }
+
+    #[test]
+    fn a_bang_at_or_left_of_the_bullet_is_a_column_error() {
+        for (source, bang) in [
+            ("/\\ b\n/\\ I\n!Q(a)", 10),
+            ("  /\\ I\n !Q(a)", 8),
+            ("/\\ I\n!Q", 5),
+        ] {
+            assert_eq!(
+                parse_error_at(source),
+                (
+                    "`!` is not indented past the bullet of the junction list item it belongs to"
+                        .to_string(),
+                    bang
+                ),
+                "{source}"
+            );
+        }
+        assert!(parse_expr("/\\ b\n/\\ I\n   !Q(a)").is_ok());
+    }
+
     #[test]
     fn first_label_of_a_list_labels_its_item() {
         let Expr::Or(first, second) = parse_expr("\\/ l1 :: a\n\\/ l2 :: b").unwrap() else {
