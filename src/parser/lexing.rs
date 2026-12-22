@@ -13,7 +13,6 @@ pub struct Parser {
     pub(super) first_definition_error: Option<ParseError>,
     pub(super) tokens: Vec<Spanned<Token>>,
     pub(super) pos: usize,
-    pub(super) paren_depth: u32,
     pub(super) definitions: BTreeMap<Arc<str>, Expr>,
     pub(super) fn_definitions: BTreeMap<Arc<str>, (Vec<Arc<str>>, Expr)>,
     pub(super) recursive_names: BTreeSet<Arc<str>>,
@@ -40,12 +39,11 @@ pub struct Parser {
     pub(super) let_arities: Vec<(Arc<str>, usize)>,
     pub(super) call_arguments: Option<(usize, usize)>,
     /// Bullet columns of the junction lists whose items are currently being
-    /// parsed, innermost last. A token at or left of the innermost column ends the
-    /// current item, so a nested expression — a `LET` body, an `IF` branch, an
-    /// implication — stops there instead of swallowing the next bullet of an
-    /// enclosing list or the operator the list is an operand of. Alignment does not
-    /// apply inside parentheses: the stack is kept there, and readers check
-    /// `paren_depth` before using it.
+    /// parsed, innermost last. An operator at or left of the innermost column ends
+    /// the current item, so a nested expression, such as a `LET` body, an `IF`
+    /// branch or an implication, stops there instead of swallowing the next bullet
+    /// of an enclosing list or the operator the list is an operand of. Brackets
+    /// inside an item change nothing, as in SANY.
     pub(super) list_col_stack: Vec<u32>,
     /// The first `/` parsed as integer division, which carries the spec's one
     /// warning for it. With [`Self::slash_defined`] it is an error instead, as a
@@ -148,7 +146,6 @@ impl Parser {
             tokens,
             pos: 0,
             source: Source::new("", input),
-            paren_depth: 0,
             definitions: BTreeMap::new(),
             fn_definitions: BTreeMap::new(),
             recursive_names: BTreeSet::new(),
@@ -230,17 +227,6 @@ impl Parser {
 
     pub(super) fn current_column(&self) -> u32 {
         self.column_of(self.current_span().start)
-    }
-
-    pub(super) fn current_line(&self) -> u32 {
-        self.line_of(self.current_span().start)
-    }
-
-    pub(super) fn col_mismatch(&self, list_col: u32, list_line: u32) -> bool {
-        if self.paren_depth > 0 {
-            return false;
-        }
-        self.current_line() != list_line && self.current_column() != list_col
     }
 
     pub(super) fn peek(&self) -> &Token {
