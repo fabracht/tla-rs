@@ -90,13 +90,6 @@
   "issue": 552
  },
  {
-  "id": "CMP73B",
-  "tlc": "pass 225",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: `f` is used as a whole value in its own definition"
- },
- {
   "id": "CMP80Net",
   "tlc": "violation property",
   "observed": "error",
