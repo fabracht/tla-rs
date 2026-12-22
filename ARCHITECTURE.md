@@ -238,7 +238,7 @@ Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 
 - A zero-parameter definition named `Init` or `Next`, or a module prefix plus that name (an all-uppercase prefix such as `TPInit`, or one ending in `_` such as `M_Next`), becomes `spec.init` / `spec.next`.
 - A zero-parameter definition whose name starts with `Inv`, `TypeOK` or `NotSolved`, or is a module prefix followed by `Inv`/`TypeOK`, becomes an invariant. A cfg `INVARIANT` section replaces this list.
-- A zero-parameter definition whose name ends in `Spec` has its `WF`/`SF` conjuncts extracted into `fairness`/`quantified_fairness` and its other temporal conjuncts into `liveness_properties` (marked `from_specification`). A cfg that defines the behavior (`SPECIFICATION`, `INIT` or `NEXT`) clears these.
+- The definition that is the behavior when no cfg defines it (`Spec`, or else the only one whose name ends in `Spec`; `config::read_module_specifications` decides once the modules and the cfg `PROPERTY` list are known) has its `WF`/`SF` conjuncts extracted into `fairness`/`quantified_fairness` and its other temporal conjuncts into `liveness_properties` (marked `from_specification`). A cfg that defines the behavior (`SPECIFICATION`, `INIT` or `NEXT`) clears these.
 - Proof steps (`THEOREM`, `LEMMA`, `BY`, `QED`, …) are skipped.
 
 ## Evaluator

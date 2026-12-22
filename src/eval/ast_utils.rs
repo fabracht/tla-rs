@@ -961,6 +961,26 @@ pub(crate) fn defines_temporal(expr: &Expr, defs: &Definitions) -> bool {
     refers_through_named_definitions(expr, defs, &is_temporal_operator)
 }
 
+/// Whether `expr`, read as a state predicate, contains a temporal operator, directly or
+/// through the definitions it uses, outside the action of an `ENABLED`.
+pub(crate) fn hides_temporal_operator(expr: &Expr, defs: &Definitions) -> bool {
+    let mut visited = Visits::default();
+    refers_through_defs(
+        expr,
+        defs,
+        &mut visited,
+        &is_temporal_operator,
+        Walk {
+            substitutes_operators: true,
+            lets: LetScope::Resolved,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: true,
+            skips_deferred: false,
+        },
+    )
+}
+
 fn refers_through_named_definitions(
     expr: &Expr,
     defs: &Definitions,

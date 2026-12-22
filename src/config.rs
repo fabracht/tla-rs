@@ -1645,16 +1645,13 @@ fn apply_parsed_config(
         }
     }
 
-    let mut module_behavior = None;
     if let Some(ref spec_name) = cfg.specification {
         let checks_liveness = !cfg.properties.is_empty() || checker_config.check_liveness;
         let spec_warnings =
             resolve_specification(spec_name, spec, checks_liveness, checker_config)?;
         warnings.extend(spec_warnings);
     } else if !cfg.properties.is_empty() {
-        let (chosen, unread) = read_module_behavior(spec, checker_config, &cfg.properties);
-        module_behavior = chosen;
-        warnings.extend(unread);
+        warnings.extend(read_module_behavior(spec, checker_config, &cfg.properties));
         if checker_config.liveness_engine == LivenessEngine::Legacy {
             warnings.extend(unapplied_assumptions_warning(spec, "the module's *Spec"));
         }
@@ -1708,30 +1705,19 @@ fn apply_parsed_config(
         for prop_name in &cfg.properties {
             match cfg_definition(&spec.definitions, &spec.theorem_names, prop_name.as_ref()) {
                 Some((params, expr)) if params.is_empty() => {
-                    let is_behavior = module_behavior.as_ref() == Some(prop_name)
-                        && crate::ast::expr_contains_temporal(expr);
-                    let obligations = if is_behavior {
-                        spec.liveness_properties
-                            .retain(|p| !(p.from_specification && p.name == *prop_name));
-                        crate::ast::without_fairness(expr)
-                    } else {
-                        Some((**expr).clone())
+                    let mode = match checker_config.liveness_engine {
+                        LivenessEngine::Legacy => Classification::Rewriting,
+                        LivenessEngine::Tableau => Classification::Syntactic,
                     };
-                    if let Some(obligations) = obligations {
-                        let mode = match checker_config.liveness_engine {
-                            LivenessEngine::Legacy => Classification::Rewriting,
-                            LivenessEngine::Tableau => Classification::Syntactic,
-                        };
-                        let parts = crate::ast::classify_property(
-                            &obligations,
-                            &spec.vars,
-                            &spec.definitions,
-                            &instances,
-                            mode,
-                        )
-                        .map_err(|e| format!("PROPERTY '{prop_name}': {e}"))?;
-                        add_property_parts(spec, prop_name, parts);
-                    }
+                    let parts = crate::ast::classify_property(
+                        expr,
+                        &spec.vars,
+                        &spec.definitions,
+                        &instances,
+                        mode,
+                    )
+                    .map_err(|e| format!("PROPERTY '{prop_name}': {e}"))?;
+                    add_property_parts(spec, prop_name, parts);
                     checker_config.properties.push(prop_name.clone());
                 }
                 Some(_) => {
@@ -2127,46 +2113,81 @@ impl ModuleSpecification {
     }
 }
 
-/// The temporal conjuncts of the definition that is the behavior of a run in which no
-/// cfg defines it. A run has one behavior, so they come from one definition: `Spec`, or
-/// else the only definition of the module with a temporal formula and a name that ends
-/// in `Spec`. With several of those and no `Spec` none is applied. Its fairness
-/// is assumed and its other temporal conjuncts are checked as properties. Called once
-/// the modules are merged and the cfg, if any, is applied, since the operators the
-/// conjuncts name may be those of another module. Only a run that checks liveness needs
-/// it; a second call does nothing. Returns the warnings: an operator that cannot be
-/// expanded, and the definitions left out.
-pub fn read_module_specifications(spec: &mut Spec, checker_config: &CheckerConfig) -> Vec<String> {
-    read_module_behavior(spec, checker_config, &[]).1
+/// Whether `body` is nothing but an operator of an instance, also through the names of
+/// other definitions: a formula of another module, about its mapped variables.
+fn is_instance_operator(body: &Expr, definitions: &crate::ast::DefinitionMap) -> bool {
+    let mut body = body;
+    for _ in 0..=definitions.len() {
+        match body {
+            Expr::QualifiedCall(..) => return true,
+            Expr::Var(name) | Expr::FnCall(name, _) => match definitions.get(name) {
+                Some((_, named)) => body = named,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
 }
 
-/// [`read_module_specifications`] with the definitions the cfg lists under `PROPERTY`,
-/// which are checked whether or not they are the behavior. Also returns the name of
-/// the definition chosen.
+/// The temporal conjuncts of the definition that is the behavior of a run in which no
+/// cfg defines it. A run has one behavior, so they come from one definition: `Spec`, or
+/// else the only definition whose name ends in `Spec` and whose temporal formula the
+/// module states itself, not one that only names an operator of an instance. Several
+/// that state the same temporal conjuncts count as one; with several that differ none
+/// is applied. Its fairness is assumed and its other temporal conjuncts are checked as
+/// properties. Called once the modules are merged and the cfg, if any, is applied, since
+/// the operators the conjuncts name may be those of another module. Only a run that
+/// checks liveness needs it; a second call does nothing. Returns the warnings: an
+/// operator that cannot be expanded, and the definitions left out.
+pub fn read_module_specifications(spec: &mut Spec, checker_config: &CheckerConfig) -> Vec<String> {
+    read_module_behavior(spec, checker_config, &[])
+}
+
+/// [`read_module_specifications`] with the definitions the cfg lists under `PROPERTY`.
+/// None of them is the behavior, not even `Spec`: a formula that is checked is not
+/// assumed.
 fn read_module_behavior(
     spec: &mut Spec,
     checker_config: &CheckerConfig,
     properties: &[Arc<str>],
-) -> (Option<Arc<str>>, Vec<String>) {
+) -> Vec<String> {
     if spec.specification_names.is_empty() {
-        return (None, Vec::new());
+        return Vec::new();
     }
-    let mut candidates: Vec<(Arc<str>, ModuleSpecification)> =
-        std::mem::take(&mut spec.specification_names)
-            .into_iter()
-            .filter_map(|name| {
-                let (_, body) = spec.definitions.get(&name)?;
-                let read = ModuleSpecification::read(body, spec, checker_config);
-                (read.is_temporal || name.as_ref() == "Spec").then_some((name, read))
-            })
-            .collect();
+    let mut candidates = Vec::new();
+    let mut left_out = Vec::new();
+    for name in std::mem::take(&mut spec.specification_names) {
+        let Some((_, body)) = spec.definitions.get(&name) else {
+            continue;
+        };
+        if properties.contains(&name) {
+            continue;
+        }
+        let read = ModuleSpecification::read(body, spec, checker_config);
+        let is_named_spec = name.as_ref() == "Spec";
+        if is_named_spec || (read.is_temporal && !is_instance_operator(body, &spec.definitions)) {
+            candidates.push((name, read));
+        } else if read.is_temporal {
+            left_out.push((name, read));
+        }
+    }
+    let has_candidates = !candidates.is_empty();
     let chosen = candidates
         .iter()
         .position(|(name, _)| name.as_ref() == "Spec")
-        .or((candidates.len() == 1).then_some(0))
+        .or_else(|| {
+            let (_, first) = candidates.first()?;
+            candidates
+                .iter()
+                .skip(1)
+                .all(|(_, other)| first.is_within(other) && other.is_within(first))
+                .then_some(0)
+        })
         .map(|index| candidates.remove(index));
     let (chosen_name, behavior) = chosen.unzip();
-    let behavior = behavior.unwrap_or_default();
+    let behavior: ModuleSpecification = behavior.unwrap_or_default();
+    left_out.extend(candidates);
 
     let mut warnings = Vec::new();
     if let (Some(name), Some(error)) = (&chosen_name, &behavior.error) {
@@ -2175,16 +2196,19 @@ fn read_module_behavior(
              or checked: {error}"
         ));
     }
-    let left_out: Vec<&str> = candidates
+    let left_out: Vec<&str> = left_out
         .iter()
-        .filter(|(name, read)| !properties.contains(name) && !read.is_within(&behavior))
+        .filter(|(_, read)| !read.is_within(&behavior))
         .map(|(name, _)| name.as_ref())
         .collect();
     if !left_out.is_empty() {
         let reason = match &chosen_name {
             Some(name) => format!("{name} defines the behavior"),
-            None => "the module has several definitions that could be its behavior, and none \
-                     is named Spec"
+            None if has_candidates => "the module has several definitions that could be its \
+                                       behavior, and none is named Spec"
+                .to_string(),
+            None => "a definition that only names an operator of an instance is not taken as \
+                     the behavior"
                 .to_string(),
         };
         warnings.push(format!(
@@ -2208,7 +2232,7 @@ fn read_module_behavior(
             })
         })
         .collect();
-    (chosen_name, warnings)
+    warnings
 }
 
 fn resolve_specification(

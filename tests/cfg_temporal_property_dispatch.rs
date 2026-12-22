@@ -1,5 +1,5 @@
 use tla_checker::ast::{Env, Expr, SafetyProperty};
-use tla_checker::checker::{CheckResult, CheckerConfig, LivenessEngine};
+use tla_checker::checker::{CheckResult, CheckerConfig, LivenessEngine, PrepareSpecError};
 use tla_checker::config::{
     apply_config, legacy_temporal_warning, parse_cfg, read_module_specifications,
 };
@@ -501,7 +501,7 @@ fn legacy_spec_named_property_rejects_what_it_cannot_check() {
 }
 
 #[test]
-fn legacy_spec_named_property_keeps_its_fairness_as_an_assumption() {
+fn a_spec_listed_as_a_property_is_not_assumed() {
     let spec_src = "---- MODULE M ----\n\
         EXTENDS Naturals\n\
         VARIABLE x\n\
@@ -510,14 +510,15 @@ fn legacy_spec_named_property_keeps_its_fairness_as_an_assumption() {
         Next == Step \\/ UNCHANGED x\n\
         Spec == Init /\\ [][Next]_x /\\ WF_x(Step) /\\ <>(x = 2)\n\
         ====\n";
-    let (spec, _) = apply(spec_src, "PROPERTY Spec\n");
-    assert_eq!(
-        spec.fairness.len(),
-        1,
-        "the parser applied WF_x(Step) as an assumption"
+    let (spec, _) = apply_with_engine(spec_src, "PROPERTY Spec\n", LivenessEngine::Tableau);
+    assert!(spec.fairness.is_empty());
+    assert!(spec.temporal_assumptions.is_empty());
+    assert_eq!(spec.liveness_properties.len(), 2);
+    assert!(
+        spec.liveness_properties
+            .iter()
+            .all(|property| !property.from_specification)
     );
-    assert_eq!(spec.liveness_properties.len(), 1);
-    assert!(!spec.liveness_properties[0].from_specification);
 }
 
 const REPEATED_MODULE: &str = "---- MODULE Repeated ----\n\
@@ -1459,5 +1460,122 @@ fn the_legacy_engine_warns_only_of_assumptions_it_leaves_out() {
             applied,
             "{index}, {conjunct}: {warnings:?}"
         );
+    }
+}
+
+/// A definition the cfg checks is not assumed, nor is one that only names a formula of
+/// an instance: both would make the run prove the fairness it takes for granted.
+#[test]
+fn a_formula_that_is_checked_or_of_an_instance_is_not_the_behavior() {
+    let refined = "A == INSTANCE Counter WITH h <- x\nRefinedSpec == A!Spec";
+    let renamed = "A == INSTANCE Counter WITH h <- x\nOther == A!Spec\nRefinedSpec == Other";
+    let written = "RefinedSpec == Init /\\ [][Next]_x /\\ WF_x(Next)";
+    let through = "Fair(u) == WF_u(Next)\nRefinedSpec == Init /\\ [][Next]_x /\\ Fair(x)";
+    let named = "Spec == Init /\\ [][Next]_x /\\ WF_x(Next)";
+    for (name, definitions, property, warned) in [
+        ("ChecksInstance", refined, "RefinedSpec", false),
+        ("ChecksRenamed", renamed, "RefinedSpec", false),
+        ("ChecksWritten", written, "RefinedSpec", false),
+        ("ChecksOperator", through, "RefinedSpec", false),
+        ("ChecksSpec", named, "Spec", false),
+        ("NamesInstance", refined, "Done", true),
+        ("NamesRenamed", renamed, "Done", true),
+    ] {
+        let (result, warnings) = check_without_a_behavior(
+            LivenessEngine::Tableau,
+            name,
+            definitions,
+            &format!("PROPERTY {property}\n"),
+        );
+        assert!(
+            matches!(&result, CheckResult::LivenessViolation(violation, _)
+                if violation.property == property),
+            "{name}: {result:?}"
+        );
+        assert_eq!(
+            warnings.contains("only names an operator of an instance"),
+            warned,
+            "{name}: {warnings}"
+        );
+    }
+}
+
+#[test]
+fn spec_is_the_behavior_also_when_it_names_an_operator_of_an_instance() {
+    let definitions = "A == INSTANCE Counter WITH h <- x\nSpec == A!Spec";
+    let (result, warnings) = check_without_a_behavior(
+        LivenessEngine::Tableau,
+        "SpecOfInstance",
+        definitions,
+        "PROPERTY Done\n",
+    );
+    assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+    assert!(!warnings.contains(LEFT_OUT), "{warnings}");
+}
+
+#[test]
+fn candidates_with_the_same_temporal_conjuncts_are_one_behavior() {
+    let definitions = "FirstSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nSecondSpec == FirstSpec";
+    for engine in ENGINES {
+        let (result, warnings) =
+            check_without_a_behavior(engine, "SameBehavior", definitions, "PROPERTY Done\n");
+        assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+        assert!(!warnings.contains(LEFT_OUT), "{warnings}");
+    }
+}
+
+#[test]
+fn a_recursive_temporal_operator_of_a_let_is_expanded() {
+    let recursive = |base: &str| {
+        format!("(LET RECURSIVE R(_) R(k) == IF k = 0 THEN {base} ELSE R(k - 1) IN R(2))")
+    };
+    let never = "<>(x = 5)";
+    for engine in ENGINES {
+        let fair = recursive("WF_v(Next)");
+        let cfg = "SPECIFICATION Spec\nPROPERTY Done\nCHECK_DEADLOCK FALSE\n";
+        let result = check_recursive(engine, "LetFairness", &fair, cfg);
+        assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+    }
+    for (name, base, holds) in [
+        ("LetReached", "<>(x = 1 /\\ y = 1)", true),
+        ("LetNever", never, false),
+    ] {
+        let module = recursive_module(name, "WF_v(Next)")
+            .replace("Done ==", &format!("Prop == {}\nDone ==", recursive(base)));
+        let cfg = "SPECIFICATION Spec\nPROPERTY Prop\nCHECK_DEADLOCK FALSE\n";
+        let result = check_with_engine(name, &module, Some(cfg));
+        match &result {
+            CheckResult::Ok(_) if holds => {}
+            CheckResult::LivenessViolation(..) if !holds => {}
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// A `CASE` with temporal branches has no temporal form here, as in TLC. Under both
+/// engines it is an error, never fairness that is left out in silence.
+#[test]
+fn a_case_with_temporal_branches_in_the_specification_is_an_error() {
+    let recursive = "(LET RECURSIVE R(_) \
+        R(k) == CASE k = 0 -> WF_v(Next) [] OTHER -> R(k - 1) IN R(2))";
+    let cfg = "SPECIFICATION Spec\nPROPERTY Done\nCHECK_DEADLOCK FALSE\n";
+    for engine in ENGINES {
+        for (name, conjunct) in [
+            ("CaseRecursive", recursive),
+            ("CaseFair", "(CASE 1 = 1 -> WF_v(Next) [] OTHER -> TRUE)"),
+            (
+                "CaseReach",
+                "(CASE 1 = 1 -> <>(x = 1) [] OTHER -> <>(y = 1))",
+            ),
+        ] {
+            let result = check_recursive(engine, name, conjunct, cfg);
+            assert!(
+                matches!(
+                    result,
+                    CheckResult::PrepareError(PrepareSpecError::LivenessProperty(_))
+                ),
+                "{name}, {engine:?}: {result:?}"
+            );
+        }
     }
 }

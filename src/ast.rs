@@ -1215,28 +1215,67 @@ fn is_instance_fairness(expr: &Expr) -> bool {
                 if matches!(**step, Expr::DiamondAction(..))))
 }
 
-/// Whether a conjunct whose temporal operators were expanded once is nothing but
-/// fairness once the constants are known: fairness conditions joined by `/\`, `\A`,
-/// `[]` and an `IF` on a constant. A call left in it is one of an operator already
-/// expanded around it, so it adds no other formula; one of an instance's operator is
-/// not followed, and counts as more than fairness.
+/// Whether `expr` is nothing but fairness once the constants are known: fairness
+/// conditions joined by `/\`, `\A`, `[]` and an `IF` on a constant, also in the bodies of
+/// the operators it calls with constant arguments. An operator of an instance is not
+/// followed, and counts as more than fairness.
 pub(crate) fn becomes_fairness(expr: &Expr, vars: &[Arc<str>], defs: &DefinitionMap) -> bool {
-    let is_constant = |e: &Expr| !crate::eval::references_state(e, vars, defs);
-    match expr {
-        Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
-        Expr::Lit(Value::Bool(true)) => true,
-        Expr::And(l, r) => becomes_fairness(l, vars, defs) && becomes_fairness(r, vars, defs),
-        Expr::Forall(_, _, body) | Expr::Always(body) => becomes_fairness(body, vars, defs),
-        Expr::If(condition, then_branch, else_branch) => {
-            is_constant(condition)
-                && becomes_fairness(then_branch, vars, defs)
-                && becomes_fairness(else_branch, vars, defs)
+    FairnessWalk { vars, defs }.accepts(expr, &[], &mut BTreeSet::new())
+}
+
+struct FairnessWalk<'a> {
+    vars: &'a [Arc<str>],
+    defs: &'a DefinitionMap,
+}
+
+impl FairnessWalk<'_> {
+    /// [`becomes_fairness`] of `expr` in the scope of `locals`, the operators of the
+    /// enclosing `LET`s; the bodies of the operators in `entered` are already walked.
+    fn accepts(
+        &self,
+        expr: &Expr,
+        locals: &[(Arc<str>, &Expr)],
+        entered: &mut BTreeSet<Arc<str>>,
+    ) -> bool {
+        let is_constant = |e: &Expr| !crate::eval::references_state(e, self.vars, self.defs);
+        match expr {
+            Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
+            Expr::Lit(Value::Bool(true)) => true,
+            Expr::And(l, r) => self.accepts(l, locals, entered) && self.accepts(r, locals, entered),
+            Expr::Forall(_, _, body) | Expr::Always(body) => self.accepts(body, locals, entered),
+            Expr::If(condition, then_branch, else_branch) => {
+                is_constant(condition)
+                    && self.accepts(then_branch, locals, entered)
+                    && self.accepts(else_branch, locals, entered)
+            }
+            Expr::Let(name, binding, body) => {
+                let bound = crate::eval::parameterized_let_op(binding)
+                    .map_or(binding.as_ref(), |(_, operator)| operator);
+                let mut scope = locals.to_vec();
+                scope.push((name.clone(), bound));
+                self.accepts(body, &scope, entered)
+            }
+            Expr::Var(name) => self.accepts_operator(name, locals, entered),
+            Expr::FnCall(name, args) => {
+                args.iter().all(is_constant) && self.accepts_operator(name, locals, entered)
+            }
+            _ => false,
         }
-        Expr::Var(_) => crate::eval::defines_temporal(expr, defs),
-        Expr::FnCall(_, args) => {
-            crate::eval::defines_temporal(expr, defs) && args.iter().all(is_constant)
-        }
-        _ => false,
+    }
+
+    fn accepts_operator(
+        &self,
+        name: &Arc<str>,
+        locals: &[(Arc<str>, &Expr)],
+        entered: &mut BTreeSet<Arc<str>>,
+    ) -> bool {
+        let local = locals.iter().rev().find(|(local, _)| local == name);
+        let body = match (local, self.defs.get(name)) {
+            (Some((_, body)), _) => *body,
+            (None, Some((_, body))) => body.as_ref(),
+            (None, None) => return false,
+        };
+        !entered.insert(name.clone()) || self.accepts(body, locals, entered)
     }
 }
 
@@ -1576,6 +1615,8 @@ impl Normalizer<'_> {
     fn has_deferred_call(&self, expr: &Expr) -> bool {
         crate::eval::refers_through_definitions(expr, &DefinitionMap::new(), &|e| match e {
             Expr::Var(_) | Expr::FnCall(..) => crate::eval::defines_temporal(e, self.defs),
+            Expr::Let(_, binding, _) => crate::eval::parameterized_let_op(binding)
+                .is_some_and(|(_, body)| crate::eval::reaches_temporal(body, self.defs)),
             Expr::QualifiedCall(instance, op, _) => self
                 .instance_definitions(instance)
                 .and_then(|(alias, defs)| {
@@ -1968,7 +2009,7 @@ impl Normalizer<'_> {
             && crate::eval::calls_itself(name, &body, self.defs)
             && !crate::eval::defines_temporal(&body, self.defs);
         let calls_itself = || match local {
-            Some(_) => crate::eval::expr_references(&body, name),
+            Some(_) => names_operator(&body, name),
             None => crate::eval::calls_itself(name, &body, self.defs),
         };
         if recursive || self.defers(name, calls_itself) {
@@ -2042,6 +2083,15 @@ impl Normalizer<'_> {
         }
         push_guard(&guard, &body).unwrap_or_else(|| implies(guard, body))
     }
+}
+
+/// Whether `expr` names `operator`, alone or in a call.
+fn names_operator(expr: &Expr, operator: &Arc<str>) -> bool {
+    crate::eval::refers_through_definitions(
+        expr,
+        &DefinitionMap::new(),
+        &|e| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator),
+    )
 }
 
 /// How many nodes `expr` has, counting no further than `limit`.

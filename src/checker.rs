@@ -1089,7 +1089,8 @@ fn needs_liveness_check(spec: &Spec, config: &CheckerConfig) -> bool {
 
 /// The error [`check`] would report as `liveness_property_error`, found without a
 /// state search: under the tableau engine every liveness property is translated, and
-/// its tableau built, before exploring. `None` when there is none, or when the spec
+/// its tableau built, before exploring, and under both the specification's temporal
+/// assumptions are translated. `None` when there is none, or when the spec
 /// cannot be prepared (missing constants, say), a failure `check` reports itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn liveness_property_error(
@@ -1097,7 +1098,7 @@ pub fn liveness_property_error(
     domains: &Env,
     config: &CheckerConfig,
 ) -> Option<String> {
-    if config.liveness_engine != LivenessEngine::Tableau || !needs_liveness_check(spec, config) {
+    if !needs_liveness_check(spec, config) {
         return None;
     }
     crate::eval::set_symbolic_integers(config.symbolic_integers);
@@ -1109,7 +1110,10 @@ pub fn liveness_property_error(
         config.quiet,
     )
     .ok()?;
-    tableau_properties(spec, &domains, &defs).err()
+    match config.liveness_engine {
+        LivenessEngine::Tableau => tableau_properties(spec, &domains, &defs).err(),
+        LivenessEngine::Legacy => translate_assumptions(spec, &domains, &defs).err(),
+    }
 }
 
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
@@ -1415,17 +1419,21 @@ fn check_prepared(
         base_env.clone()
     };
 
-    let tableau_properties =
-        if needs_liveness_check && config.liveness_engine == LivenessEngine::Tableau {
-            match tableau_properties(spec, &domains, &defs) {
-                Ok(properties) => properties,
-                Err(message) => {
-                    return CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message));
-                }
+    let tableau_properties = if needs_liveness_check
+        && config.liveness_engine == LivenessEngine::Tableau
+    {
+        match tableau_properties(spec, &domains, &defs) {
+            Ok(properties) => properties,
+            Err(message) => {
+                return CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message));
             }
-        } else {
-            Vec::new()
-        };
+        }
+    } else {
+        if needs_liveness_check && let Err(message) = translate_assumptions(spec, &domains, &defs) {
+            return CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message));
+        }
+        Vec::new()
+    };
 
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
@@ -3861,6 +3869,32 @@ struct TableauProperty {
     atoms: crate::ltl::AtomTable,
 }
 
+/// Whether the temporal assumptions the fairness conditions leave over are formulas
+/// tla-rs can translate, as the tableau engine finds when it applies them. The legacy
+/// engine only warns that it does not apply them, which one it cannot read, such as a
+/// `CASE` with a fairness condition in a branch, must not pass as.
+fn translate_assumptions(spec: &Spec, domains: &Env, defs: &Definitions) -> Result<(), String> {
+    let assumptions = behavior_assumptions(spec, domains, defs)
+        .map_err(|e| format!("SPECIFICATION: {}", format_eval_error(&e)))?
+        .formulas;
+    let mut atoms = crate::ltl::AtomTable::new();
+    let mut domain =
+        |set: &Expr| quantifier_elements(set, domains, defs).map_err(|e| format_eval_error(&e));
+    let mut builder = crate::ltl::Builder {
+        atoms: &mut atoms,
+        defs,
+        domain: &mut domain,
+    };
+    for assumption in &assumptions {
+        builder.build(assumption, true).map_err(assumption_error)?;
+    }
+    Ok(())
+}
+
+fn assumption_error(message: String) -> String {
+    format!("the temporal conjuncts of the specification: {message}")
+}
+
 /// The tableau formulas of the liveness properties, built before the state search
 /// so a property the tableau checker cannot express is reported up front. The
 /// `WF`/`SF` parts a legacy `*Spec` extraction leaves in a quantified formula are
@@ -3906,7 +3940,7 @@ fn tableau_properties(
             };
             let mut conjuncts = vec![builder.build(&formula, false).map_err(describe)?];
             for assumption in &assumptions {
-                conjuncts.push(builder.build(assumption, true).map_err(describe)?);
+                conjuncts.push(builder.build(assumption, true).map_err(assumption_error)?);
             }
             let violation = crate::ltl_check::compile(&crate::ltl::Ltl::And(conjuncts), &atoms)
                 .map_err(describe)?;
