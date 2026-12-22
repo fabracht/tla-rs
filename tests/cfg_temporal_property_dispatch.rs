@@ -1,6 +1,8 @@
 use tla_checker::ast::{Env, Expr, SafetyProperty};
 use tla_checker::checker::{CheckResult, CheckerConfig, LivenessEngine};
-use tla_checker::config::{apply_config, legacy_temporal_warning, parse_cfg};
+use tla_checker::config::{
+    apply_config, legacy_temporal_warning, parse_cfg, read_module_specifications,
+};
 use tla_checker::parser::parse;
 
 /// The configuration of the checks written for the legacy liveness engine, which
@@ -760,19 +762,38 @@ fn check_with_engine(name: &str, module: &str, cfg: Option<&str>) -> CheckResult
 }
 
 fn check_with(engine: LivenessEngine, name: &str, module: &str, cfg: Option<&str>) -> CheckResult {
-    let dir = std::env::temp_dir().join(format!("tla_cfg_engine_{name}"));
+    check_modules(engine, &[(name, module)], cfg)
+}
+
+/// The check of the first of `modules`, each a name and its text.
+fn check_modules(
+    engine: LivenessEngine,
+    modules: &[(&str, &str)],
+    cfg: Option<&str>,
+) -> CheckResult {
+    let root = modules[0].0;
+    let dir = std::env::temp_dir().join(format!("tla_cfg_engine_{root}_{engine:?}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let spec_path = dir.join(format!("{name}.tla"));
-    std::fs::write(&spec_path, module).unwrap();
-    if let Some(cfg) = cfg {
-        std::fs::write(dir.join(format!("{name}.cfg")), cfg).unwrap();
+    for (name, text) in modules {
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
     }
-    let prepared =
-        tla_checker::load::prepare_from_path_with_engine(&spec_path, None, &[], engine).unwrap();
+    if let Some(cfg) = cfg {
+        std::fs::write(dir.join(format!("{root}.cfg")), cfg).unwrap();
+    }
+    let prepared = tla_checker::load::prepare_from_path_with_engine(
+        &dir.join(format!("{root}.tla")),
+        None,
+        &[],
+        engine,
+    )
+    .unwrap();
+    let mut spec = prepared.spec;
     let mut cc = prepared.checker_config;
     cc.check_liveness = true;
     cc.allow_deadlock = true;
-    let result = tla_checker::checker::check(&prepared.spec, &prepared.domains, &cc);
+    let unread = read_module_specifications(&mut spec, &cc);
+    assert!(unread.is_empty(), "{unread:?}");
+    let result = tla_checker::checker::check(&spec, &prepared.domains, &cc);
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
@@ -924,22 +945,280 @@ fn fairness_without_a_cfg_is_read_as_with_one() {
     }
 }
 
-#[test]
-fn a_recursion_deeper_than_the_expansion_limit_is_an_error() {
-    let module = "---- MODULE Deep ----\n\
+/// Two processes that each move once: `x` counts the moves of 1 and `y` those of 2.
+/// `Both(k)` calls itself twice.
+fn recursive_module(name: &str, specification: &str) -> String {
+    format!(
+        "---- MODULE {name} ----\n\
         EXTENDS Naturals\n\
-        VARIABLE x\n\
-        Init == x = 0\n\
-        Next == x' = 1 - x\n\
-        RECURSIVE Fair(_)\n\
-        Fair(k) == IF k = 0 THEN WF_x(Next) ELSE Fair(k - 1)\n\
-        Spec == Init /\\ [][Next]_x /\\ Fair(40)\n\
-        Live == []<>(x = 1)\n\
-        ====\n";
-    let result = check_with_engine("Deep", module, Some("SPECIFICATION Spec\nPROPERTY Live\n"));
-    let message = format!("{result:?}");
+        VARIABLES x, y\n\
+        v == <<x, y>>\n\
+        Init == x = 0 /\\ y = 0\n\
+        Step(p) == IF p = 1 THEN x = 0 /\\ x' = 1 /\\ y' = y ELSE y = 0 /\\ y' = 1 /\\ x' = x\n\
+        Next == \\E p \\in 1..2 : Step(p)\n\
+        RECURSIVE Once(_)\n\
+        Once(k) == IF k = 0 THEN WF_v(Next) ELSE Once(k - 1)\n\
+        RECURSIVE Both(_)\n\
+        Both(k) == IF k = 0 THEN WF_v(Next) ELSE Both(k - 1) /\\ Both(k - 1)\n\
+        RECURSIVE Each(_)\n\
+        Each(k) == IF k = 0 THEN TRUE ELSE WF_v(Step(k)) /\\ Each(k - 1)\n\
+        AllOf(S) == \\A p \\in S : WF_v(Step(p))\n\
+        Good == Init /\\ [][Next]_v /\\ WF_v(Next)\n\
+        Spec == Init /\\ [][Next]_v /\\ {specification}\n\
+        Done == <>(x = 1 /\\ y = 1)\n\
+        ====\n"
+    )
+}
+
+fn check_recursive(
+    engine: LivenessEngine,
+    name: &str,
+    specification: &str,
+    cfg: &str,
+) -> CheckResult {
+    check_with(
+        engine,
+        name,
+        &recursive_module(name, specification),
+        Some(cfg),
+    )
+}
+
+const ENGINES: [LivenessEngine; 2] = [LivenessEngine::Tableau, LivenessEngine::Legacy];
+
+#[test]
+fn a_specification_the_cfg_does_not_use_is_not_expanded() {
+    for (name, cfg) in [
+        ("UnusedInitNext", "INIT Init\nNEXT Next\n"),
+        ("UnusedSpec", "SPECIFICATION Good\nPROPERTY Done\n"),
+    ] {
+        match check_recursive(LivenessEngine::Tableau, name, "Both(1000)", cfg) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// The expansion follows the branch the constants select, so an operator that calls
+/// itself twice is as large as its recursion and not as large as the depth limit
+/// allows.
+#[test]
+fn a_recursive_fairness_operator_is_expanded_as_far_as_its_constants_say() {
+    let cfg = "SPECIFICATION Spec\nPROPERTY Done\n";
+    for engine in ENGINES {
+        for (index, holds) in [
+            "Once(40)",
+            "Both(5)",
+            "Each(2)",
+            "[]Both(2)",
+            r"(\A k \in 0..2 : Both(k))",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match check_recursive(engine, &format!("Recursive{engine:?}{index}"), holds, cfg) {
+                CheckResult::Ok(_) => {}
+                other => panic!("{holds} drives both processes, {engine:?}: {other:?}"),
+            }
+        }
+        match check_recursive(engine, &format!("RecursiveOne{engine:?}"), "Each(1)", cfg) {
+            CheckResult::LivenessViolation(..) => {}
+            other => panic!("Each(1) leaves y behind, {engine:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_recursive_property_is_expanded_as_far_as_its_constants_say() {
+    let module = |name: &str, depth: usize| {
+        recursive_module(name, "WF_v(Next)").replace(
+            "Done == <>(x = 1 /\\ y = 1)\n",
+            &format!(
+                "RECURSIVE Reach(_)\n\
+                Reach(k) == IF k = 0 THEN <>(x = 1) ELSE Reach(k - 1) /\\ Reach(k - 1)\n\
+                Done == Reach({depth})\n"
+            ),
+        )
+    };
+    let check = |name: &str, depth: usize| {
+        let cfg = Some("SPECIFICATION Spec\nPROPERTY Done\n");
+        check_with_engine(name, &module(name, depth), cfg)
+    };
+    match check("RecursiveProperty", 4) {
+        CheckResult::Ok(_) => {}
+        other => panic!("every fair behavior reaches x = 1: {other:?}"),
+    }
+    let name = "RecursivePropertyLegacy";
+    let cfg = "INIT Init\nNEXT Next\nPROPERTY Done\n";
+    let mut spec = parse(&module(name, 4)).unwrap();
+    let rejected = apply_config(
+        &parse_cfg(cfg).unwrap(),
+        &mut spec,
+        &mut Env::new(),
+        &mut legacy_config(),
+        &[],
+        &[],
+        false,
+    )
+    .unwrap_err();
     assert!(
-        message.contains("recursive temporal operator is still not fully expanded"),
-        "{message}"
+        rejected.contains("the legacy liveness engine expands both branches"),
+        "{rejected}"
     );
+}
+
+#[test]
+fn a_recursive_operator_of_an_instance_is_expanded() {
+    let library = "---- MODULE Counting ----\n\
+        EXTENDS Naturals\n\
+        CONSTANT Goal\n\
+        VARIABLE n\n\
+        Step == n < 4 /\\ n' = n + 1\n\
+        RECURSIVE Fair(_)\n\
+        Fair(k) == IF k = 0 THEN WF_n(Step) ELSE Fair(k - 1) /\\ Fair(k - 1)\n\
+        RECURSIVE Reaches(_)\n\
+        Reaches(k) == IF k = 0 THEN <>(n = Goal) ELSE Reaches(k - 1) \\/ Reaches(k - 1)\n\
+        ====\n";
+    let instances = [
+        ("L == INSTANCE Counting WITH n <- p, Goal <- 4", "L", true),
+        ("L == INSTANCE Counting WITH n <- p, Goal <- 7", "L", false),
+        ("L(Goal) == INSTANCE Counting WITH n <- p", "L(4)", true),
+        ("L(Goal) == INSTANCE Counting WITH n <- p", "L(7)", false),
+    ];
+    for (index, (declaration, instance, holds)) in instances.into_iter().enumerate() {
+        let name = format!("InstanceRecursion{index}");
+        let root = format!(
+            "---- MODULE {name} ----\n\
+            EXTENDS Naturals\n\
+            VARIABLE p\n\
+            {declaration}\n\
+            Init == p = 0\n\
+            Next == p < 4 /\\ p' = p + 1\n\
+            Spec == Init /\\ [][Next]_p /\\ {instance}!Fair(3)\n\
+            Live == {instance}!Reaches(3)\n\
+            ====\n"
+        );
+        let modules = [(name.as_str(), root.as_str()), ("Counting", library)];
+        let cfg = Some("SPECIFICATION Spec\nPROPERTY Live\n");
+        match check_modules(LivenessEngine::Tableau, &modules, cfg) {
+            CheckResult::Ok(_) if holds => {}
+            CheckResult::LivenessViolation(..) if !holds => {}
+            other => panic!("{declaration}: {other:?}"),
+        }
+    }
+}
+
+/// The branch a constant `IF` selects keeps its meaning: a state predicate is about
+/// the initial state.
+#[test]
+fn a_state_predicate_a_constant_if_selects_is_about_the_initial_state() {
+    for (index, (predicate, holds)) in [("x = 0", true), ("x = 1", false)].into_iter().enumerate() {
+        let name = format!("SelectedPredicate{index}");
+        let module = recursive_module(&name, "WF_v(Next)").replace(
+            "Done == <>(x = 1 /\\ y = 1)\n",
+            &format!("Done == IF 1 = 2 THEN <>(x = 1) ELSE {predicate}\n"),
+        );
+        let cfg = Some("SPECIFICATION Spec\nPROPERTY Done\n");
+        match check_with_engine(&name, &module, cfg) {
+            CheckResult::Ok(_) if holds => {}
+            CheckResult::LivenessViolation(..) if !holds => {}
+            other => panic!("{predicate}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_expansion_past_its_limits_is_an_error() {
+    let cfg = "SPECIFICATION Spec\nPROPERTY Done\n";
+    for (name, specification, expected) in [
+        (
+            "TooDeep",
+            "Once(1000)",
+            "`Once` is still not fully expanded after 256 nested calls",
+        ),
+        (
+            "TooLarge",
+            "Both(60)",
+            "the temporal formula is too large once its operators are expanded",
+        ),
+    ] {
+        for engine in ENGINES {
+            let result = check_recursive(engine, &format!("{name}{engine:?}"), specification, cfg);
+            let message = format!("{result:?}");
+            assert!(message.contains(expected), "{engine:?}: {message}");
+        }
+    }
+}
+
+/// `[]WF_v(A)` is `WF_v(A)`, also when a quantifier or an operator stands between
+/// the two.
+#[test]
+fn boxed_quantified_fairness_is_applied() {
+    let cfg = "SPECIFICATION Spec\nPROPERTY Done\n";
+    for engine in ENGINES {
+        for (index, holds) in [
+            r"[](\A p \in 1..2 : WF_v(Step(p)))",
+            r"[](\A q \in {1} : \A p \in 1..2 : WF_v(Step(p)))",
+            "[]AllOf(1..2)",
+            r"[](\A p \in 1..2 : []WF_v(Step(p)))",
+            r"[]((\A p \in {1} : WF_v(Step(p))) /\ WF_v(Step(2)))",
+            r"[](\A p \in 1..2 : WF_v(Step(p)) /\ []<>(x < 2))",
+            r"[](IF 1 = 1 THEN \A p \in 1..2 : WF_v(Step(p)) ELSE TRUE)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match check_recursive(engine, &format!("Boxed{engine:?}{index}"), holds, cfg) {
+                CheckResult::Ok(_) => {}
+                other => panic!("{holds} drives both processes, {engine:?}: {other:?}"),
+            }
+        }
+        let one = r"[](\A p \in {1} : WF_v(Step(p)))";
+        match check_recursive(engine, &format!("BoxedOne{engine:?}"), one, cfg) {
+            CheckResult::LivenessViolation(..) => {}
+            other => panic!("{one} leaves y behind, {engine:?}: {other:?}"),
+        }
+    }
+}
+
+/// Without a cfg the operators a `*Spec` definition names are read as with one,
+/// whichever module defines them.
+#[test]
+fn a_temporal_operator_of_another_module_is_read_without_a_cfg() {
+    let library = "---- MODULE Library ----\n\
+        EXTENDS Naturals\n\
+        VARIABLE p\n\
+        Step == p < 4 /\\ p' = p + 1\n\
+        Fair == WF_p(Step)\n\
+        Reaches(k) == <>(p = k)\n\
+        ====\n";
+    let importing = [
+        ("Extended", "EXTENDS Library\n", "", ""),
+        (
+            "Instanced",
+            "EXTENDS Naturals\nVARIABLE p\n",
+            "L == INSTANCE Library\n",
+            "L!",
+        ),
+    ];
+    for (name, header, instance, prefix) in importing {
+        for (goal, holds) in [(4, true), (7, false)] {
+            let module = format!("{name}{goal}");
+            let source = format!(
+                "---- MODULE {module} ----\n{header}{instance}\
+                Init == p = 0\n\
+                Next == {prefix}Step\n\
+                Spec == Init /\\ [][Next]_p /\\ {prefix}Fair /\\ {prefix}Reaches({goal})\n\
+                ====\n"
+            );
+            let modules = [(module.as_str(), source.as_str()), ("Library", library)];
+            for engine in ENGINES {
+                match check_modules(engine, &modules, None) {
+                    CheckResult::Ok(_) if holds => {}
+                    CheckResult::LivenessViolation(..) if !holds => {}
+                    other => panic!("{module}, {engine:?}: {other:?}"),
+                }
+            }
+        }
+    }
 }

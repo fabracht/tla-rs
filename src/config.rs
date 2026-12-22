@@ -1597,6 +1597,7 @@ fn apply_parsed_config(
         spec.liveness_properties.clear();
         spec.quantified_fairness.clear();
         spec.temporal_assumptions.clear();
+        spec.specification_names.clear();
     }
 
     if let Some(ref init_name) = cfg.init {
@@ -1648,9 +1649,11 @@ fn apply_parsed_config(
         let spec_warnings =
             resolve_specification(spec_name, spec, checks_liveness, checker_config)?;
         warnings.extend(spec_warnings);
-    } else if !cfg.properties.is_empty() && checker_config.liveness_engine == LivenessEngine::Legacy
-    {
-        warnings.extend(unapplied_assumptions_warning(spec, "the module's *Spec"));
+    } else if !cfg.properties.is_empty() {
+        warnings.extend(read_module_specifications(spec, checker_config));
+        if checker_config.liveness_engine == LivenessEngine::Legacy {
+            warnings.extend(unapplied_assumptions_warning(spec, "the module's *Spec"));
+        }
     }
 
     if cfg.invariants.is_empty() {
@@ -1856,33 +1859,6 @@ fn is_written_value(expr: &Expr) -> bool {
     matches!(expr, Expr::Lit(Value::Int(_) | Value::Str(_)))
 }
 
-/// The next-state relations of the `[][Next]_v` conjuncts of a `SPECIFICATION`
-/// body, its temporal definitions inlined.
-fn box_action_conjuncts(expr: &Expr, out: &mut Vec<Expr>) {
-    match expr {
-        Expr::BoxAction(next, _) => out.push((**next).clone()),
-        Expr::And(l, r) => {
-            box_action_conjuncts(l, out);
-            box_action_conjuncts(r, out);
-        }
-        _ => {}
-    }
-}
-
-/// The conjuncts of a `SPECIFICATION` body, its temporal definitions inlined, that
-/// form its initial predicate: every conjunct without a temporal operator.
-fn collect_init(expr: &Expr) -> Option<Expr> {
-    match expr {
-        Expr::And(l, r) => match (collect_init(l), collect_init(r)) {
-            (Some(a), Some(b)) => Some(Expr::And(Box::new(a), Box::new(b))),
-            (a, None) => a,
-            (None, b) => b,
-        },
-        other if crate::ast::has_temporal_operator(other) => None,
-        other => Some(other.clone()),
-    }
-}
-
 /// The conjuncts of `body`, the definition `name` of a `SPECIFICATION` or one
 /// it names, its temporal definitions inlined, that form its initial
 /// predicate, each with the name it is written as (`Spec::written_conjuncts`):
@@ -1894,8 +1870,13 @@ fn named_init_conjuncts(
     name: Option<&Arc<str>>,
     body: &Expr,
     written: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    definitions: &crate::ast::DefinitionMap,
 ) -> Vec<(Option<Arc<str>>, Expr)> {
-    let unnamed = |expr: &Expr| collect_init(expr).map(|init| (None, init));
+    let unnamed = |expr: &Expr| {
+        crate::ast::specification_conjuncts(expr, definitions)
+            .init
+            .map(|init| (None, init))
+    };
     let names = name.and_then(|name| written.get(name));
     let leaves = names.and_then(|names| conjunction_leaves(body, names.len()));
     match names.zip(leaves) {
@@ -1904,7 +1885,7 @@ fn named_init_conjuncts(
             .zip(leaves)
             .flat_map(|(name, leaf)| match name {
                 Some(_) if crate::ast::has_temporal_operator(leaf) => {
-                    named_init_conjuncts(name.as_ref(), leaf, written)
+                    named_init_conjuncts(name.as_ref(), leaf, written, definitions)
                 }
                 Some(name) => vec![(Some(name.clone()), leaf.clone())],
                 None => unnamed(leaf).into_iter().collect(),
@@ -2019,29 +2000,6 @@ fn parser_pre_extracts_temporal(name: &str) -> bool {
     name == "Spec" || name.ends_with("Spec")
 }
 
-/// The conjuncts of a `SPECIFICATION` body that are temporal assumptions: temporal
-/// formulas other than `[][Next]_v` and `WF`/`SF` (a quantified one keeps whatever
-/// of its body is not fairness).
-fn collect_assumptions(expr: &Expr, out: &mut Vec<Expr>) {
-    match expr {
-        Expr::And(l, r) => {
-            collect_assumptions(l, out);
-            collect_assumptions(r, out);
-        }
-        Expr::BoxAction(_, _) | Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => {}
-        Expr::Always(inner) if crate::ast::without_fairness(inner).is_none() => {}
-        Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
-            if let Some(rest) = crate::ast::without_fairness(body)
-                && crate::ast::has_temporal_operator(&rest)
-            {
-                out.push(Expr::Forall(var.clone(), domain.clone(), Box::new(rest)));
-            }
-        }
-        other if crate::ast::has_temporal_operator(other) => out.push(other.clone()),
-        _ => {}
-    }
-}
-
 /// The definition a cfg directive names. As in TLC, a name defined by a named
 /// `ASSUME` or `THEOREM` cannot be named from the cfg.
 fn cfg_definition<'a>(
@@ -2080,6 +2038,89 @@ fn referenced_definition(expr: &Arc<Expr>, definitions: &crate::ast::DefinitionM
     body
 }
 
+/// The instances of `spec` when `expr` calls an operator of one, and none otherwise.
+fn instances_used_by(
+    expr: &Expr,
+    spec: &Spec,
+    checker_config: &CheckerConfig,
+) -> InstanceDefinitions {
+    if crate::eval::refers_through_definitions(expr, &spec.definitions, &|e| {
+        matches!(e, Expr::QualifiedCall(..))
+    }) {
+        temporal_instances(spec, checker_config)
+    } else {
+        InstanceDefinitions::default()
+    }
+}
+
+/// The temporal conjuncts of the module's `*Spec` definitions, for a run in which no
+/// cfg defines the behavior: its fairness, the properties to check, and, for a
+/// conjunct that holds a fairness condition without being one, such as
+/// `WF_v(A) \/ WF_v(B)`, an assumption, since it restricts the behaviors as fairness
+/// does. Called once the modules are merged and the cfg, if any, is applied, since
+/// the operators the conjuncts name may be those of another module. Only a run that
+/// checks liveness needs it; a second call does nothing. Returns a warning for each definition with an operator
+/// that cannot be expanded.
+pub fn read_module_specifications(spec: &mut Spec, checker_config: &CheckerConfig) -> Vec<String> {
+    if spec.specification_names.is_empty() {
+        return Vec::new();
+    }
+    let names = std::mem::take(&mut spec.specification_names);
+    let bodies: Vec<(Arc<str>, Arc<Expr>)> = names
+        .into_iter()
+        .filter_map(|name| {
+            let (_, body) = spec.definitions.get(&name)?;
+            Some((name, body.clone()))
+        })
+        .collect();
+    spec.fairness.clear();
+    spec.quantified_fairness.clear();
+    spec.liveness_properties.clear();
+    let mut warnings = Vec::new();
+    for (name, body) in bodies {
+        let instances = instances_used_by(&body, spec, checker_config);
+        let inlined = crate::ast::inline_temporal_definitions(
+            &body,
+            &spec.vars,
+            &spec.definitions,
+            &instances,
+        )
+        .unwrap_or_else(|error| {
+            warnings.push(format!(
+                "the temporal formulas {name} names through other definitions are not applied \
+                 or checked: {error}"
+            ));
+            (*body).clone()
+        });
+        let mut liveness = Vec::new();
+        crate::ast::collect_temporal(
+            &inlined,
+            &mut spec.fairness,
+            &mut liveness,
+            &mut spec.quantified_fairness,
+            &mut Vec::new(),
+        );
+        for formula in liveness {
+            let holds_fairness = crate::ast::without_fairness(&formula).is_some_and(|rest| {
+                crate::eval::refers_through_definitions(&rest, &spec.definitions, &|e| {
+                    matches!(e, Expr::WeakFairness(..) | Expr::StrongFairness(..))
+                })
+            });
+            if holds_fairness {
+                spec.temporal_assumptions.push(formula);
+            } else {
+                spec.liveness_properties.push(LivenessProperty {
+                    name: name.clone(),
+                    formula,
+                    from_specification: true,
+                    unsupported: None,
+                });
+            }
+        }
+    }
+    warnings
+}
+
 fn resolve_specification(
     spec_name: &Arc<str>,
     spec: &mut Spec,
@@ -2106,14 +2147,7 @@ fn resolve_specification(
             }
         };
     let expr_clone = crate::ast::without_conjunct_labels(&expr_clone);
-    let instances =
-        if crate::eval::refers_through_definitions(&expr_clone, &spec.definitions, &|e| {
-            matches!(e, Expr::QualifiedCall(..))
-        }) {
-            temporal_instances(spec, checker_config)
-        } else {
-            InstanceDefinitions::default()
-        };
+    let instances = instances_used_by(&expr_clone, spec, checker_config);
     let inlined = crate::ast::inline_temporal_definitions(
         &expr_clone,
         &spec.vars,
@@ -2121,8 +2155,8 @@ fn resolve_specification(
         &instances,
     )
     .map_err(|e| format!("SPECIFICATION '{spec_name}': {e}"))?;
-    let mut next_relations = Vec::new();
-    box_action_conjuncts(&inlined, &mut next_relations);
+    let conjuncts = crate::ast::specification_conjuncts(&inlined, &spec.definitions);
+    let mut next_relations = conjuncts.next;
     if next_relations.len() > 1 {
         return Err(format!(
             "SPECIFICATION '{spec_name}' has {} conjuncts of the form [][Next]_v; as in \
@@ -2131,25 +2165,23 @@ fn resolve_specification(
         ));
     }
     if let Some(next_expr) = next_relations.pop() {
-        spec.init = match collect_init(&inlined) {
+        spec.init = match conjuncts.init {
             init if spec.vars.is_empty() => init,
             Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
-        spec.specification_init = spec
-            .vars
-            .is_empty()
-            .then(|| named_init_conjuncts(written_name, &inlined, &spec.written_conjuncts));
+        spec.specification_init = spec.vars.is_empty().then(|| {
+            named_init_conjuncts(
+                written_name,
+                &inlined,
+                &spec.written_conjuncts,
+                &spec.definitions,
+            )
+        });
         spec.next = Some(next_expr);
-        let mut warnings = Vec::new();
-        crate::ast::collect_temporal(
-            &inlined,
-            &mut spec.fairness,
-            &mut Vec::new(),
-            &mut spec.quantified_fairness,
-            &mut warnings,
-        );
-        collect_assumptions(&inlined, &mut spec.temporal_assumptions);
+        spec.fairness = conjuncts.fairness;
+        spec.quantified_fairness = conjuncts.quantified_fairness;
+        spec.temporal_assumptions = conjuncts.assumptions;
         if checker_config.liveness_engine == LivenessEngine::Tableau {
             return Ok(Vec::new());
         }
@@ -2166,11 +2198,13 @@ fn resolve_specification(
                  --liveness-engine tableau"
             ));
         }
-        if checks_liveness {
-            let source = format!("SPECIFICATION '{spec_name}'");
-            warnings.extend(unapplied_assumptions_warning(spec, &source));
+        if !checks_liveness {
+            return Ok(Vec::new());
         }
-        return Ok(warnings);
+        let source = format!("SPECIFICATION '{spec_name}'");
+        return Ok(unapplied_assumptions_warning(spec, &source)
+            .into_iter()
+            .collect());
     }
     Err(format!(
         "SPECIFICATION '{}': expected Init /\\ [][Next]_vars form",
@@ -2802,6 +2836,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -2868,6 +2903,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -2934,6 +2970,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -3002,6 +3039,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -3072,6 +3110,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -3188,6 +3227,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),

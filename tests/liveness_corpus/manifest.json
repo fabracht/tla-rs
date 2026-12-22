@@ -4588,9 +4588,9 @@
       "exit_code": 0,
       "version": "2026.10.03.211638 (rev: 1813307)"
     },
-    "tla_rs_now": "violated",
-    "tla_rs_now_kind": "liveness",
-    "xfail_until_phase": "3",
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
     "note": "WF_v(Toggle) /\\ \\E p \\in {1} : SF_v(Step(p)): a quantified disjunction of fairness conditions (#616)."
   },
   {
@@ -4858,5 +4858,62 @@
     "tla_rs_now_kind": null,
     "xfail_until_phase": "3",
     "note": "WF_v(Toggle) /\\ M!Fair: fairness of an instance that maps variables to expressions; the legacy engine rejects it (#434)."
+  },
+  {
+    "id": "C252",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C252.cfg",
+    "specification": "BoxedForall",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "SF_v(Go) /\\ [](\\A p \\in {1} : WF_v(Drive(p))): boxed quantified fairness (#616)."
+  },
+  {
+    "id": "C253",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C253.cfg",
+    "specification": "BoxedForallNever",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "violated",
+    "kind": "liveness",
+    "tlc": {
+      "verdict_raw": "Error: Temporal property PropC7 was violated.",
+      "exit_code": 13,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "violated",
+    "tla_rs_now_kind": "liveness",
+    "xfail_until_phase": null,
+    "note": "SF_v(Go) /\\ [](\\A p \\in {2} : WF_v(Drive(p))): only the fairness of the elements of the set applies (#616)."
+  },
+  {
+    "id": "C254",
+    "spec": "specs/FairnessFormula.tla",
+    "cfg": "cfgs/C254.cfg",
+    "specification": "RecursiveBoth",
+    "property": "Reach",
+    "property_text": "<>(x = 1)",
+    "expected": "ok",
+    "kind": null,
+    "tlc": {
+      "verdict_raw": "Model checking completed. No error has been found.",
+      "exit_code": 0,
+      "version": "2026.10.03.211638 (rev: 1813307)"
+    },
+    "tla_rs_now": "ok",
+    "tla_rs_now_kind": null,
+    "xfail_until_phase": null,
+    "note": "WF_v(Toggle) /\\ Both(3): a recursive operator that calls itself twice (#616)."
   }
 ]

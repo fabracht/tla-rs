@@ -367,6 +367,16 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
     if let Some(check_liveness) = input.check_liveness {
         loaded.checker_config.check_liveness = check_liveness;
     }
+    if loaded.checker_config.check_liveness {
+        let unread =
+            crate::config::read_module_specifications(&mut loaded.spec, &loaded.checker_config);
+        loaded
+            .warnings
+            .extend(unread.into_iter().map(|message| ParseWarning {
+                message,
+                span: None,
+            }));
+    }
     if let Some(symbolic_integers) = input.symbolic_integers {
         loaded.checker_config.symbolic_integers = symbolic_integers;
     }

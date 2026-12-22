@@ -541,6 +541,15 @@ pub fn set_parameterized_instances(instances: ParameterizedInstances) {
     PARAMETERIZED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
 }
 
+/// The instances of the run: those without parameters resolved, and the others as
+/// the templates their arguments are substituted into.
+pub(crate) fn loaded_instances() -> (ResolvedInstances, ParameterizedInstances) {
+    (
+        RESOLVED_INSTANCES.with(|instances| instances.borrow().clone()),
+        PARAMETERIZED_INSTANCES.with(|instances| instances.borrow().clone()),
+    )
+}
+
 pub fn set_resolved_instance_vars(vars: BTreeMap<Arc<str>, Vec<Arc<str>>>) {
     RESOLVED_INSTANCE_VARS.with(|v| *v.borrow_mut() = vars);
 }

@@ -3874,6 +3874,7 @@ fn tableau_properties(
     let assumptions = behavior_assumptions(spec, domains, defs)
         .map_err(|e| format!("SPECIFICATION: {}", format_eval_error(&e)))?
         .formulas;
+    let instances = loaded_instances();
     spec.liveness_properties
         .iter()
         .filter(|property| property.unsupported.is_none())
@@ -3885,8 +3886,12 @@ fn tableau_properties(
             }
         })
         .map(|(property, formula)| {
+            let describe = |e: String| format!("PROPERTY '{}': {e}", property.name);
             let formula = if crate::ast::has_temporal_operator(&formula) {
-                formula
+                crate::ast::expand_temporal_recursion(
+                    &formula, &spec.vars, defs, &instances, domains,
+                )
+                .map_err(describe)?
             } else {
                 Expr::Always(Box::new(Expr::Eventually(Box::new(formula))))
             };
@@ -3894,17 +3899,11 @@ fn tableau_properties(
             let mut domain = |set: &Expr| {
                 quantifier_elements(set, domains, defs).map_err(|e| format_eval_error(&e))
             };
-            let mut constant = |condition: &Expr| {
-                constant_condition(condition, &spec.vars, domains, defs)
-                    .map_err(|e| format_eval_error(&e))
-            };
             let mut builder = crate::ltl::Builder {
                 atoms: &mut atoms,
                 defs,
                 domain: &mut domain,
-                constant: &mut constant,
             };
-            let describe = |e: String| format!("PROPERTY '{}': {e}", property.name);
             let mut conjuncts = vec![builder.build(&formula, false).map_err(describe)?];
             for assumption in &assumptions {
                 conjuncts.push(builder.build(assumption, true).map_err(describe)?);
@@ -3987,27 +3986,6 @@ fn quantifier_elements(
     }
 }
 
-/// The value of `condition` when it does not depend on the state.
-fn constant_condition(
-    condition: &Expr,
-    vars: &[Arc<str>],
-    domains: &Env,
-    defs: &Definitions,
-) -> Result<Option<bool>, EvalError> {
-    if crate::eval::references_state(condition, vars, defs) {
-        return Ok(None);
-    }
-    match eval(condition, &mut domains.clone(), defs)? {
-        Value::Bool(value) => Ok(Some(value)),
-        got => Err(EvalError::TypeMismatch {
-            expected: "Bool",
-            got,
-            context: Some("IF condition"),
-            span: None,
-        }),
-    }
-}
-
 /// What the specification assumes of its behaviors: the fairness conditions, which
 /// the search for fair cycles applies, and every other temporal formula.
 struct BehaviorAssumptions {
@@ -4015,26 +3993,70 @@ struct BehaviorAssumptions {
     formulas: Vec<Expr>,
 }
 
+/// The instances [`prepare_spec`] resolved, as the expansion of temporal operators
+/// reads them. Whether they rename variables was checked when the cfg was applied.
+fn loaded_instances() -> crate::ast::InstanceDefinitions {
+    let (resolved, parameterized) = crate::eval::loaded_instances();
+    crate::ast::InstanceDefinitions {
+        renaming_variables: resolved
+            .keys()
+            .chain(parameterized.keys())
+            .cloned()
+            .collect(),
+        resolved,
+        parameterized,
+        ..Default::default()
+    }
+}
+
 /// The specification's temporal conjuncts once the constants are known: the
-/// fairness conditions a constant `IF` or a quantifier selects are fairness as the
-/// ones written as conjuncts are, and what remains is left whole.
+/// fairness conditions a constant `IF`, a quantifier or a recursive operator selects
+/// are fairness as the ones written as conjuncts are, and what remains is left whole.
 fn behavior_assumptions(
     spec: &Spec,
     domains: &Env,
     defs: &Definitions,
 ) -> Result<BehaviorAssumptions, EvalError> {
+    use crate::ast::FairnessConstraint;
+
+    fn push_new<T: PartialEq>(items: &mut Vec<T>, item: T) {
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+
     let mut fairness = expand_fairness(spec, domains, defs)?;
     let mut formulas = Vec::new();
-    let mut pending: Vec<Expr> = spec.temporal_assumptions.iter().rev().cloned().collect();
+    if spec.temporal_assumptions.is_empty() {
+        return Ok(BehaviorAssumptions { fairness, formulas });
+    }
+    let instances = loaded_instances();
+    let mut pending = spec
+        .temporal_assumptions
+        .iter()
+        .rev()
+        .map(|formula| {
+            crate::ast::expand_temporal_recursion(formula, &spec.vars, defs, &instances, domains)
+                .map_err(EvalError::domain_error)
+        })
+        .collect::<Result<Vec<Expr>, EvalError>>()?;
     while let Some(formula) = pending.pop() {
         match formula {
             Expr::And(l, r) => pending.extend([*r, *l]),
+            Expr::Always(inner)
+                if matches!(*inner, Expr::And(..)) && crate::ast::has_temporal_operator(&inner) =>
+            {
+                if let Expr::And(l, r) = *inner {
+                    pending.extend([Expr::Always(r), Expr::Always(l)]);
+                }
+            }
             Expr::WeakFairness(subscript, action) => {
-                fairness.push(crate::ast::FairnessConstraint::Weak(*subscript, *action))
+                push_new(&mut fairness, FairnessConstraint::Weak(*subscript, *action))
             }
-            Expr::StrongFairness(subscript, action) => {
-                fairness.push(crate::ast::FairnessConstraint::Strong(*subscript, *action))
-            }
+            Expr::StrongFairness(subscript, action) => push_new(
+                &mut fairness,
+                FairnessConstraint::Strong(*subscript, *action),
+            ),
             Expr::Forall(var, domain, body) => {
                 let elements = quantifier_elements(&domain, domains, defs)?;
                 pending.extend(elements.into_iter().rev().map(|element| {
@@ -4042,14 +4064,7 @@ fn behavior_assumptions(
                     crate::substitution::substitute_expr(&body, &subs)
                 }));
             }
-            Expr::If(cond, then_branch, else_branch) => {
-                match constant_condition(&cond, &spec.vars, domains, defs)? {
-                    Some(true) => pending.push(*then_branch),
-                    Some(false) => pending.push(*else_branch),
-                    None => formulas.push(Expr::If(cond, then_branch, else_branch)),
-                }
-            }
-            other => formulas.push(other),
+            other => push_new(&mut formulas, other),
         }
     }
     Ok(BehaviorAssumptions { fairness, formulas })
@@ -4996,6 +5011,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5101,6 +5117,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5153,6 +5170,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5211,6 +5229,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5329,6 +5348,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5377,6 +5397,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5418,6 +5439,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5476,6 +5498,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5532,6 +5555,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5601,6 +5625,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5651,6 +5676,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5703,6 +5729,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5773,6 +5800,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5832,6 +5860,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),

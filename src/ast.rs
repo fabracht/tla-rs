@@ -594,7 +594,7 @@ pub struct InstanceDecl {
     pub local: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FairnessConstraint {
     Weak(Expr, Expr),
     Strong(Expr, Expr),
@@ -744,6 +744,11 @@ pub struct Spec {
     /// definitions those names stand for, and TLC reports a conjunct of a
     /// `SPECIFICATION` by its name.
     pub written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    /// The module's zero-parameter definitions whose names end in `Spec`, in order,
+    /// as long as no cfg defines the behavior: their temporal conjuncts are then the
+    /// fairness and the properties of the run, as
+    /// [`crate::config::read_module_specifications`] reads them.
+    pub specification_names: Vec<Arc<str>>,
     /// For a module without variables, the conjuncts of the initial predicate of
     /// its cfg `SPECIFICATION`, each with the name it is written as, if any: TLC
     /// evaluates a named one as a constant. `None` without a `SPECIFICATION`.
@@ -1027,6 +1032,10 @@ pub fn collect_temporal(
                 | Expr::StrongFairness(_, _) => {
                     collect_temporal(inner, fairness, liveness, quantified, warnings);
                 }
+                Expr::Forall(var, domain, body) if has_temporal_operator(body) => {
+                    let instances = always_of_instances(var, domain, body);
+                    collect_temporal(&instances, fairness, liveness, quantified, warnings);
+                }
                 _ if has_temporal_operator(inner) => liveness.push(expr.clone()),
                 _ => {}
             }
@@ -1150,6 +1159,100 @@ pub(crate) fn is_state_level(expr: &Expr) -> bool {
     !has_temporal_operator(expr)
 }
 
+/// `[](\A x \in S : F)` as `\A x \in S : []F`: the set is constant.
+fn always_of_instances(var: &Arc<str>, domain: &Expr, body: &Expr) -> Expr {
+    Expr::Forall(
+        var.clone(),
+        Box::new(domain.clone()),
+        Box::new(Expr::Always(Box::new(body.clone()))),
+    )
+}
+
+/// Whether `expr` is nothing but fairness conditions, joined by `/\`, `\A` and `[]`:
+/// `[]WF_v(A)` is `WF_v(A)`, since a suffix of a behavior is as fair as the behavior.
+fn is_fairness(expr: &Expr) -> bool {
+    match expr {
+        Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
+        Expr::And(l, r) => is_fairness(l) && is_fairness(r),
+        Expr::Forall(_, _, body) | Expr::Always(body) => is_fairness(body),
+        _ => false,
+    }
+}
+
+/// Whether `expr` holds on a behavior exactly when it holds on each of its suffixes, as
+/// fairness and `[]<>P` do, so that `[]` and `<>` in front of it change nothing.
+fn is_suffix_invariant(expr: &Expr) -> bool {
+    match expr {
+        Expr::WeakFairness(_, _) | Expr::StrongFairness(_, _) => true,
+        Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
+            is_suffix_invariant(l) && is_suffix_invariant(r)
+        }
+        Expr::Not(inner) => is_suffix_invariant(inner),
+        Expr::Always(inner) => matches!(**inner, Expr::Eventually(_)) || is_suffix_invariant(inner),
+        Expr::Eventually(inner) => matches!(**inner, Expr::Always(_)) || is_suffix_invariant(inner),
+        _ => false,
+    }
+}
+
+/// The conjuncts of a `SPECIFICATION` body, its temporal definitions inlined, each in
+/// the one place [`specification_conjuncts`] gives it.
+#[derive(Default)]
+pub(crate) struct SpecificationConjuncts {
+    /// The conjuncts without a temporal operator, joined: the initial predicate.
+    pub init: Option<Expr>,
+    /// The next-state relations of the conjuncts `[][Next]_v`.
+    pub next: Vec<Expr>,
+    pub fairness: Vec<FairnessConstraint>,
+    /// The conjuncts `\A x \in S : F` with nothing but fairness in `F`.
+    pub quantified_fairness: Vec<(Arc<str>, Expr, Expr)>,
+    /// Every other conjunct, whole.
+    pub assumptions: Vec<Expr>,
+}
+
+/// The conjuncts of `expr`, a `SPECIFICATION` body with its temporal definitions
+/// inlined. Every conjunct ends in exactly one field of the result; a call of a
+/// recursive temporal operator of `defs` that is still to be expanded is an
+/// assumption.
+pub(crate) fn specification_conjuncts(expr: &Expr, defs: &DefinitionMap) -> SpecificationConjuncts {
+    let mut conjuncts = SpecificationConjuncts::default();
+    match expr {
+        Expr::And(l, r) => {
+            let (l, r) = (
+                specification_conjuncts(l, defs),
+                specification_conjuncts(r, defs),
+            );
+            conjuncts = l;
+            conjuncts.init = match (conjuncts.init, r.init) {
+                (Some(l), Some(r)) => Some(Expr::And(Box::new(l), Box::new(r))),
+                (one, None) | (None, one) => one,
+            };
+            conjuncts.next.extend(r.next);
+            conjuncts.fairness.extend(r.fairness);
+            conjuncts.quantified_fairness.extend(r.quantified_fairness);
+            conjuncts.assumptions.extend(r.assumptions);
+        }
+        Expr::BoxAction(next, _) => conjuncts.next.push((**next).clone()),
+        Expr::WeakFairness(subscript, action) => conjuncts.fairness.push(FairnessConstraint::Weak(
+            (**subscript).clone(),
+            (**action).clone(),
+        )),
+        Expr::StrongFairness(subscript, action) => conjuncts.fairness.push(
+            FairnessConstraint::Strong((**subscript).clone(), (**action).clone()),
+        ),
+        Expr::Always(inner) if is_fairness(inner) => return specification_conjuncts(inner, defs),
+        Expr::Forall(var, domain, body) if is_fairness(body) => conjuncts
+            .quantified_fairness
+            .push((var.clone(), (**domain).clone(), (**body).clone())),
+        temporal
+            if has_temporal_operator(temporal) || crate::eval::defines_temporal(temporal, defs) =>
+        {
+            conjuncts.assumptions.push(temporal.clone())
+        }
+        initial => conjuncts.init = Some(initial.clone()),
+    }
+    conjuncts
+}
+
 /// The formula without its `WF`/`SF` conjuncts (including quantified ones), or `None`
 /// when nothing else is left.
 pub fn without_fairness(expr: &Expr) -> Option<Expr> {
@@ -1203,14 +1306,7 @@ pub fn classify_property(
     instances: &InstanceDefinitions,
     mode: Classification,
 ) -> Result<Vec<PropertyPart>, String> {
-    let normalizer = Normalizer {
-        vars,
-        defs,
-        instances,
-        mode,
-        unsupported: std::cell::RefCell::new(None),
-        unsupported_liveness: std::cell::RefCell::new(None),
-    };
+    let normalizer = Normalizer::new(vars, defs, instances, mode);
     let normalized = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
     if let Some(message) = normalizer.unsupported.take() {
         return Err(message);
@@ -1235,27 +1331,36 @@ pub fn classify_property(
 
 /// `expr` with the operators, those of `instances` included, and the `LET`
 /// definitions whose bodies are temporal expanded in place, and nothing else
-/// rewritten.
+/// rewritten. A recursive operator is expanded once: its calls of itself stay calls,
+/// which [`expand_temporal_recursion`] expands once the constants are known.
 pub fn inline_temporal_definitions(
     expr: &Expr,
     vars: &[Arc<str>],
     defs: &DefinitionMap,
     instances: &InstanceDefinitions,
 ) -> Result<Expr, String> {
+    Normalizer::new(vars, defs, instances, Classification::Syntactic).inlined(expr)
+}
+
+/// `expr`, a formula [`inline_temporal_definitions`] or [`classify_property`]
+/// returned, with the calls of recursive temporal operators it still holds expanded:
+/// an `IF` whose condition is constant becomes the branch it selects, a quantifier
+/// around a temporal formula the conjunction or disjunction of its instances, and a
+/// constant argument its value, so the result is as large as the recursion the
+/// constants give. An error when that is deeper than [`MAX_RECURSION_DEPTH`] or
+/// larger than [`MAX_EXPANDED_NODES`].
+pub(crate) fn expand_temporal_recursion(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &DefinitionMap,
+    instances: &InstanceDefinitions,
+    constants: &Env,
+) -> Result<Expr, String> {
     let normalizer = Normalizer {
-        vars,
-        defs,
-        instances,
-        mode: Classification::Syntactic,
-        unsupported: std::cell::RefCell::new(None),
-        unsupported_liveness: std::cell::RefCell::new(None),
+        constants: Some(constants),
+        ..Normalizer::new(vars, defs, instances, Classification::Syntactic)
     };
-    let inlined = normalizer.normalize(expr, &[], &mut Vec::new(), 0);
-    let unsupported = normalizer.unsupported.take();
-    match unsupported.or(normalizer.unsupported_liveness.take()) {
-        Some(message) => Err(message),
-        None => Ok(inlined),
-    }
+    normalizer.inlined(expr)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1275,9 +1380,25 @@ pub enum Classification {
     Syntactic,
 }
 
-/// How deep operator definitions are inlined while looking for temporal operators;
-/// a recursive operator stops being expanded there and is left as a call.
-pub(crate) const MAX_INLINE_DEPTH: usize = 32;
+/// How deep operator definitions are inlined while a property is rewritten for the
+/// property-shape checker; a recursive operator stops being expanded there and is
+/// left as a call.
+const MAX_INLINE_DEPTH: usize = 32;
+
+/// How deep the calls of temporal operators may nest once expanded.
+const MAX_RECURSION_DEPTH: usize = 256;
+
+/// How many nodes the bodies of the operators expanded in one temporal formula may
+/// have in total.
+const MAX_EXPANDED_NODES: usize = 2_000_000;
+
+/// The same for a property rewritten for the property-shape checker, whose guards
+/// are repeated in every part of it.
+const MAX_REWRITTEN_NODES: usize = 500_000;
+
+const REWRITING_EXPANDS_BOTH: &str = "; the legacy liveness engine expands both branches of an \
+     `IF`, and the tableau engine only the one the constants select (`--liveness-engine \
+     tableau`, MCP `liveness_engine: \"tableau\"`)";
 
 type LocalOperator = (Arc<str>, Vec<Arc<str>>, Expr);
 
@@ -1293,12 +1414,170 @@ struct Normalizer<'a> {
     defs: &'a DefinitionMap,
     instances: &'a InstanceDefinitions,
     mode: Classification,
+    /// The constants, once they are known: a constant `IF` and the instances of a
+    /// quantifier are then resolved, and recursive operators expanded in full.
+    constants: Option<&'a Env>,
+    /// The operators whose bodies are being expanded, outermost first.
+    expanding: std::cell::RefCell<Vec<Arc<str>>>,
+    expanded_nodes: std::cell::Cell<usize>,
     unsupported: std::cell::RefCell<Option<String>>,
     unsupported_liveness: std::cell::RefCell<Option<String>>,
 }
 
+impl<'a> Normalizer<'a> {
+    fn new(
+        vars: &'a [Arc<str>],
+        defs: &'a DefinitionMap,
+        instances: &'a InstanceDefinitions,
+        mode: Classification,
+    ) -> Self {
+        Normalizer {
+            vars,
+            defs,
+            instances,
+            mode,
+            constants: None,
+            expanding: std::cell::RefCell::new(Vec::new()),
+            expanded_nodes: std::cell::Cell::new(0),
+            unsupported: std::cell::RefCell::new(None),
+            unsupported_liveness: std::cell::RefCell::new(None),
+        }
+    }
+}
+
 impl Normalizer<'_> {
+    fn inlined(&self, expr: &Expr) -> Result<Expr, String> {
+        let inlined = self.normalize(expr, &[], &mut Vec::new(), 0);
+        let unsupported = self.unsupported.take();
+        match unsupported.or(self.unsupported_liveness.take()) {
+            Some(message) => Err(message),
+            None => Ok(inlined),
+        }
+    }
+
+    /// The value of `expr` when the constants are known and it depends on nothing
+    /// else.
+    fn constant_value(&self, expr: &Expr) -> Option<Value> {
+        let constants = self.constants?;
+        if self.refers_to_state(expr) {
+            return None;
+        }
+        crate::eval::eval(expr, &mut constants.clone(), self.defs).ok()
+    }
+
+    /// `expr` as its value when that is known, so an argument does not grow with
+    /// each call it is passed through.
+    fn as_constant(&self, expr: &Expr) -> Expr {
+        self.constant_value(expr)
+            .map_or_else(|| expr.clone(), Expr::Lit)
+    }
+
+    /// Whether a call of the operator `name` inside its own body is left as it is.
+    fn defers(&self, name: &Arc<str>, calls_itself: impl FnOnce() -> bool) -> bool {
+        self.mode == Classification::Syntactic
+            && self.constants.is_none()
+            && self.expanding.borrow().contains(name)
+            && calls_itself()
+    }
+
+    /// `body`, the operator `name` applied to its arguments, expanded in turn, or
+    /// `None` once the formula is past its limits, with the reason recorded.
+    fn expand_body(
+        &self,
+        name: &Arc<str>,
+        body: &Expr,
+        locals: &[LocalOperator],
+        bound: &mut Vec<Arc<str>>,
+        depth: usize,
+    ) -> Option<Expr> {
+        if self.unsupported.borrow().is_some() {
+            return None;
+        }
+        let operator = || match name.split_once('!') {
+            Some((alias, op)) => format!("{}!{op}", instance_display(alias)),
+            None => name.to_string(),
+        };
+        if self.mode == Classification::Syntactic && depth >= MAX_RECURSION_DEPTH {
+            self.unsupported.replace(Some(format!(
+                "the temporal operator `{}` is still not fully expanded after \
+                 {MAX_RECURSION_DEPTH} nested calls",
+                operator()
+            )));
+            return None;
+        }
+        let (limit, remedy) = match self.mode {
+            Classification::Syntactic => (MAX_EXPANDED_NODES, ""),
+            Classification::Rewriting => (MAX_REWRITTEN_NODES, REWRITING_EXPANDS_BOTH),
+        };
+        let nodes = self.expanded_nodes.get();
+        let nodes = nodes + node_count(body, limit - nodes);
+        self.expanded_nodes.set(nodes);
+        if nodes >= limit {
+            self.unsupported.replace(Some(format!(
+                "the temporal formula is too large once its operators are expanded: more than \
+                 {limit} nodes, reached in `{}`{remedy}",
+                operator()
+            )));
+            return None;
+        }
+        self.expanding.borrow_mut().push(name.clone());
+        let inlined = self.normalize(body, locals, bound, depth + 1);
+        self.expanding.borrow_mut().pop();
+        Some(inlined)
+    }
+
+    /// The instances of `body` for the values of `var` in `domain`, joined; `None`
+    /// when the constants are not known or `domain` cannot be enumerated.
+    fn instances_of(
+        &self,
+        quantifier: &Expr,
+        locals: &[LocalOperator],
+        bound: &mut Vec<Arc<str>>,
+        depth: usize,
+    ) -> Option<Expr> {
+        let (var, domain, body) = match quantifier {
+            Expr::Forall(var, domain, body) | Expr::Exists(var, domain, body) => {
+                (var, domain, body)
+            }
+            _ => return None,
+        };
+        let Some(Value::Set(elements)) = self.constant_value(domain) else {
+            return None;
+        };
+        let universal = matches!(quantifier, Expr::Forall(..));
+        let operator = self.expanding.borrow().last().unwrap_or(var).clone();
+        let joined = elements
+            .iter()
+            .filter_map(|element| {
+                let subs = [(var.clone(), Expr::Lit(element.clone()))];
+                let instance = crate::substitution::substitute_expr(body, &subs);
+                self.expand_body(&operator, &instance, locals, bound, depth)
+            })
+            .reduce(|earlier, instance| {
+                if universal {
+                    Expr::And(Box::new(earlier), Box::new(instance))
+                } else {
+                    Expr::Or(Box::new(earlier), Box::new(instance))
+                }
+            });
+        Some(joined.unwrap_or(Expr::Lit(Value::Bool(universal))))
+    }
+
     fn normalize(
+        &self,
+        expr: &Expr,
+        locals: &[LocalOperator],
+        bound: &mut Vec<Arc<str>>,
+        depth: usize,
+    ) -> Expr {
+        stacker::maybe_grow(
+            crate::eval::STACK_RED_ZONE,
+            crate::eval::STACK_GROWTH,
+            || self.normalize_node(expr, locals, bound, depth),
+        )
+    }
+
+    fn normalize_node(
         &self,
         expr: &Expr,
         locals: &[LocalOperator],
@@ -1318,13 +1597,27 @@ impl Normalizer<'_> {
                     Box::new(recurse(r, bound)),
                 )),
                 Expr::Not(inner) => Some(Expr::Not(Box::new(recurse(inner, bound)))),
-                Expr::If(cond, then_branch, else_branch) => Some(Expr::If(
-                    Box::new(recurse(cond, bound)),
-                    Box::new(recurse(then_branch, bound)),
-                    Box::new(recurse(else_branch, bound)),
+                Expr::Equiv(l, r) => Some(Expr::Equiv(
+                    Box::new(recurse(l, bound)),
+                    Box::new(recurse(r, bound)),
                 )),
-                Expr::Always(inner) => Some(Expr::Always(Box::new(recurse(inner, bound)))),
-                Expr::Eventually(inner) => Some(Expr::Eventually(Box::new(recurse(inner, bound)))),
+                Expr::If(cond, then_branch, else_branch) => Some(match self.constant_value(cond) {
+                    Some(Value::Bool(true)) => recurse(then_branch, bound),
+                    Some(Value::Bool(false)) => recurse(else_branch, bound),
+                    _ => Expr::If(
+                        Box::new(recurse(cond, bound)),
+                        Box::new(recurse(then_branch, bound)),
+                        Box::new(recurse(else_branch, bound)),
+                    ),
+                }),
+                Expr::Always(inner) | Expr::Eventually(inner) => {
+                    let inner = recurse(inner, bound);
+                    Some(match expr {
+                        _ if self.constants.is_some() && is_suffix_invariant(&inner) => inner,
+                        Expr::Always(_) => Expr::Always(Box::new(inner)),
+                        _ => Expr::Eventually(Box::new(inner)),
+                    })
+                }
                 _ => None,
             };
             if let Some(rebuilt) = rebuilt {
@@ -1376,6 +1669,12 @@ impl Normalizer<'_> {
             Expr::LeadsTo(l, r) => {
                 Expr::LeadsTo(Box::new(recurse(l, bound)), Box::new(recurse(r, bound)))
             }
+            Expr::Forall(_, _, body) | Expr::Exists(_, _, body)
+                if self.constants.is_some() && crate::eval::reaches_temporal(body, self.defs) =>
+            {
+                self.instances_of(expr, locals, bound, depth)
+                    .unwrap_or_else(|| expr.clone())
+            }
             Expr::Forall(var, domain, body) | Expr::Exists(var, domain, body) => {
                 bound.push(var.clone());
                 let body = recurse(body, bound);
@@ -1399,13 +1698,13 @@ impl Normalizer<'_> {
                     None if crate::eval::reaches_temporal(body, self.defs)
                         || crate::eval::reaches_temporal(binding, self.defs) =>
                     {
-                        let subs = [(name.clone(), (**binding).clone())];
+                        let subs = [(name.clone(), self.as_constant(binding))];
                         let body = crate::substitution::substitute_expr(body, &subs);
                         self.normalize(&body, locals, bound, depth)
                     }
                     None => return expr.clone(),
                 };
-                if has_temporal_operator(&inlined) {
+                if self.constants.is_some() || has_temporal_operator(&inlined) {
                     inlined
                 } else {
                     expr.clone()
@@ -1432,7 +1731,7 @@ impl Normalizer<'_> {
         let Expr::QualifiedCall(instance, op, args) = call else {
             return call.clone();
         };
-        if depth >= MAX_INLINE_DEPTH {
+        if self.stops_at(depth) {
             return call.clone();
         }
         let Some((alias, instance_defs)) = self.instance_definitions(instance) else {
@@ -1450,14 +1749,17 @@ impl Normalizer<'_> {
             }
             return call.clone();
         };
-        let Some((params, body)) = instance_defs.get(&instance_key(&alias, op)) else {
+        let key = instance_key(&alias, op);
+        let Some((params, body)) = instance_defs.get(&key) else {
             return call.clone();
         };
         if params.len() != args.len() {
             return call.clone();
         }
         let merged = crate::eval::with_instance_definitions(self.defs, &alias, &instance_defs);
-        if !crate::eval::reaches_temporal(body, &merged) {
+        if !crate::eval::reaches_temporal(body, &merged)
+            || self.defers(&key, || crate::eval::calls_itself(&key, body, &merged))
+        {
             return call.clone();
         }
         if !self.instances.renaming_variables.contains(&alias) {
@@ -1498,15 +1800,20 @@ impl Normalizer<'_> {
             .flatten()
             .collect();
         let body = crate::substitution::substitute_expr(body, &qualified);
-        let arguments: Vec<(Arc<str>, Expr)> =
-            params.iter().cloned().zip(args.iter().cloned()).collect();
+        let arguments: Vec<(Arc<str>, Expr)> = params
+            .iter()
+            .cloned()
+            .zip(args.iter().map(|arg| self.as_constant(arg)))
+            .collect();
         let body = crate::substitution::substitute_expr(&body, &arguments);
-        let inlined = self.normalize(&body, locals, bound, depth + 1);
-        if has_temporal_operator(&inlined) {
-            inlined
-        } else {
-            call.clone()
-        }
+        self.expand_body(&key, &body, locals, bound, depth)
+            .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
+            .unwrap_or_else(|| call.clone())
+    }
+
+    /// Whether a property being rewritten keeps the calls at `depth` as they are.
+    fn stops_at(&self, depth: usize) -> bool {
+        self.mode == Classification::Rewriting && depth >= MAX_INLINE_DEPTH
     }
 
     fn instance_definitions(&self, instance: &Expr) -> Option<(Arc<str>, DefinitionMap)> {
@@ -1535,7 +1842,7 @@ impl Normalizer<'_> {
         bound: &mut Vec<Arc<str>>,
         depth: usize,
     ) -> Expr {
-        if depth >= MAX_INLINE_DEPTH {
+        if self.stops_at(depth) {
             return call.clone();
         }
         let local = locals.iter().rev().find(|(n, _, _)| n == name);
@@ -1552,17 +1859,26 @@ impl Normalizer<'_> {
         let recursive = local.is_none()
             && crate::eval::calls_itself(name, &body, self.defs)
             && !crate::eval::defines_temporal(&body, self.defs);
-        let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
-        let body = crate::substitution::substitute_expr(&body, &subs);
-        if local.is_none() && (recursive || !crate::eval::reaches_temporal(&body, self.defs)) {
+        let calls_itself = || match local {
+            Some(_) => crate::eval::expr_references(&body, name),
+            None => crate::eval::calls_itself(name, &body, self.defs),
+        };
+        if recursive || self.defers(name, calls_itself) {
             return call.clone();
         }
-        let inlined = self.normalize(&body, locals, bound, depth + 1);
-        if local.is_some() || has_temporal_operator(&inlined) {
-            inlined
-        } else {
-            call.clone()
+        let subs: Vec<(Arc<str>, Expr)> = params
+            .into_iter()
+            .zip(args.iter().map(|arg| self.as_constant(arg)))
+            .collect();
+        let body = crate::substitution::substitute_expr(&body, &subs);
+        if local.is_none() && !crate::eval::reaches_temporal(&body, self.defs) {
+            return call.clone();
         }
+        self.expand_body(name, &body, locals, bound, depth)
+            .filter(|inlined| {
+                local.is_some() || self.constants.is_some() || has_temporal_operator(inlined)
+            })
+            .unwrap_or_else(|| call.clone())
     }
 
     /// A quantifier around a temporal formula ranges over a set fixed at the start
@@ -1618,6 +1934,16 @@ impl Normalizer<'_> {
         }
         push_guard(&guard, &body).unwrap_or_else(|| implies(guard, body))
     }
+}
+
+/// How many nodes `expr` has, counting no further than `limit`.
+fn node_count(expr: &Expr, limit: usize) -> usize {
+    let counted = std::cell::Cell::new(0);
+    crate::eval::refers_through_definitions(expr, &DefinitionMap::new(), &|_| {
+        counted.set(counted.get() + 1);
+        counted.get() >= limit
+    });
+    counted.get()
 }
 
 /// `expr` with `wrap` applied to each maximal subformula free of temporal operators

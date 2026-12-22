@@ -367,7 +367,6 @@ impl Parser {
                     ..property.clone()
                 })
                 .collect();
-            let temporal_assumptions = self.temporal_assumptions.iter().map(rename).collect();
             let instances = self
                 .instances
                 .iter()
@@ -386,11 +385,17 @@ impl Parser {
             self.fairness = fairness;
             self.quantified_fairness = quantified_fairness;
             self.liveness_properties = liveness_properties;
-            self.temporal_assumptions = temporal_assumptions;
             self.instances = instances;
         }
 
-        let all_defs = self.all_definitions();
+        let mut all_defs: crate::eval::Definitions = self
+            .fn_definitions
+            .iter()
+            .map(|(name, (params, body))| (name.clone(), (params.clone(), Arc::new(body.clone()))))
+            .collect();
+        for (name, expr) in &self.definitions {
+            all_defs.insert(name.clone(), (vec![], std::sync::Arc::new(expr.clone())));
+        }
 
         let extends = self
             .extends
@@ -421,7 +426,7 @@ impl Parser {
             quantified_fairness: self.quantified_fairness.clone(),
             liveness_properties: self.liveness_properties.clone(),
             safety_properties: Vec::new(),
-            temporal_assumptions: self.temporal_assumptions.clone(),
+            temporal_assumptions: Vec::new(),
             constant_substitutions: Vec::new(),
             constant_operators: self.constant_operators.clone(),
             operator_overrides: Default::default(),
@@ -431,6 +436,7 @@ impl Parser {
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),
+            specification_names: self.specification_names.clone(),
             selections: self.selection_requests.clone(),
             specification_init: None,
             slash_uses: crate::ast::SlashUses {
@@ -894,52 +900,22 @@ impl Parser {
         Some(params)
     }
 
-    /// Every definition parsed so far, with and without parameters.
-    fn all_definitions(&self) -> crate::eval::Definitions {
-        let with_params = self
-            .fn_definitions
-            .iter()
-            .map(|(name, (params, body))| (name.clone(), (params.clone(), Arc::new(body.clone()))));
-        let without_params = self
-            .definitions
-            .iter()
-            .map(|(name, body)| (name.clone(), (Vec::new(), Arc::new(body.clone()))));
-        with_params.chain(without_params).collect()
-    }
-
-    /// The temporal conjuncts of the `*Spec` definition `name`, for a run without a
-    /// cfg that defines the behavior. A conjunct that holds a fairness condition and
-    /// is not one itself, such as `WF_v(A) \/ WF_v(B)`, restricts the behaviors as
-    /// fairness does, so it is an assumption and not a property to check.
     fn extract_fairness_and_liveness(
         &mut self,
         name: &Arc<str>,
         name_span: crate::span::Span,
         expr: &Expr,
     ) {
-        let defs = self.all_definitions();
-        let instances = crate::ast::InstanceDefinitions::default();
-        let inlined =
-            crate::ast::inline_temporal_definitions(expr, &self.variables, &defs, &instances)
-                .unwrap_or_else(|_| expr.clone());
+        self.specification_names.push(name.clone());
         let mut liveness = Vec::new();
         let mut warnings = Vec::new();
         crate::ast::collect_temporal(
-            &inlined,
+            expr,
             &mut self.fairness,
             &mut liveness,
             &mut self.quantified_fairness,
             &mut warnings,
         );
-        let (assumptions, liveness): (Vec<Expr>, Vec<Expr>) =
-            liveness.into_iter().partition(|formula| {
-                crate::ast::without_fairness(formula).is_some_and(|rest| {
-                    crate::eval::refers_through_definitions(&rest, &defs, &|e| {
-                        matches!(e, Expr::WeakFairness(..) | Expr::StrongFairness(..))
-                    })
-                })
-            });
-        self.temporal_assumptions.extend(assumptions);
         self.liveness_properties
             .extend(liveness.into_iter().map(|formula| LivenessProperty {
                 name: name.clone(),

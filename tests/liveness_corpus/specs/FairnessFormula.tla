@@ -18,6 +18,9 @@ RECURSIVE Rec(_)
 Rec(k) == IF k = 0 THEN SF_v(Go) ELSE Rec(k - 1)
 RECURSIVE RecAll(_)
 RecAll(k) == IF k = 0 THEN WF_v(Toggle) ELSE SF_v(Step(k)) /\ RecAll(k - 1)
+RECURSIVE Both(_)
+Both(k) == IF k = 0 THEN SF_v(Go) ELSE Both(k - 1) /\ Both(k - 1)
+Drive(p) == IF p = 1 THEN Toggle ELSE Never
 I == INSTANCE FairnessFormulaModule WITH K <- 1
 J(K) == INSTANCE FairnessFormulaModule
 M == INSTANCE FairnessFormulaMapped WITH b <- (t = 1 /\ x = 0), n <- x
@@ -40,5 +43,8 @@ ConstantIf == Init /\ [][Next]_v /\ WF_v(Toggle) /\ IF C THEN SF_v(Go) ELSE WF_v
 Instance == Init /\ [][Next]_v /\ I!Fair(v)
 ParameterizedInstance == Init /\ [][Next]_v /\ J(1)!Fair(v)
 MappedInstance == Init /\ [][Next]_v /\ WF_v(Toggle) /\ M!Fair
+BoxedForall == Init /\ [][Next]_v /\ SF_v(Go) /\ [](\A p \in {1} : WF_v(Drive(p)))
+BoxedForallNever == Init /\ [][Next]_v /\ SF_v(Go) /\ [](\A p \in {2} : WF_v(Drive(p)))
+RecursiveBoth == Init /\ [][Next]_v /\ WF_v(Toggle) /\ Both(3)
 Reach == <>(x = 1)
 ====
