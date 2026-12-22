@@ -9,7 +9,7 @@
 //! A value is reused only where the expression would evaluate to it again: every
 //! name the evaluation reads from the environment, through the definitions it
 //! uses, must have the value it had, and every definition it uses must be the
-//! same. An evaluation that fails is not kept, so it fails again at each use.
+//! same. The value `@` stands for in an `EXCEPT` is read under a name as well. An evaluation that fails is not kept, so it fails again at each use.
 //! Neither is a value found by enumerating the bounded `Nat` or `Int`, which may be
 //! only a part of the value: what uses it must see the enumeration each time.
 //! An expression whose names change value between two evaluations is not looked
@@ -103,8 +103,8 @@ impl Hasher for AddressHasher {
 
 /// The expressions of a run by address, and its constants, each shared by the
 /// expressions written alike that read the same: the copies of a definition's
-/// body. `alike` finds the constants of an expression by its [`Fingerprint`], and `kept` lists those that
-/// kept a value in the order they did.
+/// body. `alike` finds the constants of an expression by its [`Fingerprint`], and
+/// `kept` lists those that kept a value in the order they did.
 struct Run {
     run_definitions: usize,
     entries: HashMap<usize, Entry, BuildHasherDefault<AddressHasher>>,
