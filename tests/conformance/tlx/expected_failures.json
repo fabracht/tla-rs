@@ -31,16 +31,16 @@
   "id": "BG2",
   "tlc": "error",
   "observed": "pass 1",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "group": "(+) on a function that is not a bag (documented difference)",
+  "reason": "(+) on a function that is not a bag (documented difference): the Bags module defines B1 (+) B2 as the function that adds the counts, for any two functions (Specifying Systems page 343), so [x |-> 1] (+) [x |-> 0] is [x |-> 1 + 0]; TLC 2026.10.03 and v1.8.0 (7c00e6c) refuse a count of 0 in their Java override, but pass when the spec holds a copy of the module's definition, and accept the same argument in BagUnion",
   "issue": 440
  },
  {
   "id": "C2",
   "tlc": "error",
   "observed": "pass 1",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "group": "integer over 32 bits (documented difference)",
+  "reason": "integer over 32 bits (documented difference): 3000000000 is a natural number (Specifying Systems section 16.1.11); TLC documents that it handles only -2^31..2^31-1 (Specifying Systems section 14.6, page 262; Current Versions of the TLA+ Tools, section 2.1); tla-rs integers have 64 bits",
   "issue": 330
  },
  {
@@ -191,8 +191,8 @@
   "id": "FzConstInvFalse",
   "tlc": "error",
   "observed": "violation property",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
+  "group": "constant invariant equal to FALSE (documented difference)",
+  "reason": "constant invariant equal to FALSE (documented difference): [](1 > 2) is false of every behavior (Specifying Systems section 8.1), so the specification violates the invariant; TLC 2026.10.03 and v1.8.0 (7c00e6c) report at startup that the invariant is equal to FALSE, and report a violation for the equivalent 1 > 2 /\\ x = x",
   "issue": 438
  },
  {
@@ -292,8 +292,8 @@
   "id": "LF3",
   "tlc": "error",
   "observed": "pass 3",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "group": "fairness of an action that leaves a variable free (documented difference)",
+  "reason": "fairness of an action that leaves a variable free (documented difference): ENABLED A holds when some next state makes A true (Specifying Systems pages 312-313), so WF_<<x, y>>(Inc) has a meaning although Inc does not mention y', and with it every behavior reaches x = 2; TLC evaluates the subscript in the next state, reports an error for a primed variable that has no value yet (pages 238 and 240), and passes when Inc also says y' \\in 0..1; tla-rs takes enabledness from the graph, and reports TLC's error in a state where the graph does not show it",
   "issue": 436
  },
  {
@@ -503,21 +503,6 @@
  },
  {
   "id": "LzRecCycleNext",
-  "tlc": "error",
-  "observed": "memory",
-  "group": "stopped at the memory limit",
-  "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
-  "flaky": true
- },
- {
-  "id": "LzRecTemporal",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: liveness_error: temporal operator <> (eventually) reached eval — wrap it in a definition and reference it via cfg PROPERTY (with --check-liveness), don't use it as a state predicate."
- },
- {
-  "id": "LzRecTemporalLoop",
   "tlc": "error",
   "observed": "memory",
   "group": "stopped at the memory limit",
@@ -784,8 +769,8 @@
   "id": "SN13",
   "tlc": "error",
   "observed": "pass 4",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "group": "literal body of an operator argument (documented difference)",
+  "reason": "literal body of an operator argument (documented difference): BagOfAll(LAMBDA x : 2, EmptyBag) is the empty function by the Bags module's definition (Specifying Systems page 343); TLC 2026.10.03 and v1.8.0 (7c00e6c) pass a numeral or string body to the Java override as its value and report that the argument is no operator, but accept LAMBDA x : 1 + 1 and LAMBDA x : TRUE, and a copy of the module's definition",
   "issue": 440
  },
  {
@@ -815,8 +800,8 @@
   "id": "SN4",
   "tlc": "error",
   "observed": "violation deadlock",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
+  "group": "tuple binder over a function equal to a tuple (documented difference)",
+  "reason": "tuple binder over a function equal to a tuple (documented difference): a tuple is a function with domain 1..n (Specifying Systems section 16.1.9, page 306), so [k \\in {1, 2} |-> 0] = <<0, 0>>, as TLC also finds, and \\E <<x, y>> \\in S : p is \\E x, y : <<x, y>> \\in S /\\ p (page 294); TLC 2026.10.03 and v1.8.0 (7c00e6c) refuse the function in \\E, \\A and {e : <<x, y>> \\in S} and accept it in CHOOSE and in a function constructor; TLC's own test ValueSemanticsCases!ExistsTupleFcn states the value tla-rs gives (tlaplus/tlaplus commit bb32f4a25)",
   "issue": 444
  },
  {
@@ -971,24 +956,24 @@
   "id": "TSRTautology",
   "tlc": "error",
   "observed": "pass 2",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "group": "temporal formula TLC calls a tautology (documented difference)",
+  "reason": "temporal formula TLC calls a tautology (documented difference): every behavior satisfies <>[]TRUE => TRUE, so the specification satisfies it (Specifying Systems sections 8.1 and 8.2); TLC 2026.10.03 and v1.8.0 (7c00e6c) refuse a formula whose negation folds to FALSE, but pass equally valid ones such as <>[]TRUE, []<>TRUE and []<>(x = 0) \\/ ~[]<>(x = 0)",
   "issue": 439
  },
  {
   "id": "TSRTautologyForall",
   "tlc": "error",
   "observed": "violation property",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: liveness_violation: Other",
+  "group": "temporal formula TLC calls a tautology (documented difference)",
+  "reason": "temporal formula TLC calls a tautology (documented difference): \\A x \\in {} : []<>TRUE is TRUE and the other property, <>(i = 5), is violated by stuttering, since the specification has no fairness (Specifying Systems sections 8.1 and 8.4); TLC 2026.10.03 and v1.8.0 (7c00e6c) refuse the first property before the search, and report the violation when it is taken out of the cfg",
   "issue": 439
  },
  {
   "id": "TSXDnfLimit",
   "tlc": "error",
   "observed": "pass 2",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
+  "group": "temporal formula too large for TLC's normal form (documented difference)",
+  "reason": "temporal formula too large for TLC's normal form (documented difference): the 36 conjuncts are the same SF_x(Next), and with one of them TLC passes with the same 2 states; TLC refuses a formula whose disjunctive normal form is larger than it can count, a limit it reports as such and tracks in tlaplus/tlaplus#1251",
   "issue": 439
  },
  {
