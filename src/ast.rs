@@ -140,7 +140,7 @@ impl std::hash::Hash for Value {
 
 impl Value {
     /// The place of the kind of the value in the order of values.
-    pub(crate) fn rank(&self) -> u8 {
+    pub(crate) fn rank(&self) -> isize {
         match self {
             Value::Bool(_) => 0,
             Value::Int(_) => 1,
