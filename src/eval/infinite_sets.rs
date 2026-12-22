@@ -433,13 +433,14 @@ fn maps(domain: &BTreeSet<Value>, codomain: &BTreeSet<Value>) -> BTreeSet<Value>
         .collect()
 }
 
-/// `SUBSET set`.
+/// `SUBSET set`, listed when `set` is and has at most as many elements as the limit
+/// on listing its subsets.
 pub(crate) fn subsets(set: Value) -> Result<Value> {
     match set {
-        Value::Set(elements) => {
+        Value::Set(elements) if elements.len() <= crate::eval::enum_caps().powerset => {
             powerset(&elements.iter().cloned().collect::<Vec<_>>()).map(Value::set)
         }
-        set if is_infinite(&set) => Ok(LazySet::Subsets(set).into_value()),
+        set if is_set(&set) => Ok(LazySet::Subsets(set).into_value()),
         other => Err(EvalError::type_mismatch("Set", other)),
     }
 }
@@ -909,12 +910,13 @@ pub(crate) fn in_functions(value: &Value, domain: &Value, codomain: &Value) -> R
 pub(crate) fn size(set: &Value) -> Option<usize> {
     match set {
         Value::Set(elements) => Some(elements.len()),
-        Value::LazySet(lazy) => match lazy.as_ref() {
+        Value::LazySet(lazy) => one_level(|| match lazy.as_ref() {
             LazySet::Functions(domain, codomain) => match size(codomain)? {
                 0 => is_infinite_set(domain).then_some(0),
                 1 => Some(1),
                 images => function_count(size(domain)?, images),
             },
+            LazySet::Subsets(whole) => 1usize.checked_shl(u32::try_from(size(whole)?).ok()?),
             LazySet::Product(sets) => sets
                 .iter()
                 .map(size)
@@ -924,7 +926,7 @@ pub(crate) fn size(set: &Value) -> Option<usize> {
                 .map(size)
                 .try_fold(1usize, |product, size| product.checked_mul(size?)),
             _ => None,
-        },
+        }),
         _ => None,
     }
 }
@@ -945,11 +947,55 @@ pub(crate) fn cardinality(set: &Value) -> Result<Value> {
     Err(undecided_about("a cardinality", &[set]))
 }
 
+/// Whether the parts of `set` show that it is finite, whatever its size.
+fn is_certainly_finite(set: &Value) -> bool {
+    let holds_no_more_than = |set: &Value, count| size(set).is_some_and(|size| size <= count);
+    let is_finite_product = |sets: &mut dyn Iterator<Item = &Value>| {
+        let mut all_finite = true;
+        for set in sets {
+            if holds_no_more_than(set, 0) {
+                return true;
+            }
+            all_finite = all_finite && is_certainly_finite(set);
+        }
+        all_finite
+    };
+    match set {
+        Value::Set(_) => true,
+        Value::LazySet(lazy) => one_level(|| match lazy.as_ref() {
+            LazySet::Sequences(elements) => holds_no_more_than(elements, 0),
+            LazySet::Subsets(whole)
+            | LazySet::Filter(whole, _)
+            | LazySet::Image(whole, _)
+            | LazySet::Difference(whole, _) => is_certainly_finite(whole),
+            LazySet::Functions(domain, codomain) => {
+                holds_no_more_than(domain, 0)
+                    || holds_no_more_than(codomain, 1)
+                    || (is_certainly_finite(domain) && is_certainly_finite(codomain))
+            }
+            LazySet::Product(sets) => is_finite_product(&mut sets.iter()),
+            LazySet::Records(fields) => is_finite_product(&mut fields.values()),
+            LazySet::Union(left, right) => is_certainly_finite(left) && is_certainly_finite(right),
+            LazySet::Intersection(left, right) => {
+                is_certainly_finite(left) || is_certainly_finite(right)
+            }
+            LazySet::UnionOf(sets) => match sets {
+                Value::LazySet(subsets) => match subsets.as_ref() {
+                    LazySet::Subsets(whole) => is_certainly_finite(whole),
+                    _ => false,
+                },
+                _ => false,
+            },
+        }),
+        _ => false,
+    }
+}
+
 pub(crate) fn is_finite(set: &Value) -> Result<bool> {
     match set {
         set if !is_set(set) => Err(EvalError::type_mismatch("Set", set.clone())),
         set if is_infinite_set(set) => Ok(false),
-        set if size(set).is_some() => Ok(true),
+        set if is_certainly_finite(set) => Ok(true),
         set => Err(undecided_about("whether a set is finite", &[set])),
     }
 }

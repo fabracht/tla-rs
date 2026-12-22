@@ -1170,3 +1170,118 @@ Inv == Restrict(f, 1..3) = <<1, 2, 3>>
 ---- holds (TLC error), Functions
 f == [n \in Nat |-> n]
 Inv == 5 \in Range(f)
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE Q
+Inv == {1} \subseteq Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE Q
+Inv == {1} \in SUBSET Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE Q
+Inv == 1 \in Q \cup {0} /\ 5 \notin Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE {q \in Q : q > 1}
+Inv == 1 \in {q \in Q : q = 1} /\ <<1, 2>> \in Q \X Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x = 0 THEN Q ELSE SUBSET {1, 2}
+Inv == {1} \in Q /\ {{1}, {}} \subseteq Q /\ {3} \notin Q
+---- holds (TLC holds)
+RECURSIVE Dn
+RECURSIVE Rc
+Dn == IF x = 0 THEN {3} ELSE Rc
+Rc == IF x > 0 THEN {1, 2} ELSE Dn
+Inv == {3} \subseteq Dn \/ {1} \subseteq Rc
+---- holds (TLC holds)
+RECURSIVE Dn
+RECURSIVE Rc
+Dn == IF x = 0 THEN Rc ELSE SUBSET (1..30)
+Rc == IF x = 0 THEN {{1}} ELSE Dn
+Inv == {{1, 30}} \subseteq Rc /\ {0} \notin Dn
+---- holds (TLC holds)
+RECURSIVE R(_)
+R(n) == IF n = 0 THEN {1} ELSE R(n - 1)
+Inv == {1} \subseteq R(50) /\ {1} \in SUBSET R(50)
+---- holds (TLC holds)
+RECURSIVE Q
+Q == LET S == {1, 2} IN IF x > 0 THEN S ELSE Q
+Inv == {1} \subseteq Q /\ {2} \in SUBSET Q
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> 1..30])
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..64 -> BOOLEAN])
+---- holds (TLC holds)
+Inv == IsFiniteSet({f \in [1..30 -> BOOLEAN] : f[1]})
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \cup {<<1>>})
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \ {<<1>>})
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \cap [1..30 -> Nat])
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \X {1})
+---- holds (TLC holds)
+Inv == IsFiniteSet([a : [1..30 -> BOOLEAN], b : {1}])
+---- holds (TLC holds)
+Inv == IsFiniteSet(SUBSET [1..30 -> BOOLEAN])
+---- holds (TLC error)
+Inv == IsFiniteSet({f[1] : f \in [1..30 -> BOOLEAN]})
+---- holds (TLC holds)
+Inv == IsFiniteSet([[1..30 -> BOOLEAN] -> {1, 2}])
+---- holds (TLC error)
+Inv == IsFiniteSet(UNION SUBSET [1..30 -> BOOLEAN])
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([1..30 -> Nat])
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([1..30 -> BOOLEAN] \cup Nat)
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([1..30 -> BOOLEAN] \X Nat)
+---- holds (TLC holds)
+Inv == ~IsFiniteSet(Seq([1..30 -> BOOLEAN]))
+---- holds (TLC holds)
+Inv == IsFiniteSet({} \X Nat) /\ IsFiniteSet([a : Nat, b : {}]) /\ IsFiniteSet([{} -> Nat]) /\ IsFiniteSet([Nat -> {}]) /\ IsFiniteSet(SUBSET {})
+---- holds (TLC error)
+Inv == IsFiniteSet([Nat \ {0} -> SUBSET {}] \X [1..30 -> BOOLEAN])
+---- holds (TLC error)
+Inv == IsFiniteSet({n \in Nat : n > 5} \X {})
+---- error (TLC error)
+Inv == IsFiniteSet({n \in Nat : n < 5})
+---- error (TLC error)
+Inv == IsFiniteSet([1..30 -> {n \in Nat : n < 5}])
+---- error (TLC error)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \cup {n \in Nat : n < 5})
+---- holds (TLC holds)
+Inv == IsFiniteSet(SUBSET (1..70))
+---- holds (TLC holds)
+Inv == IsFiniteSet(SUBSET (1..21)) /\ IsFiniteSet(SUBSET SUBSET (1..5))
+---- holds (TLC holds)
+Inv == Cardinality(SUBSET (1..30)) = 1073741824
+---- holds (TLC holds)
+Inv == {1, 70} \in SUBSET (1..70) /\ {71} \notin SUBSET (1..70)
+---- holds (TLC holds)
+S == SUBSET (1..40)
+Inv == Cardinality([S -> {1}]) = 1 /\ S = SUBSET (1..40) /\ S # SUBSET (1..41)
+---- holds (TLC holds)
+Inv == {{1}} \subseteq (SUBSET (1..40)) \cup {{0}}
+---- error (TLC error)
+Inv == \A s \in SUBSET (1..40) : 1 \in s
+---- error (TLC error)
+Inv == \E s \in SUBSET (1..40) : s = {41}
+---- error (TLC error)
+Inv == Cardinality(SUBSET (1..64)) = 0
+---- error (TLC error)
+Inv == Cardinality([1..64 -> BOOLEAN]) = 0
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([Nat -> [1..30 -> BOOLEAN]])
+---- holds (TLC error)
+Inv == ~IsFiniteSet([Nat -> [1..70 -> BOOLEAN]]) /\ ~IsFiniteSet([Nat -> SUBSET (1..70)])
+---- holds (TLC error)
+Inv == ~IsFiniteSet([Nat -> [a : SUBSET (1..70), b : {1}]]) /\ ~IsFiniteSet([Nat -> {1} \X (1..2)])
+---- holds (TLC error)
+Inv == ~IsFiniteSet([Nat -> (SUBSET (1..70)) \cup {5}])
+---- violated (TLC error)
+Inv == {s \in SUBSET (1..40) : 1 \in s} = {}

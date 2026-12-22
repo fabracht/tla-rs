@@ -143,35 +143,52 @@ pub(crate) fn is_structural_set_expr(expr: &Expr) -> bool {
     )
 }
 
-pub(crate) fn is_symbolic_set_expr(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    Ok(match expr {
-        Expr::Any => true,
-        e if is_structural_set_expr(e) => true,
-        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) => {
-            is_symbolic_set_expr(l, env, defs)? || is_symbolic_set_expr(r, env, defs)?
-        }
-        Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
-            Ok(found || is_symbolic_set_expr(set, env, defs)?)
-        })?,
-        Expr::Var(name) => match env.get(name) {
-            Some(value) => is_infinite(value),
-            None => match defs.get(name) {
-                Some((params, body)) if params.is_empty() => is_symbolic_set_expr(body, env, defs)?,
-                _ => false,
-            },
-        },
-        Expr::Lit(value) => is_infinite(value),
-        Expr::SetFilter(_, domain, _) => is_lazy_filter_domain(domain, env, defs)?,
-        Expr::If(_, then, otherwise) => {
-            is_symbolic_set_expr(then, env, defs)? || is_symbolic_set_expr(otherwise, env, defs)?
-        }
-        Expr::Domain(function) => recursive_domain(function, env, defs).is_some(),
-        _ => false,
-    })
+/// Whether membership in the set `expr` is decided from its expression, without
+/// evaluating the set.
+pub(crate) fn is_symbolic_set_expr(expr: &Expr, env: &Env, defs: &Definitions) -> bool {
+    is_symbolic_through(expr, env, defs, &mut BTreeMap::new())
 }
 
-fn set_op_is_symbolic(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    Ok(is_symbolic_set_expr(l, env, defs)? || is_symbolic_set_expr(r, env, defs)?)
+/// [`is_symbolic_set_expr`], with the answers for the definitions entered so far. A
+/// definition that is reached again while its own answer is sought counts as not
+/// symbolic, so a recursive one is walked once.
+fn is_symbolic_through(
+    expr: &Expr,
+    env: &Env,
+    defs: &Definitions,
+    entered: &mut BTreeMap<Arc<str>, bool>,
+) -> bool {
+    match expr {
+        Expr::Any => true,
+        e if is_structural_set_expr(e) => true,
+        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) | Expr::If(_, l, r) => {
+            is_symbolic_through(l, env, defs, entered) || is_symbolic_through(r, env, defs, entered)
+        }
+        Expr::Cartesian(sets) => sets
+            .iter()
+            .any(|set| is_symbolic_through(set, env, defs, entered)),
+        Expr::Var(name) => match (env.get(name), defs.get(name)) {
+            (Some(value), _) => is_infinite(value),
+            (None, Some((params, body))) if params.is_empty() => {
+                if let Some(symbolic) = entered.get(name) {
+                    return *symbolic;
+                }
+                entered.insert(name.clone(), false);
+                let symbolic = is_symbolic_through(body, env, defs, entered);
+                entered.insert(name.clone(), symbolic);
+                symbolic
+            }
+            _ => false,
+        },
+        Expr::Lit(value) => is_infinite(value),
+        Expr::SetFilter(_, domain, _) => is_lazy_filter_domain(domain, env, defs, entered),
+        Expr::Domain(function) => recursive_domain(function, env, defs).is_some(),
+        _ => false,
+    }
+}
+
+fn set_op_is_symbolic(l: &Expr, r: &Expr, env: &Env, defs: &Definitions) -> bool {
+    is_symbolic_set_expr(l, env, defs) || is_symbolic_set_expr(r, env, defs)
 }
 
 /// Whether `eval_set` cannot enumerate this set because it denotes an infinite
@@ -224,7 +241,7 @@ pub(crate) enum ResolvedDomain {
 
 impl ResolvedDomain {
     pub(crate) fn resolve(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Self> {
-        if is_symbolic_set_expr(expr, env, defs)? {
+        if is_symbolic_set_expr(expr, env, defs) {
             return Ok(ResolvedDomain::Symbolic);
         }
         match eval(expr, env, defs)? {
@@ -358,14 +375,24 @@ fn in_single_member_union(
 /// the filter without building it. TLC reduces `A \cap B` to an enumerable set
 /// when either side is enumerable, and `A \ B` when `A` is, then builds the
 /// filter over it.
-fn is_lazy_filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+fn is_lazy_filter_domain(
+    domain: &Expr,
+    env: &Env,
+    defs: &Definitions,
+    entered: &mut BTreeMap<Arc<str>, bool>,
+) -> bool {
     match domain {
         Expr::Intersect(left, right) => {
-            Ok(is_lazy_filter_domain(left, env, defs)? && is_lazy_filter_domain(right, env, defs)?)
+            is_lazy_filter_domain(left, env, defs, entered)
+                && is_lazy_filter_domain(right, env, defs, entered)
         }
-        Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs),
-        _ => is_symbolic_set_expr(domain, env, defs),
+        Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs, entered),
+        _ => is_symbolic_through(domain, env, defs, entered),
     }
+}
+
+fn is_lazy_domain(domain: &Expr, env: &Env, defs: &Definitions) -> bool {
+    is_lazy_filter_domain(domain, env, defs, &mut BTreeMap::new())
 }
 
 /// The value of a filter domain that is not kept symbolic, reduced as TLC reduces
@@ -375,7 +402,7 @@ fn is_lazy_filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Re
 fn filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let (source, other, kept) = match domain {
         Expr::Intersect(left, right) => {
-            if !operand(is_lazy_filter_domain(right, env, defs))? {
+            if !is_lazy_domain(right, env, defs) {
                 (right, left, true)
             } else {
                 (left, right, true)
@@ -384,7 +411,7 @@ fn filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<Val
         Expr::SetMinus(left, right) => (left, right, false),
         _ => return eval(domain, env, defs),
     };
-    if !operand(is_lazy_filter_domain(other, env, defs))? {
+    if !is_lazy_domain(other, env, defs) {
         return eval(domain, env, defs);
     }
     match filter_domain(source, env, defs)? {
@@ -414,7 +441,7 @@ fn in_set_filter(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    let contained = if operand(is_lazy_filter_domain(domain, env, defs))? {
+    let contained = if is_lazy_domain(domain, env, defs) {
         in_set_symbolic(val, domain, env, defs)?
     } else {
         match filter_domain(domain, env, defs)? {
@@ -536,19 +563,19 @@ pub(crate) fn in_set_symbolic(
             let hi = operand(eval_int(hi, env, defs))?;
             Err(not_in_interval(val, lo, hi))
         }
-        Expr::Union(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
+        Expr::Union(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
             combine(MembershipOf::Union, left, right)
         }
-        Expr::Intersect(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
+        Expr::Intersect(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
             combine(MembershipOf::Intersect, left, right)
         }
-        Expr::SetMinus(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
+        Expr::SetMinus(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
             combine(MembershipOf::SetMinus, left, right)
         }
-        Expr::Cartesian(sets) if operand(is_symbolic_set_expr(set_expr, env, defs))? => {
+        Expr::Cartesian(sets) if is_symbolic_set_expr(set_expr, env, defs) => {
             in_product(val, sets.len(), |(position, item)| {
                 in_set_symbolic(item, &sets[position], env, defs)
             })
@@ -570,7 +597,7 @@ pub(crate) fn in_set_symbolic(
             None => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
-            Some((params, body)) if params.is_empty() && is_symbolic_set_expr(body, env, defs)? => {
+            Some((params, body)) if params.is_empty() && is_symbolic_set_expr(body, env, defs) => {
                 in_set_symbolic(val, body, env, defs)
             }
             _ => in_evaluated_set(val, set_expr, env, defs),

@@ -597,14 +597,18 @@ mod tests {
     fn eval_enum_caps_configurable() {
         let d = defs();
         let mut env = Env::new();
-        let four = Expr::Powerset(Box::new(set_range(lit_int(1), lit_int(4))));
+        let four = Expr::Forall(
+            var("s"),
+            Box::new(Expr::Powerset(Box::new(set_range(lit_int(1), lit_int(4))))),
+            Box::new(lit_bool(true)),
+        );
         set_enum_caps(EnumCaps {
             powerset: 3,
             ..EnumCaps::default()
         });
         assert!(
             eval(&four, &mut env, &d).is_err(),
-            "cap 3 must reject a 4-element powerset"
+            "cap 3 must reject listing the subsets of 4 elements"
         );
         set_enum_caps(EnumCaps {
             powerset: 4,
@@ -612,7 +616,7 @@ mod tests {
         });
         assert!(
             eval(&four, &mut env, &d).is_ok(),
-            "cap 4 must allow a 4-element powerset"
+            "cap 4 must allow listing the subsets of 4 elements"
         );
         set_enum_caps(EnumCaps::default());
     }

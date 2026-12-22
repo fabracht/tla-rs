@@ -118,15 +118,15 @@ impl LazySet {
             sets.iter().any(|set| is_infinite_set(set))
                 && sets
                     .drain(..)
-                    .all(|set| is_infinite_set(set) || has_elements(set, 1))
+                    .all(|set| is_infinite_set(set) || has_an_element(set))
         };
         match self {
-            LazySet::Sequences(set) => is_infinite_set(set) || has_elements(set, 1),
+            LazySet::Sequences(set) => is_infinite_set(set) || has_an_element(set),
             LazySet::Subsets(set) => is_infinite_set(set),
             LazySet::Functions(domain, codomain) => {
                 (is_infinite_set(domain)
-                    && (is_infinite_set(codomain) || has_elements(codomain, 2)))
-                    || (is_infinite_set(codomain) && has_elements(domain, 1))
+                    && (is_infinite_set(codomain) || has_two_elements(codomain)))
+                    || (is_infinite_set(codomain) && has_an_element(domain))
             }
             LazySet::Product(sets) => product(sets.iter().collect()),
             LazySet::Records(fields) => product(fields.values().collect()),
@@ -186,10 +186,37 @@ impl LazyFunction {
     }
 }
 
-fn has_elements(set: &Value, count: usize) -> bool {
+/// Whether the parts of `set` show that it has two elements.
+fn has_two_elements(set: &Value) -> bool {
+    let one_has_two = |sets: &mut dyn Iterator<Item = &Value>| {
+        let mut found = false;
+        for set in sets {
+            if !has_an_element(set) {
+                return false;
+            }
+            found = found || has_two_elements(set);
+        }
+        found
+    };
     match set {
-        Value::Set(elements) => elements.len() >= count,
-        _ => count == 1 && has_an_element(set),
+        Value::Set(elements) => elements.len() >= 2,
+        Value::IntSet(_) | Value::InfiniteSet(_) => true,
+        Value::LazySet(lazy) => one_level(|| match lazy.as_ref() {
+            LazySet::Sequences(elements) => has_an_element(elements),
+            LazySet::Subsets(whole) => has_an_element(whole),
+            LazySet::Functions(domain, codomain) => {
+                has_an_element(domain) && has_two_elements(codomain)
+            }
+            LazySet::Product(sets) => one_has_two(&mut sets.iter()),
+            LazySet::Records(fields) => one_has_two(&mut fields.values()),
+            LazySet::Union(left, right) => has_two_elements(left) || has_two_elements(right),
+            LazySet::Difference(..) => lazy.is_infinite(),
+            LazySet::Filter(..)
+            | LazySet::Image(..)
+            | LazySet::Intersection(..)
+            | LazySet::UnionOf(_) => false,
+        }),
+        _ => false,
     }
 }
 

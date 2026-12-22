@@ -58,7 +58,7 @@ Cross-checked against:
 | `\intersect`, `\cap` | ∩ | Intersection |
 | `\` | | Set difference |
 | `\times`, `\X` | × | Cartesian product; `A \X B \X C` is a set of triples, and a parenthesized product is one component: `(A \X B) \X C` is a set of pairs whose first element is a pair |
-| `SUBSET` | | Powerset (of a set of at most 20 elements by default; `--max-powerset`) |
+| `SUBSET` | | Powerset. Its elements are listed for a set of at most 20 elements by default (`--max-powerset`); membership, inclusion, `Cardinality` and `IsFiniteSet` work above that |
 | `UNION` | | Distributed union |
 | `{x \in S : P}` | | Set filter |
 | `{e : x \in S}` | | Set map |
@@ -66,7 +66,7 @@ Cross-checked against:
 | `{e : <<x, y>> \in S}` | | Set map with tuple binder |
 | `{e : x, y \in S, z \in T}` | | Set map with several names per bound, each ranging over its set; a name bound twice, or a tuple binder sharing its `\in` with other names, is an error, as in SANY |
 | `Cardinality(S)` | | Set cardinality (FiniteSets) |
-| `IsFiniteSet(S)` | | Finiteness test (FiniteSets): FALSE for `Nat`, `Int`, `STRING`, an infinite union, intersection or difference of them such as `Nat \ {0}`, and for `Seq(S)`, `SUBSET S`, `S \X T`, `[a : S]` or `[S -> T]` when its parts show it is infinite (`Seq({1})`, `SUBSET Nat`); TRUE for `Seq({})`, which is `{<<>>}`; an error for a set that only its elements could tell, such as `{n \in Nat : P}` |
+| `IsFiniteSet(S)` | | Finiteness test (FiniteSets): FALSE for `Nat`, `Int`, `STRING`, an infinite union, intersection or difference of them such as `Nat \ {0}`, and for `Seq(S)`, `SUBSET S`, `S \X T`, `[a : S]` or `[S -> T]` when its parts show it is infinite (`Seq({1})`, `SUBSET Nat`); TRUE when its parts show it is finite, however large it is (`[1..30 -> 1..30]`, `SUBSET (1..70)`, `[Nat -> {5}]`, `Nat \X {}`, `Seq({})`); an error for a set that only its elements could tell, such as `{n \in Nat : P}` |
 | `BOOLEAN` | | The set `{FALSE, TRUE}` |
 | `STRING` | | The set of all strings: membership only (`s \in STRING`); enumerating it is an error, as in TLC |
 | `"a\"b"` | | String literal; `\"`, `\\`, `\n`, `\t`, `\r` and `\f` are escapes, any other escape is an error |
@@ -386,7 +386,7 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 Everything listed under **Fully Implemented** above parses and evaluates, with these exceptions, each described in its row or section:
 
 - `JavaTime` is not supported, and `TLCGet` supports only seven string keys.
-- `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
+- Listing the elements of `SUBSET` is limited to sets of 20 elements, `Permutations` to 10 and `SubBag` to 20 copies by default.
 - `Nat` and `Int` are enumerated within a bound unless symbolic integers are enabled; a run warns when one of them is enumerated.
 - `Seq(S)` and `STRING` support membership only.
 - The temporal operators cannot be evaluated as actions.

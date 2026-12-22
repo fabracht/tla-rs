@@ -1301,7 +1301,7 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
         }
         other => return Err(EvalError::type_mismatch("Set", other)),
     };
-    if !is_symbolic_set_expr(r, env, defs)? {
+    if !is_symbolic_set_expr(r, env, defs) {
         return match eval(r, env, defs)? {
             Value::Set(rs) => match noted_by(|| ls.is_subset(&rs)) {
                 (included, None) => Ok(Value::Bool(included)),
