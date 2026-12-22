@@ -611,7 +611,8 @@ impl Parser {
     /// `SPECIFICATION` so, and the parser inlines the definitions those names
     /// stand for. A body that is no conjunction is its one conjunct. `None` when
     /// the conjuncts cannot be told from the tokens: a bulleted list with a token
-    /// left of its bullets, or `/\` outside brackets next to a looser operator,
+    /// left of its bullets, or continued by `\land` at their column and then `/\`
+    /// right of it, or `/\` outside brackets next to a looser operator,
     /// a binder or a keyword expression.
     fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<Option<Arc<str>>>> {
         let (start, end) = self.without_enclosing_parens(start, end);
@@ -619,6 +620,7 @@ impl Parser {
         let bullet = (self.tokens.get(start)?.value == Token::And).then(|| column(start));
         let mut separators = Vec::new();
         let mut loose = false;
+        let mut continued = false;
         let mut depth = 0usize;
         for (index, token) in self.tokens.iter().enumerate().take(end).skip(start) {
             let outside = depth == 0;
@@ -633,11 +635,16 @@ impl Parser {
                 continue;
             }
             match (&token.value, bullet) {
-                (Token::And, Some(bullet)) if column(index) == bullet => separators.push(index),
+                (Token::And | Token::Land, Some(bullet)) if column(index) == bullet => {
+                    continued |= token.value == Token::Land;
+                    separators.push(index);
+                }
+                (Token::And | Token::Land, Some(_)) if continued => return None,
                 (_, Some(bullet)) if column(index) <= bullet => return None,
-                (Token::And, None) => separators.push(index),
+                (Token::And | Token::Land, None) => separators.push(index),
                 (
                     Token::Or
+                    | Token::Lor
                     | Token::Implies
                     | Token::Equiv
                     | Token::LeadsTo

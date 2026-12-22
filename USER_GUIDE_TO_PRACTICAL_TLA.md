@@ -455,4 +455,4 @@ tla test_cases/should_pass/pingpong.tla -c NumberOfClients=2 -c NumberOfPings=2 
 
 ## Stack Size
 
-Parsing and evaluating an expression grow their own stack as needed, so deep nesting or recursion in a spec does not need any setting: 5,000 nested parentheses or junction lists, a chain of 20,000 prefix operators such as `~`, or a `RECURSIVE` operator 50,000 calls deep, run on the default stack.
+In the native build (not in WebAssembly, which has a fixed stack), parsing and evaluating an expression grow their own stack as needed, so deep nesting or recursion in a spec does not need any setting: 5,000 nested parentheses or junction lists, a chain of 20,000 prefix operators such as `~`, or a `RECURSIVE` operator 50,000 calls deep, run on the default stack.

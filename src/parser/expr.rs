@@ -130,13 +130,14 @@ impl Parser {
 
     /// Operands joined by infix `/\` or `\/`, which SANY ranks equal: mixing the
     /// two without parentheses is a precedence conflict. A `/\` or `\/` where an
-    /// operand starts is the first bullet of a junction list instead.
+    /// operand starts is the first bullet of a junction list instead. `\land` and
+    /// `\lor` are always infix.
     fn parse_infix_junction(&mut self) -> Result<Expr> {
         let mut left = self.parse_composition()?;
         loop {
             let combine: fn(Box<Expr>, Box<Expr>) -> Expr = match self.peek_operator() {
-                Token::And => Expr::And,
-                Token::Or => Expr::Or,
+                Token::And | Token::Land => Expr::And,
+                Token::Or | Token::Lor => Expr::Or,
                 _ => return Ok(left),
             };
             self.advance_operator(Fixity::Infix)?;
@@ -257,7 +258,7 @@ impl Parser {
                     | Token::Comma
                     | Token::Then
                     | Token::Else
-                    | Token::In
+                    | Token::Def
             )
             || (matches!(self.peek(), Token::Ident(_)) && self.at_unit_start())
     }

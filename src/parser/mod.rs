@@ -1085,6 +1085,7 @@ THEN x' = 1 ELSE x' = 2";
             ("/\\ a\n/\\\n/\\ b", 5),
             ("( /\\ a\n  /\\ )", 9),
             ("IF /\\ a\n   /\\ THEN b ELSE c", 11),
+            ("LET k == /\\ IN k", 9),
         ] {
             assert_eq!(
                 parse_error_at(source),
@@ -1095,6 +1096,10 @@ THEN x' = 1 ELSE x' = 2";
                 "{source}"
             );
         }
+        assert_eq!(
+            parse_error_at("/\\ \\in a"),
+            ("unexpected `\\in`".to_string(), 3)
+        );
         assert!(parse_expr("/\\ a\n/\\\n   b").is_ok());
         assert!(parse_expr("/\\ a\n/\\\n   /\\ b").is_ok());
     }
@@ -1117,6 +1122,59 @@ THEN x' = 1 ELSE x' = 2";
             );
         }
         assert!(parse_expr("/\\ b\n/\\ I\n   !Q(a)").is_ok());
+    }
+
+    /// `\land` and `\lor` join two expressions and never start an item, so at the
+    /// column of the bullets they apply to the whole list, as any other operator.
+    #[test]
+    fn keyword_junctions_are_infix_only() {
+        for (source, meaning) in [
+            ("/\\ a\n\\land b\n= c", "(/\\ a) /\\ (b = c)"),
+            ("/\\ a\n/\\ b\n\\land c => d", "((a /\\ b) /\\ c) => d"),
+            ("\\/ a\n\\/ b\n\\lor c = d", "(a \\/ b) \\/ (c = d)"),
+            ("/\\ a\n/\\ b\n\\lor c", "(a /\\ b) \\/ c"),
+            ("/\\ a\n   \\land b\n/\\ c", "(a /\\ b) /\\ c"),
+            ("a \\land b = c", "a /\\ (b = c)"),
+            ("\\land(a, b)", "a /\\ b"),
+            ("/\\ \\lor(a, b)\n/\\ c", "(a \\/ b) /\\ c"),
+        ] {
+            assert_eq!(
+                format!("{:?}", parse_expr(source).expect(source)),
+                format!("{:?}", parse_expr(meaning).expect(meaning)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_junctions_are_bullets_as_the_ascii_ones() {
+        for (source, meaning) in [
+            ("∧ a\n∧ b\n= c", "(a /\\ b) = c"),
+            ("/\\ a\n∧ b\n= c", "(a /\\ b) = c"),
+            ("∨ a\n\\/ b\n= c", "(a \\/ b) = c"),
+        ] {
+            assert_eq!(
+                format!("{:?}", parse_expr(source).expect(source)),
+                format!("{:?}", parse_expr(meaning).expect(meaning)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_junction_list_does_not_start_with_a_keyword_junction() {
+        for (source, message, at) in [
+            ("\\land a\n\\land b", "unexpected `\\land`", 0),
+            ("(\\lor a)", "unexpected `\\lor`", 1),
+            ("a = \\land b", "unexpected `\\land`", 4),
+            ("/\\ \\lor a", "unexpected `\\lor`", 3),
+        ] {
+            assert_eq!(
+                parse_error_at(source),
+                (message.to_string(), at),
+                "{source}"
+            );
+        }
     }
 
     #[test]

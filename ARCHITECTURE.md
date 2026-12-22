@@ -234,7 +234,7 @@ A recursive-descent parser. Expression precedence, lowest to highest (`parser/ex
 6. other prefix operators: `~`, `ENABLED`, `[]`, `<>`, …
 7. postfix: `'`, `[...]`, `.field`, `^+`, `^*`, `!`
 
-A `/\` or `\/` where an operand starts is the first bullet of a junction list (`parse_junction_list`), which is itself an operand. As in SANY, brackets do not change this: `list_col_stack` holds the bullet columns of the lists being parsed, `peek_operator` offers no operator at or left of the innermost one, so that operator applies to the whole list, and `parse_bullet_item` rejects an item with a token at or left of its bullet. Columns count a tab as advancing to the next multiple of 8 (`Source::layout_column`).
+A `/\` or `\/` where an operand starts is the first bullet of a junction list (`parse_junction_list`), which is itself an operand. `\land` and `\lor` have their own tokens, `Token::Land` and `Token::Lor`, since SANY reads them as infix operators only. As in SANY, brackets do not change this: `list_col_stack` holds the bullet columns of the lists being parsed, `peek_operator` offers no operator at or left of the innermost one, so that operator applies to the whole list, and `parse_bullet_item` rejects an item with a token at or left of its bullet. Columns count a tab as advancing to the next multiple of 8 (`Source::layout_column`).
 
 Spec-level detection in `parser/spec.rs` and `parser/lexing.rs`:
 

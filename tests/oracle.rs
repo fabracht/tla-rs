@@ -5870,6 +5870,8 @@ fn test_should_error_constant_module_kept_conditions() {
         "constant_module_value_property",
         "constant_module_temporal_property",
         "constant_module_named_init_temporal_property",
+        "constant_module_land_init_temporal_property",
+        "constant_module_land_bullet_init_temporal_property",
     ] {
         let path = format!("test_cases/should_error/{fixture}/{fixture}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -8284,6 +8286,12 @@ fn test_should_pass_junction_columns() {
         ("or_list_continued_twice_in_and_item", 15),
         ("tab_and_spaces", 18),
         ("tab_after_spaces", 18),
+        ("land_at_bullet", 8),
+        ("land_at_bullet_then_implies", 28),
+        ("land_at_bullet_selected", 8),
+        ("land_in_parens", 4),
+        ("land_operator_call", 4),
+        ("lor_at_bullet", 24),
     ];
     for (name, states) in cases {
         let path = format!("test_cases/should_pass/junction_columns/{name}.tla");
@@ -8317,6 +8325,19 @@ fn test_should_error_junction_columns() {
                 && message.contains(&format!("line {line}")),
             "{name}: {message}"
         );
+    }
+}
+
+/// `\land` and `\lor` are infix operators and never bullets; SANY rejects both.
+#[test]
+fn test_should_error_list_started_by_a_keyword_junction() {
+    for (name, position) in [
+        ("land_starts_list", "line 5, column 3: unexpected `\\land`"),
+        ("lor_starts_list", "line 5, column 5: unexpected `\\lor`"),
+    ] {
+        let path = format!("test_cases/should_error/junction_columns/{name}.tla");
+        let message = format!("{:?}", check_spec_file(Path::new(&path))).replace("\\\\", "\\");
+        assert!(message.contains(position), "{name}: {message}");
     }
 }
 

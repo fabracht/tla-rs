@@ -228,6 +228,15 @@ impl Parser {
             }
             Token::And => self.parse_junction_list(Expr::And),
             Token::Or => self.parse_junction_list(Expr::Or),
+            Token::Land | Token::Lor => {
+                let operator = self.peek();
+                Err(ParseError::new(format!("unexpected {operator}"))
+                    .with_span(span)
+                    .with_context("expression", format!("{operator}"))
+                    .with_help(
+                        "a junction list is written with `/\\` or `\\/`; `\\land` and `\\lor` only join two expressions",
+                    ))
+            }
             other => Err(ParseError::new(format!("unexpected {other}"))
                 .with_span(span)
                 .with_context("expression", format!("{other}"))),
