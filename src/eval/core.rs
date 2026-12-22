@@ -19,7 +19,7 @@ use super::helpers::{
     is_symbolic_set_expr, subseq_range, update_nested_value,
 };
 use super::infinite_sets::{
-    eval_component, infinite_subset, truncated, truncated_equality, unbounded, undecided,
+    eval_component, infinite_subset, size, truncated, truncated_equality, unbounded, undecided,
 };
 use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
@@ -1488,7 +1488,9 @@ fn cardinality_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Valu
     if before.added()
         && let Some(name) = truncated(e, env, defs)?
     {
-        return Err(undecided("a cardinality", &name));
+        return size(e, env, defs)?
+            .map(Value::Int)
+            .ok_or_else(|| undecided("a cardinality", &name));
     }
     Ok(Value::Int(set_elements(set)?.len() as i64))
 }
@@ -1502,7 +1504,9 @@ fn is_finite_set_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Va
     if before.added()
         && let Some(name) = truncated(e, env, defs)?
     {
-        return Err(undecided("whether a set is finite", &name));
+        return size(e, env, defs)?
+            .map(|_| Value::Bool(true))
+            .ok_or_else(|| undecided("whether a set is finite", &name));
     }
     match set {
         Value::Set(_) => Ok(Value::Bool(true)),

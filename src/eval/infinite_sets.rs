@@ -199,7 +199,9 @@ fn truncated_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Opti
         }
         Expr::FunctionSet(domain, codomain) => {
             if let Some(name) = unbounded(domain, env, defs)? {
-                return Ok((!is_empty(codomain, env, defs)?).then_some(name));
+                let exact =
+                    is_empty(codomain, env, defs)? && !eval_set(domain, env, defs)?.is_empty();
+                return Ok((!exact).then_some(name));
             }
             match unbounded(codomain, env, defs)? {
                 Some(name) => Ok((!is_empty(domain, env, defs)?).then_some(name)),
@@ -290,6 +292,28 @@ pub(crate) fn unbounded(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
     }
     let value = eval(expr, env, defs)?;
     Ok(is_infinite(&value).then(|| format_value(&value)))
+}
+
+/// The number of elements of the set `expr` as far as its parts decide it, `None`
+/// when they do not: there is one function into a set of one element, whatever the
+/// domain, and other sets of functions are counted from the sizes of both.
+pub(crate) fn size(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Option<i64>> {
+    if truncated(expr, env, defs)?.is_none() {
+        return Ok(match eval(expr, env, defs)? {
+            Value::Set(elements) => i64::try_from(elements.len()).ok(),
+            _ => None,
+        });
+    }
+    let Expr::FunctionSet(domain, range) = reached(expr, env, defs)? else {
+        return Ok(None);
+    };
+    match size(&range, env, defs)? {
+        Some(1) => Ok(Some(1)),
+        Some(range) => Ok(size(&domain, env, defs)?
+            .and_then(|domain| u32::try_from(domain).ok())
+            .and_then(|domain| range.checked_pow(domain))),
+        None => Ok(None),
+    }
 }
 
 /// The set `expr` is when its value is exact.
@@ -392,6 +416,11 @@ pub(crate) fn truncated_equality(
     let is_set = |value: &Value| matches!(value, Value::Set(_)) || is_infinite(value);
     match (is_set(lv), is_set(rv)) {
         (true, true) => {
+            if included(left, right, env, defs)? == Some(true)
+                && included(right, left, env, defs)? == Some(true)
+            {
+                return Ok(Some(true));
+            }
             for (elements, other) in [(lv, right), (rv, left)] {
                 for element in set_elements(elements.clone())? {
                     if !in_set_symbolic(&element, other, env, defs)? {
@@ -463,6 +492,35 @@ mod tests {
             (r"Nat \X {} = {}", true),
         ] {
             assert_eq!(holds(source), Ok(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_set_of_functions_into_one_element_has_one_element() {
+        for (source, expected) in [
+            (r"Cardinality([Nat -> {1}]) = 1", Ok(true)),
+            (r"Cardinality([Nat -> SUBSET {}]) = 1", Ok(true)),
+            (r"Cardinality([Nat -> {}]) = 0", Ok(true)),
+            (r"Cardinality([[Nat -> {1}] -> {2, 3}]) = 2", Ok(true)),
+            (r"IsFiniteSet([Nat -> [Nat -> {1}]])", Ok(true)),
+        ] {
+            assert_eq!(holds(source), expected, "{source}");
+        }
+        let undecided = r"Cardinality([{n \in Nat : n > 1000} -> {}]) = 0";
+        assert!(holds(undecided).is_err());
+    }
+
+    #[test]
+    fn sets_built_the_same_way_are_equal() {
+        for source in [
+            r"[{1} -> Nat] = [{1} -> Nat]",
+            r"[Nat -> {1}] = [Nat -> {1}]",
+            r"[a : Nat, b : {1}] = [a : Nat, b : {1}]",
+            r"Nat \X {1} = (Int \cap Nat) \X {1}",
+            r"{n \in Nat : n > 5} = {n \in Nat : n > 5}",
+            r"Nat \X {1} # Int \X {1}",
+        ] {
+            assert_eq!(holds(source), Ok(true), "{source}");
         }
     }
 

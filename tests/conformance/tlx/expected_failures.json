@@ -502,6 +502,13 @@
   "issue": 309
  },
  {
+  "id": "LzFiniteFilter",
+  "tlc": "violation assumption",
+  "observed": "error",
+  "group": "evaluation error where TLC reports a violation",
+  "reason": "evaluation error where TLC reports a violation: assume_error: cannot decide whether a set is finite: that needs every element of the infinite set Nat (TLC fails to evaluate the same ASSUME: cannot check if Nat is finite)"
+ },
+ {
   "id": "LzRecCycleInit",
   "tlc": "error",
   "observed": "memory",
