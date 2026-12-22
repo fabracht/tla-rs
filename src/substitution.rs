@@ -1505,14 +1505,25 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             )
         }
         Expr::Let(var, binding, body) => {
-            if crate::eval::parameterized_let_op(binding).is_some()
-                && let Some(renamed) = rename_let_operators(expr, &|operator| {
-                    subs.iter().any(|(target, replacement)| {
-                        target == operator || names_operator(replacement, operator)
-                    })
-                })
-            {
-                return substitute_expr(&renamed, subs);
+            if crate::eval::parameterized_let_op(binding).is_some() {
+                let operators = let_operators(expr).0;
+                let is_shadowed = |target: &Arc<str>| {
+                    is_identifier(target) && operators.iter().any(|(name, _)| *name == target)
+                };
+                if subs.iter().any(|(target, _)| is_shadowed(target)) {
+                    let visible: Vec<_> = subs
+                        .iter()
+                        .filter(|(target, _)| !is_shadowed(target))
+                        .cloned()
+                        .collect();
+                    return substitute_expr(expr, &visible);
+                }
+                if let Some(renamed) = rename_let_operators(expr, &|operator| {
+                    subs.iter()
+                        .any(|(_, replacement)| names_operator(replacement, operator))
+                }) {
+                    return substitute_expr(&renamed, subs);
+                }
             }
             let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
             if matches!(**binding, Expr::FnDef(..)) {
@@ -1702,7 +1713,7 @@ mod tests {
         };
         assert_eq!(
             substitute_expr(&operator("k"), &[(var("k"), Expr::Var(var("n")))]),
-            operator("k$0")
+            operator("k")
         );
     }
 
