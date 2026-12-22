@@ -207,7 +207,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
 
-Two kept differences have no corpus case:
+Three kept differences have no corpus case:
 
 - `x + 1 = x'` assigns `x'`, as `x' = x + 1` does, and `0 = x` in the initial predicate
   assigns `x`: equality is symmetric. TLC assigns only a variable on the left (page 238) and
@@ -223,6 +223,16 @@ Two kept differences have no corpus case:
   `equality_kinds_missed_model_value_order.tla`. A membership test that misses, with a
   member it cannot compare, is not covered, and neither is `{1, "a"} = {1}`: they are errors
   in any order (#491).
+- In a module `M` instanced with `r <- 0`, `LET J == INSTANCE N WITH w <- r IN ENABLED J!A`
+  asks whether some next value of `M`'s own variable `r` makes `J!A` true. A `LET` instance
+  means the definitions it makes in `M` (section 17.4), so `J!A` is `N`'s `A` with `r` for
+  `w`, and an instance replaces the primed variables under `ENABLED` by bound names before
+  it substitutes (section 17.8). TLC gives that answer when `J` is declared outside the
+  `LET`, when another `ENABLED` surrounds the `LET`, and for this same formula as a
+  `PROPERTY`, checked in the initial states; under `INVARIANT` or `[]` it substitutes `0` for
+  `r` first and finds `0' = 0 + 1` never enabled. Fixtures:
+  `test_cases/should_pass/instance_enabled/EnabledLetInstanceOutside.tla` (`INVARIANT`) and
+  `test_cases/should_pass/instance_let_enabled/LetEnabledProperty.tla` (`PROPERTY`) (#641).
 
 ## Adding a corpus
 

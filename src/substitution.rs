@@ -137,15 +137,12 @@ fn substitute_operator_body(
 /// substituted, `ENABLED A` becomes [`Expr::InstanceEnabled`] of the abstract
 /// `A`. When the `WITH` maps some variable to an expression rather than to a
 /// distinct variable, `WF_v(A)` and `SF_v(A)` become their definitions with that
-/// `ENABLED`; otherwise they only rename variables, and are kept. An `ENABLED`,
-/// `WF` or `SF` whose action refers to an instance a `LET` declares is
-/// substituted as written ([`InstanceAbstraction::with_definitions`]).
+/// `ENABLED`; otherwise they only rename variables, and are kept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstanceAbstraction {
     fresh: Vec<(Arc<str>, Arc<str>)>,
     renames: Vec<(Arc<str>, Expr)>,
     expands_fairness: bool,
-    let_instance_copies: std::collections::BTreeSet<Arc<str>>,
     bound: Vec<Arc<str>>,
 }
 
@@ -239,31 +236,6 @@ fn with_abstraction_in_scope<T>(
 
 fn without_abstraction<T>(body: impl FnOnce() -> T) -> T {
     with_abstraction_in_scope(None, body)
-}
-
-/// The name [`marking`] puts in place of the definitions it marks.
-const LET_INSTANCE_MARKER: &str = "$let-instance";
-
-/// Substitutions that replace each definition of `names`, as an identifier
-/// and as an infix operator, by [`LET_INSTANCE_MARKER`], so that the marker
-/// stands where such a definition is free.
-fn marking(names: &std::collections::BTreeSet<Arc<str>>) -> Vec<(Arc<str>, Expr)> {
-    let marker = Expr::Var(Arc::from(LET_INSTANCE_MARKER));
-    names
-        .iter()
-        .flat_map(|name| [name.clone(), crate::ast::infix_key(name)])
-        .map(|key| (key, marker.clone()))
-        .collect()
-}
-
-/// Whether `expr` names an instance a `LET` declares or holds
-/// [`LET_INSTANCE_MARKER`].
-fn names_let_instance_or_marker(expr: &Expr) -> bool {
-    crate::eval::refers_through_definitions(expr, &crate::eval::Definitions::new(), &|e| {
-        crate::eval::names_let_instance(e)
-            || matches!(e, Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..)
-                if name.as_ref() == LET_INSTANCE_MARKER)
-    })
 }
 
 /// `body` run with `names` bound around it: the abstraction in scope, if any,
@@ -379,64 +351,7 @@ impl InstanceAbstraction {
             fresh,
             renames,
             expands_fairness: !renaming,
-            let_instance_copies: std::collections::BTreeSet::new(),
             bound: Vec::new(),
-        })
-    }
-
-    /// This abstraction for an instance whose definitions, by the names they
-    /// refer to each other by, are `definitions`. TLC evaluates an instance a
-    /// `LET` declares in an instanced module differently depending on the
-    /// evaluation path, so an `ENABLED` or fairness condition whose action
-    /// refers to one, directly or through `definitions`, is left with the
-    /// substitutions applied first, as before `ENABLED` was abstracted. A
-    /// definition refers to one through another only where that other is free
-    /// in it: an operator parameter or a name bound inside the body is not the
-    /// definition named alike.
-    pub fn with_definitions(self, definitions: &crate::eval::Definitions) -> Self {
-        let mut reaching: std::collections::BTreeSet<Arc<str>> = std::collections::BTreeSet::new();
-        loop {
-            let marked = marking(&reaching);
-            let next: std::collections::BTreeSet<Arc<str>> = definitions
-                .iter()
-                .filter(|(name, (params, body))| {
-                    reaching.contains(*name) || {
-                        let (_, body) =
-                            without_abstraction(|| substitute_operator(params, body, &marked));
-                        names_let_instance_or_marker(&body)
-                    }
-                })
-                .map(|(name, _)| name.clone())
-                .collect();
-            if next == reaching {
-                break;
-            }
-            reaching = next;
-        }
-        let let_instance_copies = self
-            .renames
-            .iter()
-            .filter_map(|(name, renamed)| match renamed {
-                Expr::Var(copy) if reaching.contains(name) => Some(copy.clone()),
-                _ => None,
-            })
-            .collect();
-        Self {
-            let_instance_copies,
-            ..self
-        }
-    }
-
-    /// Whether `action` refers to an instance a `LET` declares, directly or
-    /// through a definition [`InstanceAbstraction::with_definitions`] found to
-    /// refer to one, as an identifier or an infix operator. A name bound where
-    /// `action` is written, or inside it, is not that definition.
-    fn refers_to_let_instance(&self, action: &Expr) -> bool {
-        let renamed = without_abstraction(|| substitute_expr(action, &self.renames_in_scope()));
-        crate::eval::refers_through_definitions(&renamed, &crate::eval::Definitions::new(), &|e| {
-            crate::eval::names_let_instance(e)
-                || matches!(e, Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..)
-                    if self.let_instance_copies.contains(name))
         })
     }
 
@@ -1403,9 +1318,6 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(r, subs)),
         ),
         Expr::WeakFairness(subscript, action) => match abstraction_in_scope() {
-            Some(abstraction) if abstraction.refers_to_let_instance(action) => {
-                without_abstraction(|| substitute_node(expr, subs))
-            }
             Some(abstraction) if abstraction.expands_fairness => {
                 abstraction.fairness(Fairness::Weak, subscript, action, subs)
             }
@@ -1415,9 +1327,6 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             ),
         },
         Expr::StrongFairness(subscript, action) => match abstraction_in_scope() {
-            Some(abstraction) if abstraction.refers_to_let_instance(action) => {
-                without_abstraction(|| substitute_node(expr, subs))
-            }
             Some(abstraction) if abstraction.expands_fairness => {
                 abstraction.fairness(Fairness::Strong, subscript, action, subs)
             }
@@ -1435,9 +1344,6 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(subscript, subs)),
         ),
         Expr::EnabledOp(e) => match abstraction_in_scope() {
-            Some(abstraction) if abstraction.refers_to_let_instance(e) => {
-                without_abstraction(|| substitute_node(expr, subs))
-            }
             Some(abstraction) => abstraction.enabled(e, subs),
             None => Expr::EnabledOp(Box::new(substitute_expr(e, subs))),
         },

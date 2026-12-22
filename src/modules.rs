@@ -2191,23 +2191,6 @@ impl InstanceResolver {
                     .values()
                     .chain(inner.scoped.values())
                     .any(|(_, body)| abstraction.applies_to(body))
-            })
-            .map(|abstraction| {
-                let visible: DefinitionMap = inner
-                    .scoped
-                    .iter()
-                    .map(|(key, definition)| (key.clone(), definition.clone()))
-                    .chain(in_scope.iter().filter_map(|link| {
-                        let definition = inner.scoped.get(&link.key)?;
-                        Some((link.name.clone(), definition.clone()))
-                    }))
-                    .chain(
-                        definitions
-                            .iter()
-                            .map(|(name, definition)| (name.clone(), definition.clone())),
-                    )
-                    .collect();
-                abstraction.with_definitions(&visible)
             });
         let substitute = || {
             (
@@ -2318,7 +2301,6 @@ fn definitions_abstraction(
             .map(|(key, definition)| (key.clone(), key.clone(), zero_arity_body(definition))),
         instances,
     )
-    .map(|abstraction| abstraction.with_definitions(definitions))
 }
 
 /// Each definition `links` import into a module that does not define the name

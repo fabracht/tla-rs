@@ -8899,17 +8899,13 @@ fn test_should_pass_enabled_over_the_variables_of_an_instance() {
 
 /// TLC reports the invariant violated by a trace of this length: `ENABLED` in
 /// the instanced module is true where its variables may take any next value
-/// (#533), except over an instance a `LET` declares, where the `WITH`
-/// substitutions are applied first, so that `EnabledLetInstanceOutside` asks
-/// whether `0' = 0 + 1` can hold, and `EnabledLetInstanceInside`, with the
-/// `LET` inside the `ENABLED`, whether `0' = 0 + 1 /\ ~ENABLED (0' = 0 + 1)`
-/// can.
+/// (#533), also over an instance a `LET` declares: `EnabledLetInstanceInside`
+/// asks whether `J!ANext /\ ~ENABLED J!ANext` can hold.
 #[test]
 fn test_should_violate_enabled_over_the_variables_of_an_instance() {
     for (name, trace) in [
         ("EnabledMappedToConstant", 1),
         ("EnabledNested", 2),
-        ("EnabledLetInstanceOutside", 1),
         ("EnabledLetInstanceInside", 1),
     ] {
         let path = format!("test_cases/should_violate/instance_enabled/{name}.tla");
@@ -9040,51 +9036,69 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
     }
 }
 
-/// `ENABLED` or fairness written in an instanced module whose action is that
-/// of an instance a `LET` declares, under an instance that maps a variable to
-/// a constant, in a `PROPERTY`: TLC evaluates such an instance differently
-/// along different evaluation paths, so tla-rs refuses the property rather than
-/// guess (TLC finds no error in `LetEnabledProperty` and reports `Ref` violated
-/// in the others). In `LetInfixFairnessProperty` the instance is reached
-/// through an infix operator of the module.
+/// `ENABLED` written in an instanced module over an instance a `LET` declares
+/// binds that module's variables, as it does over an instance the module
+/// declares outside a `LET`: TLC finds no error, with 3 distinct states, for a
+/// nested `ENABLED`, one a `LET` names, an `ENABLED` around the `LET`, a
+/// parameterized instance and a call that holds the `LET`, in a named, unnamed
+/// and parameterized instance of the module (#641). `EnabledLetInstanceOutside`
+/// differs from TLC on purpose (CONFORMANCE.md): TLC reports the invariant
+/// violated, and finds no error with the same formula under `PROPERTY`
+/// (`LetEnabledProperty`) or with `J` declared outside the `LET`.
 #[test]
-fn test_should_error_property_through_a_let_instance_of_an_instance() {
-    let expected =
-        "has a fairness condition or ENABLED over the variables of an instance that maps them";
-    for name in ["LetEnabledProperty", "LetTemporalProperty"] {
-        let path = format!("test_cases/should_error/instance_let_enabled/{name}.tla");
-        let path = Path::new(&path);
-        let input = fs::read_to_string(path).unwrap();
-        let mut spec = parse(&input).expect("spec parses");
-        tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
-        let cfg = parse_cfg(&fs::read_to_string(path.with_extension("cfg")).unwrap())
-            .expect("cfg parses");
-        let mut config = CheckerConfig {
-            spec_path: Some(path.to_path_buf()),
-            ..Default::default()
-        };
-        let Err(message) = apply_config(
-            &cfg,
-            &mut spec,
-            &mut Env::new(),
-            &mut config,
-            &[],
-            &[],
-            false,
-        ) else {
-            panic!("{name}: the property must be refused");
-        };
-        assert!(message.contains(expected), "{name}: {message}");
-    }
-    for name in ["LetFairnessProperty", "LetInfixFairnessProperty"] {
-        let path = format!("test_cases/should_error/instance_let_enabled/{name}.tla");
-        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
-            CheckResult::LivenessError(error, _) => {
-                let message = tla_checker::checker::format_eval_error(&error.error);
-                assert!(message.contains(expected), "{name}: {message}");
-                assert_eq!(error.property.as_deref(), Some("Ref"), "{name}");
+fn test_should_pass_enabled_over_a_let_instance_of_an_instanced_module() {
+    for name in [
+        "instance_let_enabled/LetEnabledNamed",
+        "instance_let_enabled/LetEnabledUnnamed",
+        "instance_let_enabled/LetEnabledParameterized",
+        "instance_let_enabled/LetEnabledProperty",
+        "instance_enabled/EnabledLetInstanceOutside",
+    ] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.distinct_states, 3, "{name}, inference={inference}")
+                }
+                other => panic!("{name} should pass, inference={inference}, got: {other:?}"),
             }
-            other => panic!("{name} must be refused, got: {other:?}"),
+        }
+    }
+}
+
+/// `~ENABLED J!ANext` over an instance a `LET` declares in an instanced module
+/// is false, so TLC reports the invariant violated by the initial state (#641).
+#[test]
+fn test_should_violate_negated_enabled_over_a_let_instance_of_an_instanced_module() {
+    let path = "test_cases/should_violate/instance_let_enabled/LetEnabledNegated.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantViolation(counterexample, _) => {
+                assert_eq!(counterexample.trace.len(), 1, "inference={inference}")
+            }
+            other => panic!("inference={inference}: TLC reports a violation, got: {other:?}"),
+        }
+    }
+}
+
+/// A `PROPERTY` with `ENABLED` or fairness over an instance a `LET` declares in
+/// a module instanced with a variable mapped to a constant is checked over the
+/// module's own variables: TLC reports `Ref` violated in each. In
+/// `LetInfixFairnessProperty` the instance is reached through an infix operator
+/// of the module.
+#[test]
+fn test_should_violate_property_through_a_let_instance_of_an_instance() {
+    for name in [
+        "LetTemporalProperty",
+        "LetFairnessProperty",
+        "LetInfixFairnessProperty",
+    ] {
+        let path = format!("test_cases/should_violate/instance_let_enabled/{name}.tla");
+        match check_with_engine(&path, tla_checker::checker::LivenessEngine::Tableau) {
+            CheckResult::LivenessViolation(violation, _) => {
+                assert_eq!(violation.property, "Ref", "{name}")
+            }
+            other => panic!("{name}: TLC reports `Ref` violated, got: {other:?}"),
         }
     }
 }
