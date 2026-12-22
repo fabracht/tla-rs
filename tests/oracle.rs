@@ -7175,22 +7175,27 @@ fn test_should_pass_recursive_operator_switching_argument() {
 }
 
 /// A recursive operator whose own body is temporal (`Prop(k) == IF k = 0 THEN
-/// []<>(x = 5) ELSE Prop(k - 1)`) is still inlined into the property, which the
-/// legacy liveness engine reports violated, as TLC does.
+/// []<>(x = 5) ELSE Prop(k - 1)`) is still inlined into the property, which both
+/// liveness engines report violated: `x` never reaches 5.
 #[test]
 fn test_should_violate_recursive_temporal_property() {
     let path = Path::new(
         "test_cases/should_violate/operator_parameter_call/recursive_temporal_property.tla",
     );
-    let config = CheckerConfig {
-        liveness_engine: tla_checker::checker::LivenessEngine::Legacy,
-        ..Default::default()
-    };
-    let result = check_spec_file_with_config(path, config);
-    assert!(
-        matches!(result, CheckResult::LivenessViolation(..)),
-        "got: {result:?}"
-    );
+    for liveness_engine in [
+        tla_checker::checker::LivenessEngine::Legacy,
+        tla_checker::checker::LivenessEngine::Tableau,
+    ] {
+        let config = CheckerConfig {
+            liveness_engine,
+            ..Default::default()
+        };
+        let result = check_spec_file_with_config(path, config);
+        assert!(
+            matches!(result, CheckResult::LivenessViolation(..)),
+            "{liveness_engine:?}: {result:?}"
+        );
+    }
 }
 
 /// A recursive operator that switches to an operator reading the state

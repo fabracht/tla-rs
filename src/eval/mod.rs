@@ -20,7 +20,7 @@ mod walk;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::ast::{Env, Expr};
+use crate::ast::{Env, Expr, Value};
 
 pub type Definitions = crate::ast::DefinitionMap;
 pub type ResolvedInstances = BTreeMap<Arc<str>, Definitions>;
@@ -70,15 +70,16 @@ pub use self::state::{
 };
 
 pub(crate) use self::ast_utils::{
-    calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref, defines_temporal,
-    evaluation_is_observable, expr_contains, expr_references, format_expr_brief, mentions_enabled,
-    names_let_instance, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
-    references_state, refers_through_definitions, refers_to_let_instance,
+    binder_names, calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref,
+    defines_temporal, evaluation_is_observable, expr_contains, expr_references, format_expr_brief,
+    hides_temporal_operator, mentions, mentions_enabled, names_in, names_let_instance,
+    parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
+    references_state_through, refers_through_definitions, refers_to_let_instance,
     uses_run_dependent_builtin,
 };
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
-    evaluate_trace_at, loads_tlcext, track_trace, with_state_vars,
+    evaluate_trace_at, loaded_instances, loads_tlcext, track_trace, with_state_vars,
 };
 pub(crate) use self::global_state::{
     set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
@@ -87,6 +88,35 @@ pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
+
+/// The value of `domain`, the set a quantifier around a temporal formula ranges over,
+/// which is the same throughout a behavior: it is evaluated with the constants only, so
+/// one that reads one of `vars` or the run is an error.
+pub(crate) fn eval_constant_domain(
+    domain: &Expr,
+    vars: &[Arc<str>],
+    constants: &Env,
+    defs: &Definitions,
+) -> std::result::Result<Value, EvalError> {
+    let depends_on = |what: &str| {
+        EvalError::domain_error(format!(
+            "the set `{}` a quantifier around a temporal formula ranges over must be constant, \
+             and it depends on {what}",
+            format_expr_brief(domain)
+        ))
+    };
+    if uses_run_dependent_builtin(domain, defs) {
+        return Err(depends_on("the run"));
+    }
+    eval(domain, &mut constants.clone(), defs).map_err(|error| match error {
+        EvalError::UndefinedVar { name, .. }
+            if vars.iter().any(|var| **var == *name.trim_end_matches('\'')) =>
+        {
+            depends_on(&format!("the state variable `{name}`"))
+        }
+        error => error,
+    })
+}
 
 /// `defs` with the definitions of the instance `alias` under their
 /// [`instance_key`](crate::ast::instance_key)s, by which they refer to each
