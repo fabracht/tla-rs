@@ -5,6 +5,7 @@ use super::combinatorics::{
     permutations,
 };
 use super::compare::{lenient_membership, operands_equal};
+use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -461,12 +462,19 @@ fn in_next_state(
     })
 }
 
+fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if is_costly(expr) {
+        return constant_value(expr, env, defs, |env| eval_node(expr, env, defs));
+    }
+    eval_node(expr, env, defs)
+}
+
 /// Evaluates one node by handing it to the function for its kind. Each kind
 /// has its own function so that the frame of this recursive function stays
 /// small: an unoptimized build reserves a stack slot for every local of every
 /// arm of a `match`, which made each nested evaluation take about 100 KiB of
 /// stack when the arms were written inline.
-fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| s.borrow_mut().eval_calls += 1);
 

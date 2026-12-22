@@ -141,7 +141,7 @@ fn is_rec_domain(m: &BTreeMap<Value, Value>) -> bool {
         && matches!(m.keys().next_back(), Some(Value::Str(_)))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quantifier {
     Forall,
     Exists,
@@ -163,7 +163,7 @@ impl std::fmt::Display for Quantifier {
 /// An operator of the standard module `TLCExt` that TLC implements in Java and
 /// tla-rs implements natively; the parser gives it the body of the definition of
 /// that name in a module named `TLCExt`, as TLC's Java override replaces it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TlcExtOperator {
     /// `Trace`: the states, as records of the variables, from an initial state to
     /// the current one along the path the search reached it by.
@@ -195,7 +195,7 @@ impl TlcExtOperator {
 
 /// Whether a CommunityModules graph has ordered edges `<<a, b>>` (module `Graphs`)
 /// or unordered edges `{a, b}` (module `UndirectedGraphs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GraphKind {
     Directed,
     Undirected,
@@ -212,7 +212,7 @@ pub enum GraphKind {
 /// A graph is a record with a set field `node` and a set field `edge`; edges that
 /// are not a pair of nodes (`<<a, b>>` directed, `{a, b}` or `{a}` undirected) are
 /// ignored, as the overrides ignore them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommunityOperator {
     /// `SimplePath(G)`: every non-empty sequence of distinct nodes along edges.
     SimplePath(GraphKind),
@@ -260,7 +260,7 @@ pub enum CommunityOperator {
 }
 
 /// A CommunityModules operator tla-rs does not evaluate: its module and name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnsupportedCommunityOperator {
     pub module: &'static str,
     pub name: &'static str,
@@ -326,7 +326,7 @@ impl CommunityOperator {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     Lit(Value),
     Unparsed(Arc<UnparsedDefinition>),
@@ -837,7 +837,7 @@ pub struct SlashUses {
 
 /// A definition whose text did not parse. It stays defined, with this as its body,
 /// so a use of it fails with why it did not parse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnparsedDefinition {
     pub name: Arc<str>,
     pub file: Option<Arc<str>>,

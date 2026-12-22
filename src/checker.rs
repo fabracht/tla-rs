@@ -1173,6 +1173,10 @@ fn check_prepared(
     substituted_constants: BTreeMap<Arc<str>, Arc<str>>,
     config: &CheckerConfig,
 ) -> CheckResult {
+    let _constant_expressions = crate::eval::keep_constant_expressions(
+        spec.init.iter().chain(&spec.next).chain(&spec.invariants),
+        &defs,
+    );
     let mut symmetric_sets: Vec<BTreeSet<Value>> = Vec::new();
     for sym_const in &config.symmetric_constants {
         if let Some(Value::Set(elements)) = domains.get(sym_const) {

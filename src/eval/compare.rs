@@ -65,7 +65,8 @@ pub(crate) fn with_on_mismatch<T>(mode: OnMismatch, body: impl FnOnce() -> T) ->
     result
 }
 
-fn mismatch_is_false() -> bool {
+/// Whether comparisons of values of different kinds evaluate to FALSE here.
+pub(crate) fn mismatch_is_false() -> bool {
     ON_MISMATCH.with(|cell| matches!(&*cell.borrow(), OnMismatch::False))
 }
 

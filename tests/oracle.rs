@@ -107,6 +107,31 @@ fn test_should_pass_recursive_fn_under_operator() {
 }
 
 #[test]
+fn test_should_pass_constant_expression_reuse() {
+    let path = Path::new("test_cases/should_pass/constant_expressions/reuse.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 6),
+        other => panic!(
+            "a constant's value must not be reused for another state, bound value, instance or operator argument (TLC: 6 states), got: {other:?}"
+        ),
+    }
+}
+
+/// Evaluating the constants of this spec again in each of its 2001 states takes
+/// 27 s in a release build.
+#[test]
+fn test_should_pass_costly_constant_expressions_are_evaluated_once() {
+    let path = Path::new("test_cases/should_pass/constant_expressions/costly.tla");
+    let started = std::time::Instant::now();
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2001),
+        other => panic!("TLC finds 2001 states and no error, got: {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 10, "took {elapsed:?}");
+}
+
+#[test]
 fn test_should_pass_let_recursive_after_definition() {
     let path = Path::new("test_cases/should_pass/let_recursive_after_definition.tla");
     match check_spec_file(path) {

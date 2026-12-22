@@ -1,0 +1,654 @@
+//! Values of constant expressions, kept for one model-checking run.
+//!
+//! TLC evaluates a definition that reads no state once and reuses its value. The
+//! parser writes the body of a definition in place of its name, so here every
+//! costly expression of the spec that evaluates to the same value again keeps
+//! it, and a function definition `f[x \in S] == e` keeps its values at the
+//! points applied so far.
+//!
+//! A value is reused only where the expression would evaluate to it again: every
+//! name the evaluation reads from the environment, through the definitions it
+//! uses, must have the value it had, and every definition it uses must be the
+//! same. An evaluation that fails is not kept, so it fails again at each use.
+//! An expression whose names change value between two evaluations is not looked
+//! up any more: it depends on a bound variable or parameter.
+//!
+//! Expressions are identified by address. Only those a run starts with are known:
+//! the run borrows them, or ends when the resolved instances they are in are
+//! replaced, so no other expression can take the address of one. Each keeps at
+//! most one value, from its second evaluation on, so what is kept is bounded by
+//! the size of the spec, and a set built once, to enumerate the initial states
+//! say, is not kept at all.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use super::Definitions;
+use super::ast_utils::{expr_references, visit_subexpressions};
+use super::compare::mismatch_is_false;
+use super::error::Result;
+use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
+use super::recursive::RecursiveFunction;
+use crate::ast::{Env, Expr, TlcExtOperator, Value};
+
+/// How many points of a constant function are kept between two applications: a
+/// function over an infinite domain can be applied to a new point in every state.
+const KEPT_POINTS: usize = 4096;
+
+#[derive(Clone)]
+enum Known {
+    Value(Value),
+    Function(Rc<RecursiveFunction>),
+}
+
+/// What evaluating an expression reads: names, which the environment may bind,
+/// and the definition behind each, if any. `in_run_definitions` once the definitions are
+/// known to be those of the run itself, so they need no comparison there.
+struct Reads {
+    names: Vec<Arc<str>>,
+    definitions: Vec<Option<Arc<Expr>>>,
+    in_run_definitions: bool,
+}
+
+/// The values of [`Reads::names`] at an evaluation.
+type ReadValues = Vec<Option<Value>>;
+
+/// An expression that evaluates to the same value while its names have the values
+/// `read`, and that value once it is kept.
+struct Constant {
+    reads: Reads,
+    read: ReadValues,
+    known: Option<Known>,
+}
+
+#[derive(Clone, Copy)]
+enum Entry {
+    Unvisited,
+    Varies,
+    Constant(usize),
+}
+
+/// The expressions of a run by address, and its constants, each shared by the
+/// expressions written alike that read the same: the copies of a definition's
+/// body. `alike` finds the constants of an expression, and `kept` lists those that
+/// kept a value in the order they did.
+struct Run {
+    run_definitions: usize,
+    entries: HashMap<usize, Entry>,
+    constants: Vec<Constant>,
+    alike: HashMap<Expr, Vec<usize>>,
+    kept: Vec<usize>,
+}
+
+thread_local! {
+    static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
+}
+
+/// Keeps the values of a run's constant expressions until dropped, then restores
+/// those of an enclosing run.
+pub(crate) struct ConstantExpressions<'a> {
+    enclosing: Option<Run>,
+    expressions: PhantomData<&'a Expr>,
+}
+
+impl Drop for ConstantExpressions<'_> {
+    fn drop(&mut self) {
+        let enclosing = self.enclosing.take();
+        RUN.with(|run| *run.borrow_mut() = enclosing);
+    }
+}
+
+fn address(expr: &Expr) -> usize {
+    std::ptr::from_ref(expr) as usize
+}
+
+/// Starts a run over `expressions`, `defs` and the resolved instances, whose
+/// constant expressions keep their values while the returned scope lives.
+pub(crate) fn keep_constant_expressions<'a>(
+    expressions: impl IntoIterator<Item = &'a Expr>,
+    defs: &'a Definitions,
+) -> ConstantExpressions<'a> {
+    let entries = RefCell::new(HashMap::new());
+    let register = |expr: &Expr| {
+        visit_subexpressions(expr, &|e| {
+            if is_costly(e) {
+                entries.borrow_mut().insert(address(e), Entry::Unvisited);
+            }
+            false
+        });
+    };
+    expressions.into_iter().for_each(register);
+    RESOLVED_INSTANCES.with(|instances| {
+        std::iter::once(defs)
+            .chain(instances.borrow().values())
+            .flat_map(Definitions::values)
+            .for_each(|(_, body)| register(body))
+    });
+    let run = Run {
+        run_definitions: std::ptr::from_ref(defs) as usize,
+        entries: entries.into_inner(),
+        constants: Vec::new(),
+        alike: HashMap::new(),
+        kept: Vec::new(),
+    };
+    ConstantExpressions {
+        enclosing: RUN.with(|current| current.borrow_mut().replace(run)),
+        expressions: PhantomData,
+    }
+}
+
+/// Ends the run in progress, whose expressions are no longer known to live.
+pub(super) fn forget_constant_expressions() {
+    RUN.with(|run| *run.borrow_mut() = None);
+}
+
+/// Whether evaluating an expression of this kind can cost much more than looking
+/// up its value.
+pub(super) fn is_costly(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::SetFilter(..)
+            | Expr::SetMap(..)
+            | Expr::BigUnion(_)
+            | Expr::Powerset(_)
+            | Expr::FunctionSet(..)
+            | Expr::RecordSet(_)
+            | Expr::Cartesian(_)
+            | Expr::Union(..)
+            | Expr::Intersect(..)
+            | Expr::SetMinus(..)
+            | Expr::Permutations(_)
+            | Expr::TransitiveClosure(_)
+            | Expr::ReflexiveTransitiveClosure(_)
+            | Expr::Choose(..)
+            | Expr::Forall(..)
+            | Expr::Exists(..)
+            | Expr::FnDef(..)
+            | Expr::FnCall(..)
+            | Expr::CustomOp(..)
+    )
+}
+
+enum Lookup {
+    /// The value the expression evaluates to here.
+    Known(Known),
+    /// The expression kept no value yet, and evaluates to one to keep.
+    Keep,
+    /// The expression is evaluated without keeping its value.
+    Evaluate,
+}
+
+impl Run {
+    fn lookup(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
+        let index = match self.entries.get(&address(expr)) {
+            None | Some(Entry::Varies) => return Lookup::Evaluate,
+            Some(Entry::Constant(index)) => *index,
+            Some(Entry::Unvisited) => match self.visit(expr, env, defs) {
+                Some(index) => index,
+                None => return Lookup::Evaluate,
+            },
+        };
+        let in_run_definitions = std::ptr::from_ref(defs) as usize == self.run_definitions;
+        let constant = &mut self.constants[index];
+        if !constant.reads.resolve_alike(defs, in_run_definitions) {
+            return Lookup::Evaluate;
+        }
+        if !constant.reads.are_unchanged(&constant.read, env) {
+            self.entries.insert(address(expr), Entry::Varies);
+            return Lookup::Evaluate;
+        }
+        constant.known.clone().map_or(Lookup::Keep, Lookup::Known)
+    }
+
+    /// The constant that `expr`, evaluated for the first time, shares with an
+    /// expression evaluated before, or `None` when there is none.
+    fn visit(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Option<usize> {
+        let Some(reads) = Reads::of(expr, defs) else {
+            self.entries.insert(address(expr), Entry::Varies);
+            return None;
+        };
+        let constants = &self.constants;
+        let shared = self.alike.get(expr).and_then(|alike| {
+            alike.iter().copied().find(|&index| {
+                let constant = &constants[index];
+                constant.reads.are_those_of(&reads) && reads.are_unchanged(&constant.read, env)
+            })
+        });
+        let index = shared.unwrap_or(self.constants.len());
+        self.entries.insert(address(expr), Entry::Constant(index));
+        if shared.is_none() {
+            self.constants.push(Constant {
+                read: reads.values(env),
+                reads,
+                known: None,
+            });
+            self.alike.entry(expr.clone()).or_default().push(index);
+        }
+        shared
+    }
+
+    /// Keeps `known` for `expr`. A value takes the place of those its
+    /// subexpressions kept while it was evaluated, all but the first
+    /// `kept_before`: it is not evaluated again, so they are not needed.
+    fn keep(&mut self, expr: &Expr, known: Known, kept_before: usize) {
+        let Some(&Entry::Constant(index)) = self.entries.get(&address(expr)) else {
+            return;
+        };
+        if matches!(known, Known::Value(_)) {
+            for inner in self.kept.split_off(kept_before.min(self.kept.len())) {
+                self.constants[inner].known = None;
+            }
+        }
+        self.constants[index].known = Some(known);
+        self.kept.push(index);
+    }
+}
+
+fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
+    RUN.with(|run| match run.borrow_mut().as_mut() {
+        Some(run) => run.lookup(expr, env, defs),
+        None => Lookup::Evaluate,
+    })
+}
+
+fn kept_so_far() -> usize {
+    RUN.with(|run| run.borrow().as_ref().map_or(0, |run| run.kept.len()))
+}
+
+fn keep(expr: &Expr, value: Known, kept_before: usize) {
+    RUN.with(|run| {
+        if let Some(run) = run.borrow_mut().as_mut() {
+            run.keep(expr, value, kept_before);
+        }
+    });
+}
+
+/// The value of the costly `expr`: the one it kept when it would evaluate to it
+/// again, that of `evaluate` otherwise.
+pub(super) fn constant_value(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    evaluate: impl FnOnce(&mut Env) -> Result<Value>,
+) -> Result<Value> {
+    match lookup(expr, env, defs) {
+        Lookup::Known(Known::Value(value)) => Ok(value),
+        Lookup::Keep if !mismatch_is_false() => {
+            let kept_before = kept_so_far();
+            let value = evaluate(env)?;
+            keep(expr, Known::Value(value.clone()), kept_before);
+            Ok(value)
+        }
+        _ => evaluate(env),
+    }
+}
+
+/// `apply` run with the function the definition `expr` stands for: with the
+/// values it kept when it would evaluate to them again, a `new` one otherwise.
+pub(super) fn with_constant_function(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    new: impl FnOnce() -> RecursiveFunction,
+    apply: impl FnOnce(&Rc<RecursiveFunction>, &mut Env) -> Result<Value>,
+) -> Result<Value> {
+    if mismatch_is_false() {
+        return apply(&Rc::new(new()), env);
+    }
+    match lookup(expr, env, defs) {
+        Lookup::Known(Known::Function(function)) => {
+            function.keep_at_most(KEPT_POINTS);
+            apply(&function, env)
+        }
+        Lookup::Keep => {
+            let function = Rc::new(new());
+            keep(expr, Known::Function(function.clone()), kept_so_far());
+            apply(&function, env)
+        }
+        _ => apply(&Rc::new(new()), env),
+    }
+}
+
+impl Reads {
+    /// What evaluating `expr` in `defs` reads, or `None` when it reads the state
+    /// or anything else that is no name, or has an effect.
+    fn of(expr: &Expr, defs: &Definitions) -> Option<Self> {
+        let mut names = names_read(expr, &[])?;
+        let mut pending: Vec<Arc<str>> = names.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            let Some((params, body)) = defs.get(&name) else {
+                continue;
+            };
+            for read in names_read(body, params)? {
+                if names.insert(read.clone()) {
+                    pending.push(read);
+                }
+            }
+        }
+        let names: Vec<Arc<str>> = names.into_iter().collect();
+        Some(Reads {
+            definitions: names
+                .iter()
+                .map(|name| defs.get(name).map(|(_, body)| body.clone()))
+                .collect(),
+            names,
+            in_run_definitions: false,
+        })
+    }
+
+    /// Whether these are the names and definitions of `other`.
+    fn are_those_of(&self, other: &Reads) -> bool {
+        self.names == other.names
+            && self
+                .definitions
+                .iter()
+                .zip(&other.definitions)
+                .all(|(body, other)| is_same_definition(body.as_ref(), other.as_ref()))
+    }
+
+    fn values(&self, env: &Env) -> ReadValues {
+        self.names
+            .iter()
+            .map(|name| env.get(name).cloned())
+            .collect()
+    }
+
+    fn are_unchanged(&self, read: &ReadValues, env: &Env) -> bool {
+        self.names
+            .iter()
+            .zip(read)
+            .all(|(name, value)| env.get(name) == value.as_ref())
+    }
+
+    /// Whether each name read has the definition in `defs` that it had, or none as
+    /// before; compared once for the definitions of the run itself.
+    fn resolve_alike(&mut self, defs: &Definitions, in_run_definitions: bool) -> bool {
+        if in_run_definitions && self.in_run_definitions {
+            return true;
+        }
+        let alike = self
+            .names
+            .iter()
+            .zip(&self.definitions)
+            .all(|(name, body)| {
+                is_same_definition(body.as_ref(), defs.get(name).map(|(_, found)| found))
+            });
+        self.in_run_definitions |= alike && in_run_definitions;
+        alike
+    }
+}
+
+fn is_same_definition(left: Option<&Arc<Expr>>, right: Option<&Arc<Expr>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The names free in `body`, `params` apart, and those of the operators it calls;
+/// `None` when it reads a state variable or anything else that is no name, or has
+/// an effect. A name `body` binds may be that of a state variable, as in an
+/// extended module that does not know the variable.
+fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
+    let bound: RefCell<BTreeSet<Arc<str>>> = RefCell::new(params.iter().cloned().collect());
+    let read: RefCell<BTreeSet<Arc<str>>> = RefCell::new(BTreeSet::new());
+    let called: RefCell<BTreeSet<Arc<str>>> = RefCell::new(BTreeSet::new());
+    let varies = with_state_vars_in_scope(|vars| {
+        let reads_state = |name: &Arc<str>| {
+            if bound.borrow().contains(name) || read.borrow().contains(name) {
+                return false;
+            }
+            if !expr_references(body, name) {
+                bound.borrow_mut().insert(name.clone());
+                return false;
+            }
+            read.borrow_mut().insert(name.clone());
+            vars.is_none_or(|vars| vars.contains(name))
+        };
+        visit_subexpressions(body, &|e| match e {
+            Expr::Var(name) => reads_state(name),
+            Expr::FnCall(name, _) | Expr::CustomOp(name, _, _) => {
+                called.borrow_mut().insert(name.clone());
+                false
+            }
+            Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
+                if let Expr::Var(name) = operator.as_ref() {
+                    called.borrow_mut().insert(name.clone());
+                }
+                false
+            }
+            _ => reads_more_than_names(e),
+        })
+    });
+    let names = read.into_inner().into_iter().chain(called.into_inner());
+    (!varies).then(|| names.filter(|name| !params.contains(name)).collect())
+}
+
+/// Whether evaluating `expr` itself, its subexpressions apart, reads the state,
+/// the run or an instance, or has an effect.
+fn reads_more_than_names(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Prime(_)
+            | Expr::Unchanged(_)
+            | Expr::EnabledOp(_)
+            | Expr::InstanceEnabled(..)
+            | Expr::QualifiedCall(..)
+            | Expr::TLCGet(_)
+            | Expr::TLCSet(..)
+            | Expr::Print(..)
+            | Expr::PrintT(_)
+            | Expr::RandomElement(_)
+            | Expr::JavaTime
+            | Expr::SystemTime
+            | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::compare::{OnMismatch, with_on_mismatch};
+    use crate::eval::error::EvalError;
+    use crate::eval::global_state::with_state_vars;
+    use std::cell::Cell;
+
+    fn name(text: &str) -> Arc<str> {
+        Arc::from(text)
+    }
+
+    fn var(text: &str) -> Expr {
+        Expr::Var(name(text))
+    }
+
+    fn definition(body: Expr) -> (Vec<Arc<str>>, Arc<Expr>) {
+        (Vec::new(), Arc::new(body))
+    }
+
+    fn powerset(body: Expr) -> Expr {
+        Expr::Powerset(Box::new(body))
+    }
+
+    fn numbered(count: &Cell<i64>) -> Result<Value> {
+        count.set(count.get() + 1);
+        Ok(Value::Int(count.get()))
+    }
+
+    /// The numbers of the evaluations whose values `expr` had in each `(name,
+    /// value)` environment in turn, with the state variable `x`.
+    fn evaluations(expr: &Expr, defs: &Definitions, bindings: &[(&str, i64)]) -> Vec<Value> {
+        let count = Cell::new(0);
+        let _run = keep_constant_expressions([expr], defs);
+        with_state_vars(&[name("x")], || {
+            bindings
+                .iter()
+                .map(|(bound, value)| {
+                    let mut env = Env::new();
+                    env.insert(name(bound), Value::Int(*value));
+                    constant_value(expr, &mut env, defs, |_| numbered(&count)).unwrap()
+                })
+                .collect()
+        })
+    }
+
+    fn ints(values: &[i64]) -> Vec<Value> {
+        values.iter().copied().map(Value::Int).collect()
+    }
+
+    #[test]
+    fn a_constant_is_evaluated_twice_then_reused_in_every_state() {
+        let defs = Definitions::from([(name("C"), definition(var("K")))]);
+        let states = [("x", 1), ("x", 2), ("x", 3), ("x", 4)];
+        assert_eq!(
+            evaluations(&powerset(var("C")), &defs, &states),
+            ints(&[1, 2, 2, 2])
+        );
+    }
+
+    #[test]
+    fn an_expression_that_reads_the_state_is_evaluated_in_every_state() {
+        let defs = Definitions::from([(name("S"), definition(var("x")))]);
+        let states = [("x", 1), ("x", 1), ("x", 1), ("x", 2)];
+        for read in ["x", "S"] {
+            assert_eq!(
+                evaluations(&powerset(var(read)), &defs, &states),
+                ints(&[1, 2, 3, 4]),
+                "reads {read}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_is_not_reused_for_another_value_of_a_name_read_through_a_definition() {
+        let defs = Definitions::from([(name("D"), definition(var("n")))]);
+        for read in ["n", "D"] {
+            assert_eq!(
+                evaluations(
+                    &powerset(var(read)),
+                    &defs,
+                    &[("n", 1), ("n", 1), ("n", 1), ("n", 2), ("n", 1)]
+                ),
+                ints(&[1, 2, 2, 3, 4]),
+                "reads {read}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_reads_the_run_or_has_an_effect_is_evaluated_each_time() {
+        let level = Expr::Lit(Value::Str(name("level")));
+        for body in [
+            Expr::TLCGet(Box::new(level.clone())),
+            Expr::RandomElement(Box::new(var("S"))),
+            Expr::PrintT(Box::new(level)),
+            Expr::JavaTime,
+        ] {
+            let defs = Definitions::from([(name("D"), definition(body.clone()))]);
+            assert_eq!(
+                evaluations(&powerset(var("D")), &defs, &[("x", 1); 3]),
+                ints(&[1, 2, 3]),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_is_not_reused_under_another_definition_of_a_name() {
+        let expr = powerset(var("F"));
+        let run_defs = Definitions::from([(name("F"), definition(var("K")))]);
+        let shadowed = Definitions::from([(name("F"), definition(var("L")))]);
+        let undefined = Definitions::new();
+        for (first, second) in [(&run_defs, &shadowed), (&undefined, &shadowed)] {
+            let count = Cell::new(0);
+            let _run = keep_constant_expressions([&expr], first);
+            let values: Vec<Value> = with_state_vars(&[], || {
+                [first, first, second, second, first]
+                    .into_iter()
+                    .map(|defs| {
+                        constant_value(&expr, &mut Env::new(), defs, |_| numbered(&count)).unwrap()
+                    })
+                    .collect()
+            });
+            assert_eq!(values, ints(&[1, 2, 3, 4, 2]));
+        }
+    }
+
+    #[test]
+    fn a_failed_evaluation_is_repeated() {
+        let expr = powerset(var("K"));
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([&expr], &defs);
+        with_state_vars(&[], || {
+            for _ in 0..4 {
+                let failed = constant_value(&expr, &mut Env::new(), &defs, |_| {
+                    Err(EvalError::domain_error("fails"))
+                });
+                assert!(failed.is_err(), "{failed:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_value_found_where_a_mismatch_is_false_is_not_kept() {
+        let expr = powerset(var("K"));
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let _run = keep_constant_expressions([&expr], &defs);
+        with_state_vars(&[], || {
+            let evaluate =
+                || constant_value(&expr, &mut Env::new(), &defs, |_| numbered(&count)).unwrap();
+            let lenient: Vec<Value> =
+                with_on_mismatch(OnMismatch::False, || (0..3).map(|_| evaluate()).collect());
+            assert_eq!(lenient, ints(&[1, 2, 3]));
+            assert_eq!(evaluate(), Value::Int(4));
+            assert_eq!(evaluate(), Value::Int(4));
+        });
+    }
+
+    #[test]
+    fn copies_of_an_expression_share_its_value() {
+        let (left, right) = (powerset(var("K")), powerset(var("K")));
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let _run = keep_constant_expressions([&left, &right], &defs);
+        let values: Vec<Value> = with_state_vars(&[], || {
+            [&left, &right, &left, &right]
+                .into_iter()
+                .map(|expr| {
+                    constant_value(expr, &mut Env::new(), &defs, |_| numbered(&count)).unwrap()
+                })
+                .collect()
+        });
+        assert_eq!(values, ints(&[1, 2, 2, 2]));
+    }
+
+    #[test]
+    fn nothing_is_reused_after_the_run_or_its_instances_end() {
+        let expr = powerset(var("K"));
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let evaluate = || {
+            with_state_vars(&[], || {
+                constant_value(&expr, &mut Env::new(), &defs, |_| numbered(&count)).unwrap()
+            })
+        };
+        let run = keep_constant_expressions([&expr], &defs);
+        assert_eq!(
+            [evaluate(), evaluate(), evaluate()].to_vec(),
+            ints(&[1, 2, 2])
+        );
+        drop(run);
+        assert_eq!(evaluate(), Value::Int(3));
+        let _run = keep_constant_expressions([&expr], &defs);
+        assert_eq!(
+            [evaluate(), evaluate(), evaluate()].to_vec(),
+            ints(&[4, 5, 5])
+        );
+        crate::eval::global_state::clear_resolved_instances();
+        assert_eq!(evaluate(), Value::Int(6));
+    }
+}

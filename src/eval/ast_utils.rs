@@ -202,7 +202,8 @@ enum LetScope {
 /// called. With `skips_deferred`, a deferred argument's definition
 /// ([`is_deferred_definition`]) is not entered: it was walked when it was made, and
 /// holds no prime and no call of a definition other than an earlier deferred one, so
-/// walking it again only repeats work.
+/// walking it again only repeats work. Without `follows_definitions`, `expr` is
+/// walked as written: no name or call is resolved, an instance's included.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     lets: LetScope,
@@ -211,6 +212,7 @@ struct Walk {
     skips_enabled: bool,
     substitutes_operators: bool,
     skips_deferred: bool,
+    follows_definitions: bool,
 }
 
 /// The definitions [`refers_through_defs`] is inside on the current path, and the
@@ -288,6 +290,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: false,
             skips_enabled: true,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -406,6 +409,7 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -428,6 +432,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -447,6 +452,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: true,
             skips_enabled: false,
             skips_deferred: true,
+            follows_definitions: true,
         },
     )
 }
@@ -546,6 +552,7 @@ fn primes_any(
         operator_parameters_match: false,
         skips_enabled: false,
         skips_deferred: false,
+        follows_definitions: true,
     };
     let is_param = |name: &Arc<str>| params.contains(name);
     let mentions = |e: &Expr| {
@@ -683,6 +690,7 @@ fn refers_to_state(
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -718,6 +726,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -741,6 +750,7 @@ pub(crate) fn needs_effects_in_order(
                     operator_parameters_match: false,
                     skips_enabled: false,
                     skips_deferred: false,
+                    follows_definitions: true,
                 },
             ))
 }
@@ -772,6 +782,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -795,6 +806,7 @@ pub(crate) fn refers_through_definitions(
             skips_enabled: false,
             substitutes_operators: true,
             skips_deferred: true,
+            follows_definitions: true,
         },
     )
 }
@@ -979,6 +991,7 @@ fn refers_through_named_definitions(
             skips_enabled: false,
             substitutes_operators: false,
             skips_deferred: true,
+            follows_definitions: true,
         },
     )
 }
@@ -1014,6 +1027,27 @@ pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
+        },
+    )
+}
+
+/// Whether `visit` holds for some subexpression of `expr` as written, without
+/// following definitions; it is called on each one until it does.
+pub(crate) fn visit_subexpressions(expr: &Expr, visit: &dyn Fn(&Expr) -> bool) -> bool {
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut Visits::default(),
+        visit,
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+            follows_definitions: false,
         },
     )
 }
@@ -1034,6 +1068,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -1115,6 +1150,7 @@ fn refers_through_defs(
     match expr {
         Expr::Prime(_) | Expr::Unchanged(_) => false,
         Expr::EnabledOp(_) | Expr::InstanceEnabled(..) if scope.skips_enabled => false,
+        Expr::Var(_) if !scope.follows_definitions => false,
         Expr::Var(name) if scope.skips_deferred && is_deferred_definition(name) => false,
         Expr::Var(name) => match definition(defs, name).as_deref() {
             Some((params, body)) if params.is_empty() => {
@@ -1291,6 +1327,9 @@ fn refers_through_defs(
             {
                 return true;
             }
+            if !scope.follows_definitions {
+                return false;
+            }
             match definition(defs, name).as_deref() {
                 Some((params, body)) => {
                     let operators: Vec<(Arc<str>, Expr)> =
@@ -1345,6 +1384,9 @@ fn refers_through_defs(
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
             {
                 return true;
+            }
+            if !scope.follows_definitions {
+                return false;
             }
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {

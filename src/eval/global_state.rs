@@ -201,8 +201,8 @@ pub(crate) fn with_state_vars<T>(vars: &[Arc<str>], body: impl FnOnce() -> T) ->
     result
 }
 
-/// The state variables `ENABLED` reads, inside [`with_state_vars`].
-/// `read` of the state variables in scope, without copying them.
+/// `read` of the state variables in scope inside [`with_state_vars`], without
+/// copying them.
 pub(crate) fn with_state_vars_in_scope<T>(read: impl FnOnce(Option<&[Arc<str>]>) -> T) -> T {
     STATE_VARS.with(|cell| read(cell.borrow().as_deref()))
 }
@@ -528,10 +528,12 @@ pub fn set_checker_level(level: i64) {
 }
 
 pub fn set_resolved_instances(instances: ResolvedInstances) {
+    super::constant_expressions::forget_constant_expressions();
     RESOLVED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
 }
 
 pub fn clear_resolved_instances() {
+    super::constant_expressions::forget_constant_expressions();
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());

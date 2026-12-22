@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 
 use super::Definitions;
+use super::constant_expressions::with_constant_function;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result, value_type_name};
 use super::helpers::{ResolvedDomain, eval_set};
@@ -48,7 +49,7 @@ pub(crate) fn function_definition<'a>(
 /// definition it is the body of, through which it may call itself. Its domain
 /// is resolved once, the first time an argument is checked: only the points an
 /// application reaches are evaluated, as in TLC.
-struct RecursiveFunction {
+pub(super) struct RecursiveFunction {
     name: Option<Arc<str>>,
     body: *const Expr,
     domain: OnceCell<ResolvedDomain>,
@@ -66,6 +67,14 @@ impl RecursiveFunction {
             values: RefCell::new(BTreeMap::new()),
             whole: RefCell::new(None),
             building: Cell::new(false),
+        }
+    }
+
+    /// Forgets the values at single points once there are more than `limit`.
+    pub(super) fn keep_at_most(&self, limit: usize) {
+        let mut values = self.values.borrow_mut();
+        if values.len() > limit {
+            values.clear();
         }
     }
 
@@ -149,8 +158,48 @@ pub(crate) fn function_value(
 ) -> Result<Value> {
     match name.and_then(|name| active_function(name, definition)) {
         Some(function) => build_function(&function, definition, env, defs),
-        None => function_value_anew(name, definition, env, defs),
+        None => with_function_of(name, definition, env, defs, |function, env| {
+            build_function(function, definition, env, defs)
+        }),
     }
+}
+
+/// `apply` run with the function `definition` active, no evaluation of it being
+/// so: with the values it had before in the run when `name` is a constant
+/// definition ([`with_constant_function`]).
+fn with_function_of(
+    name: Option<&Arc<str>>,
+    definition: &FunctionDefinition,
+    env: &mut Env,
+    defs: &Definitions,
+    apply: impl FnOnce(&RecursiveFunction, &mut Env) -> Result<Value>,
+) -> Result<Value> {
+    let new = || RecursiveFunction::new(name, definition);
+    let is_definition = |body: &Expr| {
+        FunctionDefinition::of(body).is_some_and(|found| std::ptr::eq(found.body, definition.body))
+    };
+    let named = name
+        .and_then(|name| defs.get(name))
+        .filter(|(_, body)| is_definition(body));
+    let Some((_, body)) = named else {
+        return apply_entered(name, &Rc::new(new()), env, apply);
+    };
+    with_constant_function(body, env, defs, new, |function, env| {
+        apply_entered(name, function, env, apply)
+    })
+}
+
+/// `apply` run with `function` active when it has a `name` it may call itself by.
+fn apply_entered(
+    name: Option<&Arc<str>>,
+    function: &Rc<RecursiveFunction>,
+    env: &mut Env,
+    apply: impl FnOnce(&RecursiveFunction, &mut Env) -> Result<Value>,
+) -> Result<Value> {
+    let entered = name.map(|_| ActiveFunction::enter(function));
+    let result = apply(function, env);
+    drop(entered);
+    result
 }
 
 /// The whole function `definition` with values of its own, as for a primed
@@ -162,10 +211,9 @@ pub(crate) fn function_value_anew(
     defs: &Definitions,
 ) -> Result<Value> {
     let function = Rc::new(RecursiveFunction::new(name, definition));
-    let entered = name.map(|_| ActiveFunction::enter(&function));
-    let result = build_function(&function, definition, env, defs);
-    drop(entered);
-    result
+    apply_entered(name, &function, env, |function, env| {
+        build_function(function, definition, env, defs)
+    })
 }
 
 fn build_function(
@@ -212,7 +260,9 @@ pub(crate) fn apply_function(
     if let Some(function) = name.and_then(|name| active_function(name, definition)) {
         return apply_memoized(definition, key, env, defs, &function);
     }
-    apply_function_anew(name, definition, key, env, defs)
+    with_function_of(name, definition, env, defs, |function, env| {
+        apply_memoized(definition, key, env, defs, function)
+    })
 }
 
 /// The function `definition` applied to `key` with values of its own, not those
@@ -226,10 +276,9 @@ pub(crate) fn apply_function_anew(
     defs: &Definitions,
 ) -> Result<Value> {
     let function = Rc::new(RecursiveFunction::new(name, definition));
-    let entered = name.map(|_| ActiveFunction::enter(&function));
-    let result = apply_memoized(definition, key, env, defs, &function);
-    drop(entered);
-    result
+    apply_entered(name, &function, env, |function, env| {
+        apply_memoized(definition, key, env, defs, function)
+    })
 }
 
 fn apply_memoized(

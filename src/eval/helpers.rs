@@ -4,6 +4,7 @@ use super::compare::{
     MembersKind, every_part_contained, infinite_set_contains, not_a_member_kind, not_in_interval,
     operand, set_contains, set_values_equal,
 };
+use super::constant_expressions::constant_value;
 use super::core::eval;
 use super::error::{EvalError, Result};
 use crate::ast::{Env, Expr, IntDomain, Value};
@@ -368,33 +369,19 @@ fn partition_by_membership(
 /// `val`, so the set is not built.
 fn in_set_filter(
     val: &Value,
-    var: &Arc<str>,
-    domain: &Expr,
-    predicate: &Expr,
+    filter: &Expr,
+    (var, domain, predicate): (&Arc<str>, &Expr, &Expr),
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
     if !operand(is_lazy_filter_domain(domain, env, defs))? {
-        let elements = filter_domain_elements(domain, env, defs)?;
-        let prev = env.remove(var);
-        let kept = elements
-            .into_iter()
-            .try_fold(BTreeSet::new(), |mut kept, element| {
-                env.insert(var.clone(), element.clone());
-                if eval_bool(predicate, env, defs)? {
-                    kept.insert(element);
-                }
-                Ok(kept)
-            });
-        match prev {
-            Some(old) => {
-                env.insert(var.clone(), old);
-            }
-            None => {
-                env.remove(var);
-            }
-        }
-        return set_contains(&Arc::new(kept?), val);
+        let filtered = constant_value(filter, env, defs, |env| {
+            enumerated_filter(var, domain, predicate, env, defs)
+        })?;
+        return match filtered {
+            Value::Set(set) => set_contains(&set, val),
+            other => Err(EvalError::type_mismatch("Set", other)),
+        };
     }
     if !in_set_symbolic(val, domain, env, defs)? {
         return Ok(false);
@@ -410,6 +397,36 @@ fn in_set_filter(
         }
     }
     holds
+}
+
+/// The set `{var \in domain : predicate}` over a domain TLC enumerates.
+fn enumerated_filter(
+    var: &Arc<str>,
+    domain: &Expr,
+    predicate: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let elements = filter_domain_elements(domain, env, defs)?;
+    let prev = env.remove(var);
+    let kept = elements
+        .into_iter()
+        .try_fold(BTreeSet::new(), |mut kept, element| {
+            env.insert(var.clone(), element.clone());
+            if eval_bool(predicate, env, defs)? {
+                kept.insert(element);
+            }
+            Ok(kept)
+        });
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    Ok(Value::set(kept?))
 }
 
 pub(crate) fn in_set_symbolic(
@@ -508,7 +525,7 @@ pub(crate) fn in_set_symbolic(
             None => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::SetFilter(var, domain, predicate) => {
-            in_set_filter(val, var, domain, predicate, env, defs)
+            in_set_filter(val, set_expr, (var, domain, predicate), env, defs)
         }
         Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
             Some(membership) => membership,
