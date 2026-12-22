@@ -942,6 +942,7 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))] quiet: bool,
 ) -> Result<(Env, Definitions), PrepareSpecError> {
     crate::eval::set_checks_deadlock(checks_deadlock);
+    crate::eval::clear_resolved_instances();
     let user_constants = domains.clone();
     let mut domains = Env::new();
     stdlib::load_builtins(&mut domains);
@@ -974,6 +975,13 @@ pub fn prepare_spec(
                 &mut ancestors,
             )?;
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let resolves_modules = spec_path.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let resolves_modules = false;
+    if !resolves_modules {
+        extended_defs.extend(spec.nested_imports());
     }
     for (name, def) in &spec.definitions {
         extended_defs.insert(name.clone(), def.clone());
@@ -1008,6 +1016,7 @@ pub fn prepare_spec(
                         !alias
                             .split('!')
                             .any(crate::substitution::InstanceAbstraction::is_abstract_key)
+                            && !crate::ast::is_used_alias(alias)
                     })
                     .count();
                 if total > 0 && !quiet {
@@ -4903,6 +4912,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5008,6 +5020,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5060,6 +5075,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5118,6 +5136,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         }
@@ -5236,6 +5257,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5284,6 +5308,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5325,6 +5352,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5383,6 +5413,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5439,6 +5472,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5508,6 +5544,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5558,6 +5597,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5610,6 +5652,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5680,6 +5725,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5739,6 +5787,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };

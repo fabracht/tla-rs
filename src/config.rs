@@ -2726,6 +2726,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2792,6 +2795,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2858,6 +2864,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2926,6 +2935,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -2996,6 +3008,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3112,6 +3127,9 @@ mod tests {
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };

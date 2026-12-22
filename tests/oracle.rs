@@ -5253,33 +5253,22 @@ fn test_community_modules_shipped() {
 }
 
 /// A nested module shadows a shipped module of the same name, as a file next to
-/// the spec does: an unnamed `INSTANCE` of it reads the nested definitions (TLC:
-/// 1 distinct state), and a named one is not resolved to the shipped copy
-/// (named instances of nested modules are not supported yet, #323: the
-/// inference engine finds no initial state) (#221). The shadowing holds in the
+/// the spec does: an unnamed and a named `INSTANCE` of it read the nested
+/// definitions (TLC: 1 distinct state in each) (#221). The shadowing holds in the
 /// module that nests it, not only in the root: a spec extending a module whose
 /// `INSTANCE SequencesExt` names its nested module does not see the shipped
 /// `Front` (TLC: "Unknown operator: `Front'").
 #[test]
 fn test_community_module_shadowed_by_nested_module() {
-    let unnamed = "test_cases/should_pass/community_modules/community_nested_unnamed.tla";
-    for (inference, result) in check_on_both_engines(unnamed) {
-        match result {
-            CheckResult::Ok(stats) => {
-                assert_eq!(stats.distinct_states, 1, "inference={inference}")
+    for name in ["community_nested_unnamed", "community_nested_named"] {
+        let path = format!("test_cases/should_pass/community_modules/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(stats.distinct_states, 1, "{name}, inference={inference}")
+                }
+                other => panic!("{name} should pass, inference={inference}, got: {other:?}"),
             }
-            other => panic!("{unnamed} should pass, inference={inference}, got: {other:?}"),
-        }
-    }
-    let named = "test_cases/should_error/community_modules/community_nested_named.tla";
-    for (inference, result) in check_on_both_engines(named) {
-        match result {
-            CheckResult::InitError(e) => assert!(
-                e.to_string().contains("instance S not found"),
-                "inference={inference}, got: {e}"
-            ),
-            CheckResult::NoInitialStates if inference => {}
-            other => panic!("{named} should fail, inference={inference}, got: {other:?}"),
         }
     }
     let extended = "test_cases/should_error/community_modules/nested_in_extended/community_nested_extended.tla";
@@ -5293,6 +5282,148 @@ fn test_community_module_shadowed_by_nested_module() {
             other => panic!("{extended} should fail, inference={inference}, got: {other:?}"),
         }
     }
+}
+
+fn tla_output(path: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg(path)
+        .output()
+        .expect("the tla binary runs")
+}
+
+/// Checks each fixture of `directory` with TLC's distinct state count.
+fn assert_fixtures_pass(directory: &str, cases: &[(&str, usize)]) {
+    for (name, states) in cases {
+        let path = format!("test_cases/should_pass/{directory}/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => {
+                    assert_eq!(
+                        stats.distinct_states, *states,
+                        "{name}, inference={inference}"
+                    )
+                }
+                other => panic!("{name} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A module nested in another is a module of its own, which sees what is
+/// declared before it and is reached only through an `INSTANCE` or an `EXTENDS`
+/// (#605): with substitutions, parameters, in a `LET`, from a sibling or a
+/// deeper module (`NestedScopes`), in a module instanced with its variables
+/// mapped (`NestedMapped`), through an `EXTENDS` of the module around it
+/// (`NestedExtended`), before a file of its name (`NestedBesideFile`), as a
+/// refinement (`NestedRefinement`), with a cfg replacement of a definition around
+/// it (`NestedReplaced`). Its declarations, `ASSUME`s and definitions are not
+/// those of the module around it (`NestedUnused`). TLC gives these state counts.
+#[test]
+fn test_should_pass_nested_modules() {
+    assert_fixtures_pass(
+        "nested_modules",
+        &[
+            ("NestedScopes", 3),
+            ("NestedMapped", 3),
+            ("NestedExtended", 3),
+            ("NestedBesideFile", 3),
+            ("NestedRefinement", 3),
+            ("NestedReplaced", 3),
+            ("NestedUnused", 3),
+            ("NestedUnnamed", 1),
+        ],
+    );
+}
+
+/// A name that only a nested module defines or imports is not in scope in the
+/// module around it, a module instanced without a name does not show the modules
+/// nested in it, and a nested module cannot define a name again that the module
+/// around it defines before (#605). SANY rejects each.
+#[test]
+fn test_should_error_nested_module_names_out_of_scope() {
+    let cases = [
+        ("NestedDefinitionLeaks", "undefined variable `Foo`"),
+        ("NestedImportLeaks", "undefined variable `Ten`"),
+        ("NestedInstanceLeaks", "instance J not found"),
+        ("NestedThroughInstance", "instance I not found"),
+        ("NestedRedefinition", "multiple definitions of `Foo`"),
+    ];
+    for (name, expected) in cases {
+        let path = format!("test_cases/should_error/nested_modules/{name}.tla");
+        let output = tla_output(&path);
+        assert!(!output.status.success(), "{name} should fail");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stderr.contains(expected) || stdout.contains(expected),
+            "{name}: {stdout}{stderr}"
+        );
+    }
+}
+
+/// A name that an unnamed `INSTANCE` brings in is in scope after it only: a use
+/// of it before, in the root or in a module it extends or instances, is SANY's
+/// "Unknown operator" (#605).
+#[test]
+fn test_should_error_use_before_unnamed_instance() {
+    let cases = [
+        ("EarlyName", "the definition of `Early` uses `Ten` before"),
+        ("EarlyOperator", "the definition of `Early` uses `F` before"),
+        ("EarlyInfix", "the definition of `Early` uses `++` before"),
+        ("EarlyInstance", "the definition of `Early` uses `K` before"),
+        ("EarlyAssume", "an ASSUME uses `Ten` before"),
+        (
+            "EarlyWith",
+            "an INSTANCE of OrderParameter uses `Ten` before",
+        ),
+        (
+            "EarlyLet",
+            "an INSTANCE of OrderParameter uses `Ten` before",
+        ),
+        ("EarlyNested", "the definition of `Early` uses `Ten` before"),
+        (
+            "EarlyExtended",
+            "the definition of `Early` uses `Ten` before",
+        ),
+        ("EarlyNamed", "the definition of `Early` uses `Ten` before"),
+        (
+            "EarlyUnnamed",
+            "the definition of `Early` uses `Ten` before",
+        ),
+    ];
+    for (name, expected) in cases {
+        let path = format!("test_cases/should_error/instance_order/{name}.tla");
+        let output = tla_output(&path);
+        assert_eq!(output.status.code(), Some(150), "{name}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{name}: {stderr}");
+    }
+}
+
+/// A use after the `INSTANCE`, of a name another import before it provides, of a
+/// bound name, or that a cfg substitution puts in place of an earlier definition
+/// is in scope (#605).
+#[test]
+fn test_should_pass_use_after_unnamed_instance() {
+    assert_fixtures_pass(
+        "instance_order",
+        &[("OrderedUses", 3), ("OrderReplacement", 3)],
+    );
+}
+
+/// A named instance declared in a module instanced without a name is in scope
+/// where that `INSTANCE` is, with its substitutions applied (#592).
+#[test]
+fn test_should_pass_named_instance_of_unnamed_instance() {
+    assert_fixtures_pass("instance_named_import", &[("UnnamedNested", 3)]);
+}
+
+/// Under `Set <- [Base] Def`, `L!J!Set` through a `LET L == INSTANCE` shows the
+/// written `Set`, as TLC does, while `L!UseJ`, whose body uses `J!Set`, sees the
+/// replacement, at any depth (#558).
+#[test]
+fn test_should_pass_replaced_definition_through_a_nested_let_instance() {
+    assert_fixtures_pass("let_instance_replaced", &[("LetNestedWritten", 3)]);
 }
 
 /// A CommunityModules operator TLC computes only in Java fails with a message

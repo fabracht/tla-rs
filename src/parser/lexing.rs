@@ -1,13 +1,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection};
+use crate::ast::{Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection, Spec};
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
 
+/// What the module being parsed, nested in others, sees of them where it is
+/// written.
+#[derive(Clone, Default)]
+pub(super) struct Enclosing {
+    /// The modules around it, innermost last, by their [`Spec::nested`] paths.
+    pub(super) modules: Vec<Arc<str>>,
+    /// The modules they extend.
+    pub(super) extends: Vec<Arc<str>>,
+    /// The instances they declare before it.
+    pub(super) instances: Vec<InstanceDecl>,
+    /// The operators they define before it.
+    pub(super) definitions: BTreeSet<Arc<str>>,
+    pub(super) theorem_names: BTreeSet<Arc<str>>,
+}
+
+#[derive(Clone)]
 pub struct Parser {
     pub(super) unclosed_module: Option<ParseError>,
     pub(super) first_definition_error: Option<ParseError>,
@@ -56,17 +72,19 @@ pub struct Parser {
     /// Whether the text defines `/` anywhere, in a module, a nested module or a
     /// `LET`: `/` is integer division only in a spec that never defines it.
     pub(super) slash_defined: bool,
-    /// Where the nested modules open and close, from the lexer, and how many of
-    /// those bounds the parser has passed.
+    /// Where the modules nested in this one open and close, from the lexer, and
+    /// how many of those bounds the parser has passed.
     pub(super) nested_module_bounds: Vec<crate::lexer::NestedModuleBound>,
-    /// The modules nested in the outermost one: their definitions are read with
-    /// the text around them, so an `INSTANCE` or `EXTENDS` of one names no
-    /// module file, nor a module tla-rs ships.
-    pub(super) nested_module_names: BTreeSet<Arc<str>>,
     pub(super) passed_module_bounds: usize,
-    /// For each nested module being parsed, whether `/` was in scope in the
-    /// module around it, restored when it closes, so its own `/` does not leak.
-    pub(super) enclosing_slash_scopes: Vec<bool>,
+    /// The modules nested in this one that closed before the current token, by name.
+    pub(super) nested_modules: BTreeMap<Arc<str>, Arc<Spec>>,
+    /// The paths by which an `INSTANCE` or `EXTENDS` at the current token names a
+    /// nested module, by its name: those of `nested_modules` and of the modules
+    /// around this one.
+    pub(super) nested_paths: BTreeMap<Arc<str>, Arc<str>>,
+    pub(super) enclosing: Enclosing,
+    /// Where the module writes each of its definitions, by line and column.
+    pub(super) definition_sites: BTreeMap<Arc<str>, (usize, usize)>,
     /// Canonical names of infix operators the module defines itself (e.g. `oplus`
     /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
     /// definition instead of the built-in, shadowing it within the module.
@@ -83,7 +101,8 @@ pub struct Parser {
     /// renamed to `Def` once the module is parsed, where it is not bound.
     pub(super) operator_overrides: super::OperatorOverrides,
     pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
-    /// The name in the module's `MODULE` header.
+    /// The name in the module's `MODULE` header, with the path to it when it is
+    /// nested in another ([`Spec::nested`]).
     pub(super) module_name: Option<Arc<str>>,
     pub(super) operator_segments: Vec<super::precedence::OperatorSegment>,
     pub(super) operator_arities: BTreeMap<Arc<str>, Option<usize>>,
@@ -101,8 +120,9 @@ pub struct Parser {
 }
 
 impl Parser {
-    /// The cfg's replacement of the definition `name` refers to in this module:
-    /// none when the module declares `name` a constant.
+    /// The cfg's replacement of the definition `name` refers to in this module,
+    /// which a nested module may see in one around it: none when the module
+    /// declares `name` a constant.
     pub(super) fn override_here(&self, name: &str) -> Option<&super::Override> {
         let replacements = self.operator_overrides.get(name)?;
         let module = self.module_name.as_ref()?;
@@ -113,8 +133,18 @@ impl Parser {
         {
             return None;
         }
-        super::replacement_in(replacements, module)
-            .filter(|replaced| replaced.users.contains(module))
+        let used_in = |module: &Arc<str>| {
+            super::replacement_in(replacements, module)
+                .filter(|replaced| replaced.users.contains(module))
+        };
+        let own = (self.definitions.contains_key(name) || self.fn_definitions.contains_key(name))
+            && !self.enclosing.definitions.contains(name);
+        match own {
+            true => used_in(module),
+            false => std::iter::once(module)
+                .chain(self.enclosing.modules.iter().rev())
+                .find_map(used_in),
+        }
     }
 
     /// Whether the cfg replaces the operator `name` refers to in this module.
@@ -174,9 +204,11 @@ impl Parser {
             integer_slash: None,
             slash_defined: false,
             nested_module_bounds: lexer.nested_module_bounds().to_vec(),
-            nested_module_names: lexer.nested_module_names().clone(),
             passed_module_bounds: 0,
-            enclosing_slash_scopes: Vec::new(),
+            nested_modules: BTreeMap::new(),
+            nested_paths: BTreeMap::new(),
+            enclosing: Enclosing::default(),
+            definition_sites: BTreeMap::new(),
             user_infix_ops: BTreeSet::new(),
             local_infix_ops: BTreeSet::new(),
             defined_infix_ops: BTreeSet::new(),
@@ -205,7 +237,11 @@ impl Parser {
     pub(super) fn fresh_instance_alias(&mut self, name: &str) -> Arc<str> {
         let n = self.fresh_counter;
         self.fresh_counter += 1;
-        let module = self.module_name.as_deref().unwrap_or_default();
+        let module = self
+            .module_name
+            .as_deref()
+            .unwrap_or_default()
+            .replace('!', ".");
         format!("{name}@{module}@{n}").into()
     }
 

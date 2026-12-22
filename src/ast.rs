@@ -592,6 +592,8 @@ pub struct InstanceDecl {
     pub module_name: Arc<str>,
     pub substitutions: Vec<(Arc<str>, Expr)>,
     pub local: bool,
+    /// The line and column of the module's name in the `INSTANCE`.
+    pub site: (usize, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -614,18 +616,36 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
     format!("{alias}.{name}").into()
 }
 
-/// Whether `alias` is the one the parser gives a `LET L == INSTANCE M`, and
-/// not that of an instance named inside the module such an instance makes.
-pub fn is_let_instance_alias(alias: &str) -> bool {
-    alias
-        .rsplit('!')
-        .next()
-        .is_some_and(|last| last.contains('@'))
+const USED_SUFFIX: &str = "$used";
+
+/// The alias by which the definitions of a module reach its named instance
+/// `alias` when a direct `L!J!Op` through a `LET L == INSTANCE` reaches it by
+/// `alias` ([`shows_written_definitions`]).
+pub fn used_alias(alias: &str) -> Arc<str> {
+    format!("{alias}{USED_SUFFIX}").into()
+}
+
+/// Whether `alias` is an instance that [`used_alias`] adds for the uses in a
+/// module.
+pub fn is_used_alias(alias: &str) -> bool {
+    alias.split('!').any(|part| part.ends_with(USED_SUFFIX))
+}
+
+/// Whether `alias` is the path of a `LET L == INSTANCE M` or of a named instance
+/// reached directly through one, `L!J`. TLC makes the definitions such a path
+/// names when it evaluates the `LET`, after it has replaced those of the modules
+/// as the cfg says, so it shows them as written, while the uses inside `M` were
+/// replaced.
+pub fn shows_written_definitions(alias: &str) -> bool {
+    let mut after_let = alias.rsplit('!').skip_while(|part| !part.contains('@'));
+    let depth = alias.split('!').count() - after_let.clone().count();
+    after_let.next().is_some() && !alias.rsplit('!').take(depth).any(|part| part.contains('$'))
 }
 
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')
+        .map(|part| part.strip_suffix(USED_SUFFIX).unwrap_or(part))
         .map(|part| part.split(['@', '#']).next().unwrap_or(part))
         .map(crate::substitution::InstanceAbstraction::written_key)
         .collect::<Vec<_>>()
@@ -685,7 +705,19 @@ impl SafetyProperty {
     }
 }
 
-#[derive(Clone)]
+/// Where a nested module is written, and what it sees there.
+#[derive(Debug, Clone)]
+pub struct NestedScope {
+    /// The path of the module, `M!N` for a module `N` nested in `M`: the name an
+    /// [`InstanceDecl`] or [`Spec::extends`] refers to it by.
+    pub path: Arc<str>,
+    /// The modules that those around it extend.
+    pub extends: Vec<Arc<str>>,
+    /// The instances that those around it declare before it.
+    pub instances: Vec<InstanceDecl>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Spec {
     pub vars: Vec<Arc<str>>,
     pub constants: Vec<Arc<str>>,
@@ -756,6 +788,15 @@ pub struct Spec {
     /// definition [`Selection::name`], which the module defining the base adds
     /// when it is parsed with the selection requested.
     pub selections: BTreeMap<Selection, (usize, usize)>,
+    /// The line and column where the module writes each of its definitions.
+    pub definition_sites: BTreeMap<Arc<str>, (usize, usize)>,
+    /// Where the module is nested, when it is. Its `vars` and `constants` then
+    /// include the names it sees of the modules around it, definitions and named
+    /// instances among them: an instance of the module takes those from where it
+    /// is declared, by the implicit substitution.
+    pub nested: Option<Box<NestedScope>>,
+    /// The modules written inside this one, by name.
+    pub nested_modules: BTreeMap<Arc<str>, Arc<Spec>>,
 }
 
 /// One step of a subexpression name after `Op`, as SANY reads it.
@@ -868,6 +909,25 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// The definitions that the unnamed instances without substitutions of modules
+    /// nested in this one bring in, for a spec checked from its text alone, where
+    /// no module is loaded from a file.
+    pub fn nested_imports(&self) -> DefinitionMap {
+        self.instances
+            .iter()
+            .filter(|inst| inst.alias.is_none() && inst.substitutions.is_empty())
+            .filter_map(|inst| {
+                let (_, name) = inst.module_name.rsplit_once('!')?;
+                self.nested_modules.get(name)
+            })
+            .flat_map(|module| {
+                let mut definitions = module.nested_imports();
+                definitions.extend(module.definitions.clone());
+                definitions
+            })
+            .collect()
+    }
+
     /// Forgets the `Init` and `Next` found by their names when the spec declares
     /// no variable, even through what it extends: such a module has no behavior,
     /// as in TLC, which checks it by its assumptions.
