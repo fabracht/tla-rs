@@ -475,7 +475,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 /// small: an unoptimized build reserves a stack slot for every local of every
 /// arm of a `match`, which made each nested evaluation take about 100 KiB of
 /// stack when the arms were written inline.
-fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| s.borrow_mut().eval_calls += 1);
 

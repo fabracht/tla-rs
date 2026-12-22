@@ -10,6 +10,8 @@
 //! name the evaluation reads from the environment, through the definitions it
 //! uses, must have the value it had, and every definition it uses must be the
 //! same. An evaluation that fails is not kept, so it fails again at each use.
+//! Neither is a value found by enumerating the bounded `Nat` or `Int`, which may be
+//! only a part of the value: what uses it must see the enumeration each time.
 //! An expression whose names change value between two evaluations is not looked
 //! up any more: it depends on a bound variable or parameter.
 //!
@@ -29,6 +31,7 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{expr_references, visit_subexpressions};
+use super::bounded_integers::enumerations_ever;
 use super::compare::mismatch_is_false;
 use super::error::Result;
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
@@ -274,6 +277,17 @@ impl Run {
     }
 }
 
+/// Keeps nothing for `expr` from now on.
+fn never_keep(expr: &Expr) {
+    RUN.with(|run| {
+        if let Some(run) = run.borrow_mut().as_mut()
+            && let Some(Entry::Constant(index)) = run.entries.insert(address(expr), Entry::Varies)
+        {
+            run.constants[index].known = None;
+        }
+    });
+}
+
 fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
     RUN.with(|run| match run.borrow_mut().as_mut() {
         Some(run) => run.lookup(expr, env, defs),
@@ -305,8 +319,13 @@ pub(super) fn constant_value(
         Lookup::Known(Known::Value(value)) => Ok(value),
         Lookup::Keep if !mismatch_is_false() => {
             let kept_before = kept_so_far();
+            let enumerations = enumerations_ever();
             let value = evaluate(env)?;
-            keep(expr, Known::Value(value.clone()), kept_before);
+            if enumerations_ever() == enumerations {
+                keep(expr, Known::Value(value.clone()), kept_before);
+            } else {
+                never_keep(expr);
+            }
             Ok(value)
         }
         _ => evaluate(env),
@@ -325,18 +344,24 @@ pub(super) fn with_constant_function(
     if mismatch_is_false() {
         return apply(&Rc::new(new()), env);
     }
-    match lookup(expr, env, defs) {
+    let function = match lookup(expr, env, defs) {
         Lookup::Known(Known::Function(function)) => {
             function.keep_at_most(KEPT_POINTS);
-            apply(&function, env)
+            function
         }
         Lookup::Keep => {
             let function = Rc::new(new());
             keep(expr, Known::Function(function.clone()), kept_so_far());
-            apply(&function, env)
+            function
         }
-        _ => apply(&Rc::new(new()), env),
+        _ => return apply(&Rc::new(new()), env),
+    };
+    let enumerations = enumerations_ever();
+    let result = apply(&function, env);
+    if enumerations_ever() != enumerations {
+        never_keep(expr);
     }
+    result
 }
 
 impl Reads {
@@ -677,5 +702,106 @@ mod tests {
         );
         crate::eval::global_state::clear_resolved_instances();
         assert_eq!(evaluate(), Value::Int(6));
+    }
+
+    /// How often `expr` was evaluated for `uses` uses of it, with `Nat` bound.
+    fn evaluations_with_nat(expr: &Expr, defs: &Definitions, uses: usize) -> usize {
+        let count = Cell::new(0);
+        let mut env = Env::new();
+        crate::stdlib::load_module("Naturals", &mut env);
+        let _run = keep_constant_expressions([expr], defs);
+        with_state_vars(&[], || {
+            for _ in 0..uses {
+                constant_value(expr, &mut env, defs, |env| {
+                    count.set(count.get() + 1);
+                    crate::eval::core::eval_node(expr, env, defs)
+                })
+                .unwrap();
+            }
+        });
+        count.get()
+    }
+
+    fn above(domain: Expr) -> Expr {
+        Expr::SetFilter(
+            name("n"),
+            Box::new(domain),
+            Box::new(Expr::Gt(
+                Box::new(var("n")),
+                Box::new(Expr::Lit(Value::Int(5))),
+            )),
+        )
+    }
+
+    fn up_to(last: i64) -> Expr {
+        Expr::SetRange(
+            Box::new(Expr::Lit(Value::Int(0))),
+            Box::new(Expr::Lit(Value::Int(last))),
+        )
+    }
+
+    fn at_one(function: &str) -> Expr {
+        Expr::SetMap(
+            name("i"),
+            Box::new(up_to(1)),
+            Box::new(Expr::FnApp(
+                Box::new(var(function)),
+                Box::new(Expr::Lit(Value::Int(1))),
+            )),
+        )
+    }
+
+    #[test]
+    fn a_value_found_by_enumerating_nat_is_not_kept() {
+        let defs = Definitions::from([(name("S"), definition(above(var("Nat"))))]);
+        assert_eq!(evaluations_with_nat(&above(up_to(9)), &defs, 4), 2);
+        assert_eq!(evaluations_with_nat(&above(var("Nat")), &defs, 4), 4);
+        assert_eq!(
+            evaluations_with_nat(&powerset(above(above(up_to(9)))), &defs, 4),
+            2
+        );
+        assert_eq!(evaluations_with_nat(&above(var("S")), &defs, 4), 4);
+    }
+
+    #[test]
+    fn a_function_whose_values_enumerate_nat_is_not_kept() {
+        let least = |domain: Expr| {
+            Expr::FnDef(
+                name("i"),
+                Box::new(up_to(3)),
+                Box::new(Expr::Choose(
+                    name("m"),
+                    Box::new(above(domain)),
+                    Box::new(Expr::Lit(Value::Bool(true))),
+                )),
+            )
+        };
+        let defs = Definitions::from([
+            (name("F"), definition(least(up_to(9)))),
+            (name("G"), definition(least(var("Nat")))),
+        ]);
+        assert_eq!(evaluations_with_nat(&at_one("F"), &defs, 4), 2);
+        assert_eq!(evaluations_with_nat(&at_one("G"), &defs, 4), 4);
+    }
+
+    #[test]
+    fn reusing_a_value_of_a_function_repeats_its_enumerations() {
+        let defs = Definitions::from([(
+            name("G"),
+            definition(Expr::FnDef(
+                name("i"),
+                Box::new(up_to(3)),
+                Box::new(Expr::Cardinality(Box::new(above(var("Nat"))))),
+            )),
+        )]);
+        let mut env = Env::new();
+        crate::stdlib::load_module("Naturals", &mut env);
+        crate::eval::recursive::with_function(&name("G"), &defs, || {
+            for _ in 0..2 {
+                let before = enumerations_ever();
+                crate::eval::core::eval(&at_one("G"), &mut env, &defs).unwrap();
+                assert_ne!(enumerations_ever(), before);
+            }
+        });
     }
 }

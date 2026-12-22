@@ -89,7 +89,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `enumerate.rs`, `candidates.rs`, `init.rs` | Legacy candidate-inference engine (selected with `TLA_ENGINE=inference`), dispatch to the walker, guard extraction for the interactive mode |
 | `state.rs` | `next_states`, `next_states_with_guards`, `is_action_enabled`, `is_angle_action_enabled`, `angle_action_enabled_in` |
 | `context.rs` | `eval_with_context` (evaluation with state variables in scope) |
-| `constant_expressions.rs` | Values of the costly expressions of a run that read no state, evaluated at most twice; keyed by the expression's address, the values of the names it reads and the definitions it uses |
+| `constant_expressions.rs` | Values of the costly expressions of a run that read no state, evaluated at most twice; keyed by the expression's address, the values of the names it reads and the definitions it uses; a value found by enumerating the bounded `Nat` or `Int` (`bounded_integers::enumerations_ever`) is not kept |
 | `recursive.rs` | Recursive function definitions, memoized through a thread-local stack of active functions; a constant function keeps its values between applications for the whole run |
 | `global_state.rs` | Thread-locals: resolved and parameterized instances, TLCGet/TLCSet state, checker statistics, RNG seed, state variables in scope, `SYMBOLIC_INTEGERS`, enumeration caps, the deferred errors of operator arguments and `LET` definitions that failed (`with_deferred_errors`, raised by `core.rs` where the body reads them) |
 | `combinatorics.rs` | Permutations, k-combinations, sub-bag enumeration, `SUBSET` with cardinality constraints |
