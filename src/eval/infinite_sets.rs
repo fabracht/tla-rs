@@ -20,15 +20,15 @@ use super::ast_utils::{expr_references, names_read};
 use super::bounded_integers::{Listing, integers};
 use super::combinatorics::{AllowedSizes, allowed_sizes, subset_count, subsets_of_sizes};
 use super::compare::{
-    MembersKind, every_part_contained, is_tuple_of, not_a_member_kind, set_contains,
-    value_contains, values_equal,
+    MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
+    values_equal,
 };
 use super::core::eval;
 use super::error::{EvalError, Result};
 use super::helpers::{
     MembershipOf, cartesian_product_records, combine, fn_as_tuple, is_membership_error,
 };
-use crate::ast::{AsFunction, Env, Expr, State, TuplePattern, Value};
+use crate::ast::{AsFunction, Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
 use crate::lazy_value::{
@@ -1098,33 +1098,6 @@ fn not_included(left: &Value, right: &Value) -> Result<bool> {
             && (!l.keys().eq(r.keys()) || any_outside(&mut l.values().zip(r.values()))?)),
         _ => Ok(false),
     })
-}
-
-/// Whether the parts of `set` show that every element of it is a tuple of the
-/// shape `pattern`.
-pub(crate) fn holds_only(set: &Value, pattern: &TuplePattern) -> bool {
-    let TuplePattern::Tuple(names) = pattern else {
-        return true;
-    };
-    match set {
-        Value::Set(elements) => elements.iter().all(|element| is_tuple_of(element, pattern)),
-        Value::LazySet(lazy) => one_level(|| match lazy.as_ref() {
-            LazySet::Product(sets) => {
-                sets.len() == names.len()
-                    && sets
-                        .iter()
-                        .zip(names)
-                        .all(|(set, name)| holds_only(set, name))
-            }
-            LazySet::Filter(whole, _) | LazySet::Difference(whole, _) => holds_only(whole, pattern),
-            LazySet::Union(left, right) => holds_only(left, pattern) && holds_only(right, pattern),
-            LazySet::Intersection(left, right) => {
-                holds_only(left, pattern) || holds_only(right, pattern)
-            }
-            _ => false,
-        }),
-        _ => false,
-    }
 }
 
 /// Whether `set` certainly has an element.

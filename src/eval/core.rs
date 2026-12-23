@@ -1229,10 +1229,7 @@ fn tuples_of_pattern(
         if !is_infinite(&domain) {
             return Err(EvalError::type_mismatch("Set", domain));
         }
-        return Ok(match infinite_sets::holds_only(&domain, pattern) {
-            true => domain,
-            false => infinite_sets::filter(var, domain, test, env, defs),
-        });
+        return Ok(infinite_sets::filter(var, domain, test, env, defs));
     };
     let matched = elements
         .iter()

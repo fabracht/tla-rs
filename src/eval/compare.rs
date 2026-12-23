@@ -180,11 +180,6 @@ fn elements_match(elements: &[Value], parts: &[TuplePattern]) -> Result<TupleMat
     Ok(whole)
 }
 
-/// Whether `value` is certainly a tuple of the shape `pattern`.
-pub(crate) fn is_tuple_of(value: &Value, pattern: &TuplePattern) -> bool {
-    matches!(tuple_match(value, pattern), Ok(TupleMatch::Equal))
-}
-
 /// `value`, a member of the set a tuple of names `pattern` is bound over, equals
 /// a tuple of that shape. A value `=` cannot compare with one is TLC's error, and
 /// so is any other value where the binding expression gives the names no value.
@@ -283,7 +278,7 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
 }
 
 /// Whether every part of a value is in its set, as `[a : S, b : T]`, `[D -> R]`,
-/// `S \X T`, `SUBSET S` and `Seq(S)` decide membership: a part definitely outside
+/// `S \X T`, `SUBSET S`, `Seq(S)` and `\subseteq` decide: a part definitely outside
 /// its set decides FALSE, whatever order TLC checks the parts in; otherwise the
 /// first part TLC cannot compare, or whose membership is undecided, gives its error.
 pub(crate) fn every_part_contained(parts: impl IntoIterator<Item = Result<bool>>) -> Result<bool> {
