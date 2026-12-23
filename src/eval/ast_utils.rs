@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::Definitions;
-use crate::ast::{Expr, TlcExtOperator, Value};
+use crate::ast::{Expr, OLD_VALUE, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 /// How tightly the outermost operator of an expression binds, as far as
@@ -425,7 +425,8 @@ enum LetScope {
 /// called. With `skips_deferred`, a deferred argument's definition
 /// ([`is_deferred_definition`]) is not entered: it was walked when it was made, and
 /// holds no prime and no call of a definition other than an earlier deferred one, so
-/// walking it again only repeats work.
+/// walking it again only repeats work. Without `follows_definitions`, `expr` is
+/// walked as written: no name or call is resolved, an instance's included.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     lets: LetScope,
@@ -434,6 +435,7 @@ struct Walk {
     skips_enabled: bool,
     substitutes_operators: bool,
     skips_deferred: bool,
+    follows_definitions: bool,
 }
 
 /// The definitions [`refers_through_defs`] is inside on the current path, and the
@@ -511,6 +513,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: false,
             skips_enabled: true,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -629,6 +632,7 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -651,6 +655,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -670,6 +675,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: true,
             skips_enabled: false,
             skips_deferred: true,
+            follows_definitions: true,
         },
     )
 }
@@ -754,49 +760,52 @@ pub(crate) fn operator_primes_parameter(
     primed
 }
 
+/// A name whose uses in an operator's body or in the body of a `LET` are looked at
+/// for one that a step may prime.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Followed {
+    Parameter(Arc<str>, Arc<str>),
+    LetName(usize, Arc<str>),
+}
+
+/// Whether `body` primes one of `params` itself or through the names it passes
+/// them to. `followed` holds the names followed so far for one question: one that
+/// is met again was found to reach nothing, or is being looked at, so each is
+/// followed once.
 fn primes_any(
     body: &Expr,
     params: &[Arc<str>],
     defs: &Definitions,
     through_instances: bool,
-    callees: &RefCell<BTreeSet<Arc<str>>>,
+    followed: &RefCell<BTreeSet<Followed>>,
 ) -> bool {
-    let no_defs = Definitions::new();
-    let opaque = Walk {
-        substitutes_operators: true,
-        lets: LetScope::Opaque,
-        unknown_calls_match: false,
-        operator_parameters_match: false,
-        skips_enabled: false,
-        skips_deferred: false,
-    };
     let is_param = |name: &Arc<str>| params.contains(name);
     let mentions = |e: &Expr| {
-        refers_through_defs(
+        visit_subexpressions(
             e,
-            &no_defs,
-            &mut Visits::default(),
-            &|leaf: &Expr| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
-            opaque,
+            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
         )
+    };
+    let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
+        followed.borrow_mut().insert(name)
+            && primes_any(
+                body,
+                std::slice::from_ref(param),
+                defs,
+                through_instances,
+                followed,
+            )
     };
     let passes_to_reaching =
         |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
-            if !callees.borrow_mut().insert(callee.clone()) {
-                return false;
-            }
-            let primed = args.iter().zip(callee_params).any(|(arg, param)| {
+            args.iter().zip(callee_params).any(|(arg, param)| {
                 mentions(arg)
-                    && primes_any(
+                    && follow(
+                        Followed::Parameter(callee.clone(), param.clone()),
+                        param,
                         callee_body,
-                        std::slice::from_ref(param),
-                        defs,
-                        through_instances,
-                        callees,
                     )
-            });
-            callees.borrow_mut().remove(callee);
-            primed
+            })
         };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
@@ -811,12 +820,10 @@ fn primes_any(
         },
         Expr::Let(name, binding, let_body) if through_instances => {
             mentions(binding)
-                && primes_any(
+                && follow(
+                    Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
+                    name,
                     let_body,
-                    std::slice::from_ref(name),
-                    defs,
-                    through_instances,
-                    callees,
                 )
         }
         Expr::QualifiedCall(instance, op, args) if through_instances => {
@@ -834,12 +841,12 @@ fn primes_any(
         }
         _ => false,
     };
-    refers_through_defs(body, &no_defs, &mut Visits::default(), &primes, opaque)
+    visit_subexpressions(body, &primes)
 }
 
 /// The operator `op` of the instance `I` or `P(args)`, under the key the
 /// instance's definitions know it by, as written in the instanced module.
-fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<str>, Definition)> {
+pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<str>, Definition)> {
     use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
     match instance {
         Expr::Var(name) => RESOLVED_INSTANCES.with(|instances| {
@@ -893,6 +900,7 @@ pub(crate) fn references_state_through(
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -960,6 +968,7 @@ fn collected_names(
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     );
     names.into_inner()
@@ -1002,6 +1011,7 @@ fn refers_to_state(
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -1037,6 +1047,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -1060,6 +1071,7 @@ pub(crate) fn needs_effects_in_order(
                     operator_parameters_match: false,
                     skips_enabled: false,
                     skips_deferred: false,
+                    follows_definitions: true,
                 },
             ))
 }
@@ -1091,6 +1103,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -1114,6 +1127,7 @@ pub(crate) fn refers_through_definitions(
             skips_enabled: false,
             substitutes_operators: true,
             skips_deferred: true,
+            follows_definitions: true,
         },
     )
 }
@@ -1360,6 +1374,7 @@ pub(crate) fn hides_temporal_operator(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: false,
             skips_enabled: true,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -1382,6 +1397,7 @@ fn refers_through_named_definitions(
             skips_enabled: false,
             substitutes_operators: false,
             skips_deferred: true,
+            follows_definitions: true,
         },
     )
 }
@@ -1417,6 +1433,27 @@ pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
+        },
+    )
+}
+
+/// Whether `visit` holds for some subexpression of `expr` as written, without
+/// following definitions; it is called on each one until it does.
+pub(crate) fn visit_subexpressions(expr: &Expr, visit: &dyn Fn(&Expr) -> bool) -> bool {
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut Visits::default(),
+        visit,
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+            follows_definitions: false,
         },
     )
 }
@@ -1437,6 +1474,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
             operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: false,
+            follows_definitions: true,
         },
     )
 }
@@ -1478,13 +1516,16 @@ fn refers_through_operator(
 }
 
 /// An operator's parameters and body.
-type Definition = (Vec<Arc<str>>, Arc<Expr>);
+pub(super) type Definition = (Vec<Arc<str>>, Arc<Expr>);
 
 /// The definition `name` of `defs`, or one that `defs` lacks under the
 /// [`instance_key`](crate::ast::instance_key) of a resolved instance: the body
 /// of an instance's operator refers to the instance's other definitions by
 /// those keys.
-fn definition<'a>(defs: &'a Definitions, name: &Arc<str>) -> Option<Cow<'a, Definition>> {
+pub(super) fn definition<'a>(
+    defs: &'a Definitions,
+    name: &Arc<str>,
+) -> Option<Cow<'a, Definition>> {
     if let Some(found) = defs.get(name) {
         return Some(Cow::Borrowed(found));
     }
@@ -1518,6 +1559,7 @@ fn refers_through_defs(
     match expr {
         Expr::Prime(_) | Expr::Unchanged(_) => false,
         Expr::EnabledOp(_) | Expr::InstanceEnabled(..) if scope.skips_enabled => false,
+        Expr::Var(_) if !scope.follows_definitions => false,
         Expr::Var(name) if scope.skips_deferred && is_deferred_definition(name) => false,
         Expr::Var(name) => match definition(defs, name).as_deref() {
             Some((params, body)) if params.is_empty() => {
@@ -1693,6 +1735,9 @@ fn refers_through_defs(
             {
                 return true;
             }
+            if !scope.follows_definitions {
+                return false;
+            }
             match definition(defs, name).as_deref() {
                 Some((params, body)) => {
                     let operators: Vec<(Arc<str>, Expr)> =
@@ -1747,6 +1792,9 @@ fn refers_through_defs(
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
             {
                 return true;
+            }
+            if !scope.follows_definitions {
+                return false;
             }
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {
@@ -1820,6 +1868,8 @@ pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {
     }
 }
 
+/// Whether `name` occurs free in `expr`. [`OLD_VALUE`] is a name too: `@` refers to
+/// it, and each value of an `EXCEPT` binds it.
 pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
     refers_to_name(expr, name, false)
 }
@@ -1833,9 +1883,9 @@ pub(crate) fn mentions(expr: &Expr, name: &Arc<str>) -> bool {
 fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
     match expr {
         Expr::Var(n) => n == name,
+        Expr::OldValue => **name == *OLD_VALUE,
         Expr::Lit(_)
         | Expr::Prime(_)
-        | Expr::OldValue
         | Expr::Unbounded(..)
         | Expr::Unparsed(_)
         | Expr::Any
@@ -1949,7 +1999,7 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
             refers_to_name(b, name, counts_calls)
                 || u.iter().any(|(path, val)| {
                     path.iter().any(|p| refers_to_name(p, name, counts_calls))
-                        || refers_to_name(val, name, counts_calls)
+                        || (**name != *OLD_VALUE && refers_to_name(val, name, counts_calls))
                 })
         }
         Expr::FnCall(callee, _) if counts_calls && callee == name => true,
