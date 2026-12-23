@@ -6,8 +6,10 @@ use super::compare::{lenient_membership, set_contains, values_equal};
 use super::core::{eval, operator_call};
 use super::error::{EvalError, Result};
 use super::helpers::eval_set;
-use crate::ast::{CommunityOperator, Env, Expr, GraphKind, Value};
+use super::infinite_sets::{self, as_pair, function_not_enumerable, is_infinite, not_enumerable};
+use crate::ast::{AsFunction, CommunityOperator, Env, Expr, GraphKind, Value};
 use crate::checker::format_value;
+use crate::lazy_value::is_infinite_set;
 
 type Adjacency = BTreeMap<Value, Vec<Value>>;
 
@@ -61,10 +63,12 @@ pub(crate) fn apply(operator: CommunityOperator, args: &[Value]) -> Result<Value
                 }
                 Ok(Value::tuple(elements.iter().cloned().collect()))
             }
+            other if is_infinite(other) => Err(not_enumerable(other)),
             other => Err(argument_error("first", "SetToSeq", "a finite set", other)),
         },
         (CommunityOperator::Contains, [sequence, element]) => match sequence {
             Value::Tuple(elements) => Ok(Value::Bool(elements.contains(element))),
+            Value::LazyFn(function) => Err(function_not_enumerable(function)),
             other => Err(argument_error("first", "Contains", "a sequence", other)),
         },
         (CommunityOperator::Reduce, [rational]) => reduce(rational),
@@ -88,8 +92,10 @@ fn reduce(rational: &Value) -> Result<Value> {
             rational,
         )
     };
-    let Value::Record(fields) = rational else {
-        return Err(not_rational());
+    let fields = match rational {
+        Value::Record(fields) => fields,
+        Value::LazyFn(function) => return Err(function_not_enumerable(function)),
+        _ => return Err(not_rational()),
     };
     let (Some(Value::Int(num)), Some(Value::Int(den))) = (fields.get("num"), fields.get("den"))
     else {
@@ -156,7 +162,24 @@ pub(crate) fn fold(
         }
         (CommunityOperator::FoldFunctionOnSet, [function, indices]) => {
             let function = eval(function, env, defs)?;
-            let images = function_map("third", "FoldFunctionOnSet", &function)?;
+            let images = match function.as_function() {
+                AsFunction::Listed(images) => images,
+                AsFunction::Unlisted(function) => {
+                    return eval_set(indices, env, defs)?
+                        .into_iter()
+                        .try_fold(base, |acc, index| {
+                            combine(infinite_sets::apply(function, index)?, acc)
+                        });
+                }
+                AsFunction::NotAFunction => {
+                    return Err(argument_error(
+                        "third",
+                        "FoldFunctionOnSet",
+                        "a function",
+                        &function,
+                    ));
+                }
+            };
             eval_set(indices, env, defs)?
                 .into_iter()
                 .try_fold(base, |acc, index| match images.get(&index) {
@@ -197,8 +220,7 @@ fn function_map(
     operator: &str,
     function: &Value,
 ) -> Result<BTreeMap<Value, Value>> {
-    function
-        .as_function_map()
+    super::helpers::function_map(function)?
         .ok_or_else(|| argument_error(position, operator, "a function", function))
 }
 
@@ -329,19 +351,20 @@ impl Graph {
                 format_value(graph)
             ))
         };
-        let Value::Record(fields) = graph else {
-            return Err(error("record with a node and an edge field"));
+        let fields = match graph {
+            Value::Record(fields) => fields,
+            Value::LazyFn(function) => return Err(function_not_enumerable(function)),
+            _ => return Err(error("record with a node and an edge field")),
         };
-        let Some(Value::Set(nodes)) = fields.get("node") else {
-            return Err(error("record whose node field is a set"));
-        };
-        let Some(Value::Set(edges)) = fields.get("edge") else {
-            return Err(error("record whose edge field is a set"));
+        let set = |name: &str, expected: &str| match fields.get(name) {
+            Some(Value::Set(elements)) => Ok(elements.clone()),
+            Some(set) if is_infinite(set) => Err(not_enumerable(set)),
+            _ => Err(error(expected)),
         };
         Ok(Self {
             kind,
-            nodes: nodes.clone(),
-            edges: edges.clone(),
+            nodes: set("node", "record whose node field is a set")?,
+            edges: set("edge", "record whose edge field is a set")?,
         })
     }
 
@@ -350,11 +373,10 @@ impl Graph {
     fn adjacency(&self) -> Result<Arcs> {
         let mut successors = Adjacency::new();
         let mut predecessors = Adjacency::new();
-        for (from, to) in self
-            .edges
-            .iter()
-            .filter_map(|edge| endpoints(self.kind, edge))
-        {
+        for edge in self.edges.iter() {
+            let Some((from, to)) = endpoints(self.kind, edge)? else {
+                continue;
+            };
             if !(is_member(&self.nodes, &from)? && is_member(&self.nodes, &to)?) {
                 continue;
             }
@@ -403,20 +425,19 @@ impl Arcs {
 }
 
 /// The endpoints of `edge`: `<<a, b>>` for a directed graph, `{a, b}` or `{a}`
-/// for an undirected one; `None` for any other value.
-fn endpoints(kind: GraphKind, edge: &Value) -> Option<(Value, Value)> {
+/// for an undirected one; `None` for any other value, and an error for a function
+/// or set that may be one but is not listed.
+fn endpoints(kind: GraphKind, edge: &Value) -> Result<Option<(Value, Value)>> {
     match (kind, edge) {
-        (GraphKind::Directed, Value::Tuple(pair)) => match pair.as_slice() {
-            [from, to] => Some((from.clone(), to.clone())),
-            _ => None,
-        },
-        (GraphKind::Undirected, Value::Set(pair)) if (1..=2).contains(&pair.len()) => {
-            let mut ends = pair.iter();
-            let from = ends.next()?.clone();
-            let to = ends.next().cloned().unwrap_or_else(|| from.clone());
-            Some((from, to))
+        (GraphKind::Directed, _) => as_pair(edge),
+        (GraphKind::Undirected, Value::Set(ends)) if ends.len() <= 2 => Ok(ends
+            .first()
+            .zip(ends.last())
+            .map(|(from, to)| (from.clone(), to.clone()))),
+        (GraphKind::Undirected, Value::LazySet(_)) if !is_infinite_set(edge) => {
+            Err(not_enumerable(edge))
         }
-        _ => None,
+        (GraphKind::Undirected, _) => Ok(None),
     }
 }
 

@@ -117,6 +117,13 @@ pub fn prepare_from_path_with_engine(
         domains.insert(name.clone(), value.clone());
     }
 
+    if checker_config.check_liveness {
+        warnings.extend(
+            crate::config::read_module_specifications(&mut spec, &checker_config)
+                .into_iter()
+                .map(|warning| Spanned::new(warning, Span::default())),
+        );
+    }
     if let Some(message) = legacy_temporal_warning(&spec, checker_config.check_liveness) {
         warnings.push(Spanned::new(message, Span::default()));
     }

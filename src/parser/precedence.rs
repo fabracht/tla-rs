@@ -110,8 +110,8 @@ fn infix_operator(token: &Token) -> Option<Operator> {
         Token::Implies => infix("=>", 1, 1, false),
         Token::Equiv => infix("<=>", 2, 2, false),
         Token::LeadsTo => infix("~>", 2, 2, false),
-        Token::And => infix("/\\", 3, 3, true),
-        Token::Or => infix("\\/", 3, 3, true),
+        Token::And | Token::Land => infix("/\\", 3, 3, true),
+        Token::Or | Token::Lor => infix("\\/", 3, 3, true),
         Token::Eq => relation("="),
         Token::Neq => relation("#"),
         Token::Lt => relation("<"),
@@ -121,9 +121,6 @@ fn infix_operator(token: &Token) -> Option<Operator> {
         Token::In => relation("\\in"),
         Token::NotIn => relation("\\notin"),
         Token::Subseteq => relation("\\subseteq"),
-        Token::ProperSubset => relation("\\subset"),
-        Token::Supseteq => relation("\\supseteq"),
-        Token::ProperSupset => relation("\\supset"),
         Token::SqSubseteq => relation("\\sqsubseteq"),
         Token::ActionCompose => infix("\\cdot", 5, 14, true),
         Token::AtAt => infix("@@", 6, 6, true),
@@ -173,6 +170,9 @@ fn custom_infix_operator(name: &str) -> Option<Operator> {
         "sqsubset" => relation("\\sqsubset"),
         "sqsupset" => relation("\\sqsupset"),
         "sqsupseteq" => relation("\\sqsupseteq"),
+        "subset" => relation("\\subset"),
+        "supset" => relation("\\supset"),
+        "supseteq" => relation("\\supseteq"),
         "succ" => relation("\\succ"),
         "succeq" => relation("\\succeq"),
         "<:" => infix("<:", 7, 7, false),
@@ -212,18 +212,10 @@ pub(super) struct OperatorUse {
 #[derive(Clone, Default)]
 pub(crate) struct OperatorSegment {
     pending: Vec<OperatorUse>,
-    labeled: bool,
 }
 
 impl OperatorSegment {
-    pub(super) fn mark_labeled(&mut self) {
-        self.labeled = true;
-    }
-
     pub(super) fn take(&mut self, incoming: OperatorUse) -> Option<OperatorUse> {
-        if self.labeled {
-            return None;
-        }
         if incoming.operator == PREFIX_MINUS {
             if let Some(&left) = self.pending.last()
                 && left.operator.low > incoming.operator.high

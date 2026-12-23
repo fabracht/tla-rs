@@ -40,6 +40,12 @@ pub enum EvalError {
         message: String,
         span: Option<Span>,
     },
+    /// A question about a set or function built from an infinite set that only its
+    /// elements could answer.
+    Undecided {
+        message: String,
+        span: Option<Span>,
+    },
     AssertionFailed {
         message: String,
         span: Option<Span>,
@@ -72,7 +78,7 @@ impl EvalError {
             Self::EmptyChoose { .. } => "CHOOSE found no satisfying value".to_string(),
             Self::DomainError { message, .. } => message.clone(),
             Self::NotEnumerable { source, .. } => source.clone(),
-            Self::Incomparable { message, .. } => message.clone(),
+            Self::Incomparable { message, .. } | Self::Undecided { message, .. } => message.clone(),
             Self::AssertionFailed { message, .. } => format!("Assertion failed: {message}"),
             Self::Unparsed { message, .. } => message.clone(),
         }
@@ -125,7 +131,8 @@ impl EvalError {
             .filter(|candidate| {
                 !crate::substitution::InstanceAbstraction::is_fresh_variable(candidate)
             });
-        let suggestion = find_similar(&name, candidates, 2).map(|s| s.into());
+        let suggestion = find_similar(&name, candidates, 2)
+            .map(|s| crate::substitution::InstanceAbstraction::written_variable(s).into());
         Self::UndefinedVar {
             name,
             suggestion,
@@ -183,6 +190,7 @@ impl EvalError {
             | Self::NotEnumerable { span: s, .. }
             | Self::Incomparable { span: s, .. }
             | Self::AssertionFailed { span: s, .. }
+            | Self::Undecided { span: s, .. }
             | Self::Unparsed { span: s, .. } => *s = Some(span),
         }
         self
@@ -198,6 +206,7 @@ impl EvalError {
             | Self::NotEnumerable { span, .. }
             | Self::Incomparable { span, .. }
             | Self::AssertionFailed { span, .. }
+            | Self::Undecided { span, .. }
             | Self::Unparsed { span, .. } => *span,
         }
     }
@@ -239,6 +248,7 @@ impl fmt::Display for EvalError {
             Self::EmptyChoose { .. } => write!(f, "CHOOSE found no matching value"),
             Self::DomainError { message, .. }
             | Self::Incomparable { message, .. }
+            | Self::Undecided { message, .. }
             | Self::Unparsed { message, .. } => write!(f, "{message}"),
             Self::AssertionFailed { message, .. } => write!(f, "Assertion failed: {message}"),
             Self::NotEnumerable { var, source, .. } => write!(
@@ -259,8 +269,8 @@ pub(crate) fn value_type_name(val: &Value) -> &'static str {
         Value::Int(_) => "Int",
         Value::Str(_) => "Str",
         Value::Model(_) => "ModelValue",
-        Value::Set(_) | Value::IntSet(_) => "Set",
-        Value::Fn(_) => "Function",
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => "Set",
+        Value::Fn(_) | Value::LazyFn(_) => "Function",
         Value::Record(_) => "Record",
         Value::Tuple(_) => "Sequence",
     }

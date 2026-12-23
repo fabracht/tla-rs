@@ -109,7 +109,7 @@ The boolean toggles `allow_deadlock` and `check_liveness` are `Option<bool>` —
 | `max_states`, `max_depth`, `max_seconds` | Budgets (required, no defaults). |
 | `allow_deadlock`, `check_liveness` | Optional booleans; omit to defer to the cfg. |
 | `symmetry` | Name of a set constant of model values to reduce by symmetry. |
-| `symbolic_integers` | Optional boolean, as cfg `SYMBOLIC_INTEGERS`: `Nat`/`Int` become infinite sets that cannot be enumerated, instead of being enumerated as `0..100` / `-100..100` (membership is exact either way). |
+| `symbolic_integers` | Optional boolean, as cfg `SYMBOLIC_INTEGERS`: enumerating `Nat` or `Int` is an error, where by default the elements in `0..100` or `-100..100` stand for the set, with a warning. Membership is exact either way. |
 | `state_constraint` | Inline constraint expression (above). |
 | `count_satisfying` | Names of zero-argument boolean definitions to evaluate on every reachable state; counts come back in `stats.property_stats` as `{name, satisfied, violated, errors}`. |
 | `continue_on_violation` | Default `false`. When `true`, invariant violations (and violations of a `PROPERTY`'s `[][A]_v` parts) are counted instead of ending the run: when the search otherwise ends normally, the status is `invariant_violation` (or `property_violation` when only `PROPERTY` parts were violated), the status the CLI's `--continue --json` reports, with the first recorded invariant violation's trace (or, when no invariant was violated, the first recorded `PROPERTY` violation's), the `properties_checked`, and the counts in `stats.violations` (`{kind, name, count}`) and `stats.violation_count`. A later deadlock, limit, error or liveness violation is reported instead. |

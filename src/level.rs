@@ -146,7 +146,6 @@ impl<'a> LevelAnalysis<'a> {
             | Expr::Intersect(l, r)
             | Expr::SetMinus(l, r)
             | Expr::Subset(l, r)
-            | Expr::ProperSubset(l, r)
             | Expr::Concat(l, r)
             | Expr::Append(l, r)
             | Expr::SetRange(l, r)

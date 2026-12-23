@@ -44,8 +44,14 @@ pub enum Token {
     At,
     Bang,
 
+    /// `/\` or its Unicode form, which also starts an item of a junction list.
     And,
+    /// `\/` or its Unicode form, which also starts an item of a junction list.
     Or,
+    /// `\land`, the infix operator only: as in SANY it is never a bullet.
+    Land,
+    /// `\lor`, the infix operator only: as in SANY it is never a bullet.
+    Lor,
     Not,
     Implies,
     Equiv,
@@ -59,9 +65,6 @@ pub enum Token {
     Intersect,
     SetMinus,
     Subseteq,
-    ProperSubset,
-    Supseteq,
-    ProperSupset,
     Times,
 
     Module,
@@ -246,6 +249,8 @@ impl std::fmt::Display for Token {
             Token::Bang => write!(f, "`!`"),
             Token::And => write!(f, "`/\\`"),
             Token::Or => write!(f, "`\\/`"),
+            Token::Land => write!(f, "`\\land`"),
+            Token::Lor => write!(f, "`\\lor`"),
             Token::Not => write!(f, "`~`"),
             Token::Implies => write!(f, "`=>`"),
             Token::Equiv => write!(f, "`<=>`"),
@@ -259,9 +264,6 @@ impl std::fmt::Display for Token {
             Token::Intersect => write!(f, "`\\intersect`"),
             Token::SetMinus => write!(f, "`\\`"),
             Token::Subseteq => write!(f, "`\\subseteq`"),
-            Token::ProperSubset => write!(f, "`\\subset`"),
-            Token::Supseteq => write!(f, "`\\supseteq`"),
-            Token::ProperSupset => write!(f, "`\\supset`"),
             Token::Times => write!(f, "`\\X`"),
             Token::Module => write!(f, "`MODULE`"),
             Token::Extends => write!(f, "`EXTENDS`"),
@@ -806,16 +808,13 @@ impl<'a> Lexer<'a> {
         Some(match *name {
             "leq" => Token::Le,
             "geq" => Token::Ge,
-            "land" => Token::And,
-            "lor" => Token::Or,
+            "land" => Token::Land,
+            "lor" => Token::Lor,
             "notin" => Token::NotIn,
             "in" => Token::In,
             "union" | "cup" => Token::Union,
             "intersect" | "cap" => Token::Intersect,
             "subseteq" => Token::Subseteq,
-            "subset" => Token::ProperSubset,
-            "supseteq" => Token::Supseteq,
-            "supset" => Token::ProperSupset,
             "times" | "X" => Token::Times,
             "oplus" => Token::BagAdd,
             "ominus" => Token::BagSub,
@@ -1049,13 +1048,13 @@ impl<'a> Lexer<'a> {
             return Ok(Token::Subseteq);
         }
         if self.consume("⊂") {
-            return Ok(Token::ProperSubset);
+            return Ok(Token::CustomOp("subset".into()));
         }
         if self.consume("⊇") {
-            return Ok(Token::Supseteq);
+            return Ok(Token::CustomOp("supseteq".into()));
         }
         if self.consume("⊃") {
-            return Ok(Token::ProperSupset);
+            return Ok(Token::CustomOp("supset".into()));
         }
         if self.consume("×") {
             return Ok(Token::Times);
