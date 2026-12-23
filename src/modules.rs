@@ -2471,6 +2471,7 @@ impl InstanceResolver {
                 return Ok(None);
             }
         };
+        let is_nested = module.nested.is_some();
         let (extends, instances, definitions, theorem_names, infix_symbols, defined_infix) = (
             module.extends.clone(),
             module.instances.clone(),
@@ -2634,6 +2635,18 @@ impl InstanceResolver {
                     .values()
                     .chain(inner.scoped.values())
                     .any(|(_, body)| abstraction.applies_to(body))
+            })
+            .map(|abstraction| match scope_vars {
+                Some(scope_vars)
+                    if is_nested && own_paths.is_empty() && extended_instances.is_empty() =>
+                {
+                    let used = used_variables(
+                        &module_vars,
+                        definitions.values().chain(inner.scoped.values()),
+                    );
+                    abstraction.with_used_variables(&used, substitutions, scope_vars)
+                }
+                _ => abstraction,
             });
         let substitute = || {
             (
@@ -2746,7 +2759,9 @@ fn definitions_abstraction(
     definitions: &DefinitionMap,
     instances: Vec<(Arc<str>, Expr)>,
 ) -> Option<InstanceAbstraction> {
-    InstanceAbstraction::new(
+    let used = (module.nested.is_some() && instances.is_empty())
+        .then(|| used_variables(&module.vars, definitions.values()));
+    let abstraction = InstanceAbstraction::new(
         &module.vars,
         &module.constants,
         substitutions,
@@ -2756,7 +2771,27 @@ fn definitions_abstraction(
             .iter()
             .map(|(key, definition)| (key.clone(), key.clone(), zero_arity_body(definition))),
         instances,
-    )
+    )?;
+    Some(match used {
+        Some(used) => abstraction.with_used_variables(&used, substitutions, scope_vars),
+        None => abstraction,
+    })
+}
+
+/// The ones of `vars` that `definitions` name, primed or not.
+fn used_variables<'a>(
+    vars: &[Arc<str>],
+    definitions: impl Iterator<Item = &'a (Vec<Arc<str>>, Arc<Expr>)> + Clone,
+) -> Vec<Arc<str>> {
+    vars.iter()
+        .filter(|var| {
+            let marker = [((*var).clone(), Expr::Lit(crate::ast::Value::Bool(true)))];
+            definitions.clone().any(|(params, body)| {
+                !params.contains(var) && substitute_expr(body, &marker) != **body
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// Each definition `links` import into a module that does not define the name

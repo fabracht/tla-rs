@@ -609,6 +609,27 @@ fn with_bound<T>(names: &[Arc<str>], body: impl FnOnce() -> T) -> T {
 /// that definition, and its body when it takes no parameter.
 pub type AbstractedDefinition = (Arc<str>, Arc<str>, Option<Arc<Expr>>);
 
+/// Whether `substitutions` keep each of `vars` or map it to a distinct variable of
+/// `scope_vars`.
+fn maps_to_distinct_variables(
+    vars: &[Arc<str>],
+    substitutions: &[(Arc<str>, Expr)],
+    scope_vars: &[Arc<str>],
+) -> bool {
+    let targets: Option<std::collections::BTreeSet<&Arc<str>>> = vars
+        .iter()
+        .map(
+            |var| match substitutions.iter().find(|(name, _)| name == var) {
+                None => Some(var),
+                Some((_, Expr::Var(name))) => Some(name),
+                Some(_) => None,
+            },
+        )
+        .map(|target| target.filter(|name| scope_vars.contains(name)))
+        .collect();
+    targets.is_some_and(|targets| targets.len() == vars.len())
+}
+
 impl InstanceAbstraction {
     /// The abstraction of the instance of a module with the variables
     /// `module_vars` and the constants `constants`, instanced with
@@ -637,19 +658,9 @@ impl InstanceAbstraction {
         definitions: impl IntoIterator<Item = AbstractedDefinition>,
         instances: Vec<(Arc<str>, Expr)>,
     ) -> Option<Self> {
-        let target = |var: &Arc<str>| match substitutions.iter().find(|(name, _)| name == var) {
-            None => Some(var.clone()),
-            Some((_, Expr::Var(name))) => Some(name.clone()),
-            Some(_) => None,
-        };
         if module_vars.is_empty() {
             return None;
         }
-        let targets: Option<std::collections::BTreeSet<Arc<str>>> = module_vars
-            .iter()
-            .map(|var| target(var).filter(|name| scope_vars.contains(name)))
-            .collect();
-        let renaming = targets.is_some_and(|targets| targets.len() == module_vars.len());
         let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
             .iter()
             .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
@@ -695,9 +706,25 @@ impl InstanceAbstraction {
         Some(Self {
             fresh,
             renames,
-            expands_fairness: !renaming,
+            expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
             bound: Vec::new(),
         })
+    }
+
+    /// This abstraction for a module nested in others, whose variables include
+    /// theirs: `used` are the ones its definitions name, and only these decide
+    /// whether fairness is expanded, so `y <- a` renames `y` in a module that sees
+    /// `a` and does not use it.
+    pub fn with_used_variables(
+        self,
+        used: &[Arc<str>],
+        substitutions: &[(Arc<str>, Expr)],
+        scope_vars: &[Arc<str>],
+    ) -> Self {
+        Self {
+            expands_fairness: !maps_to_distinct_variables(used, substitutions, scope_vars),
+            ..self
+        }
     }
 
     /// The renames of the module's variables and definitions, without those of

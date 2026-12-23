@@ -5375,7 +5375,9 @@ fn assert_fixtures_pass(directory: &str, cases: &[(&str, usize)]) {
 /// (`NestedExtended`), before a file of its name (`NestedBesideFile`), as a
 /// refinement (`NestedRefinement`), with a cfg replacement of a definition around
 /// it (`NestedReplaced`). Its declarations, `ASSUME`s and definitions are not
-/// those of the module around it (`NestedUnused`). TLC gives these state counts.
+/// those of the module around it (`NestedUnused`). TLC gives these state counts,
+/// except for a nested module only a `LET` instances (`NestedLetOnly`), which it
+/// rejects as defined twice.
 #[test]
 fn test_should_pass_nested_modules() {
     assert_fixtures_pass(
@@ -5389,8 +5391,34 @@ fn test_should_pass_nested_modules() {
             ("NestedReplaced", 3),
             ("NestedUnused", 3),
             ("NestedUnnamed", 1),
+            ("NestedLetOnly", 2),
         ],
     );
+}
+
+/// A nested module sees the variables around it, but one it does not use does not
+/// make `WITH y <- x` more than a renaming, so the legacy engine applies its
+/// fairness, of a named and of an unnamed instance. When the module uses `x`, its
+/// `ENABLED` binds `y` and `x` apart: TLC reports `Live` violated.
+#[test]
+fn test_fairness_of_a_nested_module() {
+    for config in ["NestedFairness", "NestedFairnessUnnamed"] {
+        for engine in ["tableau", "legacy"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_tla"))
+                .arg("test_cases/should_pass/nested_modules/NestedFairness.tla")
+                .arg("--config")
+                .arg(format!(
+                    "test_cases/should_pass/nested_modules/{config}.cfg"
+                ))
+                .args(["--liveness-engine", engine])
+                .output()
+                .expect("the tla binary runs");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{config}, {engine}: {stderr}");
+        }
+    }
+    let shared = tla_output("test_cases/should_violate/nested_modules/NestedFairnessShared.tla");
+    assert_eq!(shared.status.code(), Some(13));
 }
 
 /// A name that only a nested module defines or imports is not in scope in the
