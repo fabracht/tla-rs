@@ -324,17 +324,14 @@ impl Parser {
         }
 
         if !self.operator_overrides.is_empty() {
-            let rename = |expr: &Expr| self.rename_overridden(expr, &[]);
+            let rename = |expr: &Expr| self.rename_overridden(&[], expr).1;
             init = init.as_ref().map(rename);
             next = next.as_ref().map(rename);
             invariants = invariants.iter().map(rename).collect();
             let fn_definitions = self
                 .fn_definitions
                 .iter()
-                .map(|(name, (params, body))| {
-                    let body = self.rename_overridden(body, params);
-                    (name.clone(), (params.clone(), body))
-                })
+                .map(|(name, (params, body))| (name.clone(), self.rename_overridden(params, body)))
                 .collect();
             let definitions = self
                 .definitions
@@ -384,7 +381,7 @@ impl Parser {
 
         let temporal = self.behavior_conjuncts();
 
-        Ok(Spec {
+        let mut spec = Spec {
             vars: self.variables.clone(),
             constants: self.constants.clone(),
             extends,
@@ -421,7 +418,9 @@ impl Parser {
                 integer_division: self.integer_slash,
                 defined: self.slash_defined,
             },
-        })
+        };
+        crate::scopes::separate_names(&mut spec);
+        Ok(spec)
     }
 
     /// Defines each requested subexpression name whose base the module defines,

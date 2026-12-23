@@ -61,6 +61,8 @@ enum Binders {
         written: std::rc::Rc<BTreeMap<Arc<str>, Arc<str>>>,
         around: Vec<(Arc<str>, Arc<str>)>,
     },
+    /// Each by the name the separation gives for it.
+    Separate(std::rc::Rc<crate::scopes::Separation>),
 }
 
 thread_local! {
@@ -94,13 +96,18 @@ pub(crate) fn level_inside(name: &str) -> usize {
 }
 
 /// `name` as it was before [`Binders::Distinct`].
-fn name_without_level(name: &str) -> &str {
+pub(crate) fn name_without_level(name: &str) -> &str {
     name.split_once(LEVEL).map_or(name, |(name, _)| name)
+}
+
+/// `name`, one [`name_without_level`] gives, with the number `level`.
+pub(crate) fn name_at_level(name: &str, level: usize) -> Arc<str> {
+    format!("{name}{LEVEL}{level}").into()
 }
 
 /// Whether the name of a binder is one a module writes, which can be exchanged for
 /// another, rather than one the parser or an instance gives a meaning.
-fn is_exchangeable(name: &str) -> bool {
+pub(crate) fn is_exchangeable(name: &str) -> bool {
     is_identifier(name) && !name.ends_with('$')
 }
 
@@ -115,7 +122,7 @@ fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
                 .iter()
                 .enumerate()
                 .map(|(index, name)| match is_exchangeable(name) {
-                    true => format!("{}{LEVEL}{}", name_without_level(name), level + index).into(),
+                    true => name_at_level(name_without_level(name), level + index),
                     false => name.clone(),
                 })
                 .collect(),
@@ -133,20 +140,21 @@ fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
                 })
                 .collect(),
         ),
+        Binders::Separate(separation) => Some(separation.names(names, inside)),
     })
 }
 
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
 fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
     let enter = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
-        Binders::Kept => {}
+        Binders::Kept | Binders::Separate(_) => {}
         Binders::Distinct(level) => *level += names.len(),
         Binders::Written { around, .. } => {
             around.extend(names.iter().cloned().zip(new.iter().cloned()));
         }
     };
     let leave = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
-        Binders::Kept => {}
+        Binders::Kept | Binders::Separate(_) => {}
         Binders::Distinct(level) => *level -= names.len(),
         Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
     };
@@ -183,6 +191,18 @@ pub(crate) fn with_distinct_binders(
 ) -> (Vec<Arc<str>>, Expr) {
     naming_binders(Binders::Distinct(level), || {
         substitute_operator(params, body, subs)
+    })
+}
+
+/// The operator `params` `body` with the names `separation` gives its parameters, binders
+/// and `LET` operators.
+pub(crate) fn separated(
+    params: &[Arc<str>],
+    body: &Expr,
+    separation: std::rc::Rc<crate::scopes::Separation>,
+) -> (Vec<Arc<str>>, Expr) {
+    naming_binders(Binders::Separate(separation), || {
+        substitute_operator(params, body, &[])
     })
 }
 
@@ -432,7 +452,7 @@ pub fn apply_instance_substitutions(
 /// binder: a substitution of a parameter's name does not reach the body, and a
 /// parameter whose name a replacement uses is renamed to a fresh name first
 /// (`Op(y) == c + y` with `c <- y` becomes `Op(y$0) == y + y$0`).
-fn substitute_operator(
+pub(crate) fn substitute_operator(
     params: &[Arc<str>],
     body: &Expr,
     subs: &[(Arc<str>, Expr)],

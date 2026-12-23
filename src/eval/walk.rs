@@ -14,6 +14,7 @@
 //! The default engine; the legacy candidate-inference engine remains available
 //! for one release as an escape hatch (`TLA_ENGINE=inference`).
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -483,12 +484,13 @@ fn walk_inner(
         },
         Expr::FnCall(name, args) => match ctx.defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
+                let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
                 let bound = substitute_expr(body, &subs);
                 in_call(
                     Some(name),
-                    args,
+                    &args,
                     env,
                     run,
                     |env, run| match walks_primeless {
@@ -1238,6 +1240,41 @@ fn walk_qualified_call(
     in_call(None, &arguments, env, run, |env, run| {
         walk(&bound_body, cont, env, &sub_ctx, run)
     })
+}
+
+/// `args` of a call of the operator `name`, each that uses a `LET` operator defined around
+/// the call replaced by its value when `name` calls itself: the call can be inside an
+/// earlier call of `name`, and the body defines the `LET` operator again, with other values
+/// of the names it reads. An argument whose parameter the body primes, or that has no value
+/// here, stays an expression.
+fn arguments_of_recursion<'a>(
+    name: &Arc<str>,
+    params: &[Arc<str>],
+    body: &Expr,
+    args: &'a [Expr],
+    env: &mut Env,
+    defs: &Definitions,
+    run: &Run<'_>,
+) -> Cow<'a, [Expr]> {
+    let uses_local = |arg: &Expr| {
+        run.local_operators
+            .iter()
+            .any(|operator| super::ast_utils::mentions(arg, operator))
+    };
+    if !args.iter().any(uses_local) || !super::ast_utils::calls_itself(name, body, defs) {
+        return Cow::Borrowed(args);
+    }
+    let valued = args.iter().zip(params).map(|(arg, param)| {
+        let is_expression = !uses_local(arg)
+            || super::ast_utils::is_operator_reference(arg, env, defs)
+            || contains_prime_ref(arg, defs)
+            || super::ast_utils::reaches_primed(body, std::slice::from_ref(param), defs);
+        match is_expression {
+            true => arg.clone(),
+            false => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+        }
+    });
+    Cow::Owned(valued.collect())
 }
 
 /// The journal entry that opens the body of a called definition: the names a

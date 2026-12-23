@@ -120,22 +120,26 @@ impl Parser {
         self.override_here(name).is_some()
     }
 
-    /// Renames every unbound use of an operator the cfg replaces in this module to
-    /// its replacement.
-    pub(super) fn rename_overridden(&self, expr: &Expr, params: &[Arc<str>]) -> Expr {
+    /// The operator `params` `body` with every unbound use of an operator the cfg
+    /// replaces in this module renamed to its replacement, which no parameter or binder
+    /// around the use captures.
+    pub(super) fn rename_overridden(
+        &self,
+        params: &[Arc<str>],
+        body: &Expr,
+    ) -> (Vec<Arc<str>>, Expr) {
         let renames: Vec<(Arc<str>, Expr)> = self
             .operator_overrides
             .keys()
-            .filter(|name| !params.contains(name))
             .filter_map(|name| {
                 self.override_here(name)
                     .map(|replaced| (name.clone(), Expr::Var(replaced.target.clone())))
             })
             .collect();
         if renames.is_empty() {
-            expr.clone()
+            (params.to_vec(), body.clone())
         } else {
-            crate::substitution::substitute_expr(expr, &renames)
+            crate::substitution::substitute_operator(params, body, &renames)
         }
     }
 

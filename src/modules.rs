@@ -668,6 +668,7 @@ impl Default for ModuleRegistry {
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
     define_unselectable(spec);
+    crate::scopes::separate_names(spec);
     spec.forget_behavior_without_variables();
     Ok(())
 }
@@ -729,6 +730,7 @@ pub fn merge_root_declarations(
         sharing_module_parses(|| merge_reparsing(spec, spec_path, spec_path));
     if merged.is_ok() {
         define_unselectable(spec);
+        crate::scopes::separate_names(spec);
     }
     let slash_defined = spec.infix_symbols.contains("/");
     let warnings = reparse_warnings

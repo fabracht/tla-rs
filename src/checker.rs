@@ -1000,7 +1000,13 @@ pub fn prepare_spec(
         && let Some(spec_path) = spec_path
     {
         match resolve_spec_instances(spec, spec_path, quiet)? {
-            Ok((static_instances, param_instances, instance_vars)) => {
+            Ok((mut static_instances, mut param_instances, instance_vars)) => {
+                crate::scopes::separate_instances(
+                    spec,
+                    &defs,
+                    &mut static_instances,
+                    &mut param_instances,
+                );
                 let total = static_instances
                     .keys()
                     .chain(param_instances.keys())
