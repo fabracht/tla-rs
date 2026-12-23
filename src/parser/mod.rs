@@ -830,7 +830,7 @@ THEN x' = 1 ELSE x' = 2";
             "the parameter b is renamed away from the argument b"
         );
         assert!(
-            mentions("Q", "v$0"),
+            mentions("Q", "v$$"),
             "the parameter v is renamed away from the LAMBDA's v"
         );
     }
@@ -938,6 +938,256 @@ THEN x' = 1 ELSE x' = 2";
       \/ x' = 3
 \/ x' = 4";
         assert_eq!(disjuncts(&parse_expr(input).unwrap()), 4);
+    }
+
+    const RELATIONS: [&str; 26] = [
+        "=",
+        "#",
+        "<",
+        ">",
+        "<=",
+        ">=",
+        r"\in",
+        r"\notin",
+        r"\subseteq",
+        r"\subset",
+        r"\supseteq",
+        r"\supset",
+        r"\sqsubseteq",
+        r"\prec",
+        r"\preceq",
+        r"\succ",
+        r"\succeq",
+        r"\sim",
+        r"\approx",
+        r"\cong",
+        "|-",
+        "-|",
+        "|=",
+        "=|",
+        "::=",
+        ":=",
+    ];
+
+    const LAYOUTS: [&str; 7] = [
+        "@",
+        r"/\ @",
+        "/\\ p\n/\\ @",
+        "/\\ p\n/\\ \\/ q\n   \\/ @\n/\\ s",
+        "( /\\ p\n  /\\ @ )",
+        "( \\/ @\n  \\/ p )",
+        "{ y \\in S : /\\ p\n            /\\ @ }",
+    ];
+
+    #[test]
+    fn a_chain_of_two_relations_is_a_precedence_conflict_in_every_layout() {
+        for first in RELATIONS {
+            for second in RELATIONS {
+                for layout in LAYOUTS {
+                    let on_one_line = layout.replace('@', &format!("a {first} b {second} c"));
+                    let indent = " ".repeat(20);
+                    let continued =
+                        layout.replace('@', &format!("a {first} b\n{indent}{second} c"));
+                    for source in [on_one_line, continued] {
+                        let Err(error) = parse_expr(&source) else {
+                            panic!("{source} is accepted");
+                        };
+                        assert_eq!(
+                            error.message,
+                            format!(
+                                "precedence conflict between `{first}` and `{second}`: parenthesize"
+                            ),
+                            "{source}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_relation_takes_a_whole_negation_as_its_right_operand() {
+        for layout in ["a = ~b = c", "/\\ a = ~b = c", "/\\ a = ~b\n      = c"] {
+            let Expr::Eq(left, right) = parse_expr(layout).unwrap() else {
+                panic!("{layout}: expected a = (~(b = c))");
+            };
+            assert!(matches!(left.as_ref(), Expr::Var(_)), "{layout}: {left:?}");
+            let Expr::Not(negated) = right.as_ref() else {
+                panic!("{layout}: expected a negation, got {right:?}");
+            };
+            assert!(matches!(negated.as_ref(), Expr::Eq(..)), "{negated:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_that_stops_before_an_operator_is_an_error_at_the_operator() {
+        for operator in ["$", "|"] {
+            for source in [
+                format!("/\\ x {operator} y"),
+                format!("/\\ p\n/\\ x {operator} y"),
+                format!("/\\ p\n/\\ x\n   {operator} y"),
+                format!("( \\/ p\n  \\/ x {operator} y )"),
+            ] {
+                let error = parse_expr(&source).unwrap_err();
+                assert_eq!(
+                    error.message,
+                    format!("unexpected `{operator}`"),
+                    "{source}"
+                );
+                assert_eq!(
+                    error.expected.as_deref(),
+                    Some("the end of the junction list item"),
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deeply_nested_lists_and_parentheses_do_not_overflow_the_stack() {
+        let lists = format!("{}TRUE", r"/\ \/ ".repeat(500));
+        assert!(parse_expr(&lists).is_ok());
+        let parentheses = format!("{}TRUE{}", "(".repeat(1000), ")".repeat(1000));
+        assert!(parse_expr(&parentheses).is_ok());
+    }
+
+    /// The tree is leaked: dropping one this deep recurses, which the 2 MiB stack
+    /// of a test thread does not hold in a debug build, and only parsing is tested.
+    fn parses_without_dropping(source: &str) -> bool {
+        parse_expr(source).map(std::mem::forget).is_ok()
+    }
+
+    #[test]
+    fn long_chains_of_each_prefix_operator_do_not_overflow_the_stack() {
+        for operator in [
+            "~", "- ", "[]", "<>", "ENABLED ", "SUBSET ", "UNION ", "DOMAIN ",
+        ] {
+            let chain = format!("{}x", operator.repeat(20_000));
+            assert!(parses_without_dropping(&chain), "{operator}");
+        }
+        let mixed = format!("{}x", "~[]<>ENABLED ".repeat(5_000));
+        assert!(parses_without_dropping(&mixed));
+    }
+
+    fn parse_error_at(source: &str) -> (String, usize) {
+        let error = parse_expr(source).expect_err(source);
+        let start = error.span.expect("a span").start;
+        (error.message, start as usize)
+    }
+
+    #[test]
+    fn a_junction_list_item_without_an_expression_is_reported_at_its_bullet() {
+        for (source, bullet) in [
+            ("/\\ a\n/\\\nQ == b", 5),
+            ("/\\ a\n/\\\n   Q == b", 5),
+            ("/\\ a\n/\\", 5),
+            ("/\\\n/\\ b", 0),
+            ("/\\ a\n/\\\n/\\ b", 5),
+            ("( /\\ a\n  /\\ )", 9),
+            ("IF /\\ a\n   /\\ THEN b ELSE c", 11),
+            ("LET k == /\\ IN k", 9),
+        ] {
+            assert_eq!(
+                parse_error_at(source),
+                (
+                    "the junction list item of this bullet is empty".to_string(),
+                    bullet
+                ),
+                "{source}"
+            );
+        }
+        assert_eq!(
+            parse_error_at("/\\ \\in a"),
+            ("unexpected `\\in`".to_string(), 3)
+        );
+        assert!(parse_expr("/\\ a\n/\\\n   b").is_ok());
+        assert!(parse_expr("/\\ a\n/\\\n   /\\ b").is_ok());
+    }
+
+    #[test]
+    fn a_bang_at_or_left_of_the_bullet_is_a_column_error() {
+        for (source, bang) in [
+            ("/\\ b\n/\\ I\n!Q(a)", 10),
+            ("  /\\ I\n !Q(a)", 8),
+            ("/\\ I\n!Q", 5),
+        ] {
+            assert_eq!(
+                parse_error_at(source),
+                (
+                    "`!` is not indented past the bullet of the junction list item it belongs to"
+                        .to_string(),
+                    bang
+                ),
+                "{source}"
+            );
+        }
+        assert!(parse_expr("/\\ b\n/\\ I\n   !Q(a)").is_ok());
+    }
+
+    /// `\land` and `\lor` join two expressions and never start an item, so at the
+    /// column of the bullets they apply to the whole list, as any other operator.
+    #[test]
+    fn keyword_junctions_are_infix_only() {
+        for (source, meaning) in [
+            ("/\\ a\n\\land b\n= c", "(/\\ a) /\\ (b = c)"),
+            ("/\\ a\n/\\ b\n\\land c => d", "((a /\\ b) /\\ c) => d"),
+            ("\\/ a\n\\/ b\n\\lor c = d", "(a \\/ b) \\/ (c = d)"),
+            ("/\\ a\n/\\ b\n\\lor c", "(a /\\ b) \\/ c"),
+            ("/\\ a\n   \\land b\n/\\ c", "(a /\\ b) /\\ c"),
+            ("a \\land b = c", "a /\\ (b = c)"),
+            ("\\land(a, b)", "a /\\ b"),
+            ("/\\ \\lor(a, b)\n/\\ c", "(a \\/ b) /\\ c"),
+        ] {
+            assert_eq!(
+                format!("{:?}", parse_expr(source).expect(source)),
+                format!("{:?}", parse_expr(meaning).expect(meaning)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_junctions_are_bullets_as_the_ascii_ones() {
+        for (source, meaning) in [
+            ("∧ a\n∧ b\n= c", "(a /\\ b) = c"),
+            ("/\\ a\n∧ b\n= c", "(a /\\ b) = c"),
+            ("∨ a\n\\/ b\n= c", "(a \\/ b) = c"),
+        ] {
+            assert_eq!(
+                format!("{:?}", parse_expr(source).expect(source)),
+                format!("{:?}", parse_expr(meaning).expect(meaning)),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_junction_list_does_not_start_with_a_keyword_junction() {
+        for (source, message, at) in [
+            ("\\land a\n\\land b", "unexpected `\\land`", 0),
+            ("(\\lor a)", "unexpected `\\lor`", 1),
+            ("a = \\land b", "unexpected `\\land`", 4),
+            ("/\\ \\lor a", "unexpected `\\lor`", 3),
+        ] {
+            assert_eq!(
+                parse_error_at(source),
+                (message.to_string(), at),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_label_of_a_list_labels_its_item() {
+        let Expr::Or(first, second) = parse_expr("\\/ l1 :: a\n\\/ l2 :: b").unwrap() else {
+            panic!("expected a two-item list");
+        };
+        for (item, label) in [(first, "l1"), (second, "l2")] {
+            assert!(
+                matches!(item.as_ref(), Expr::LabeledAction(name, _) if name.as_ref() == label),
+                "got {item:?}"
+            );
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::ast::Expr;
-use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, expr_references};
+use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, mentions};
 
 /// A `$`-suffixed name derived from `base` that no `clashes` predicate rejects.
 /// The `$` cannot appear in a source identifier, so a name that also avoids every
@@ -15,6 +15,347 @@ pub(crate) fn fresh_name(base: &Arc<str>, clashes: impl Fn(&Arc<str>) -> bool) -
             return cand;
         }
         i += 1;
+    }
+}
+
+/// Whether `expr` names `operator`, directly or through the definitions of `scope`.
+fn reaches_operator(expr: &Expr, operator: &Arc<str>, scope: &Definitions) -> bool {
+    crate::eval::refers_through_definitions(
+        expr,
+        scope,
+        &|e| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator),
+    )
+}
+
+/// Whether a `LET` operator's `name` is an identifier, which [`reaches_operator`] finds,
+/// rather than an infix operator or the alias of an instance.
+fn is_identifier(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && !crate::ast::is_let_instance_alias(name)
+}
+
+/// `LET operator == binding IN body`, or `body` alone when it does not use `operator`,
+/// directly or through the definitions of `scope`.
+pub(crate) fn bind_let_operator(
+    operator: &Arc<str>,
+    binding: &Expr,
+    body: Expr,
+    scope: &Definitions,
+) -> Expr {
+    if is_identifier(operator) && !reaches_operator(&body, operator, scope) {
+        return body;
+    }
+    Expr::Let(operator.clone(), Box::new(binding.clone()), Box::new(body))
+}
+
+/// What the binders of an expression are named while it is substituted into.
+enum Binders {
+    /// As they are, unless a replacement refers to the name.
+    Kept,
+    /// Each by a name of its own: the name as written and how many binders are around it,
+    /// counted from the number here, so no binder has the name of one it is inside of.
+    Distinct(usize),
+    /// Each by the name `written` gives for it, unless one of the binders `around`, given by
+    /// the name before and after, has it and is used inside.
+    Written {
+        written: std::rc::Rc<BTreeMap<Arc<str>, Arc<str>>>,
+        around: Vec<(Arc<str>, Arc<str>)>,
+    },
+}
+
+thread_local! {
+    static BINDERS: std::cell::RefCell<Binders> = const { std::cell::RefCell::new(Binders::Kept) };
+}
+
+/// Restores the way binders were named before [`naming_binders`] when dropped.
+struct RestoreBinders(Binders);
+
+impl Drop for RestoreBinders {
+    fn drop(&mut self) {
+        let previous = std::mem::replace(&mut self.0, Binders::Kept);
+        BINDERS.with(|cell| *cell.borrow_mut() = previous);
+    }
+}
+
+fn naming_binders<T>(binders: Binders, body: impl FnOnce() -> T) -> T {
+    let _restore = RestoreBinders(BINDERS.with(|cell| cell.replace(binders)));
+    body()
+}
+
+/// What separates the name as written from the number in a name of
+/// [`Binders::Distinct`].
+const LEVEL: &str = "$$";
+
+/// The number of binders that must be counted before a binder inside the one of `name`.
+pub(crate) fn level_inside(name: &str) -> usize {
+    name.rsplit_once(LEVEL)
+        .and_then(|(_, level)| level.parse::<usize>().ok())
+        .map_or(0, |level| level + 1)
+}
+
+/// `name` as it was before [`Binders::Distinct`].
+fn name_without_level(name: &str) -> &str {
+    name.split_once(LEVEL).map_or(name, |(name, _)| name)
+}
+
+/// Whether the name of a binder is one a module writes, which can be exchanged for
+/// another, rather than one the parser or an instance gives a meaning.
+fn is_exchangeable(name: &str) -> bool {
+    is_identifier(name) && !name.ends_with('$')
+}
+
+/// The names to give the binders of `names`, which are in one scope, when their naming
+/// does not depend on what is substituted; `None` when they are [`Binders::Kept`]. `inside`
+/// is what the scope holds.
+fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
+    BINDERS.with(|cell| match &*cell.borrow() {
+        Binders::Kept => None,
+        Binders::Distinct(level) => Some(
+            names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| match is_exchangeable(name) {
+                    true => format!("{}{LEVEL}{}", name_without_level(name), level + index).into(),
+                    false => name.clone(),
+                })
+                .collect(),
+        ),
+        Binders::Written { written, around } => Some(
+            names
+                .iter()
+                .map(|name| {
+                    let is_free = |name: &&Arc<str>| {
+                        !around.iter().any(|(old, new)| {
+                            new == *name && inside.iter().any(|expr| mentions(expr, old))
+                        })
+                    };
+                    written.get(name).filter(is_free).unwrap_or(name).clone()
+                })
+                .collect(),
+        ),
+    })
+}
+
+/// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
+fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
+    let enter = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
+        Binders::Kept => {}
+        Binders::Distinct(level) => *level += names.len(),
+        Binders::Written { around, .. } => {
+            around.extend(names.iter().cloned().zip(new.iter().cloned()));
+        }
+    };
+    let leave = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
+        Binders::Kept => {}
+        Binders::Distinct(level) => *level -= names.len(),
+        Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
+    };
+    BINDERS.with(enter);
+    let result = body();
+    BINDERS.with(leave);
+    result
+}
+
+/// `subs`, none of which replaces one of `names`, with each of `names` replaced by the
+/// name at its place in `new`.
+fn with_names(
+    subs: &[(Arc<str>, Expr)],
+    names: &[Arc<str>],
+    new: &[Arc<str>],
+) -> Vec<(Arc<str>, Expr)> {
+    let renamed = names.iter().zip(new).filter(|(name, new)| name != new);
+    subs.iter()
+        .cloned()
+        .chain(renamed.map(|(name, new)| (name.clone(), Expr::Var(new.clone()))))
+        .collect()
+}
+
+/// The operator `params` `body` with `subs` applied to its body, and each of its
+/// parameters, binders and `LET` operators under a name of its own. `level` is at least
+/// [`level_inside`] each name of that kind that `subs` refers to, so nothing is captured,
+/// neither a name a replacement uses nor one it reaches through the definition of an
+/// operator it names.
+pub(crate) fn with_distinct_binders(
+    params: &[Arc<str>],
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+    level: usize,
+) -> (Vec<Arc<str>>, Expr) {
+    naming_binders(Binders::Distinct(level), || {
+        substitute_operator(params, body, subs)
+    })
+}
+
+/// `expr` with the names [`with_distinct_binders`] gave put back as they were written,
+/// except where a binder of the same name is used inside, `is_defined` holds for the name, an instance has a variable of that name, or a `LET` operator reads it: that operator can be passed to another, whose
+/// binders its definition would then be read inside of.
+pub(crate) fn with_written_binders(expr: &Expr, is_defined: &dyn Fn(&Arc<str>) -> bool) -> Expr {
+    let read_by_operators = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let instance_variables = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    crate::eval::refers_through_definitions(expr, &Definitions::new(), &|e| {
+        if let Expr::Let(name, binding, _) = e
+            && let Some((params, body)) = crate::eval::parameterized_let_op(binding)
+        {
+            let bound = crate::eval::binder_names(body);
+            let mut read = crate::eval::names_in(body);
+            read.retain(|name| !params.contains(name) && !bound.contains(name));
+            if read.contains(name) {
+                read_by_operators.borrow_mut().insert(name.clone());
+            }
+            read_by_operators.borrow_mut().append(&mut read);
+        }
+        if let Expr::InstanceEnabled(bindings, _) = e {
+            let names = bindings.iter().map(|(name, _)| name.clone());
+            instance_variables.borrow_mut().extend(names);
+        }
+        false
+    });
+    let read_by_operators = read_by_operators.into_inner();
+    let instance_variables = instance_variables.into_inner();
+    let written = crate::eval::binder_names(expr)
+        .into_iter()
+        .filter(|name| !read_by_operators.contains(name))
+        .filter_map(|name| {
+            let written: Arc<str> = name_without_level(&name).into();
+            let is_free = !is_defined(&written) && !instance_variables.contains(&written);
+            (written != name && is_free).then_some((name, written))
+        })
+        .collect();
+    let binders = Binders::Written {
+        written: std::rc::Rc::new(written),
+        around: Vec::new(),
+    };
+    naming_binders(binders, || substitute_expr(expr, &[]))
+}
+
+/// What the names of `LET` operators that are used before they are defined hold, before
+/// what tells their `LET` apart. As no other operator has such a name, one an earlier
+/// definition uses is known to be the later operator and not one outside the `LET`.
+const FORWARD: &str = "$rec";
+
+/// The definitions of a `LET` with a new name for each operator of `recursive` when one is
+/// used before it is defined; `id` tells the `LET`s of a module apart.
+pub(crate) fn naming_forward_uses(
+    bindings: Vec<(Arc<str>, Expr)>,
+    body: Expr,
+    recursive: &[Arc<str>],
+    id: usize,
+) -> (Vec<(Arc<str>, Expr)>, Expr) {
+    let is_operator = |binding: &Expr| crate::eval::parameterized_let_op(binding).is_some();
+    let forward = bindings.iter().enumerate().any(|(index, (_, earlier))| {
+        bindings[index + 1..].iter().any(|(name, later)| {
+            recursive.contains(name) && is_operator(later) && mentions(earlier, name)
+        })
+    });
+    if !forward {
+        return (bindings, body);
+    }
+    let named = |name: &Arc<str>| -> Arc<str> { format!("{name}{FORWARD}{id}").into() };
+    let renames: Vec<(Arc<str>, Expr)> = bindings
+        .iter()
+        .filter(|(name, binding)| recursive.contains(name) && is_operator(binding))
+        .map(|(name, _)| (name.clone(), Expr::Var(named(name))))
+        .collect();
+    let body = substitute_expr(&body, &renames);
+    let bindings = bindings
+        .into_iter()
+        .map(|(name, binding)| {
+            let renamed = renames.iter().any(|(old, _)| *old == name);
+            let binding = substitute_expr(&binding, &renames);
+            (if renamed { named(&name) } else { name }, binding)
+        })
+        .collect();
+    (bindings, body)
+}
+
+/// The operators of the `LET`s `expr` starts with that the definition of the first, `name`,
+/// can use: itself, and those of its own `LET` when they are used before they are defined.
+fn defined_with(name: &Arc<str>, expr: &Expr) -> Vec<Arc<str>> {
+    let mut names = vec![name.clone()];
+    let Some((_, id)) = name.rsplit_once(FORWARD) else {
+        return names;
+    };
+    let id = name_without_level(id);
+    let mut rest = expr;
+    while let Expr::Let(other, _, body) = rest {
+        let same = |(_, other): (&str, &str)| name_without_level(other) == id;
+        if other.rsplit_once(FORWARD).is_some_and(same) {
+            if names.contains(other) {
+                break;
+            }
+            names.push(other.clone());
+        }
+        rest = body;
+    }
+    names
+}
+
+/// `LET name == binding IN body`, `name` an operator with parameters, with `subs` applied.
+/// `defined` holds the operators of the enclosing `LET`s whose definitions are still to
+/// come, which already have their new names, and those names.
+fn substitute_let_operator(
+    (name, binding, body): (&Arc<str>, &Expr, &Expr),
+    subs: &[(Arc<str>, Expr)],
+    defined: &[(Arc<str>, Arc<str>)],
+) -> Expr {
+    if let Some((_, new)) = defined.iter().find(|(old, _)| old == name) {
+        let later: Vec<_> = defined.iter().filter(|(o, _)| o != name).cloned().collect();
+        return Expr::Let(
+            new.clone(),
+            Box::new(substitute_expr(binding, subs)),
+            Box::new(substitute_let_body(body, subs, &later)),
+        );
+    }
+    let names = defined_with(name, body);
+    let visible: Vec<(Arc<str>, Expr)> = subs
+        .iter()
+        .filter(|(target, _)| !names.contains(target))
+        .cloned()
+        .collect();
+    let new = names_for(&names, &[binding, body]).unwrap_or_else(|| {
+        let replaced = |name: &Arc<str>| visible.iter().any(|(_, r)| mentions(r, name));
+        names
+            .iter()
+            .map(|name| match replaced(name) {
+                true => fresh_name(name, |candidate| {
+                    replaced(candidate)
+                        || names.contains(candidate)
+                        || visible.iter().any(|(target, _)| target == candidate)
+                        || mentions(binding, candidate)
+                        || mentions(body, candidate)
+                }),
+                false => name.clone(),
+            })
+            .collect()
+    });
+    let inner = with_names(&visible, &names, &new);
+    let later: Vec<_> = names.iter().cloned().zip(new.iter().cloned()).collect();
+    with_bound(&names, || {
+        inside_binders(&names, &new, || {
+            Expr::Let(
+                new[0].clone(),
+                Box::new(substitute_expr(binding, &inner)),
+                Box::new(substitute_let_body(body, &inner, &later[1..])),
+            )
+        })
+    })
+}
+
+/// `body` of a `LET` with `subs` applied; `defined` as in [`substitute_let_operator`].
+fn substitute_let_body(
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+    defined: &[(Arc<str>, Arc<str>)],
+) -> Expr {
+    match body {
+        Expr::Let(name, binding, body)
+            if !defined.is_empty() && crate::eval::parameterized_let_op(binding).is_some() =>
+        {
+            stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+                substitute_let_operator((name, binding, body), subs, defined)
+            })
+        }
+        _ => substitute_expr(body, subs),
     }
 }
 
@@ -35,14 +376,17 @@ fn substitute_bound_body(
     body: &Expr,
     subs: &[(Arc<str>, Expr)],
 ) -> (Arc<str>, Expr) {
-    if !subs.iter().any(|(_, repl)| expr_references(repl, var)) {
+    let names = std::slice::from_ref(var);
+    if let Some(new) = names_for(names, &[body]) {
+        let subs = with_names(subs, names, &new);
+        let body = inside_binders(names, &new, || substitute_expr(body, &subs));
+        return (new[0].clone(), body);
+    }
+    if !subs.iter().any(|(_, repl)| mentions(repl, var)) {
         return (var.clone(), substitute_expr(body, subs));
     }
     let fresh = fresh_name(var, |cand| {
-        expr_references(body, cand)
-            || subs
-                .iter()
-                .any(|(p, r)| p == cand || expr_references(r, cand))
+        mentions(body, cand) || subs.iter().any(|(p, r)| p == cand || mentions(r, cand))
     });
     let renamed = substitute_expr(body, &[(var.clone(), Expr::Var(fresh.clone()))]);
     (fresh, substitute_expr(&renamed, subs))
@@ -106,19 +450,22 @@ fn substitute_operator_body(
         .filter(|(target, _)| !params.contains(target))
         .cloned()
         .collect();
+    if let Some(new) = names_for(params, &[body]) {
+        let subs = with_names(&free, params, &new);
+        let body = inside_binders(params, &new, || substitute_expr(body, &subs));
+        return (new, body);
+    }
     let mut body = body.clone();
     let mut renamed = Vec::with_capacity(params.len());
     for param in params {
-        if !free.iter().any(|(_, repl)| expr_references(repl, param)) {
+        if !free.iter().any(|(_, repl)| mentions(repl, param)) {
             renamed.push(param.clone());
             continue;
         }
         let fresh = fresh_name(param, |cand| {
-            expr_references(&body, cand)
+            mentions(&body, cand)
                 || params.contains(cand)
-                || free
-                    .iter()
-                    .any(|(p, r)| p == cand || expr_references(r, cand))
+                || free.iter().any(|(p, r)| p == cand || mentions(r, cand))
         });
         body = substitute_expr(&body, &[(param.clone(), Expr::Var(fresh.clone()))]);
         renamed.push(fresh);
@@ -165,16 +512,14 @@ fn substitute_instance_enabled(
     let mut action = action.clone();
     let mut names = Vec::with_capacity(bindings.len());
     for (name, _) in bindings {
-        if !free.iter().any(|(_, repl)| expr_references(repl, name)) {
+        if !free.iter().any(|(_, repl)| mentions(repl, name)) {
             names.push(name.clone());
             continue;
         }
         let fresh = fresh_name(name, |cand| {
-            expr_references(&action, cand)
+            mentions(&action, cand)
                 || bindings.iter().any(|(other, _)| other == cand)
-                || free
-                    .iter()
-                    .any(|(p, r)| p == cand || expr_references(r, cand))
+                || free.iter().any(|(p, r)| p == cand || mentions(r, cand))
         });
         action = substitute_expr(&action, &[(name.clone(), Expr::Var(fresh.clone()))]);
         names.push(fresh);
@@ -497,7 +842,8 @@ impl InstanceAbstraction {
 
     /// `name`, a variable name with any primes, as written in its module: a
     /// fresh name [`InstanceAbstraction::fresh_variable`] gives is shown as the
-    /// module variable it stands for.
+    /// module variable it stands for, and one a substitution gives a bound name as
+    /// the bound name.
     pub fn written_variable(name: &str) -> std::borrow::Cow<'_, str> {
         let base = name.trim_end_matches('\'');
         let primes = &name[base.len()..];
@@ -505,6 +851,9 @@ impl InstanceAbstraction {
             Some(fresh) if Self::is_fresh_variable(base) => {
                 let var = fresh.rsplit_once('!').map_or(fresh, |(_, var)| var);
                 std::borrow::Cow::Owned(format!("{var}{primes}"))
+            }
+            _ if !base.contains('!') && base.find('$').is_some_and(|at| at > 0) => {
+                std::borrow::Cow::Owned(format!("{}{primes}", crate::ast::written_name(base)))
             }
             _ => std::borrow::Cow::Borrowed(name),
         }
@@ -783,7 +1132,6 @@ impl PrimeDistribution<'_> {
             Intersect(l, r) => Intersect(un(l, bound), un(r, bound)),
             SetMinus(l, r) => SetMinus(un(l, bound), un(r, bound)),
             Subset(l, r) => Subset(un(l, bound), un(r, bound)),
-            ProperSubset(l, r) => ProperSubset(un(l, bound), un(r, bound)),
             FnApp(l, r) => FnApp(un(l, bound), un(r, bound)),
             FnMerge(l, r) => FnMerge(un(l, bound), un(r, bound)),
             SingleFn(l, r) => SingleFn(un(l, bound), un(r, bound)),
@@ -968,7 +1316,7 @@ pub(crate) fn primed_call(expr: &Expr) -> Option<&Expr> {
 fn reads_in_next_state(expr: &Expr, names: &[Arc<str>]) -> bool {
     crate::eval::refers_through_definitions(expr, &Definitions::new(), &|node| {
         primed_operand(node)
-            .is_some_and(|operator| names.iter().any(|name| expr_references(operator, name)))
+            .is_some_and(|operator| names.iter().any(|name| mentions(operator, name)))
     })
 }
 
@@ -1160,10 +1508,6 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(l, subs)),
             Box::new(substitute_expr(r, subs)),
         ),
-        Expr::ProperSubset(l, r) => Expr::ProperSubset(
-            Box::new(substitute_expr(l, subs)),
-            Box::new(substitute_expr(r, subs)),
-        ),
         Expr::Powerset(e) => Expr::Powerset(Box::new(substitute_expr(e, subs))),
         Expr::Cardinality(e) => Expr::Cardinality(Box::new(substitute_expr(e, subs))),
         Expr::IsFiniteSet(e) => Expr::IsFiniteSet(Box::new(substitute_expr(e, subs))),
@@ -1238,16 +1582,21 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 .filter(|(p, _)| !params.contains(p))
                 .cloned()
                 .collect();
+            if let Some(new) = names_for(params, &[body]) {
+                let subs = with_names(&filtered_subs, params, &new);
+                let body = inside_binders(params, &new, || substitute_expr(body, &subs));
+                return Expr::Lambda(new, Box::new(body));
+            }
             let mut renames: Vec<(Arc<str>, Expr)> = Vec::new();
             let mut new_params: Vec<Arc<str>> = Vec::with_capacity(params.len());
             for prm in params {
-                if filtered_subs.iter().any(|(_, r)| expr_references(r, prm)) {
+                if filtered_subs.iter().any(|(_, r)| mentions(r, prm)) {
                     let fresh = fresh_name(prm, |cand| {
-                        expr_references(body, cand)
+                        mentions(body, cand)
                             || new_params.contains(cand)
                             || filtered_subs
                                 .iter()
-                                .any(|(p, r)| p == cand || expr_references(r, cand))
+                                .any(|(p, r)| p == cand || mentions(r, cand))
                     });
                     renames.push((prm.clone(), Expr::Var(fresh.clone())));
                     new_params.push(fresh);
@@ -1375,8 +1724,20 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             )
         }
         Expr::Let(var, binding, body) => {
-            let binding = substitute_expr(binding, subs);
+            if crate::eval::parameterized_let_op(binding).is_some() {
+                return substitute_let_operator((var, binding, body), subs, &[]);
+            }
             let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            if matches!(**binding, Expr::FnDef(..)) {
+                let inside = Expr::TupleLit(vec![(**binding).clone(), (**body).clone()]);
+                if let (nvar, Expr::TupleLit(parts)) =
+                    substitute_bound(var, &inside, &filtered_subs)
+                    && let [nbinding, nbody] = parts.as_slice()
+                {
+                    return Expr::Let(nvar, Box::new(nbinding.clone()), Box::new(nbody.clone()));
+                }
+            }
+            let binding = substitute_expr(binding, subs);
             if matches!(binding, Expr::Lambda(_, _)) {
                 let mut with_operator = filtered_subs;
                 with_operator.push((var.clone(), binding));
@@ -1385,6 +1746,13 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 });
             }
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
+            if matches!(binding, Expr::FnDef(..)) && mentions(&binding, &nvar) {
+                let fresh = fresh_name(&nvar, |candidate| {
+                    mentions(&binding, candidate) || mentions(&nbody, candidate)
+                });
+                let nbody = substitute_expr(&nbody, &[(nvar, Expr::Var(fresh.clone()))]);
+                return Expr::Let(fresh, Box::new(binding), Box::new(nbody));
+            }
             Expr::Let(nvar, Box::new(binding), Box::new(nbody))
         }
         Expr::Case(branches) => Expr::Case(
@@ -1540,6 +1908,70 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 mod tests {
     use super::*;
     use crate::ast::Value;
+
+    #[test]
+    fn a_recursive_function_of_a_let_is_renamed_whole() {
+        let function = |name: &str, body: &str| {
+            let applied =
+                |argument| Expr::FnApp(Box::new(Expr::Var(var(name))), Box::new(argument));
+            let sum =
+                |argument| Expr::Add(Box::new(applied(argument)), Box::new(Expr::Var(var(body))));
+            Expr::Let(
+                var(name),
+                Box::new(Expr::FnDef(
+                    var("i"),
+                    Box::new(Expr::Var(var("S"))),
+                    Box::new(sum(Expr::Var(var("i")))),
+                )),
+                Box::new(sum(lit_int(1))),
+            )
+        };
+        assert_eq!(
+            substitute_expr(&function("F", "n"), &[(var("n"), Expr::Var(var("F")))]),
+            function("F$0", "F")
+        );
+    }
+
+    #[test]
+    fn a_value_replaced_by_a_function_that_mentions_its_name_is_not_made_recursive() {
+        let applied = |name: &str| {
+            Expr::FnApp(
+                Box::new(Expr::Var(var(name))),
+                Box::new(Expr::Var(var("i"))),
+            )
+        };
+        let bound = |name: &str, value: &Expr| {
+            Expr::Let(var(name), Box::new(value.clone()), Box::new(applied(name)))
+        };
+        let function = Expr::FnDef(
+            var("i"),
+            Box::new(Expr::Var(var("S"))),
+            Box::new(applied("f")),
+        );
+        let subs = [(var("f"), function.clone())];
+        assert_eq!(
+            substitute_expr(&bound("f", &Expr::Var(var("f"))), &subs),
+            bound("f$0", &function)
+        );
+    }
+
+    #[test]
+    fn a_let_operator_is_bound_only_where_it_is_used() {
+        let binding = Expr::Lit(Value::Int(1));
+        let call = |name: &str| Expr::FnCall(var(name), vec![lit_int(0)]);
+        let bind = |body: &Expr, scope: &Definitions| {
+            bind_let_operator(&var("S"), &binding, body.clone(), scope)
+        };
+        let bound =
+            |body: &Expr| Expr::Let(var("S"), Box::new(binding.clone()), Box::new(body.clone()));
+        let empty = Definitions::new();
+        let through: Definitions = [(var("T"), (vec![var("i")], Arc::new(call("S"))))]
+            .into_iter()
+            .collect();
+        assert_eq!(bind(&call("T"), &empty), call("T"));
+        assert_eq!(bind(&call("S"), &empty), bound(&call("S")));
+        assert_eq!(bind(&call("T"), &through), bound(&call("T")));
+    }
 
     #[test]
     fn a_call_of_a_parameter_bound_to_an_operator_calls_the_operator() {

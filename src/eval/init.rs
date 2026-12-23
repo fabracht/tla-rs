@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::Definitions;
-use super::bounded_integers::note_enumeration;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
@@ -12,7 +11,8 @@ use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{forget_walked_for_effects, without_effects};
-use super::helpers::eval_bool;
+use super::helpers::{elements_within_bound, eval_bool, eval_set_within_bound};
+use super::infinite_sets::is_infinite;
 use crate::ast::{Env, Expr, State, Value};
 
 pub struct InitialStates {
@@ -80,7 +80,7 @@ fn enumerate_init(
                 .iter()
                 .filter_map(|var| env.get(var).cloned())
                 .collect();
-            results.push(State { values });
+            results.push(super::infinite_sets::state_of(vars, values)?);
         }
         return Ok(());
     }
@@ -303,14 +303,14 @@ impl Collector<'_> {
                 if let Expr::Var(name) = elem.as_ref()
                     && name == var
                 {
-                    match eval(set, env, defs) {
-                        Ok(Value::Set(s)) => {
-                            note_enumeration(&s);
-                            for val in s.iter() {
-                                self.candidates.insert(val.clone());
-                            }
+                    match eval(set, env, defs).and_then(|value| match value {
+                        _ if matches!(value, Value::Set(_)) || is_infinite(&value) => {
+                            elements_within_bound(&value).map(Ok)
                         }
-                        Ok(other) => {
+                        other => Ok(Err(other)),
+                    }) {
+                        Ok(Ok(elements)) => self.candidates.extend(elements),
+                        Ok(Err(other)) => {
                             self.not_enumerable.get_or_insert(format!(
                                 "{} \\in <set>: expected Set, got {}",
                                 name,
@@ -416,12 +416,12 @@ impl Collector<'_> {
             }
             Expr::Exists(bound, domain, body) => {
                 if may_assign(body, var, &[], &[], defs, &mut Vec::new())
-                    && let Ok(Value::Set(domain)) = eval(domain, env, defs)
+                    && let Ok(domain) = eval_set_within_bound(domain, env, defs)
                 {
                     let prev = env.get(bound).cloned();
                     let mut collected = Ok(());
-                    for val in domain.iter() {
-                        env.insert(bound.clone(), val.clone());
+                    for val in domain {
+                        env.insert(bound.clone(), val);
                         collected = self.collect(body, env, defs, reached);
                         if collected.is_err() {
                             break;
@@ -562,7 +562,7 @@ fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions
         Expr::Eq(l, r) => {
             (is_var(l) && eval(r, env, defs).is_ok()) || (is_var(r) && eval(l, env, defs).is_ok())
         }
-        Expr::In(elem, set) => is_var(elem) && matches!(eval(set, env, defs), Ok(Value::Set(_))),
+        Expr::In(elem, set) => is_var(elem) && eval_set_within_bound(set, env, defs).is_ok(),
         Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
         Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
         _ => false,

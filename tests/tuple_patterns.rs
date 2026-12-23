@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use tla_checker::checker::{CheckResult, CheckerConfig, LivenessEngine, check};
-use tla_checker::load::prepare_from_path;
+use tla_checker::load::{prepare_from_path, prepare_from_path_with_engine};
 
 const ENGINES: [bool; 2] = [false, true];
 
@@ -54,6 +54,57 @@ fn only_tuples_of_the_pattern_length_take_steps() {
     });
     assert!(
         matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+        "{result:?}"
+    );
+}
+
+fn check_fairness(cfg: &str, liveness_engine: LivenessEngine) -> CheckResult {
+    let folder = Path::new("test_cases/should_pass");
+    let prepared = prepare_from_path_with_engine(
+        &folder.join("tuple_pattern_fairness.tla"),
+        Some(&folder.join(cfg)),
+        &[],
+        liveness_engine,
+    )
+    .expect("fixture prepares");
+    let mut config = prepared.checker_config;
+    config.liveness_engine = liveness_engine;
+    check(&prepared.spec, &prepared.domains, &config)
+}
+
+/// `\A <<p, q>> \in S : WF_v(A(p, q))` and recursive temporal operators over such
+/// a pattern: the verdicts are those TLC gives without the triple in `S`, which it
+/// refuses.
+#[test]
+fn fairness_and_recursive_temporal_operators_bind_only_pairs() {
+    for (cfg, engine) in [
+        ("tuple_pattern_fairness.cfg", LivenessEngine::Tableau),
+        ("tuple_pattern_fairness.cfg", LivenessEngine::Legacy),
+        (
+            "tuple_pattern_fairness_recursive.cfg",
+            LivenessEngine::Tableau,
+        ),
+        (
+            "tuple_pattern_fairness_recursive.cfg",
+            LivenessEngine::Legacy,
+        ),
+        (
+            "tuple_pattern_fairness_property.cfg",
+            LivenessEngine::Tableau,
+        ),
+    ] {
+        let result = check_fairness(cfg, engine);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 3),
+            "{cfg}: {result:?}"
+        );
+    }
+    let result = check_fairness(
+        "tuple_pattern_fairness_violated.cfg",
+        LivenessEngine::Tableau,
+    );
+    assert!(
+        matches!(result, CheckResult::LivenessViolation(..)),
         "{result:?}"
     );
 }

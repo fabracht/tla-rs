@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{AsFunction, Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
@@ -1036,16 +1036,8 @@ pub fn prepare_spec(
         return Err(PrepareSpecError::MissingConstants(missing));
     }
 
-    let mut assume_domains = with_infinite_integers(&domains);
     for (idx, assume) in spec.assumes.iter().enumerate() {
-        let (symbolic, seen) =
-            crate::eval::without_effects(|| eval(assume, &mut assume_domains, &defs));
-        let value = match symbolic {
-            Ok(value) if !seen.effect_run => Ok(value),
-            Ok(_) => eval(assume, &mut assume_domains, &defs),
-            Err(_) => eval(assume, &mut domains, &defs),
-        };
-        match value {
+        match eval(assume, &mut domains, &defs) {
             Ok(Value::Bool(true)) => {}
             Ok(Value::Bool(false)) => return Err(PrepareSpecError::AssumeViolation(idx)),
             Ok(other) => {
@@ -1061,35 +1053,16 @@ pub fn prepare_spec(
     Ok((domains, defs))
 }
 
-/// `domains` with `Nat` and `Int` as the infinite sets they are, where the run
-/// bounds them, for evaluating the ASSUMEs: they are constant, so membership in
-/// `Nat` or `Int` is decided exactly, as in TLC. An ASSUME that this makes fail
-/// to evaluate (it enumerates `Nat`, say) is evaluated over the bounded sets.
-fn with_infinite_integers(domains: &Env) -> Env {
-    let mut infinite = domains.clone();
-    let sets = [
-        ("Nat", crate::eval::bounded_nat(), IntDomain::Nat),
-        ("Int", crate::eval::bounded_int(), IntDomain::Int),
-    ];
-    for (name, bounded, domain) in sets {
-        let name: Arc<str> = Arc::from(name);
-        if domains.get(&name) == Some(&bounded) {
-            infinite.insert(name, Value::IntSet(domain));
-        }
-    }
-    infinite
-}
-
+/// Whether some liveness property is checked. Without one, the fairness and the other
+/// temporal formulas the specification assumes are not needed, and not evaluated.
 fn needs_liveness_check(spec: &Spec, config: &CheckerConfig) -> bool {
-    config.check_liveness
-        && (!spec.fairness.is_empty()
-            || !spec.liveness_properties.is_empty()
-            || !spec.quantified_fairness.is_empty())
+    config.check_liveness && !spec.liveness_properties.is_empty()
 }
 
 /// The error [`check`] would report as `liveness_property_error`, found without a
 /// state search: under the tableau engine every liveness property is translated, and
-/// its tableau built, before exploring. `None` when there is none, or when the spec
+/// its tableau built, before exploring, and under both the specification's temporal
+/// assumptions are translated. `None` when there is none, or when the spec
 /// cannot be prepared (missing constants, say), a failure `check` reports itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn liveness_property_error(
@@ -1097,7 +1070,7 @@ pub fn liveness_property_error(
     domains: &Env,
     config: &CheckerConfig,
 ) -> Option<String> {
-    if config.liveness_engine != LivenessEngine::Tableau || !needs_liveness_check(spec, config) {
+    if !needs_liveness_check(spec, config) {
         return None;
     }
     crate::eval::set_symbolic_integers(config.symbolic_integers);
@@ -1109,7 +1082,10 @@ pub fn liveness_property_error(
         config.quiet,
     )
     .ok()?;
-    tableau_properties(spec, &domains, &defs).err()
+    match config.liveness_engine {
+        LivenessEngine::Tableau => tableau_properties(spec, &domains, &defs).err(),
+        LivenessEngine::Legacy => translate_assumptions(spec, &domains, &defs).err(),
+    }
 }
 
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
@@ -1147,7 +1123,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         .filter(|(name, _)| !domains.contains_key(name))
         .cloned()
         .collect();
-    crate::eval::set_substituted_constants(substituted_constants.clone());
     let (domains, defs) = match prep {
         Ok(r) => r,
         Err(e) => return CheckResult::PrepareError(e),
@@ -1403,8 +1378,14 @@ fn check_prepared(
     let mut action_properties: Vec<ActionPropertyCheck> = Vec::new();
     for property in &spec.safety_properties {
         if let SafetyProperty::Action { name, formula } = property
-            && let Err(e) =
-                expand_action_property(name, formula, &domains, &defs, &mut action_properties)
+            && let Err(e) = expand_action_property(
+                name,
+                formula,
+                &spec.vars,
+                &domains,
+                &defs,
+                &mut action_properties,
+            )
         {
             return CheckResult::InitError(e);
         }
@@ -1415,17 +1396,21 @@ fn check_prepared(
         base_env.clone()
     };
 
-    let tableau_properties =
-        if needs_liveness_check && config.liveness_engine == LivenessEngine::Tableau {
-            match tableau_properties(spec, &domains, &defs) {
-                Ok(properties) => properties,
-                Err(message) => {
-                    return CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message));
-                }
+    let tableau_properties = if needs_liveness_check
+        && config.liveness_engine == LivenessEngine::Tableau
+    {
+        match tableau_properties(spec, &domains, &defs) {
+            Ok(properties) => properties,
+            Err(message) => {
+                return CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message));
             }
-        } else {
-            Vec::new()
-        };
+        }
+    } else {
+        if needs_liveness_check && let Err(message) = translate_assumptions(spec, &domains, &defs) {
+            return CheckResult::PrepareError(PrepareSpecError::LivenessProperty(message));
+        }
+        Vec::new()
+    };
 
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
@@ -2494,16 +2479,17 @@ struct ActionPropertyCheck {
 fn expand_action_property(
     name: &Arc<str>,
     formula: &Expr,
+    vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
     out: &mut Vec<ActionPropertyCheck>,
 ) -> Result<(), EvalError> {
     match formula {
         Expr::Forall(var, domain, body) => {
-            for element in quantifier_elements(domain, domains, defs)? {
+            for element in quantifier_elements(domain, vars, domains, defs)? {
                 let subs = [(var.clone(), Expr::Lit(element))];
                 let concrete = crate::substitution::substitute_expr(body, &subs);
-                expand_action_property(name, &concrete, domains, defs, out)?;
+                expand_action_property(name, &concrete, vars, domains, defs, out)?;
             }
             Ok(())
         }
@@ -2569,7 +2555,7 @@ impl<'a> StateView<'a> {
         } = self;
         let mut view_of = |state: &State| {
             bind_state(env, vars, state);
-            eval(expr, env, defs)
+            crate::eval::state_value("VIEW", eval(expr, env, defs)?)
         };
         let mut least = view_of(state)?;
         for renaming in renamings.iter() {
@@ -2824,10 +2810,15 @@ fn symmetry_of_definition(
             other => functions.extend(evaluate(&other).map_err(invalid)?),
         }
     }
-    let maps: Vec<BTreeMap<Value, Value>> = functions
+    let maps = functions
         .iter()
-        .filter_map(Value::as_function_map)
-        .collect();
+        .map(|function| match function.as_function() {
+            AsFunction::Listed(map) => Ok(map),
+            AsFunction::Unlisted(_) | AsFunction::NotAFunction => {
+                Err(invalid(not_a_permutation(&format_value(function))))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let permutation_count = permuted
         .iter()
         .map(|set| factorial(set.len()))
@@ -2923,6 +2914,12 @@ fn symmetry_of_definition(
     Ok((!sets.is_empty()).then_some(sets))
 }
 
+fn not_a_permutation(element: &str) -> String {
+    format!(
+        "its values must be permutations, functions on a set of model values, but it contains {element}"
+    )
+}
+
 /// The value of a `SYMMETRY` part that is not read structurally: a set of
 /// functions, or the reason TLC would refuse it.
 fn evaluated_symmetry_part(
@@ -2931,22 +2928,17 @@ fn evaluated_symmetry_part(
     defs: &Definitions,
     vars: &[Arc<str>],
 ) -> Result<BTreeSet<Value>, String> {
-    let not_permutation = |element: String| {
-        format!(
-            "its values must be permutations, functions on a set of model values, but it contains {element}"
-        )
-    };
     if names_state_variable_directly(part, vars) {
         return Err(
             "it must be a constant set of permutations, but it reads a state variable".to_string(),
         );
     }
     if let Some(element) = literal_non_function(part) {
-        return Err(not_permutation(element));
+        return Err(not_a_permutation(&element));
     }
     match eval(part, &mut constants.clone(), defs) {
         Ok(Value::Set(values)) => match values.iter().find(|value| !value.is_function()) {
-            Some(value) => Err(not_permutation(format_value(value))),
+            Some(value) => Err(not_a_permutation(&format_value(value))),
             None => Ok(values.as_ref().clone()),
         },
         Ok(other) => Err(format!(
@@ -3789,7 +3781,9 @@ fn check_liveness_properties(
         graph.add_edge(idx, idx, None);
     }
 
-    let fairness = expand_fairness(spec, domains, defs).map_err(LivenessError::fairness)?;
+    let fairness = behavior_assumptions(spec, domains, defs)
+        .map_err(LivenessError::fairness)?
+        .fairness;
     let fairness_context = liveness::FairnessContext {
         excluded: excluded_successors,
         vars: &spec.vars,
@@ -3815,6 +3809,7 @@ fn check_liveness_properties(
         expand_liveness(
             &property.name,
             &property.formula,
+            &spec.vars,
             domains,
             defs,
             &mut liveness_properties,
@@ -3859,6 +3854,42 @@ struct TableauProperty {
     atoms: crate::ltl::AtomTable,
 }
 
+/// Whether the temporal assumptions the fairness conditions leave over are formulas
+/// tla-rs can translate, as the tableau engine finds when it applies them. The legacy
+/// engine only warns that it does not apply them, which one it cannot read, such as a
+/// `CASE` with a fairness condition in a branch, must not pass as.
+fn translate_assumptions(spec: &Spec, domains: &Env, defs: &Definitions) -> Result<(), String> {
+    let assumptions = behavior_assumptions(spec, domains, defs)
+        .map_err(|e| format_eval_error(&e))?
+        .formulas;
+    let mut atoms = crate::ltl::AtomTable::new();
+    let mut domain = |set: &Expr| {
+        quantifier_elements(set, &spec.vars, domains, defs).map_err(|e| format_eval_error(&e))
+    };
+    let mut builder = crate::ltl::Builder {
+        atoms: &mut atoms,
+        defs,
+        domain: &mut domain,
+    };
+    for assumption in &assumptions {
+        builder
+            .build(&assumption.formula, true)
+            .map_err(|e| assumption_error(assumption.conjunct, &e))?;
+    }
+    Ok(())
+}
+
+const SHOWN_CONJUNCT_LENGTH: usize = 160;
+
+fn assumption_error(conjunct: &Expr, message: &str) -> String {
+    let written = crate::eval::format_expr_brief(conjunct);
+    let mut shown: String = written.chars().take(SHOWN_CONJUNCT_LENGTH).collect();
+    if shown.len() < written.len() {
+        shown.push_str("...");
+    }
+    format!("the temporal conjunct `{shown}` of the specification cannot be applied: {message}")
+}
+
 /// The tableau formulas of the liveness properties, built before the state search
 /// so a property the tableau checker cannot express is reported up front. The
 /// `WF`/`SF` parts a legacy `*Spec` extraction leaves in a quantified formula are
@@ -3869,6 +3900,10 @@ fn tableau_properties(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<TableauProperty>, String> {
+    let assumptions = behavior_assumptions(spec, domains, defs)
+        .map_err(|e| format_eval_error(&e))?
+        .formulas;
+    let instances = loaded_instances();
     spec.liveness_properties
         .iter()
         .filter(|property| property.unsupported.is_none())
@@ -3880,24 +3915,32 @@ fn tableau_properties(
             }
         })
         .map(|(property, formula)| {
+            let describe = |e: String| format!("PROPERTY '{}': {e}", property.name);
             let formula = if crate::ast::has_temporal_operator(&formula) {
-                formula
+                crate::ast::expand_temporal_recursion(
+                    &formula, &spec.vars, defs, &instances, domains,
+                )
+                .map_err(describe)?
             } else {
                 Expr::Always(Box::new(Expr::Eventually(Box::new(formula))))
             };
             let mut atoms = crate::ltl::AtomTable::new();
             let mut domain = |set: &Expr| {
-                quantifier_elements(set, domains, defs).map_err(|e| format_eval_error(&e))
+                quantifier_elements(set, &spec.vars, domains, defs)
+                    .map_err(|e| format_eval_error(&e))
             };
             let mut builder = crate::ltl::Builder {
                 atoms: &mut atoms,
                 defs,
                 domain: &mut domain,
             };
-            let describe = |e: String| format!("PROPERTY '{}': {e}", property.name);
             let mut conjuncts = vec![builder.build(&formula, false).map_err(describe)?];
-            for assumption in &spec.temporal_assumptions {
-                conjuncts.push(builder.build(assumption, true).map_err(describe)?);
+            for assumption in &assumptions {
+                conjuncts.push(
+                    builder
+                        .build(&assumption.formula, true)
+                        .map_err(|e| assumption_error(assumption.conjunct, &e))?,
+                );
             }
             let violation = crate::ltl_check::compile(&crate::ltl::Ltl::And(conjuncts), &atoms)
                 .map_err(describe)?;
@@ -3963,18 +4006,151 @@ fn tableau_liveness(
     Ok(LivenessCheckOutcome::Ok)
 }
 
+/// The values of the set `domain` a quantifier around a temporal formula ranges over,
+/// which is fixed at the start of the behavior.
 fn quantifier_elements(
     domain: &Expr,
+    vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Vec<Value>, EvalError> {
-    let mut env = domains.clone();
-    match eval(domain, &mut env, defs)? {
-        Value::Set(set) => Ok(set.iter().cloned().collect()),
+    match crate::eval::eval_constant_domain(domain, vars, domains, defs)? {
+        set @ (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)) => {
+            Ok(crate::eval::elements_within_bound(&set)?
+                .into_iter()
+                .collect())
+        }
         other => Err(EvalError::domain_error(format!(
             "quantified fairness/liveness domain must evaluate to a set, got {other:?}"
         ))),
     }
+}
+
+/// What the specification assumes of its behaviors: the fairness conditions, which
+/// the search for fair cycles applies, and every other temporal formula.
+struct BehaviorAssumptions<'a> {
+    fairness: Vec<crate::ast::FairnessConstraint>,
+    formulas: Vec<Assumption<'a>>,
+}
+
+/// A temporal formula the specification assumes, with the conjunct it comes from.
+struct Assumption<'a> {
+    conjunct: &'a Expr,
+    formula: Expr,
+}
+
+/// The instances [`prepare_spec`] resolved, as the expansion of temporal operators
+/// reads them. Whether they rename variables was checked when the cfg was applied.
+fn loaded_instances() -> crate::ast::InstanceDefinitions {
+    let (resolved, parameterized) = crate::eval::loaded_instances();
+    crate::ast::InstanceDefinitions {
+        renaming_variables: resolved
+            .keys()
+            .chain(parameterized.keys())
+            .cloned()
+            .collect(),
+        resolved,
+        parameterized,
+        ..Default::default()
+    }
+}
+
+/// The specification's temporal conjuncts once the constants are known: the
+/// fairness conditions a constant `IF`, a quantifier or a recursive operator selects
+/// are fairness as the ones written as conjuncts are, and what remains is left whole.
+fn behavior_assumptions<'a>(
+    spec: &'a Spec,
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<BehaviorAssumptions<'a>, EvalError> {
+    let mut fairness = expand_fairness(spec, domains, defs)?;
+    let mut formulas: Vec<Assumption<'a>> = Vec::new();
+    if spec.temporal_assumptions.is_empty() {
+        return Ok(BehaviorAssumptions { fairness, formulas });
+    }
+    let instances = loaded_instances();
+    for conjunct in &spec.temporal_assumptions {
+        let left_over = split_assumption(conjunct, spec, domains, defs, &instances, &mut fairness)
+            .map_err(|e| {
+                EvalError::domain_error(assumption_error(conjunct, &format_eval_error(&e)))
+            })?;
+        for formula in left_over {
+            if !formulas.iter().any(|known| known.formula == formula) {
+                formulas.push(Assumption { conjunct, formula });
+            }
+        }
+    }
+    Ok(BehaviorAssumptions { fairness, formulas })
+}
+
+/// Adds the fairness conditions `conjunct` holds to `fairness`, and returns the
+/// formulas it leaves over.
+fn split_assumption(
+    conjunct: &Expr,
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+    instances: &crate::ast::InstanceDefinitions,
+    fairness: &mut Vec<crate::ast::FairnessConstraint>,
+) -> Result<Vec<Expr>, EvalError> {
+    use crate::ast::FairnessConstraint;
+
+    let expand = |formula: &Expr| {
+        crate::ast::expand_temporal_recursion(formula, &spec.vars, defs, instances, domains)
+            .map_err(EvalError::domain_error)
+    };
+    let mut push_fairness = |constraint: FairnessConstraint| {
+        if !fairness.contains(&constraint) {
+            fairness.push(constraint);
+        }
+    };
+    let mut left_over = Vec::new();
+    let mut pending = vec![expand(conjunct)?];
+    while let Some(formula) = pending.pop() {
+        match formula {
+            Expr::And(l, r) => pending.extend([*r, *l]),
+            Expr::Always(inner)
+                if matches!(*inner, Expr::And(..) | Expr::Forall(..))
+                    && crate::ast::has_temporal_operator(&inner) =>
+            {
+                match *inner {
+                    Expr::And(l, r) => pending.extend([Expr::Always(r), Expr::Always(l)]),
+                    Expr::Forall(var, domain, body) => {
+                        pending.push(Expr::Forall(var, domain, Box::new(Expr::Always(body))))
+                    }
+                    _ => {}
+                }
+            }
+            Expr::WeakFairness(subscript, action) => {
+                push_fairness(FairnessConstraint::Weak(*subscript, *action))
+            }
+            Expr::StrongFairness(subscript, action) => {
+                push_fairness(FairnessConstraint::Strong(*subscript, *action))
+            }
+            Expr::Forall(var, domain, body) => {
+                for element in quantifier_elements(&domain, &spec.vars, domains, defs)?
+                    .into_iter()
+                    .rev()
+                {
+                    let subs = [(var.clone(), Expr::Lit(element))];
+                    pending.push(expand(&crate::substitution::substitute_expr(&body, &subs))?);
+                }
+            }
+            Expr::Exists(ref var, ref domain, ref body)
+                if crate::ast::has_temporal_operator(body) =>
+            {
+                match quantifier_elements(domain, &spec.vars, domains, defs)?.as_slice() {
+                    [only] => {
+                        let subs = [(var.clone(), Expr::Lit(only.clone()))];
+                        pending.push(expand(&crate::substitution::substitute_expr(body, &subs))?);
+                    }
+                    _ => left_over.push(formula),
+                }
+            }
+            other => left_over.push(other),
+        }
+    }
+    Ok(left_over)
 }
 
 fn expand_fairness(
@@ -3985,7 +4161,7 @@ fn expand_fairness(
     let mut fairness = spec.fairness.clone();
     let mut pending = spec.quantified_fairness.clone();
     while let Some((var, domain, body)) = pending.pop() {
-        for element in quantifier_elements(&domain, domains, defs)? {
+        for element in quantifier_elements(&domain, &spec.vars, domains, defs)? {
             let subs = [(var.clone(), Expr::Lit(element))];
             let concrete = crate::substitution::substitute_expr(&body, &subs);
             crate::ast::collect_temporal(
@@ -4001,17 +4177,19 @@ fn expand_fairness(
 }
 
 /// Instantiate each `\A x \in S : body` of a liveness property into the forms
-/// `liveness::find_violation` checks, keeping the property's name on every instance.
+/// `liveness::find_violation` checks, keeping the property's name on every instance;
+/// an error when it has a shape that search has no form for.
 fn expand_liveness(
     name: &Arc<str>,
     formula: &Expr,
+    vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
     out: &mut Vec<(Arc<str>, Expr)>,
 ) -> Result<(), EvalError> {
     match formula {
-        Expr::Forall(var, domain, body) if crate::ast::expr_contains_temporal(body) => {
-            for element in quantifier_elements(domain, domains, defs)? {
+        Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
+            for element in quantifier_elements(domain, vars, domains, defs)? {
                 let subs = [(var.clone(), Expr::Lit(element))];
                 let concrete = crate::substitution::substitute_expr(body, &subs);
                 let mut instances = Vec::new();
@@ -4023,13 +4201,18 @@ fn expand_liveness(
                     &mut Vec::new(),
                 );
                 for instance in &instances {
-                    expand_liveness(name, instance, domains, defs, out)?;
+                    expand_liveness(name, instance, vars, domains, defs, out)?;
                 }
             }
             Ok(())
         }
-        _ => {
+        _ if crate::ast::is_state_level(formula) => {
             out.push((name.clone(), formula.clone()));
+            Ok(())
+        }
+        _ => {
+            let form = crate::ast::liveness_form(formula).map_err(EvalError::domain_error)?;
+            out.push((name.clone(), form));
             Ok(())
         }
     }
@@ -4127,6 +4310,9 @@ pub fn format_value(val: &Value) -> String {
         Value::Str(s) => crate::ast::quote_string(s),
         Value::Model(m) => m.to_string(),
         Value::IntSet(d) => d.name().to_string(),
+        Value::InfiniteSet(set) => set.to_string(),
+        Value::LazySet(set) => crate::lazy_value::one_level(|| set.to_string()),
+        Value::LazyFn(function) => function.to_string(),
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(format_value).collect();
             format!("{{{}}}", elems.join(", "))
@@ -4210,6 +4396,7 @@ pub fn format_eval_error(err: &EvalError) -> String {
         }
         EvalError::DomainError { message, .. }
         | EvalError::Incomparable { message, .. }
+        | EvalError::Undecided { message, .. }
         | EvalError::Unparsed { message, .. } => message.clone(),
         EvalError::AssertionFailed { .. } => err.to_string(),
     }
@@ -4221,8 +4408,8 @@ fn value_type_name(val: &Value) -> &'static str {
         Value::Int(_) => "Int",
         Value::Str(_) => "Str",
         Value::Model(_) => "ModelValue",
-        Value::Set(_) | Value::IntSet(_) => "Set",
-        Value::Fn(_) => "Function",
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => "Set",
+        Value::Fn(_) | Value::LazyFn(_) => "Function",
         Value::Record(_) => "Record",
         Value::Tuple(_) => "Sequence",
     }
@@ -4273,6 +4460,7 @@ pub fn eval_error_to_diagnostic(err: &EvalError) -> crate::diagnostic::Diagnosti
             .with_help("the domain may be empty or no element satisfies the predicate"),
         EvalError::DomainError { message, .. }
         | EvalError::Incomparable { message, .. }
+        | EvalError::Undecided { message, .. }
         | EvalError::Unparsed { message, .. } => Diagnostic::error(message.clone()),
         EvalError::AssertionFailed { .. } => Diagnostic::error(err.to_string()),
     };
@@ -4287,13 +4475,38 @@ fn json_string(s: &str) -> String {
     serde_json::Value::String(s.to_string()).to_string()
 }
 
+/// The JSON of a value in a counterexample. The object for a set or function that
+/// is not a list of elements has `"elements": null`, which the object for a record
+/// never has: no value is written as `null`.
 pub fn value_to_json(val: &Value) -> String {
     match val {
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Str(s) => json_string(s),
         Value::Model(m) => format!("{{\"model_value\": {}}}", json_string(m)),
-        Value::IntSet(d) => format!("{{\"symbolic_set\": \"{}\"}}", d.name()),
+        Value::IntSet(d) => format!("{{\"symbolic_set\": \"{}\", \"elements\": null}}", d.name()),
+        Value::InfiniteSet(set) => {
+            let parts = set.describe();
+            format!(
+                "{{\"symbolic_set\": {}, \"elements\": null, \"base\": {}, \"without\": {}, \"with\": {}}}",
+                json_string(&set.to_string()),
+                json_string(parts.base),
+                value_to_json(&Value::set(parts.missing)),
+                value_to_json(&Value::set(parts.added))
+            )
+        }
+        Value::LazySet(set) => {
+            format!(
+                "{{\"symbolic_set\": {}, \"elements\": null}}",
+                json_string(&set.to_string())
+            )
+        }
+        Value::LazyFn(function) => {
+            format!(
+                "{{\"symbolic_function\": {}, \"elements\": null}}",
+                json_string(&function.to_string())
+            )
+        }
         Value::Set(s) => {
             let elems: Vec<_> = s.iter().map(value_to_json).collect();
             format!("[{}]", elems.join(", "))
@@ -4386,7 +4599,6 @@ fn is_boolean_shaped(expr: &Expr) -> bool {
             | Expr::In(_, _)
             | Expr::NotIn(_, _)
             | Expr::Subset(_, _)
-            | Expr::ProperSubset(_, _)
             | Expr::SqSubseteq(_, _)
             | Expr::BagIn(_, _)
             | Expr::IsABag(_)
@@ -4912,6 +5124,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5017,6 +5230,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5069,6 +5283,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5127,6 +5342,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5245,6 +5461,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5293,6 +5510,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5334,6 +5552,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5392,6 +5611,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5448,6 +5668,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5517,6 +5738,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5567,6 +5789,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5619,6 +5842,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5689,6 +5913,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5748,6 +5973,7 @@ mod tests {
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
+            specification_names: Vec::new(),
             selections: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
@@ -5768,5 +5994,30 @@ mod tests {
                 res
             ),
         }
+    }
+
+    /// A quantifier around a formula that calls no recursive operator keeps its form,
+    /// so the size limit of the expansion does not count its instances.
+    #[test]
+    fn a_large_quantifier_without_recursion_is_not_expanded() {
+        let conjuncts: Vec<String> = (0..60).map(|k| format!("i + j + {k} >= 0")).collect();
+        let source = format!(
+            "---- MODULE M ----\n\
+            EXTENDS Naturals\n\
+            VARIABLE x\n\
+            Prop == \\A i \\in 1..200 : \\A j \\in 1..200 : <>(x = 1 /\\ {})\n\
+            ====\n",
+            conjuncts.join(" /\\ ")
+        );
+        let spec = crate::parser::parse(&source).unwrap();
+        let (_, property) = &spec.definitions[&Arc::from("Prop")];
+        let expanded = crate::ast::expand_temporal_recursion(
+            property,
+            &spec.vars,
+            &spec.definitions,
+            &crate::ast::InstanceDefinitions::default(),
+            &Env::new(),
+        );
+        assert_eq!(expanded.as_ref(), Ok(property.as_ref()));
     }
 }

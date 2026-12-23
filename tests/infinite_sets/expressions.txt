@@ -1,0 +1,1313 @@
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == 1000 \in A
+---- holds (TLC holds)
+G(i) == {n \in Nat : n > i}
+Inv == 1000 \in G(5)
+---- holds (TLC holds)
+Inv == LET F(i) == {n \in Nat : n > i} IN 1000 \in F(5)
+---- holds (TLC holds)
+Inv == LET F(i) == {n \in Nat : n > i} IN 1000 \in F(5) \cup {0}
+---- holds (TLC holds)
+Ap(F(_),i) == F(i)
+G(i) == {n \in Nat : n > i}
+Inv == 1000 \in Ap(G,5)
+---- holds (TLC holds)
+Ap(F(_),i) == F(i)
+Inv == 1000 \in Ap(LAMBDA i : {n \in Nat : n > i},5) \cup {0}
+---- holds (TLC holds)
+RECURSIVE R(_)
+R(i) == IF i = 0 THEN {n \in Nat : n > 5} ELSE R(i-1)
+Inv == 1000 \in R(3)
+---- holds (TLC holds)
+RECURSIVE R(_)
+R(i) == IF i = 0 THEN {n \in Nat : n > 5} ELSE R(i-1) \cup {i}
+Inv == 1000 \in R(3) /\ 2 \in R(3)
+---- holds (TLC holds)
+RECURSIVE R(_,_)
+R(S,i) == IF i = 0 THEN 1000 \in S ELSE R(S \cup {i},i-1)
+Inv == R({n \in Nat : n > 5},3)
+---- holds (TLC holds)
+f[i \in {1,2}] == {n \in Nat : n > i}
+Inv == 1000 \in f[1]
+---- holds (TLC holds)
+f[i \in {1,2}] == IF i = 1 THEN {n \in Nat : n > i} ELSE f[i-1]
+Inv == 1000 \in f[2]
+---- holds (TLC holds)
+f[i \in {1,2}] == IF i = 1 THEN Nat ELSE f[i-1]
+Inv == 1000 \in f[2]
+---- holds (TLC holds)
+Inv == 1000 \in UNION {{n \in Nat : n > i} : i \in {5}}
+---- holds (TLC holds)
+Inv == 1000 \in UNION {Nat \cup {i} : i \in {5}}
+---- holds (TLC holds)
+Inv == 1000 \in UNION {Nat}
+---- holds (TLC error)
+Inv == 1000 \in UNION {{n \in Nat : n > 5}, {1}}
+---- holds (TLC holds)
+Inv == <<1000,2>> \in {<<a,b>> \in Nat \X Nat : a > b}
+---- holds (TLC holds)
+Inv == \E S \in {Nat} : 1000 \in S
+---- holds (TLC error)
+Inv == (CHOOSE S \in {Nat, {1}} : 1000 \in S) = Nat
+---- holds (TLC error)
+Inv == 1000 \in CHOOSE S \in {Nat, {1}} : 1000 \in S
+---- holds (TLC holds)
+Inv == \A n \in {n \in Nat : n > 5} \cap 0..1000 : n > 5
+---- holds (TLC holds)
+Inv == Cardinality({n \in Nat : n > 5} \cap 0..1000) = 995
+---- holds (TLC holds)
+Inv == Cardinality({n \in Nat : n > 5} \cap (0..1000 \cup {-1})) = 995
+---- holds (TLC holds)
+Inv == Cardinality(0..1000 \ {n \in Nat : n > 5}) = 6
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == Cardinality({n \in 0..1000 : n \in A}) = 995
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {n \in 0..1000 : n \in A} = 6..1000
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == 0..1000 \cap A = 6..1000
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == A \cap A \cap 0..1000 = 6..1000
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == (A \cup {0}) \cap 0..1000 = 6..1000 \cup {0}
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == (A \ {1000}) \cap 0..1000 = 6..999
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000} \in SUBSET A
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000,1} \notin SUBSET A
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == [a |-> 1000] \in [a : A]
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == [i \in 1..2 |-> 1000] \in [1..2 -> A]
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == <<1000,1001>> \in Seq(A)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == <<1000,1001>> \in [1..2 -> A \cup {1}]
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {<<1000>>} \subseteq [1..1 -> A]
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == x \in Nat /\ [a |-> x, b |-> {x}] \in [a : Nat, b : SUBSET Nat]
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == [a |-> x, b |-> {x}] \in [a : A \cup {1}, b : SUBSET (A \cup {1})]
+---- holds (TLC holds)
+Inv == <<x,x>> \in Nat \X Int /\ <<x,x>> \in {<<a,b>> : a \in {x}, b \in {x}}
+---- holds (TLC holds)
+NoVal == CHOOSE v : v \notin Nat
+Inv == x \in Nat
+---- holds (TLC holds)
+Inv == x \in Nat \cup {-1}
+---- holds (TLC holds)
+Inv == {x} \subseteq Nat \cup {-1}
+---- holds (TLC error)
+Inv == x \in Nat \cup {"a"}
+---- holds (TLC holds)
+Inv == "a" \in Nat \cup {"a"}
+---- holds (TLC holds)
+Inv == "a" \in {"a"} \cup Nat
+---- holds (TLC holds)
+Inv == <<1>> \in Nat \cup {<<1>>}
+---- holds (TLC error)
+Inv == <<1000>> \in (Nat \cup Seq(Nat))
+---- holds (TLC holds)
+Inv == 1000 \in (Nat \cup Seq(Nat))
+---- holds (TLC error)
+Inv == <<1000>> \in ({0} \cup Seq(Nat))
+---- holds (TLC holds)
+Inv == 1000 \in DOMAIN [n \in Nat |-> n]
+---- holds (TLC holds)
+Inv == [n \in Nat |-> n+1][1000] = 1001
+---- holds (TLC holds)
+g == [n \in Nat |-> n+1]
+Inv == g[1000] = 1001
+---- holds (TLC holds)
+g[n \in Nat] == n+1
+Inv == g[1000] = 1001
+---- holds (TLC holds)
+g[n \in {m \in Nat : m > 3}] == n+1
+Inv == g[1000] = 1001
+---- holds (TLC error)
+g[n \in Nat \ {0}] == IF n = 1 THEN 1 ELSE n + g[n-1]
+Inv == g[1000] = 500500
+---- holds (TLC holds)
+Inv == LET h == [n \in Nat |-> n+1] IN h[1000] = 1001
+---- holds (TLC holds)
+Inv == LET h == [n \in Nat |-> n+1] IN h[1000] = 1001 /\ h[5] = 6
+---- holds (TLC holds)
+Inv == [n \in {m \in Nat : m > 5} |-> n+1][1000] = 1001
+---- holds (TLC holds)
+Dom(f) == DOMAIN f
+Inv == 1000 \in Dom([n \in {m \in Nat : m > 5} |-> n+1])
+---- holds (TLC holds)
+Ap(f,i) == f[i]
+Inv == Ap([n \in Nat |-> n+1],1000) = 1001
+---- holds (TLC holds)
+Ap(f,i) == f[i]
+I == INSTANCE Naturals
+Inv == Ap([n \in {m \in Nat : m > 5} |-> n+1],1000) = 1001
+---- holds (TLC holds)
+Inv == [[n \in Nat |-> 0] EXCEPT ![1000] = 1][1000] = 1
+---- holds (TLC error)
+Inv == [n \in Nat |-> 0] = [n \in Nat |-> 0]
+---- holds (TLC holds)
+Inv == IsFiniteSet({n \in Nat : n > 5} \cap 0..9)
+---- holds (TLC holds)
+Inv == ~IsFiniteSet(Nat \cup {1})
+---- holds (TLC holds)
+Inv == ~IsFiniteSet(Int \ {1})
+---- holds (TLC holds)
+Inv == IsFiniteSet({1} \ Nat)
+---- holds (TLC holds)
+Inv == IsFiniteSet({} \X Nat)
+---- holds (TLC holds)
+Inv == Nat \X {} = {}
+---- holds (TLC holds)
+Inv == x \in IF x = 1000 THEN {n \in Nat : n > 5} ELSE {1}
+---- holds (TLC holds)
+Inv == x \in LET q == 5 IN {n \in Nat : n > q} \cup {1}
+---- holds (TLC holds)
+Inv == (\E S \in SUBSET (Nat \cap 1..3) : Cardinality(S) = 2)
+---- holds (TLC holds)
+Max(S) == CHOOSE m \in S : \A n \in S : n <= m
+Inv == Max({n \in Nat : n > 5} \cap 1..1000) = 1000
+---- holds (TLC error)
+Mn(S) == CHOOSE m \in S : \A n \in S : n >= m
+Inv == Mn({n \in Nat : n > 5}) = 6
+---- holds (TLC holds)
+Inv == 1000 \in DOMAIN (<<[n \in Nat |-> 0]>>[1])
+---- holds (TLC holds)
+Inv == 1000 \in DOMAIN ([a |-> [n \in Nat |-> 0]].a)
+---- holds (TLC holds)
+Inv == LET t == <<[n \in Nat |-> 0]>> IN 1000 \in DOMAIN t[1]
+---- holds (TLC holds)
+Inv == LET t == <<[n \in Nat |-> n+1]>> IN t[1][1000] = 1001
+---- holds (TLC holds)
+g[i \in {1}] == [n \in Nat |-> n+i]
+Inv == g[1][1000] = 1001
+---- holds (TLC holds)
+g[i \in {1}] == [n \in Nat |-> n+i]
+Inv == 1000 \in DOMAIN g[1]
+---- violated (TLC error)
+g[i \in {1}] == [n \in Nat |-> n+i]
+Inv == DOMAIN g[1] = 0..100
+---- holds (TLC holds)
+Inv == 1000 \in DOMAIN (IF x > 0 THEN [n \in Nat |-> n] ELSE <<>>)
+---- error (TLC error)
+Inv == 1000 \in DOMAIN ([n \in Nat |-> n] @@ (1 :> 2))
+---- error (TLC error)
+Inv == ([n \in Nat |-> n] @@ (1 :> 2))[1000] = 1000
+---- holds (TLC holds)
+Inv == 1000 \in DOMAIN ([[n \in Nat |-> n] EXCEPT ![1] = 5])
+---- holds (TLC error)
+h == [n \in Nat |-> 0]
+Inv == 1000 \in DOMAIN h /\ DOMAIN h # 0..100
+---- holds (TLC holds)
+h == [n \in Nat |-> 0]
+Inv == DOMAIN h = Nat
+---- violated (TLC error)
+h == [n \in Nat |-> 0]
+Inv == DOMAIN [h EXCEPT ![1] = 5] = 0..100
+---- violated (TLC error)
+h == [n \in Nat |-> 0]
+Inv == LET k == h IN DOMAIN k = 0..100
+---- violated (TLC error)
+Id(f) == f
+h == [n \in Nat |-> 0]
+Inv == DOMAIN Id(h) = 0..100
+---- violated (TLC error)
+Id(f) == f
+Inv == DOMAIN Id([n \in Nat |-> 0]) = 0..100
+---- violated (TLC error)
+D(f) == DOMAIN f
+Inv == \E f \in {[n \in Nat |-> 0]} : D(f) = 0..100
+---- violated (TLC error)
+h == [n \in Nat |-> 0]
+Inv == h = [n \in 0..100 |-> 0]
+---- violated (TLC error)
+Inv == <<[n \in Nat |-> 0]>> = <<[n \in 0..100 |-> 0]>>
+---- violated (TLC error)
+Inv == {[n \in Nat |-> 0]} = {[n \in 0..100 |-> 0]}
+---- violated (TLC error)
+Inv == [n \in 0..100 |-> 0] \in {[n \in Nat |-> 0]}
+---- violated (TLC error)
+Inv == [n \in Nat |-> 0] \in {[n \in 0..100 |-> 0]}
+---- violated (TLC error)
+Inv == [n \in Nat |-> 0] \in [0..100 -> {0}]
+---- holds (TLC error)
+Inv == [n \in Nat |-> 0] \in [Nat -> {0}]
+---- holds (TLC error)
+Inv == [n \in Nat |-> 0] \in [Nat -> Nat]
+---- error (TLC error)
+g[n \in Nat] == n+1
+Inv == g \in [Nat -> Nat]
+---- holds (TLC holds)
+g[n \in Nat] == IF n = 0 THEN 0 ELSE g[n-1]
+Inv == g[50] = 0 /\ g[150] = 0
+---- error (TLC error)
+g[n \in Nat] == IF n = 0 THEN 0 ELSE g[n-1]
+Inv == g[50] = 0 /\ g \in [Nat -> Nat]
+---- holds (TLC holds)
+g[n \in Nat] == n+1
+Inv == g[5] = 6 /\ LET k == g IN k[1000] = 1001
+---- error (TLC error)
+Inv == Cardinality(DOMAIN <<[n \in Nat |-> 0]>>[1]) = 101
+---- error (TLC error)
+Inv == {n + 0 : n \in Nat} = 0..100
+---- error (TLC error)
+Inv == 1000 \in {n + 0 : n \in Nat}
+---- error (TLC error)
+Inv == 1000 \notin {n * 2 : n \in Nat}
+---- error (TLC error)
+Inv == -1 \in {n * 2 : n \in Nat}
+---- error (TLC error)
+Inv == {n * 2 : n \in Nat} \cap {1000} = {}
+---- error (TLC error)
+Inv == {1000} \ {n * 2 : n \in Nat} = {1000}
+---- error (TLC error)
+Inv == {1000} \subseteq {n * 2 : n \in Nat}
+---- holds (TLC error)
+Inv == x \in ({n * 2 : n \in Nat} \cup {1000,1})
+---- holds (TLC holds)
+Inv == \E S \in {{n \in 1..3 : n \in Nat}} : S = 1..3
+---- holds (TLC holds)
+Inv == SubSeq(<<1,2>>,1,1) \in Seq(Nat) /\ SelectSeq(<<1,1000>>,LAMBDA e : e \in {n \in Nat : n > 5}) = <<1000>>
+---- holds (TLC holds)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == S(2,1000) \cap 2..1001 = 2..1000
+---- error (TLC error)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == S(2,5) = 2..5
+---- holds (TLC error)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == \A i \in S(2,5) : i < 6
+---- violated (TLC error)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == S(2,5) = {}
+---- error (TLC error)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == S(200,205) = {}
+---- error (TLC error)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == S(200,205) # {}
+---- error (TLC error)
+S(a,b) == {n \in Nat : n >= a /\ n <= b}
+Inv == IF S(200,205) = {} THEN TRUE ELSE FALSE
+---- error (TLC error)
+Inv == {n \in Nat : n > 100} = {n \in Nat : n > 101}
+---- error (TLC error)
+Inv == {n \in Nat : n > 100} \subseteq {}
+---- holds (TLC holds)
+Inv == (Nat \X {1}) \cap {<<1000,1>>} = {<<1000,1>>}
+---- holds (TLC holds)
+Inv == (Nat \X {1}) \cap (Nat \X {1}) \cap {<<1000,1>>} = {<<1000,1>>}
+---- holds (TLC holds)
+Inv == ((Nat \X {1}) \cup {<<1,2>>}) \cap {<<1000,1>>} = {<<1000,1>>}
+---- holds (TLC holds)
+Inv == ([{1} -> Nat] \ [{1} -> {5}]) \cap {<<1000>>,<<5>>} = {<<1000>>}
+---- holds (TLC holds)
+Inv == <<1000>> \in [{1} -> Nat] \ [{1} -> {5}]
+---- holds (TLC holds)
+Inv == SUBSET (Nat \cap {1,1000}) = {{},{1},{1000},{1,1000}}
+---- holds (TLC holds)
+Inv == {1000} \in SUBSET (Nat \cap {1,1000})
+---- holds (TLC error)
+Inv == {1000} \in UNION {SUBSET Nat, {{-1}}}
+---- holds (TLC error)
+Inv == <<1000>> \in UNION {[1..i -> Nat] : i \in 0..2}
+---- holds (TLC error)
+Inv == <<1000>> \in UNION {[1..i -> {n \in Nat : n > i}] : i \in 0..2}
+---- holds (TLC holds)
+Inv == <<1000>> \in {s \in Seq(Nat) : Len(s) = 1}
+---- holds (TLC holds)
+Inv == <<1000>> \in {s \in [1..1 -> Nat] : s[1] > 5}
+---- holds (TLC error)
+Inv == <<1000>> \in {s \in UNION {[1..i -> Nat] : i \in 0..2} : TRUE}
+---- holds (TLC holds)
+Inv == UNION {{n \in Nat : n > i} : i \in {}} = {}
+---- holds (TLC error)
+Inv == 1000 \in UNION {IF i = 1 THEN {n \in Nat : n > i} ELSE {} : i \in {1,2}}
+---- error (TLC error)
+Inv == 1000 \in UNION {{n \in Nat : n > i+j} : i \in {1,2}, j \in {1}}
+---- holds (TLC error)
+Inv == 1000 \in UNION {S \in {Nat,{1}} : 5 \in S}
+---- holds (TLC error)
+Q == {Nat, 1..2}
+Inv == 1000 \in UNION Q
+---- holds (TLC error)
+Q == {{n \in Nat : n > 5}, 1..2}
+Inv == 1000 \in UNION Q
+---- violated (TLC error)
+Q == {{n \in Nat : n > 5}, 1..2}
+Inv == UNION Q = 0..100
+---- holds (TLC error)
+Q(s) == UNION {s, 1..2}
+Inv == 1000 \in Q({n \in Nat : n > 5})
+---- holds (TLC error)
+A == {n \in Nat : n > 5}
+Inv == \A i \in {n \in A : n < 9} : i \in A
+---- error (TLC error)
+A == {n \in Nat : n > 5}
+Inv == Cardinality(A) = 95
+---- error (TLC error)
+A == {n \in Nat : n > 5}
+Inv == A = 6..100
+---- holds (TLC error)
+A == {n \in Nat : n > 5}
+Inv == A = A
+---- holds (TLC holds)
+G(i) == {n \in Nat : n > i}
+Inv == \A n \in {3} : 1000 \in G(n+1) /\ 4 \notin G(n+1)
+---- holds (TLC holds)
+G(i) == {n \in Nat : n > i}
+Inv == \A n \in {3} : 1000 \in G(n+1) \cup {0} /\ 4 \notin G(n+1) \cup {0}
+---- holds (TLC holds)
+G(i) == {n \in Nat : n > i}
+Inv == \A n \in {3} : LET B == G(n+1) IN \A i \in {4,5} : (i \in B) = (i = 5)
+---- holds (TLC holds)
+H(S,n) == {m \in S : m > n}
+Inv == \A m \in {7} : H({n \in Nat : n > m}, m+1) \cap 0..1000 = 9..1000
+---- holds (TLC holds)
+H(S,n) == {m \in S : m > n} \cup {0}
+Inv == \A m \in {7} : 1000 \in H({n \in Nat : n > m}, m+1) /\ 8 \notin H({n \in Nat : n > m}, m+1)
+---- holds (TLC holds)
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F({m \in S : m # n}, n-1)
+Inv == 1000 \in F(Nat,5) /\ 5 \notin F(Nat,5) /\ 0 \in F(Nat,5) /\ 5 \notin F(Nat,5) \cup {0}
+---- holds (TLC holds)
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cup {-n}, n-1)
+Inv == 1000 \in F({n \in Nat : n>5},20) /\ -20 \in F({n \in Nat : n > 5},20)
+---- holds (TLC holds)
+UU(S, T) == S \cup T
+Ch(S) == S \cap {1000}
+Tw(S) == UU(S, S)
+A == {n \in Nat : n > 5}
+Inv == 1000 \in Tw(A) /\ Ch(Tw(A)) = {1000}
+---- holds (TLC holds)
+UU(S, T) == S \cup T
+Ch(S) == S \cap {1000}
+Tw(S) == UU(S, S)
+A == {n \in Nat : n > 5}
+Inv == 1000 \in Tw(Tw(Tw(Tw(A))))
+---- holds (TLC error)
+A == {n \in Nat : n > 5}
+Inv == TLCEval(A) \cap {1000} = {1000}
+---- holds (TLC error)
+A == {n \in Nat : n > 5}
+Inv == 1000 \in TLCEval(A)
+---- holds (TLC error)
+Inv == 1000 \in TLCEval(Nat \ {0})
+---- holds (TLC holds)
+A(i) == {n \in Nat : n > i}
+CONSTANT_X == 1
+Inv == (LET S == A(5) T == S \cup {0} IN 1000 \in T /\ 0 \in T /\ 3 \notin T)
+---- holds (TLC holds)
+Inv == LET S == {n \in Nat : n > 5} T == [a : S, b : {1}] IN [a |-> 1000, b |-> 1] \in T
+---- holds (TLC holds)
+Inv == LET S == {n \in Nat : n > 5} T == S \X S IN <<1000,1000>> \in T /\ <<1,1000>> \notin T
+---- holds (TLC holds)
+Inv == LET S == {n \in Nat : n > 5} T == SUBSET S IN {1000} \in T
+---- holds (TLC holds)
+Inv == LET S == {n \in Nat : n > 5} T == [1..2 -> S] IN <<1000,1000>> \in T
+---- holds (TLC holds)
+Bk(n) == [num : Nat, own : 1..n]
+Inv == [num |-> 1000, own |-> 1] \in Bk(2) /\ {[num |-> 1000, own |-> 1]} \subseteq Bk(2)
+---- holds (TLC holds)
+Bk(n) == [num : Nat, own : 1..n]
+Ms == [t : {"a"}, b : Bk(2)] \cup [t : {"b"}, c : Nat]
+Inv == {[t |-> "a", b |-> [num |-> 1000, own |-> 1]], [t |-> "b", c |-> 1000]} \subseteq Ms
+---- holds (TLC holds)
+Bk(n) == [num : Nat, own : 1..n]
+Ms == [t : {"a"}, b : Bk(2)] \cup [t : {"b"}, c : Nat]
+Inv == {[t |-> "a", b |-> [num |-> 1000, own |-> 1]]} \in SUBSET Ms /\ [i \in {1} |-> {[t |-> "b", c |-> 1000]}] \in [{1} -> SUBSET Ms]
+---- holds (TLC holds)
+Inv == [i \in 1..2 |-> <<1000>>] \in [1..2 -> UNION {Seq(Nat)}]
+---- holds (TLC error)
+Inv == <<>> \in UNION {[1..n -> Nat] : n \in 0..3}
+---- holds (TLC holds)
+Inv == [a |-> 1000, b |-> "x"] \in [a : Nat, b : STRING \cup {"x"}]
+---- holds (TLC holds)
+Inv == {1000, 2000} \cap Nat = {n \in {1000,2000} : n \in Nat}
+---- holds (TLC error)
+Inv == Nat \cap Int = Nat
+---- holds (TLC holds)
+Inv == (Nat \cup {-1}) \cap (Int \ {5}) \cap {-1,5,1000} = {-1,1000}
+---- holds (TLC error)
+Inv == 5 \in Nat \ (Nat \ {5}) /\ Nat \ (Nat \ {5}) = {5}
+---- holds (TLC error)
+Inv == Cardinality(Int \ (Int \ {5,1000})) = 2
+---- holds (TLC holds)
+Inv == (Int \ Nat) \cap {-1000,1000} = {-1000}
+---- error (TLC error)
+Inv == Nat \cap STRING = {}
+---- holds (TLC holds)
+Inv == \E n \in Nat \cap {1000} : n = 1000
+---- holds (TLC holds)
+Inv == {n \in Nat \cap {1000} : TRUE} = {1000}
+---- holds (TLC holds)
+Inv == x \in Nat => (CHOOSE n \in Nat \cap {1000} : TRUE) = 1000
+---- holds (TLC error)
+Inv == ~(Nat \subseteq 0..100)
+---- holds (TLC error)
+Inv == ~(0..100 = Nat)
+---- holds (TLC holds)
+Inv == -1000 \in {n \in Int : n < 0} \cup {5}
+---- holds (TLC holds)
+Inv == -1000 \notin {n \in Int : n < 0 /\ n > -500} \cup {5}
+---- holds (TLC holds)
+Inv == 1000 \in ({n \in Nat : n > 5} \ {n \in Nat : n > 500 /\ n < 900}) \cup {}
+---- holds (TLC holds)
+Inv == 600 \notin ({n \in Nat : n > 5} \ {n \in Nat : n > 500 /\ n < 900})
+---- error (TLC error)
+Inv == {n \in Nat : n > 5} \ {n \in Nat : n > 2} = {}
+---- error (TLC error)
+Inv == {n \in Nat : n > 5} \cap {n \in Nat : n > 200} = {}
+---- error (TLC error)
+Inv == Cardinality({n \in Nat : n > 5} \cap {n \in Nat : n < 8}) = 2
+---- error (TLC error)
+Inv == Cardinality([{1} -> Nat]) = 101
+---- error (TLC error)
+Inv == Cardinality(Nat \X {1}) = 101
+---- error (TLC error)
+Inv == Cardinality([a : Nat]) = 101
+---- error (TLC error)
+Inv == Cardinality(UNION {Nat,{-1}}) = 102
+---- error (TLC error)
+Inv == Cardinality({ {n} : n \in Nat }) = 101
+---- error (TLC error)
+Inv == Cardinality({n \in Nat : FALSE}) = 0
+---- error (TLC error)
+Inv == Cardinality({<<a,b>> \in Nat \X {1} : TRUE}) = 101
+---- error (TLC error)
+Inv == Cardinality({a+b : a \in Nat, b \in {1}}) = 101
+---- error (TLC error)
+Inv == Cardinality({<<a,b>> : a \in {1}, b \in Nat}) = 101
+---- error (TLC error)
+Inv == Cardinality({a : a \in {n \in Nat : n > 5}}) = 95
+---- error (TLC error)
+Inv == Cardinality({a : <<a,b>> \in Nat \X {1}}) = 101
+---- error (TLC error)
+Inv == {a : <<a,b>> \in Nat \X {1}} = 0..100
+---- error (TLC error)
+Inv == {a : a \in Nat, b \in {1}} = 0..100
+---- error (TLC error)
+Inv == Cardinality(DOMAIN [a \in Nat, b \in {1} |-> 0]) = 101
+---- holds (TLC holds)
+Inv == <<1000,1>> \in DOMAIN [a \in Nat, b \in {1} |-> 0]
+---- holds (TLC holds)
+Inv == [a \in Nat, b \in {1} |-> a][1000,1] = 1000
+---- holds (TLC holds)
+f[a \in Nat, b \in {1}] == a
+Inv == f[1000,1] = 1000
+---- holds (TLC holds)
+f[a \in Nat, b \in {1}] == a
+Inv == <<1000,1>> \in DOMAIN f
+---- error (TLC error)
+Inv == UNION { {n} : n \in Nat } = 0..100
+---- error (TLC error)
+Inv == 1000 \in UNION { {n} : n \in Nat }
+---- error (TLC error)
+Inv == 1000 \notin UNION { {n} : n \in Nat }
+---- holds (TLC holds)
+Inv == (CHOOSE S \in SUBSET {1000} : S \subseteq {n \in Nat : n > 5} /\ S # {}) = {1000}
+---- error (TLC error)
+RECURSIVE Sm(_)
+Sm(S) == IF S = {} THEN 0 ELSE LET e == CHOOSE e \in S : TRUE IN e + Sm(S \ {e})
+Inv == Sm({n \in Nat : n > 98}) = 199
+---- error (TLC error)
+Inv == Cardinality(LET S == {n \in Nat : n > 5} IN S) = 95
+---- error (TLC error)
+Inv == Cardinality(IF x > 5 THEN {n \in Nat : n > 5} ELSE {}) \in {95}
+---- error (TLC error)
+A == {n \in Nat : n > 5}
+Inv == Cardinality(CASE x > 0 -> A [] OTHER -> {}) \in {95}
+---- error (TLC error)
+A == {n \in Nat : n > 5}
+Inv == LET F(S) == Cardinality(S) IN F(A) \in {95}
+---- error (TLC error)
+C(S) == Cardinality(S)
+A == {n \in Nat : n > 5}
+Inv == C(A) = 95
+---- error (TLC error)
+C(S) == \E T \in {S} : Cardinality(T) = 95
+A == {n \in Nat : n > 5}
+Inv == C(A)
+---- error (TLC error)
+f[n \in 0..3] == IF n = 0 THEN {m \in Nat : m > 5} = 6..100 ELSE f[n-1]
+Inv == f[2]
+---- holds (TLC holds)
+f[n \in 0..3] == IF n = 0 THEN {1000} \ {m \in Nat : m > 5} ELSE f[n-1]
+Inv == f[2] = {}
+---- holds (TLC holds)
+f[n \in 0..3] == IF n = 0 THEN {1000} \ {m \in Nat : m > 5} = {} ELSE f[n-1]
+Inv == f[2]
+---- holds (TLC holds)
+f[n \in 0..3] == IF n = 0 THEN {5,1000} \ {m \in Nat : m > 5} ELSE f[n-1] \cup {n}
+Inv == f[2] = {5,1,2}
+---- holds (TLC holds)
+f[S \in SUBSET {1,1000}] == IF S \ {m \in Nat : m > 5} = {} THEN 0 ELSE 1 + f[S \ {1}]
+Inv == f[{1,1000}] = 1
+---- holds (TLC holds)
+f[S \in SUBSET {1,1000}] == IF S \ (Nat \ {1}) = {} THEN 0 ELSE 1 + f[S \ {1}]
+Inv == f[{1,1000}] = 1
+---- error (TLC error)
+f[n \in 0..3] == IF n = 0 THEN {{m \in Nat : m > 5}} = {6..100} ELSE f[n-1]
+Inv == f[2]
+---- holds (TLC error)
+f[n \in 0..3] == IF n = 0 THEN {m \in Nat : m > 5} = {} ELSE f[n-1]
+Inv == ~f[2]
+---- error (TLC error)
+f[n \in 0..3] == IF n = 0 THEN {m \in Nat : m > 5} # 6..100 ELSE f[n-1]
+Inv == f[2]
+---- holds (TLC holds)
+f[n \in 0..3] == IF n = 0 THEN {1000} \cap {m \in Nat : m > 5} ELSE f[n-1]
+Inv == f[2] = {1000}
+---- holds (TLC holds)
+f[n \in 0..3] == IF n = 0 THEN 1000 \in {m \in Nat : m > 5} \cup {1} ELSE f[n-1]
+Inv == f[2]
+---- holds (TLC holds)
+f[n \in 0..3] == IF n = 0 THEN 1000 \in ({m \in Nat : m > 5} \ {1}) ELSE f[n-1]
+Inv == f[2]
+---- holds (TLC error)
+f[n \in Nat] == IF n = 0 THEN 0 ELSE f[n-1] + 1
+Inv == LET s == f[1000] IN s = 1000
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+EXTENDS_X == 1
+Inv == FoldFunction(LAMBDA a,b : a+b, 0, <<1000,1>>) \in Nat \ {0}
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == FoldSet(LAMBDA a,b : a+b, 0, A \cap {1,1000}) = 1000
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == FoldSet(LAMBDA a,b : a+b, 0, A) = 5035
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == Range([a \in 1..2 |-> 1000]) \subseteq A
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == Max(A \cap 0..1000) = 1000
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == Max(A) = 100
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == Min(A) = 6
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == Quantify(A, LAMBDA n : n < 10) = 4
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == Len(SetToSeq(A)) = 95
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == ToSet(SetToSeq(A)) = 6..100
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+A == {n \in Nat : n > 5}
+Inv == 1000 \in ToSet(SetToSeq(A))
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+Inv == Range([n \in Nat |-> n]) = 0..100
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
+Inv == 1000 \in Range([n \in Nat |-> n])
+---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+Inv == 1000 \in DOMAIN Restrict([n \in Nat |-> n], Nat)
+---- error (TLC error)
+Range(f) == {f[i] : i \in DOMAIN f}
+Inv == 1000 \in Range([n \in Nat |-> n])
+---- error (TLC error)
+Range(f) == {f[i] : i \in DOMAIN f}
+Inv == Range([n \in Nat |-> n]) = 0..100
+---- error (TLC error)
+Range(f) == {f[i] : i \in DOMAIN f}
+Inv == Cardinality(Range([n \in Nat |-> n])) = 101
+---- violated (TLC error)
+Dm(f) == DOMAIN f
+Inv == Dm([n \in Nat |-> n]) = 0..100
+---- holds (TLC holds)
+Dm(f) == DOMAIN f
+Inv == 1000 \in Dm([n \in Nat |-> n])
+---- holds (TLC holds)
+Dm(f) == DOMAIN f
+g == [n \in Nat |-> n]
+Inv == 1000 \in Dm(g)
+---- holds (TLC holds)
+Dm(f) == DOMAIN f
+g[n \in Nat] == n
+Inv == 1000 \in Dm(g)
+---- violated (TLC error)
+Dm(f) == DOMAIN f
+g[n \in Nat] == n
+Inv == Dm(g) = 0..100
+---- holds (TLC holds)
+Dm(f) == DOMAIN f
+g[n \in Nat] == IF n = 0 THEN 0 ELSE g[n-1]
+Inv == 1000 \in Dm(g)
+---- holds (TLC error)
+App(f, k) == f[k]
+g[n \in Nat] == IF n = 0 THEN 0 ELSE g[n-1]
+Inv == App(g,1000) = 0
+---- holds (TLC holds)
+App(f, k) == IF k \in DOMAIN f THEN f[k] ELSE -1
+g[n \in Nat] == n
+Inv == App(g,1000) = 1000
+---- holds (TLC holds)
+App(f, k) == IF k \in DOMAIN f THEN f[k] ELSE -1
+g == [n \in Nat |-> n]
+Inv == App(g,1000) = 1000
+---- holds (TLC holds)
+App(f, k) == IF k \in DOMAIN f THEN f[k] ELSE -1
+Inv == App([n \in Nat |-> n],1000) = 1000
+---- holds (TLC holds)
+App(f, k) == IF k \in DOMAIN f THEN f[k] ELSE -1
+Inv == App([n \in {m \in Nat : m > 0} |-> n],1000) = 1000
+---- holds (TLC holds)
+App(f, k) == IF k \in DOMAIN f THEN f[k] ELSE -1
+Inv == LET g == [n \in Nat |-> n] IN App(g,1000) = 1000
+---- holds (TLC holds)
+P2(f) == f[5] = 5 /\ 1000 \in DOMAIN f
+I(f) == P2(f)
+Inv == I([n \in Nat |-> n])
+---- error (TLC error)
+Inv == (IF x = 1000 THEN [n \in Nat |-> n] ELSE <<1>>)[1000] = 1000
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == g(1)[1000] = 1001
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == 1000 \in DOMAIN g(1)
+---- violated (TLC error)
+g(i) == [n \in Nat |-> n+i]
+Inv == DOMAIN g(1) = 0..100
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == DOMAIN g(1) = Nat
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == DOMAIN g(1) \cap {1000} = {1000}
+---- holds (TLC holds)
+g == [n \in Nat |-> n]
+Inv == DOMAIN g \cap {1000} = {1000}
+---- holds (TLC holds)
+g == [n \in Nat |-> n]
+Inv == 1000 \in DOMAIN g \cup {-1} /\ {1000} \subseteq DOMAIN g /\ ~IsFiniteSet(DOMAIN g)
+---- holds (TLC holds)
+Inv == LET t == <<[n \in Nat |-> 0]>> IN DOMAIN t[1] = Nat
+---- holds (TLC holds)
+Inv == DOMAIN [a |-> [n \in Nat |-> 0]].a = Nat
+---- holds (TLC holds)
+r == [a |-> [n \in Nat |-> 0], b |-> 1]
+Inv == DOMAIN r.a = Nat
+---- holds (TLC holds)
+h[i \in {1}] == [n \in Nat |-> i]
+Inv == DOMAIN h[1] = Nat
+---- holds (TLC holds)
+Inv == DOMAIN [[n \in Nat |-> 0] EXCEPT ![1] = 5] = Nat
+---- holds (TLC holds)
+Inv == DOMAIN (IF x > 0 THEN [n \in Nat |-> 0] ELSE <<>>) = Nat
+---- holds (TLC holds)
+Id(f) == f
+Inv == DOMAIN Id([n \in Nat |-> 0]) = Nat
+---- holds (TLC error)
+Id(f) == f
+Inv == Nat \subseteq DOMAIN Id([n \in Nat |-> 0])
+---- holds (TLC holds)
+Zero == [n \in Nat |-> 0]
+Add(f) == [f EXCEPT ![1] = 5]
+Inv == DOMAIN Add(Zero) = Nat /\ Add(Zero)[1] = 5
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == DOMAIN g(1) = Nat
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == LET k == g(1) IN DOMAIN k = Nat
+---- holds (TLC error)
+g(i) == [n \in Nat \ {0} |-> n+i]
+Inv == DOMAIN g(1) = Nat \ {0}
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == \A k \in {5,1000} : k \in DOMAIN g(1)
+---- holds (TLC holds)
+g(i) == [n \in Nat |-> n+i]
+Inv == 5 \in DOMAIN g(1) /\ -5 \notin DOMAIN g(1)
+---- holds (TLC holds)
+f[S \in SUBSET {1,1000}] == IF S \ {m \in Nat : m > 5} = {} THEN 0 ELSE 1 + f[S \ {1}]
+Inv == f[{1000}] = 0
+---- holds (TLC holds)
+f[S \in SUBSET {1,2}] == IF S \ {m \in Nat : m > 1} = {} THEN 0 ELSE 1 + f[S \ {1}]
+Inv == f[{1,2}] = 1
+---- holds (TLC holds)
+B == {m \in Nat : m > 5}
+f[S \in SUBSET {1,1000}] == IF S = {} THEN 0 ELSE IF S \ B = {} THEN 10 ELSE 1 + f[S \ {1}]
+Inv == f[{1000}] = 10
+---- holds (TLC holds)
+S == [1..3 -> Nat]
+f[i \in 0..2] == IF i = 0 THEN {<<1000,1,1>>} \ S ELSE f[i-1]
+Inv == f[1] = {}
+---- holds (TLC holds)
+f[i \in 0..2] == IF i = 0 THEN {<<1000,1>>} \ (Nat \X Nat) ELSE f[i-1]
+Inv == f[1] = {}
+---- holds (TLC holds)
+f[i \in 0..2] == IF i = 0 THEN {<<1000,1>>} \ Seq(Nat) ELSE f[i-1]
+Inv == f[1] = {}
+---- holds (TLC holds)
+f[i \in 0..2] == IF i = 0 THEN {{1000}} \ SUBSET Nat ELSE f[i-1]
+Inv == f[1] = {}
+---- holds (TLC holds)
+f[i \in 0..2] == IF i = 0 THEN {{1000}} \ (SUBSET Nat) ELSE f[i-1]
+Inv == f[1] = {}
+---- holds (TLC holds)
+RECURSIVE F(_)
+F(i) == IF i = 0 THEN {1000} \ {m \in Nat : m > 5} ELSE F(i-1)
+Inv == F(1) = {}
+---- holds (TLC error)
+f[i \in 0..2] == IF i = 0 THEN Nat ELSE f[i-1] \ {i}
+Inv == f[2] = Nat \ {1,2}
+---- holds (TLC error)
+f[i \in 0..2] == IF i = 0 THEN Nat ELSE f[i-1] \cup {-i}
+Inv == f[2] \ Nat = {-1,-2}
+---- holds (TLC holds)
+S == [a : Nat]
+f[i \in 0..2] == IF i = 0 THEN [a |-> 1000] \in S /\ {[a |-> 1000]} \ S = {} ELSE f[i-1]
+Inv == f[2]
+---- holds (TLC holds)
+C(k) == k \in {n \in Nat : n > 5}
+Inv == C(1000) /\ {k \in {1,1000} : C(k)} = {1000}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in Un(Nat, {0}) : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in Un(AB(3), {0}) : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in AB(3) : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in AB(3) \cup {0} : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in IF x > 0 THEN AB(3) ELSE {} : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in CASE x > 0 -> AB(3) [] OTHER -> {} : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in CASE x > 0 -> Nat [] OTHER -> {} : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in LET q == 3 IN AB(q) : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in UNION {AB(3)} : v > 5}
+---- holds (TLC holds)
+AB(i) == {n \in Nat : n > i}
+Un(S,T) == S \cup T
+Inv == 1000 \in {v \in {w \in AB(3) : w > 4} : v > 5}
+---- holds (TLC holds)
+B3 == {n \in Nat : n > 3}
+B4 == {n \in B3 : n > 4}
+B5 == {n \in B4 : n > 5}
+Inv == 1000 \in B5
+---- holds (TLC holds)
+B3 == {n \in Nat : n > 3}
+B4 == {n \in B3 : n > 4}
+B5 == {n \in B4 : n > 5}
+Inv == 1000 \in B4
+---- holds (TLC holds)
+Ev(S) == {n \in S : n % 2 = 0}
+B3 == {n \in Nat : n > 3}
+Inv == 1000 \in Ev(B3)
+---- holds (TLC holds)
+Ev(S) == {n \in S : n % 2 = 0}
+Inv == 1000 \in Ev(Ev(Nat))
+---- holds (TLC holds)
+Ev(S) == {n \in S : n % 2 = 0}
+Inv == {1000} \cap Ev(Ev(Nat)) = {1000}
+---- holds (TLC holds)
+Ev(S) == {n \in S : n % 2 = 0}
+Inv == {1000} \cap Ev({n \in Nat : n > 5}) = {1000}
+---- holds (TLC holds)
+B3 == {n \in Nat : n > 3}
+B4 == {n \in B3 : n > 4}
+Inv == 1000 \in DOMAIN [n \in B4 |-> 0]
+---- holds (TLC holds)
+B3(i) == {n \in Nat : n > i}
+Inv == 1000 \in DOMAIN [n \in B3(1) |-> 0]
+---- holds (TLC holds)
+B3(i) == {n \in Nat : n > i}
+Inv == 1000 \in DOMAIN [n \in B3(1) \cup {0} |-> 0]
+---- holds (TLC holds)
+B3 == {n \in Nat : n > 3}
+Inv == 1000 \in DOMAIN [n \in B3 |-> 0]
+---- holds (TLC holds)
+B3 == {n \in Nat : n > 3}
+Inv == 1000 \in DOMAIN [n \in B3 \cup {0} |-> 0]
+---- holds (TLC holds)
+B3(i) == {n \in Nat : n > i}
+f[n \in B3(1)] == n
+Inv == f[1000] = 1000 /\ 1000 \in DOMAIN f
+---- holds (TLC holds)
+Msgs(S) == [v : S]
+Big == {m \in Msgs(Nat) : m.v > 5}
+Inv == [v |-> 1000] \in Big
+---- holds (TLC holds)
+Msgs(S) == [v : S] \cup [w : S]
+Big == {m \in Msgs(Nat) : "v" \in DOMAIN m}
+Inv == [v |-> 1000] \in Big
+---- holds (TLC holds)
+Msgs(S) == [v : S]
+Big == {m \in Msgs(Nat) : m.v > 5}
+Inv == {[v |-> 1000]} \subseteq Big
+---- holds (TLC holds)
+Pr(S) == S \X S
+Lt == {p \in Pr(Nat) : p[1] < p[2]}
+Inv == <<1000,1001>> \in Lt
+---- holds (TLC holds)
+Fn(S) == [1..2 -> S]
+Lt == {p \in Fn(Nat) : p[1] < p[2]}
+Inv == <<1000,1001>> \in Lt
+---- holds (TLC holds)
+Pos(S) == S \ {0}
+Lt == {p \in Pos(Nat) : p % 2 = 0}
+Inv == x \in Pos(Nat) /\ (x = 1000 => x \in Lt)
+---- holds (TLC holds)
+Pos(S) == {n \in S : n > 0}
+Lt == {p \in Pos(Int) : p % 2 = 0}
+Inv == x \in Pos(Nat) /\ (x = 1000 => x \in Lt)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cup {-n}, n-1)
+Inv == 50 \in F(A,20)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cup {-n}, n-1)
+Inv == 50 \in F(A,40)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cup {-n}, n-1)
+Inv == 50 \in F(A,80)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000} \cap (LET F(q) == q \cup {0} IN F(A)) = {1000}
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000} \ (LET F(q) == q \cup {0} IN F(A)) = {}
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == ~IsFiniteSet(LET F(q) == q \cup {0} IN F(Nat))
+---- error (TLC error)
+A == {n \in Nat : n > 5}
+Inv == Cardinality(LET F(q) == q \cup {0} IN F(A)) = 96
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000} \subseteq (LET F(q) == q \cup {0} IN F(A))
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == ~({-5} \in SUBSET (UNION {A}))
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000} \in SUBSET (UNION {A})
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == ~({3} \subseteq UNION {A})
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+Inv == {1000} \subseteq UNION {A}
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cup {-n}, n-1)
+Inv == 3 \notin F(A,160)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cap {m \in Nat : m # n}, n-1)
+Inv == 3 \notin F(A,12)
+---- holds (TLC holds)
+A == {n \in Nat : n > 5}
+RECURSIVE F(_,_)
+F(S,n) == IF n = 0 THEN S ELSE F(S \cap {m \in Nat : m # n}, n-1)
+Inv == 3 \notin F(A,14)
+---- holds (TLC holds)
+Inv == Cardinality([Nat -> {1}]) = 1
+---- holds (TLC holds)
+Inv == [{1} -> Nat] = [{1} -> Nat]
+---- holds (TLC holds)
+Inv == Nat \X {1} # Int \X {1}
+---- holds (TLC error)
+Inv == {s \in SUBSET Nat : Cardinality(s) = 0} = {{}}
+---- holds (TLC error)
+Inv == LET N == {n \in Nat : n > 5} IN Cardinality({s \in SUBSET N : 1 > Cardinality(s)}) = 1
+---- holds (TLC error)
+Inv == {s \in SUBSET Nat : Cardinality(s) < 0} = {}
+---- error (TLC error)
+Inv == Cardinality({s \in SUBSET Nat : Cardinality(s) = 1}) = 1
+---- holds (TLC holds)
+Inv == {1, 2} \in {s \in SUBSET Nat : Cardinality(s) = 2}
+---- holds (TLC error), FiniteSetsExt
+Inv == Cardinality(kSubset(0, Nat)) = 1 /\ kSubset(0, Nat) = {{}} /\ kSubset(-1, Nat) = {}
+---- holds (TLC error), FiniteSetsExt
+Inv == {1} \in kSubset(1, Nat) /\ {} \notin kSubset(1, Nat) /\ IsFiniteSet(kSubset(0, Nat))
+---- violated (TLC error)
+Inv == [s \in STRING |-> 5] \in [STRING -> {1}]
+---- holds (TLC error)
+Inv == [s \in STRING |-> 5] \in [STRING -> {5}]
+---- holds (TLC error)
+Inv == [s \in SUBSET Nat |-> 5] \notin [SUBSET Nat -> {1}]
+---- holds (TLC error)
+Inv == [s \in Seq({1}) |-> 5] \notin [Seq({1}) -> {1}]
+---- holds (TLC error)
+Id(f) == f
+Inv == Id([p \in Nat \X Nat \X Nat |-> 5]) \notin [Nat \X Nat \X Nat -> {0}]
+---- holds (TLC error)
+Id(f) == f
+Inv == Id([p \in Nat \X Nat \X Nat |-> 5]) \in [Nat \X Nat \X Nat -> Nat]
+---- holds (TLC error)
+Inv == ~({[s \in SUBSET Nat |-> 6]} \subseteq [SUBSET Nat -> {5}])
+---- holds (TLC error)
+Inv == Cardinality({[s \in STRING |-> 6]} \cap [STRING -> {5}]) = 0
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 1] EXCEPT !["a"] = 2] \notin [STRING -> {1}]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 1] \notin [STRING -> {1}]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 1] \in [STRING -> {1, 5}]
+---- error (TLC error)
+Inv == [s \in STRING |-> 1 \div 0] \in [STRING -> {1}]
+---- error (TLC error)
+Inv == [n \in {m \in Nat : m > 1000} |-> 5] \in [{m \in Nat : m > 1000} -> {1}]
+---- holds (TLC error)
+Inv == [n \in {m \in Nat : m > 1000} |-> 5] \in [{m \in Nat : m > 1000} -> {5}]
+---- error (TLC error)
+Id(f) == f
+Inv == Id([n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]) \in Nat \X Nat
+---- error (TLC error)
+Id(f) == f
+Inv == Id([n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]) \in {Nat \X Nat}
+---- holds (TLC error)
+Id(f) == f
+Inv == Id([n \in Nat |-> 5]) \notin Nat \X Nat
+---- error (TLC error)
+Id(f) == f
+Inv == Id([n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]) \in Seq(Nat)
+---- error (TLC error)
+Id(f) == f
+Inv == Id([s \in {t \in STRING : t = "a"} |-> 5]) \in [a : Nat]
+---- error (TLC error)
+Id(f) == f
+Inv == x \in {1, 1000} /\ Id({m \in Nat : m = 1}) \in Nat \X Nat
+---- error (TLC error)
+Inv == 5 \in Nat \X Nat
+---- holds (TLC error)
+Inv == [a |-> 5] \notin Nat \X Nat
+---- holds (TLC holds)
+Inv == <<1, 2, 3>> \notin Nat \X Nat
+---- holds (TLC holds)
+Inv == [n \in {0, 1} |-> 5] \notin Nat \X Nat
+---- holds (TLC error), Bags
+Inv == IsABag([n \in Nat |-> 1])
+---- violated (TLC error), Bags
+Inv == IsABag([n \in Nat |-> 0])
+---- violated (TLC error), Bags
+Inv == IsABag([s \in STRING |-> "a"])
+---- violated (TLC error), Bags
+Inv == IsABag([n \in Nat |-> n])
+---- error (TLC error), Bags
+Inv == IsABag([n \in Nat |-> n + 1])
+---- holds (TLC error), Bags
+Inv == IsABag([n \in {m \in Nat : m < 3} |-> 1])
+---- error (TLC error), Bags
+Inv == IsABag([n \in {m \in Nat : m > 1000} |-> 0])
+---- holds (TLC holds), Bags
+b == [n \in Nat |-> 1]
+Inv == BagUnion({b})[3] = 1
+---- error (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == BagUnion({b, SetToBag({1})})[1] = 2
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == BagToSet(b) = Nat
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 2]
+Inv == CopiesIn(5, b) = 2 /\ CopiesIn(-5, b) = 0 /\ BagIn(5, b) /\ ~BagIn(-5, b)
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == SetToBag(1..2) \sqsubseteq b
+---- violated (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == SetToBag({-1}) \sqsubseteq b
+---- holds (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == SetToBag({-1, 1}) (-) b = SetToBag({-1})
+---- error (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == BagCardinality(b) = 101
+---- error (TLC error), Bags
+b == [n \in Nat |-> 1]
+Inv == (b (+) SetToBag({1}))[1] = 2
+---- holds (TLC holds), Functions
+f == [n \in Nat |-> n]
+Inv == FoldFunctionOnSet(+, 0, f, 1..3) = 6
+---- error (TLC error), Functions
+f == [n \in Nat |-> n]
+Inv == FoldFunctionOnSet(+, 0, f, {-1}) = 6
+---- error (TLC error), Functions
+f == [n \in Nat |-> n]
+Inv == FoldFunction(+, 0, f) = 5050
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == Len(f) = 2
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == f \o <<3>> = <<1, 2, 3>>
+---- holds (TLC error)
+f == [s \in STRING |-> 5]
+Inv == f.a = 5
+---- error (TLC error), SequencesExt
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == Contains(f, 1)
+---- error (TLC error), Graphs
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == AreConnectedIn(1, 2, [node |-> {1, 2}, edge |-> {f}])
+---- holds (TLC error), Graphs
+f == [n \in Nat |-> n]
+Inv == ~AreConnectedIn(1, 2, [node |-> {1, 2}, edge |-> {f}])
+---- error (TLC error), UndirectedGraphs
+Inv == Cardinality(ConnectedComponents([node |-> {1, 2}, edge |-> {{n \in Nat : n = 1 \/ n = 2}}])) = 2
+---- holds (TLC holds)
+Inv == Seq({1}) # Seq({2})
+---- holds (TLC holds)
+Inv == Seq({1}) = Seq(({2} \ {2}) \cup {1})
+---- holds (TLC holds)
+Inv == SUBSET Nat # SUBSET Int
+---- holds (TLC holds)
+Inv == [SUBSET Nat -> {5}] # [SUBSET Nat -> {0}]
+---- holds (TLC error)
+Inv == ~([SUBSET Nat -> {5}] \subseteq [SUBSET Nat -> {0}])
+---- error (TLC error)
+E == {n \in Nat : n > 1000}
+Inv == [E -> {5}] = [E -> {0}]
+---- error (TLC error)
+E == {n \in Nat : n > 1000}
+Inv == E \X SUBSET Nat = E \X SUBSET Int
+---- holds (TLC holds)
+Inv == {1} \X SUBSET Nat # {1} \X SUBSET Int
+---- holds (TLC holds)
+Inv == {1} \X SUBSET Nat # {1} \X {2} \X SUBSET Nat
+---- holds (TLC holds)
+Inv == [a : SUBSET Nat] # [b : SUBSET Nat]
+---- holds (TLC holds)
+Inv == [a : SUBSET Nat] # [a : SUBSET Int]
+---- holds (TLC error)
+Inv == Seq({}) = {<<>>} /\ IsFiniteSet(Seq({})) /\ \A s \in Seq({}) : s = <<>>
+---- violated (TLC error)
+Inv == {n \in Nat : n > 5} \in {1..3}
+---- violated (TLC error)
+Inv == {{n \in Nat : n > 5}} \subseteq {1..3}
+---- error (TLC error)
+Inv == {n \in Nat : n > 5} \in {1..3, 6..100}
+---- holds (TLC error)
+Inv == [s \in STRING |-> 5] # [s \in STRING |-> 6]
+---- holds (TLC error)
+Inv == [s \in STRING |-> 5] = [t \in STRING |-> 4 + 1]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 1] # [s \in STRING |-> 5]
+---- holds (TLC error)
+Inv == [[s \in STRING |-> 5] EXCEPT !["a"] = 5] = [s \in STRING |-> 5]
+---- error (TLC error)
+E == {n \in Nat : n > 1000}
+Inv == [n \in E |-> 5] = [n \in E |-> 6]
+---- error (TLC error)
+Inv == [s \in STRING |-> Len(s)] = [s \in STRING |-> 0]
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == f \in {f}^+
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == <<1, 2>> \in {f}^*
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([[Nat -> {1}] -> Nat])
+---- error (TLC error)
+f == [n \in {m \in Nat : m = 1 \/ m = 2} |-> n]
+Inv == f.a = 1
+---- error (TLC error), DyadicRationals
+f == [s \in {t \in STRING : t \in {"num", "den"}} |-> 2]
+Inv == Reduce(f) = [num |-> 1, den |-> 1]
+---- error (TLC error), SequencesExt
+Inv == SetToSeq({n \in Nat : n < 2}) = <<0, 1>>
+---- holds (TLC holds), FiniteSetsExt
+f == [n \in Nat |-> n]
+Inv == MapThenSumSet(LAMBDA n : f[n], 1..3) = 6
+---- holds (TLC holds), Functions
+f == [n \in Nat |-> n]
+Inv == Restrict(f, 1..3) = <<1, 2, 3>>
+---- holds (TLC error), Functions
+f == [n \in Nat |-> n]
+Inv == 5 \in Range(f)
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE Q
+Inv == {1} \subseteq Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE Q
+Inv == {1} \in SUBSET Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE Q
+Inv == 1 \in Q \cup {0} /\ 5 \notin Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x > 0 THEN {1, 2} ELSE {q \in Q : q > 1}
+Inv == 1 \in {q \in Q : q = 1} /\ <<1, 2>> \in Q \X Q
+---- holds (TLC holds)
+RECURSIVE Q
+Q == IF x = 0 THEN Q ELSE SUBSET {1, 2}
+Inv == {1} \in Q /\ {{1}, {}} \subseteq Q /\ {3} \notin Q
+---- holds (TLC holds)
+RECURSIVE Dn
+RECURSIVE Rc
+Dn == IF x = 0 THEN {3} ELSE Rc
+Rc == IF x > 0 THEN {1, 2} ELSE Dn
+Inv == {3} \subseteq Dn \/ {1} \subseteq Rc
+---- holds (TLC holds)
+RECURSIVE Dn
+RECURSIVE Rc
+Dn == IF x = 0 THEN Rc ELSE SUBSET (1..30)
+Rc == IF x = 0 THEN {{1}} ELSE Dn
+Inv == {{1, 30}} \subseteq Rc /\ {0} \notin Dn
+---- holds (TLC holds)
+RECURSIVE R(_)
+R(n) == IF n = 0 THEN {1} ELSE R(n - 1)
+Inv == {1} \subseteq R(50) /\ {1} \in SUBSET R(50)
+---- holds (TLC holds)
+RECURSIVE Q
+Q == LET S == {1, 2} IN IF x > 0 THEN S ELSE Q
+Inv == {1} \subseteq Q /\ {2} \in SUBSET Q
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> 1..30])
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..64 -> BOOLEAN])
+---- holds (TLC holds)
+Inv == IsFiniteSet({f \in [1..30 -> BOOLEAN] : f[1]})
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \cup {<<1>>})
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \ {<<1>>})
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \cap [1..30 -> Nat])
+---- holds (TLC holds)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \X {1})
+---- holds (TLC holds)
+Inv == IsFiniteSet([a : [1..30 -> BOOLEAN], b : {1}])
+---- holds (TLC holds)
+Inv == IsFiniteSet(SUBSET [1..30 -> BOOLEAN])
+---- holds (TLC error)
+Inv == IsFiniteSet({f[1] : f \in [1..30 -> BOOLEAN]})
+---- holds (TLC holds)
+Inv == IsFiniteSet([[1..30 -> BOOLEAN] -> {1, 2}])
+---- holds (TLC error)
+Inv == IsFiniteSet(UNION SUBSET [1..30 -> BOOLEAN])
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([1..30 -> Nat])
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([1..30 -> BOOLEAN] \cup Nat)
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([1..30 -> BOOLEAN] \X Nat)
+---- holds (TLC holds)
+Inv == ~IsFiniteSet(Seq([1..30 -> BOOLEAN]))
+---- holds (TLC holds)
+Inv == IsFiniteSet({} \X Nat) /\ IsFiniteSet([a : Nat, b : {}]) /\ IsFiniteSet([{} -> Nat]) /\ IsFiniteSet([Nat -> {}]) /\ IsFiniteSet(SUBSET {})
+---- holds (TLC error)
+Inv == IsFiniteSet([Nat \ {0} -> SUBSET {}] \X [1..30 -> BOOLEAN])
+---- holds (TLC error)
+Inv == IsFiniteSet({n \in Nat : n > 5} \X {})
+---- error (TLC error)
+Inv == IsFiniteSet({n \in Nat : n < 5})
+---- error (TLC error)
+Inv == IsFiniteSet([1..30 -> {n \in Nat : n < 5}])
+---- error (TLC error)
+Inv == IsFiniteSet([1..30 -> BOOLEAN] \cup {n \in Nat : n < 5})
+---- holds (TLC holds)
+Inv == IsFiniteSet(SUBSET (1..70))
+---- holds (TLC holds)
+Inv == IsFiniteSet(SUBSET (1..21)) /\ IsFiniteSet(SUBSET SUBSET (1..5))
+---- holds (TLC holds)
+Inv == Cardinality(SUBSET (1..30)) = 1073741824
+---- holds (TLC holds)
+Inv == {1, 70} \in SUBSET (1..70) /\ {71} \notin SUBSET (1..70)
+---- holds (TLC holds)
+S == SUBSET (1..40)
+Inv == Cardinality([S -> {1}]) = 1 /\ S = SUBSET (1..40) /\ S # SUBSET (1..41)
+---- holds (TLC holds)
+Inv == {{1}} \subseteq (SUBSET (1..40)) \cup {{0}}
+---- error (TLC error)
+Inv == \A s \in SUBSET (1..40) : 1 \in s
+---- error (TLC error)
+Inv == \E s \in SUBSET (1..40) : s = {41}
+---- error (TLC error)
+Inv == Cardinality(SUBSET (1..64)) = 0
+---- error (TLC error)
+Inv == Cardinality([1..64 -> BOOLEAN]) = 0
+---- holds (TLC holds)
+Inv == ~IsFiniteSet([Nat -> [1..30 -> BOOLEAN]])
+---- holds (TLC error)
+Inv == ~IsFiniteSet([Nat -> [1..70 -> BOOLEAN]]) /\ ~IsFiniteSet([Nat -> SUBSET (1..70)])
+---- holds (TLC error)
+Inv == ~IsFiniteSet([Nat -> [a : SUBSET (1..70), b : {1}]]) /\ ~IsFiniteSet([Nat -> {1} \X (1..2)])
+---- holds (TLC error)
+Inv == ~IsFiniteSet([Nat -> (SUBSET (1..70)) \cup {5}])
+---- violated (TLC error)
+Inv == {s \in SUBSET (1..40) : 1 \in s} = {}
+---- holds (TLC holds)
+Inv == [[1..70 -> BOOLEAN] -> {}] = {} /\ {<<>>} \subseteq [[[1..70 -> BOOLEAN] -> {}] -> 1..30]
+---- error (TLC error)
+Inv == [{n \in Nat : n > 200} -> {}] = {}
+---- error (TLC error)
+Pair == [n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]
+Inv == \E <<p, q>> \in {Pair} : p = 5
+---- violated (TLC error)
+Inv == \E <<p, q>> \in {[n \in Nat |-> 5]} : p = 5
+---- holds (TLC holds)
+Pairs == Nat \X Nat
+Inv == <<x, 2000>> \in {<<p, q>> \in Pairs : p < q}
+---- holds (TLC holds)
+Pairs == Nat \X Nat
+Inv == [<<p, q>> \in Pairs |-> p + q][x, 5000] = x + 5000
+---- holds (TLC error)
+Pairs == Nat \X Nat
+Inv == 7 \in {p + q : <<p, q>> \in Pairs}
+---- violated (TLC error)
+Inv == <<1, 2, 3>> \in {<<p, q>> \in Seq(Nat) : p < q}
+---- violated (TLC error)
+Inv == {TRUE, -1} \subseteq Nat
+---- violated (TLC violated)
+Inv == {<<1, "a">>, <<-1, 1>>} \subseteq Nat \X Nat
+---- error (TLC error)
+Inv == "a" \in Nat \cup {"b"}

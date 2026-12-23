@@ -1,12 +1,16 @@
 use super::Definitions;
-use super::bounded_integers::note_enumeration;
+use super::bounded_integers::Listing;
 use super::compare::{
-    MembersKind, every_part_contained, infinite_set_contains, not_a_member_kind, not_in_interval,
-    operand, set_contains, set_values_equal,
+    MembersKind, every_part_contained, not_a_member_kind, not_in_interval, operand, set_contains,
+    set_values_equal, value_contains,
 };
-use super::core::eval;
+use super::core::{eval, recursive_domain};
 use super::error::{EvalError, Result};
-use crate::ast::{Env, Expr, IntDomain, Value};
+use super::infinite_sets::{
+    apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
+    is_listed_within_bound, is_subset, listed, not_a_member_or_undecided, sets_equal, updated,
+};
+use crate::ast::{AsFunction, Env, Expr, Value};
 use crate::checker::format_value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -54,6 +58,7 @@ pub(crate) fn apply_fn_value(fval: Value, key: Value) -> Result<Value> {
                 })
             }
         }
+        Value::LazyFn(function) => apply(&function, key),
         other => Err(EvalError::TypeMismatch {
             expected: "Fn, Tuple or Record",
             got: other,
@@ -94,24 +99,41 @@ pub(crate) fn value_in_function_set(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    let Some(val_domain) = val.function_domain() else {
-        return match val {
+    match val.as_function() {
+        AsFunction::Listed(entries) => {
+            let val_domain = entries.keys().cloned().collect();
+            if !is_function_domain(&val_domain, domain_expr, env, defs)? {
+                return Ok(false);
+            }
+            every_part_contained(
+                entries
+                    .values()
+                    .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
+            )
+        }
+        AsFunction::Unlisted(_) => {
+            let domain = operand(eval(domain_expr, env, defs))?;
+            let codomain = operand(eval(codomain_expr, env, defs))?;
+            in_functions(val, &domain, &codomain)
+        }
+        AsFunction::NotAFunction => match val {
             Value::Model(_) => Ok(false),
             _ => Err(not_a_member_kind(val, MembersKind::Functions)),
-        };
-    };
-    let domain = operand(eval_set(domain_expr, env, defs))?;
-    if !set_values_equal(&val_domain, &domain)? {
-        return Ok(false);
+        },
     }
-    let entries = val
-        .as_function_map()
-        .expect("function_domain succeeded, so the value is a function");
-    every_part_contained(
-        entries
-            .values()
-            .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
-    )
+}
+
+/// Whether the domain `val_domain` of a function value is the set `expr`.
+fn is_function_domain(
+    val_domain: &BTreeSet<Value>,
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    match operand(eval(expr, env, defs))? {
+        Value::Set(domain) => set_values_equal(val_domain, &domain),
+        domain => sets_equal(&Value::set(val_domain.clone()), &domain),
+    }
 }
 
 pub(crate) fn is_structural_set_expr(expr: &Expr) -> bool {
@@ -121,27 +143,52 @@ pub(crate) fn is_structural_set_expr(expr: &Expr) -> bool {
     )
 }
 
-pub(crate) fn is_symbolic_set_expr(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    Ok(match expr {
-        Expr::Any => true,
-        e if is_structural_set_expr(e) => true,
-        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) => {
-            is_symbolic_set_expr(l, env, defs)? || is_symbolic_set_expr(r, env, defs)?
-        }
-        Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
-            Ok(found || is_symbolic_set_expr(set, env, defs)?)
-        })?,
-        Expr::Var(_) => match eval(expr, env, defs)? {
-            Value::IntSet(_) => true,
-            Value::Set(set) => super::bounded_integers::unbounded_domain(&set).is_some(),
-            _ => false,
-        },
-        _ => false,
-    })
+/// Whether membership in the set `expr` is decided from its expression, without
+/// evaluating the set.
+pub(crate) fn is_symbolic_set_expr(expr: &Expr, env: &Env, defs: &Definitions) -> bool {
+    is_symbolic_through(expr, env, defs, &mut BTreeMap::new())
 }
 
-fn set_op_is_symbolic(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    Ok(is_symbolic_set_expr(l, env, defs)? || is_symbolic_set_expr(r, env, defs)?)
+/// [`is_symbolic_set_expr`], with the answers for the definitions entered so far. A
+/// definition that is reached again while its own answer is sought counts as not
+/// symbolic, so a recursive one is walked once.
+fn is_symbolic_through(
+    expr: &Expr,
+    env: &Env,
+    defs: &Definitions,
+    entered: &mut BTreeMap<Arc<str>, bool>,
+) -> bool {
+    match expr {
+        Expr::Any => true,
+        e if is_structural_set_expr(e) => true,
+        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) | Expr::If(_, l, r) => {
+            is_symbolic_through(l, env, defs, entered) || is_symbolic_through(r, env, defs, entered)
+        }
+        Expr::Cartesian(sets) => sets
+            .iter()
+            .any(|set| is_symbolic_through(set, env, defs, entered)),
+        Expr::Var(name) => match (env.get(name), defs.get(name)) {
+            (Some(value), _) => is_infinite(value),
+            (None, Some((params, body))) if params.is_empty() => {
+                if let Some(symbolic) = entered.get(name) {
+                    return *symbolic;
+                }
+                entered.insert(name.clone(), false);
+                let symbolic = is_symbolic_through(body, env, defs, entered);
+                entered.insert(name.clone(), symbolic);
+                symbolic
+            }
+            _ => false,
+        },
+        Expr::Lit(value) => is_infinite(value),
+        Expr::SetFilter(_, domain, _) => is_lazy_filter_domain(domain, env, defs, entered),
+        Expr::Domain(function) => recursive_domain(function, env, defs).is_some(),
+        _ => false,
+    }
+}
+
+fn set_op_is_symbolic(l: &Expr, r: &Expr, env: &Env, defs: &Definitions) -> bool {
+    is_symbolic_set_expr(l, env, defs) || is_symbolic_set_expr(r, env, defs)
 }
 
 /// Whether `eval_set` cannot enumerate this set because it denotes an infinite
@@ -156,7 +203,7 @@ pub(crate) fn is_non_enumerable_set_expr(
 ) -> Result<bool> {
     Ok(match expr {
         Expr::SeqSet(_) => true,
-        Expr::Var(_) => matches!(eval(expr, env, defs)?, Value::IntSet(_)),
+        Expr::Var(_) => !is_listed_within_bound(&eval(expr, env, defs)?),
         Expr::Powerset(e) => is_non_enumerable_set_expr(e, env, defs)?,
         Expr::FunctionSet(d, c) => {
             is_non_enumerable_set_expr(d, env, defs)? || is_non_enumerable_set_expr(c, env, defs)?
@@ -169,9 +216,13 @@ pub(crate) fn is_non_enumerable_set_expr(
             }
             false
         }
-        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) => {
+        Expr::Union(l, r) => {
             is_non_enumerable_set_expr(l, env, defs)? || is_non_enumerable_set_expr(r, env, defs)?
         }
+        Expr::Intersect(l, r) => {
+            is_non_enumerable_set_expr(l, env, defs)? && is_non_enumerable_set_expr(r, env, defs)?
+        }
+        Expr::SetMinus(l, _) => is_non_enumerable_set_expr(l, env, defs)?,
         Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
             Ok(found || is_non_enumerable_set_expr(set, env, defs)?)
         })?,
@@ -180,22 +231,22 @@ pub(crate) fn is_non_enumerable_set_expr(
 }
 
 /// A set resolved once for repeated membership tests: its values, an infinite
-/// set of integers, or a set whose membership is decided from its expression
+/// set, or a set whose membership is decided from its expression
 /// without enumerating it.
 pub(crate) enum ResolvedDomain {
     Concrete(Arc<BTreeSet<Value>>),
-    Infinite(IntDomain),
+    Infinite(Value),
     Symbolic,
 }
 
 impl ResolvedDomain {
     pub(crate) fn resolve(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Self> {
-        if is_symbolic_set_expr(expr, env, defs)? {
+        if is_symbolic_set_expr(expr, env, defs) {
             return Ok(ResolvedDomain::Symbolic);
         }
         match eval(expr, env, defs)? {
             Value::Set(s) => Ok(ResolvedDomain::Concrete(s)),
-            Value::IntSet(domain) => Ok(ResolvedDomain::Infinite(domain)),
+            set if is_infinite(&set) => Ok(ResolvedDomain::Infinite(set)),
             other => Err(EvalError::type_mismatch("Set", other)),
         }
     }
@@ -210,7 +261,7 @@ impl ResolvedDomain {
     ) -> Result<bool> {
         match self {
             ResolvedDomain::Concrete(s) => set_contains(s, val),
-            ResolvedDomain::Infinite(domain) => infinite_set_contains(*domain, val),
+            ResolvedDomain::Infinite(domain) => value_contains(domain, val),
             ResolvedDomain::Symbolic => in_set_symbolic(val, expr, env, defs),
         }
     }
@@ -233,8 +284,7 @@ fn membership_in_both(
         let result = in_set_symbolic(val, set, env, defs);
         match result {
             Err(error)
-                if super::compare::operand_errors() != before
-                    || !matches!(error, EvalError::Incomparable { .. }) =>
+                if super::compare::operand_errors() != before || !is_membership_error(&error) =>
             {
                 Err(error)
             }
@@ -244,6 +294,39 @@ fn membership_in_both(
     let left = side(left)?;
     let right = side(right)?;
     Ok((left, right))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MembershipOf {
+    Union,
+    Intersect,
+    SetMinus,
+}
+
+/// Whether `error` says that one set does not tell whether a value is its element,
+/// which the other operand of `\cup`, `\cap` or `\` may still settle.
+pub(crate) fn is_membership_error(error: &EvalError) -> bool {
+    matches!(
+        error,
+        EvalError::Incomparable { .. } | EvalError::Undecided { .. }
+    )
+}
+
+/// The memberships of a value in both operands combined as the operator `of` does.
+/// When the other operand does not decide, a value TLC cannot compare with the
+/// elements of one operand, or whose membership in it is undecided, is an error.
+pub(crate) fn combine(of: MembershipOf, left: Result<bool>, right: Result<bool>) -> Result<bool> {
+    match (of, (left, right)) {
+        (MembershipOf::Union, (Ok(true), _) | (_, Ok(true))) => Ok(true),
+        (MembershipOf::Intersect, (Ok(false), _) | (_, Ok(false))) => Ok(false),
+        (MembershipOf::SetMinus, (Ok(false), _) | (_, Ok(true))) => Ok(false),
+        (_, (Err(undecided @ EvalError::Undecided { .. }), _))
+        | (_, (_, Err(undecided @ EvalError::Undecided { .. }))) => Err(undecided),
+        (MembershipOf::Union, (Ok(false), Ok(false))) => Ok(false),
+        (MembershipOf::Intersect, (Ok(true), Ok(true))) => Ok(true),
+        (MembershipOf::SetMinus, (Ok(true), Ok(false))) => Ok(true),
+        (_, (Err(incomparable), _) | (_, Err(incomparable))) => Err(incomparable),
+    }
 }
 
 /// `val \in UNION sets` when `sets` has a single member set, written as `{S}` or
@@ -263,8 +346,9 @@ fn in_single_member_union(
             _ => None,
         },
         Expr::SetMap(var, domain, part) => {
-            let bindings = match eval_set(domain, env, defs) {
-                Ok(bindings) => bindings,
+            let bindings = match eval(domain, env, defs) {
+                Ok(Value::Set(bindings)) => Arc::unwrap_or_clone(bindings),
+                Ok(_) => return None,
                 Err(error) => return Some(Err(error)),
             };
             if bindings.len() != 1 {
@@ -291,81 +375,64 @@ fn in_single_member_union(
 /// the filter without building it. TLC reduces `A \cap B` to an enumerable set
 /// when either side is enumerable, and `A \ B` when `A` is, then builds the
 /// filter over it.
-fn is_lazy_filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+fn is_lazy_filter_domain(
+    domain: &Expr,
+    env: &Env,
+    defs: &Definitions,
+    entered: &mut BTreeMap<Arc<str>, bool>,
+) -> bool {
     match domain {
         Expr::Intersect(left, right) => {
-            Ok(is_lazy_filter_domain(left, env, defs)? && is_lazy_filter_domain(right, env, defs)?)
+            is_lazy_filter_domain(left, env, defs, entered)
+                && is_lazy_filter_domain(right, env, defs, entered)
         }
-        Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs),
-        _ => is_symbolic_set_expr(domain, env, defs),
+        Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs, entered),
+        _ => is_symbolic_through(domain, env, defs, entered),
     }
 }
 
-/// The elements of a filter domain TLC enumerates, reduced as TLC reduces it:
-/// of `A \cap B` only a side it enumerates is built, each element tested for
+fn is_lazy_domain(domain: &Expr, env: &Env, defs: &Definitions) -> bool {
+    is_lazy_filter_domain(domain, env, defs, &mut BTreeMap::new())
+}
+
+/// The value of a filter domain that is not kept symbolic, reduced as TLC reduces
+/// it: of `A \cap B` only a side it enumerates is built, each element tested for
 /// membership in the other side, and of `A \ B` the elements of `A` are tested
 /// against `B`, so a symbolic side such as `Nat` or `Seq(S)` is never built.
-fn filter_domain_elements(
-    domain: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<BTreeSet<Value>> {
-    match domain {
+fn filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let (source, other, kept) = match domain {
         Expr::Intersect(left, right) => {
-            let left_lazy = operand(is_lazy_filter_domain(left, env, defs))?;
-            let right_lazy = operand(is_lazy_filter_domain(right, env, defs))?;
-            match (left_lazy, right_lazy) {
-                (false, false) => {
-                    let right = filter_domain_elements(right, env, defs)?;
-                    Ok(filter_domain_elements(left, env, defs)?
-                        .into_iter()
-                        .filter(|element| right.contains(element))
-                        .collect())
-                }
-                (false, true) => Ok(partition_by_membership(left, right, env, defs)?.0),
-                (true, _) => Ok(partition_by_membership(right, left, env, defs)?.0),
-            }
-        }
-        Expr::SetMinus(left, right) => {
-            if operand(is_lazy_filter_domain(right, env, defs))? {
-                Ok(partition_by_membership(left, right, env, defs)?.1)
+            if !is_lazy_domain(right, env, defs) {
+                (right, left, true)
             } else {
-                let right = filter_domain_elements(right, env, defs)?;
-                Ok(filter_domain_elements(left, env, defs)?
-                    .into_iter()
-                    .filter(|element| !right.contains(element))
-                    .collect())
+                (left, right, true)
             }
         }
-        _ => eval_set(domain, env, defs),
+        Expr::SetMinus(left, right) => (left, right, false),
+        _ => return eval(domain, env, defs),
+    };
+    if !is_lazy_domain(other, env, defs) {
+        return eval(domain, env, defs);
     }
-}
-
-/// The elements of the domain `source`, split into those in `other` and those
-/// not, membership tested without building `other`.
-fn partition_by_membership(
-    source: &Expr,
-    other: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<(BTreeSet<Value>, BTreeSet<Value>)> {
-    let mut inside = BTreeSet::new();
-    let mut outside = BTreeSet::new();
-    for element in filter_domain_elements(source, env, defs)? {
-        if in_set_symbolic(&element, other, env, defs)? {
-            inside.insert(element);
-        } else {
-            outside.insert(element);
+    match filter_domain(source, env, defs)? {
+        Value::Set(elements) => {
+            let mut result = BTreeSet::new();
+            for element in Arc::unwrap_or_clone(elements) {
+                if in_set_symbolic(&element, other, env, defs)? == kept {
+                    result.insert(element);
+                }
+            }
+            Ok(Value::set(result))
         }
+        _ => eval(domain, env, defs),
     }
-    Ok((inside, outside))
 }
 
 /// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it can
-/// enumerate, or reduces to one ([`filter_domain_elements`]), evaluating `P` on
-/// every element; for a set it keeps symbolic (`Nat`, `SUBSET T`, `[D -> R]`,
-/// `Seq(T)`, a record set) it tests `val \in S`, then `P` with `x` bound to
-/// `val`, so the set is not built.
+/// enumerate, or reduces to one ([`filter_domain`]), evaluating `P` on every
+/// element; for a set it keeps symbolic (`Nat`, `SUBSET T`, `[D -> R]`, `Seq(T)`, a
+/// record set), as written or as the value of `S`, it tests `val \in S`, then `P`
+/// with `x` bound to `val`, so the set is not built.
 fn in_set_filter(
     val: &Value,
     var: &Arc<str>,
@@ -374,29 +441,17 @@ fn in_set_filter(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    if !operand(is_lazy_filter_domain(domain, env, defs))? {
-        let elements = filter_domain_elements(domain, env, defs)?;
-        let prev = env.remove(var);
-        let kept = elements
-            .into_iter()
-            .try_fold(BTreeSet::new(), |mut kept, element| {
-                env.insert(var.clone(), element.clone());
-                if eval_bool(predicate, env, defs)? {
-                    kept.insert(element);
-                }
-                Ok(kept)
-            });
-        match prev {
-            Some(old) => {
-                env.insert(var.clone(), old);
+    let contained = if is_lazy_domain(domain, env, defs) {
+        in_set_symbolic(val, domain, env, defs)?
+    } else {
+        match filter_domain(domain, env, defs)? {
+            Value::Set(elements) => {
+                return in_listed_filter(val, var, elements, predicate, env, defs);
             }
-            None => {
-                env.remove(var);
-            }
+            infinite => value_contains(&infinite, val)?,
         }
-        return set_contains(&Arc::new(kept?), val);
-    }
-    if !in_set_symbolic(val, domain, env, defs)? {
+    };
+    if !contained {
         return Ok(false);
     }
     let prev = env.insert(var.clone(), val.clone());
@@ -412,6 +467,38 @@ fn in_set_filter(
     holds
 }
 
+/// `val \in {var \in elements : predicate}` with the filter built, so an error of
+/// the predicate on any element is raised.
+fn in_listed_filter(
+    val: &Value,
+    var: &Arc<str>,
+    elements: Arc<BTreeSet<Value>>,
+    predicate: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    let prev = env.remove(var);
+    let kept = Arc::unwrap_or_clone(elements).into_iter().try_fold(
+        BTreeSet::new(),
+        |mut kept, element| {
+            env.insert(var.clone(), element.clone());
+            if eval_bool(predicate, env, defs)? {
+                kept.insert(element);
+            }
+            Ok(kept)
+        },
+    );
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    set_contains(&kept?, val)
+}
+
 pub(crate) fn in_set_symbolic(
     val: &Value,
     set_expr: &Expr,
@@ -421,7 +508,9 @@ pub(crate) fn in_set_symbolic(
     match set_expr {
         Expr::Any => Ok(true),
         Expr::Powerset(inner) => {
-            if let Value::Set(s) = val {
+            if is_infinite(val) {
+                is_subset(val, &operand(eval(inner, env, defs))?)
+            } else if let Value::Set(s) = val {
                 let inner_domain = operand(ResolvedDomain::resolve(inner, env, defs))?;
                 every_part_contained(
                     s.iter()
@@ -449,7 +538,7 @@ pub(crate) fn in_set_symbolic(
             } else if let Value::Model(_) = val {
                 Ok(false)
             } else {
-                Err(not_a_member_kind(val, MembersKind::Sequences))
+                Err(not_a_member_or_undecided(val, MembersKind::Sequences))
             }
         }
         Expr::RecordSet(fields) => {
@@ -466,7 +555,7 @@ pub(crate) fn in_set_symbolic(
             {
                 Ok(false)
             } else {
-                Err(not_a_member_kind(val, MembersKind::Records))
+                Err(not_a_member_or_undecided(val, MembersKind::Records))
             }
         }
         Expr::SetRange(lo, hi) if !matches!(val, Value::Int(_) | Value::Model(_)) => {
@@ -474,38 +563,44 @@ pub(crate) fn in_set_symbolic(
             let hi = operand(eval_int(hi, env, defs))?;
             Err(not_in_interval(val, lo, hi))
         }
-        Expr::Union(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
-            match membership_in_both(val, l, r, env, defs)? {
-                (Ok(true), _) | (_, Ok(true)) => Ok(true),
-                (Ok(false), Ok(false)) => Ok(false),
-                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
-            }
+        Expr::Union(l, r) if set_op_is_symbolic(l, r, env, defs) => {
+            let (left, right) = membership_in_both(val, l, r, env, defs)?;
+            combine(MembershipOf::Union, left, right)
         }
-        Expr::Intersect(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
-            match membership_in_both(val, l, r, env, defs)? {
-                (Ok(false), _) | (_, Ok(false)) => Ok(false),
-                (Ok(true), Ok(true)) => Ok(true),
-                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
-            }
+        Expr::Intersect(l, r) if set_op_is_symbolic(l, r, env, defs) => {
+            let (left, right) = membership_in_both(val, l, r, env, defs)?;
+            combine(MembershipOf::Intersect, left, right)
         }
-        Expr::SetMinus(l, r) if operand(set_op_is_symbolic(l, r, env, defs))? => {
-            match membership_in_both(val, l, r, env, defs)? {
-                (Ok(false), _) | (_, Ok(true)) => Ok(false),
-                (Ok(true), Ok(false)) => Ok(true),
-                (Err(incomparable), _) | (_, Err(incomparable)) => Err(incomparable),
-            }
+        Expr::SetMinus(l, r) if set_op_is_symbolic(l, r, env, defs) => {
+            let (left, right) = membership_in_both(val, l, r, env, defs)?;
+            combine(MembershipOf::SetMinus, left, right)
         }
-        Expr::Cartesian(sets) if operand(is_symbolic_set_expr(set_expr, env, defs))? => match val {
-            Value::Tuple(t) if t.len() == sets.len() => every_part_contained(
-                t.iter()
-                    .zip(sets.iter())
-                    .map(|(elem, op)| in_set_symbolic(elem, op, env, defs)),
-            ),
-            _ => Ok(false),
-        },
+        Expr::Cartesian(sets) if is_symbolic_set_expr(set_expr, env, defs) => {
+            in_product(val, sets.len(), |(position, item)| {
+                in_set_symbolic(item, &sets[position], env, defs)
+            })
+        }
         Expr::BigUnion(sets) => match in_single_member_union(val, sets, env, defs) {
             Some(membership) => membership,
             None => in_evaluated_set(val, set_expr, env, defs),
+        },
+        Expr::If(cond, then, otherwise) => {
+            let taken = if operand(eval_bool(cond, env, defs))? {
+                then
+            } else {
+                otherwise
+            };
+            in_set_symbolic(val, taken, env, defs)
+        }
+        Expr::Domain(function) => match recursive_domain(function, env, defs) {
+            Some(domain) => in_set_symbolic(val, domain, env, defs),
+            None => in_evaluated_set(val, set_expr, env, defs),
+        },
+        Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
+            Some((params, body)) if params.is_empty() && is_symbolic_set_expr(body, env, defs) => {
+                in_set_symbolic(val, body, env, defs)
+            }
+            _ => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::SetFilter(var, domain, predicate) => {
             in_set_filter(val, var, domain, predicate, env, defs)
@@ -562,11 +657,7 @@ fn in_evaluated_set(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    match operand(eval(set_expr, env, defs))? {
-        Value::Set(s) => set_contains(&s, val),
-        Value::IntSet(d) => infinite_set_contains(d, val),
-        other => Err(EvalError::type_mismatch("Set", other)),
-    }
+    value_contains(&operand(eval(set_expr, env, defs))?, val)
 }
 
 /// `val \in Op(args)` for a definition `Op` whose body builds a set, tested in
@@ -624,22 +715,36 @@ fn in_called_set(
     Some(membership)
 }
 
+/// The elements of the set `expr`; an error for a set that is not a list of them.
 pub(crate) fn eval_set(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<BTreeSet<Value>> {
+    listed(eval(expr, env, defs)?)
+}
+
+/// The elements a quantifier, `CHOOSE` or assignment over the set `expr` takes: of
+/// one built from `Nat` or `Int`, those within the bound of
+/// [`super::bounded_integers`].
+pub(crate) fn eval_set_within_bound(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<BTreeSet<Value>> {
     match eval(expr, env, defs)? {
-        Value::Set(s) => {
-            note_enumeration(&s);
-            Ok(Arc::unwrap_or_clone(s))
-        }
-        Value::IntSet(d) => Err(EvalError::domain_error(format!(
-            "cannot enumerate the infinite set {}",
-            d.name()
-        ))),
-        other => Err(EvalError::TypeMismatch {
-            expected: "Set",
-            got: other,
-            context: None,
-            span: None,
-        }),
+        Value::Set(set) => Ok(Arc::unwrap_or_clone(set)),
+        set => elements_within_bound(&set),
+    }
+}
+
+pub(crate) fn elements_within_bound(set: &Value) -> Result<BTreeSet<Value>> {
+    elements(set, Listing::WithinBound)
+}
+
+/// The function `value` as a map, an error when it is over a set that is not
+/// enumerated.
+pub(crate) fn function_map(value: &Value) -> Result<Option<BTreeMap<Value, Value>>> {
+    match value.as_function() {
+        AsFunction::Listed(map) => Ok(Some(map)),
+        AsFunction::Unlisted(function) => Err(function_not_enumerable(function)),
+        AsFunction::NotAFunction => Ok(None),
     }
 }
 
@@ -649,7 +754,7 @@ pub(crate) fn eval_fn(
     defs: &Definitions,
 ) -> Result<BTreeMap<Value, Value>> {
     let v = eval(expr, env, defs)?;
-    match v.as_function_map() {
+    match function_map(&v)? {
         Some(m) => Ok(m),
         None => Err(EvalError::TypeMismatch {
             expected: "Fn",
@@ -660,12 +765,8 @@ pub(crate) fn eval_fn(
     }
 }
 
-pub(crate) fn eval_record(
-    expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Arc<BTreeMap<Arc<str>, Value>>> {
-    match eval(expr, env, defs)? {
+pub(crate) fn as_record(value: Value) -> Result<Arc<BTreeMap<Arc<str>, Value>>> {
+    match value {
         Value::Record(r) => Ok(r),
         other => Err(EvalError::TypeMismatch {
             expected: "Record",
@@ -695,6 +796,7 @@ pub(crate) fn eval_tuple(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resu
             context: None,
             span: None,
         }),
+        Value::LazyFn(function) => Err(function_not_enumerable(&function)),
         other => Err(EvalError::TypeMismatch {
             expected: "Tuple",
             got: other,
@@ -739,6 +841,7 @@ impl Sequence {
                     span: None,
                 }),
             },
+            Value::LazyFn(function) => Err(function_not_enumerable(&function)),
             other => Err(EvalError::TypeMismatch {
                 expected: "Tuple or Str",
                 got: other,
@@ -824,6 +927,7 @@ pub(crate) fn get_nested(base: &Value, keys: &[Value]) -> Result<Value> {
             let v = tuple_element(t, *idx)?;
             get_nested(v, &keys[1..])
         }
+        (Value::LazyFn(function), key) => get_nested(&apply(function, key.clone())?, &keys[1..]),
         _ => Err(EvalError::domain_error("cannot access into this value")),
     }
 }
@@ -897,6 +1001,13 @@ pub(crate) fn update_nested_value(base: &Value, keys: &[Value], val: Value) -> R
                 update_nested_value(&v[pos], &keys[1..], val)?
             };
             Ok(Value::tuple(v))
+        }
+        Value::LazyFn(function) => {
+            let value = match keys.len() {
+                1 => val,
+                _ => update_nested_value(&apply(function, keys[0].clone())?, &keys[1..], val)?,
+            };
+            Ok(updated(function, keys[0].clone(), value))
         }
         _ => Err(EvalError::TypeMismatch {
             expected: "Fn, Record or Tuple",

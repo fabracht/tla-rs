@@ -27,7 +27,7 @@ use super::compare::values_equal;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts};
 use super::error::{EvalError, Result};
 use super::helpers::{
-    eval_bool, eval_set, get_nested, is_non_enumerable_set_expr, update_nested_value,
+    eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
@@ -451,7 +451,7 @@ fn walk_inner(
             walk(l, &Cont::Cons(r, mark, cont), env, ctx, run)
         }
 
-        Expr::Or(_, _) if run.action.is_none() && !walks_primeless => {
+        Expr::Or(_, _) | Expr::LabeledAction(_, _) if run.action.is_none() && !walks_primeless => {
             for (disjunct, label) in collect_disjuncts_with_labels(node, ctx.defs) {
                 match label {
                     Some(name) => walk_named(name, disjunct.as_ref(), cont, env, ctx, run)?,
@@ -499,8 +499,7 @@ fn walk_inner(
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
-        Expr::LabeledAction(_, inner) if walks_primeless => walk(inner, cont, env, ctx, run),
-        Expr::LabeledAction(label, inner) => walk_named(label.clone(), inner, cont, env, ctx, run),
+        Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
         }
@@ -510,7 +509,7 @@ fn walk_inner(
         }
 
         Expr::Exists(var, domain, body) => {
-            let dom = eval_set(domain, env, ctx.defs)?;
+            let dom = eval_set_within_bound(domain, env, ctx.defs)?;
             for val in dom {
                 if ctx.satisfied(run) {
                     break;
@@ -526,7 +525,7 @@ fn walk_inner(
         }
 
         Expr::Forall(var, domain, body) => {
-            let dom = eval_set(domain, env, ctx.defs)?;
+            let dom = eval_set_within_bound(domain, env, ctx.defs)?;
             let items: Vec<Expr> = dom
                 .into_iter()
                 .map(|val| substitute_expr(body, &[(var.clone(), Expr::Lit(val))]))
@@ -804,7 +803,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
             return Ok(());
         }
         run.results.push(Transition {
-            state: env_to_next_state(env, ctx.vars, ctx.state_keys),
+            state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
             action: run.action.clone(),
         });
         return Ok(());
@@ -819,7 +818,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
             return Ok(());
         }
         run.results.push(Transition {
-            state: env_to_next_state(env, ctx.vars, ctx.state_keys),
+            state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
             action: run.action.clone(),
         });
         if ctx.partial_successors {
@@ -838,7 +837,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
             && deferred_guards_hold(env, ctx, run)?
         {
             run.results.push(Transition {
-                state: env_to_next_state(env, ctx.vars, ctx.state_keys),
+                state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
                 action: run.action.clone(),
             });
             if ctx.partial_successors {
@@ -1033,7 +1032,7 @@ fn walk_in(
                     run.deferred_guards.pop();
                     return result;
                 }
-                let dom = eval_set(set, env, ctx.defs)?;
+                let dom = eval_set_within_bound(set, env, ctx.defs)?;
                 run.fully_assigned.push(key.clone());
                 let mut result = Ok(());
                 for val in dom {
@@ -1051,7 +1050,7 @@ fn walk_in(
                 return result;
             }
         } else {
-            let dom = eval_set(set, env, ctx.defs)?;
+            let dom = eval_set_within_bound(set, env, ctx.defs)?;
             let mut result = Ok(());
             for val in dom {
                 if ctx.satisfied(run) {

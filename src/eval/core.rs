@@ -1,11 +1,9 @@
 use super::Definitions;
 use super::combinatorics::{
-    detect_cardinality_constraint, enumerate_subbags, generate_subsets_with_constraint,
-    permutations,
+    allowed_sizes, at_most_the_empty_subset, enumerate_subbags, permutations, subsets_of_sizes,
 };
 use super::compare::{
-    every_part_contained, infinite_set_contains, is_subset, lenient_membership, matches_tuple,
-    operands_equal,
+    every_part_contained, lenient_membership, matches_tuple, operands_equal, value_contains,
 };
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
@@ -16,16 +14,21 @@ use super::global_state::{
     tlc_config_record, tlc_get_or_default,
 };
 use super::helpers::{
-    Sequence, apply_fn_value, cartesian_product_records, eval_bool, eval_fn, eval_int, eval_record,
-    eval_set, eval_tuple, fn_as_tuple, get_nested, in_set_symbolic, is_symbolic_set_expr,
-    subseq_range, update_nested_value,
+    Sequence, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
+    eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
+    is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
+use super::infinite_sets::{self, is_infinite, undecided};
 use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
-use crate::ast::{CommunityOperator, Env, Expr, IntDomain, Quantifier, TlcExtOperator, Value};
+use crate::ast::{
+    AsFunction, CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, TuplePattern, Unmatched,
+    Value,
+};
 use crate::checker::format_value;
+use crate::lazy_value::LazySet;
 use crate::substitution::{angle_action_step, substitute_expr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,8 +64,14 @@ pub(super) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
         _ => None,
     }
 }
+/// The value of `expr`. A comparison of two sets or functions that their parts did
+/// not decide, wherever the evaluation made it, is an error here.
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs))
+    let value = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs));
+    match crate::lazy_value::take_undecided() {
+        Some(infinite) => Err(undecided("an equality", &infinite)),
+        None => value,
+    }
 }
 
 fn floor_div(a: i64, b: i64) -> Option<i64> {
@@ -551,17 +560,11 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
         Expr::Subset(l, r) => subset_value(l, r, env, defs),
 
-        Expr::ProperSubset(l, r) => proper_subset_value(l, r, env, defs),
-
         Expr::Powerset(e) => powerset_value(e, env, defs),
 
         Expr::Cardinality(e) => cardinality_value(e, env, defs),
 
-        Expr::IsFiniteSet(e) => match eval(e, env, defs)? {
-            Value::IntSet(_) => Ok(Value::Bool(false)),
-            Value::Set(_) => Ok(Value::Bool(true)),
-            other => Err(EvalError::type_mismatch("Set", other)),
-        },
+        Expr::IsFiniteSet(e) => is_finite_set_value(e, env, defs),
 
         Expr::BigUnion(e) => big_union_value(e, env, defs),
 
@@ -644,9 +647,7 @@ fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
 
         Expr::SelectSeq(seq, test) => select_seq_value(seq, test, env, defs),
 
-        Expr::SeqSet(_) => Err(EvalError::domain_error(
-            "Seq(S) cannot be enumerated (infinite set); use for membership tests only",
-        )),
+        Expr::SeqSet(items) => infinite_sets::sequences(eval(items, env, defs)?),
 
         Expr::Print(val, result) => print_value(val, result, env, defs),
 
@@ -990,15 +991,16 @@ fn neq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Va
 }
 
 fn in_value(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let ev = eval(elem, env, defs)?;
-    let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
-    Ok(Value::Bool(member))
+    Ok(Value::Bool(expression_in(elem, set, env, defs)?))
 }
 
 fn not_in_value(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    Ok(Value::Bool(!expression_in(elem, set, env, defs)?))
+}
+
+fn expression_in(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
     let ev = eval(elem, env, defs)?;
-    let member = lenient_membership(|| in_set_symbolic(&ev, set, env, defs))?;
-    Ok(Value::Bool(!member))
+    lenient_membership(|| in_set_symbolic(&ev, set, env, defs))
 }
 
 fn add_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -1053,29 +1055,39 @@ fn bitwise_and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> R
     Ok(Value::Int(lv & rv))
 }
 
-fn transitive_closure_value(rel_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let rel = eval_set(rel_expr, env, defs)?;
-    let mut result = rel.clone();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let pairs: Vec<_> = result.iter().cloned().collect();
-        for p1 in &pairs {
-            for p2 in &pairs {
-                if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
-                    && t1.len() == 2
-                    && t2.len() == 2
-                    && t1[1] == t2[0]
-                {
-                    let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
-                    if !result.contains(&new_pair) {
-                        result.insert(new_pair);
-                        changed = true;
-                    }
-                }
-            }
-        }
+/// The pairs of the relation `relation`, with the pairs that `\o` of two of them
+/// gives added until there are no more.
+fn composed_pairs(relation: &BTreeSet<Value>) -> Result<BTreeSet<(Value, Value)>> {
+    let mut pairs = BTreeSet::new();
+    for element in relation {
+        pairs.extend(infinite_sets::as_pair(element)?);
     }
+    loop {
+        let composed: BTreeSet<(Value, Value)> = pairs
+            .iter()
+            .flat_map(|(from, middle)| {
+                pairs
+                    .iter()
+                    .filter(move |(other, _)| middle == other)
+                    .map(move |(_, to)| (from.clone(), to.clone()))
+            })
+            .filter(|pair| !pairs.contains(pair))
+            .collect();
+        if composed.is_empty() {
+            return Ok(pairs);
+        }
+        pairs.extend(composed);
+    }
+}
+
+fn pair_value((from, to): (Value, Value)) -> Value {
+    Value::tuple(vec![from, to])
+}
+
+fn transitive_closure_value(rel_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    let mut result = eval_set(rel_expr, env, defs)?;
+    let pairs = composed_pairs(&result)?;
+    result.extend(pairs.into_iter().map(pair_value));
     Ok(Value::set(result))
 }
 
@@ -1084,35 +1096,11 @@ fn reflexive_transitive_closure_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let rel = eval_set(rel_expr, env, defs)?;
-    let mut result = rel.clone();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let pairs: Vec<_> = result.iter().cloned().collect();
-        for p1 in &pairs {
-            for p2 in &pairs {
-                if let (Value::Tuple(t1), Value::Tuple(t2)) = (p1, p2)
-                    && t1.len() == 2
-                    && t2.len() == 2
-                    && t1[1] == t2[0]
-                {
-                    let new_pair = Value::tuple(vec![t1[0].clone(), t2[1].clone()]);
-                    if !result.contains(&new_pair) {
-                        result.insert(new_pair);
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    for pair in result.clone() {
-        if let Value::Tuple(t) = pair
-            && t.len() == 2
-        {
-            result.insert(Value::tuple(vec![t[0].clone(), t[0].clone()]));
-            result.insert(Value::tuple(vec![t[1].clone(), t[1].clone()]));
-        }
+    let mut result = eval_set(rel_expr, env, defs)?;
+    for (from, to) in composed_pairs(&result)? {
+        result.insert(pair_value((from.clone(), from.clone())));
+        result.insert(pair_value((to.clone(), to.clone())));
+        result.insert(pair_value((from, to)));
     }
     Ok(Value::set(result))
 }
@@ -1184,32 +1172,30 @@ fn set_filter_value(
     defs: &Definitions,
 ) -> Result<Value> {
     if let Expr::Powerset(inner) = domain
-        && let Some(constraint) = detect_cardinality_constraint(predicate, var, env, defs)
+        && let Some(sizes) = allowed_sizes(predicate, var, env, defs)
     {
-        let base_set = eval_set(inner, env, defs)?;
-        let elements: Vec<_> = base_set.into_iter().collect();
-        return Ok(Value::set(generate_subsets_with_constraint(
-            &elements, constraint,
-        )));
+        let base = eval(inner, env, defs)?;
+        if is_infinite(&base) {
+            if let Some(subsets) = at_most_the_empty_subset(sizes) {
+                return Ok(Value::set(subsets));
+            }
+            let subsets = infinite_sets::subsets(base)?;
+            return Ok(infinite_sets::filter(var, subsets, predicate, env, defs));
+        }
+        let elements: Vec<_> = infinite_sets::listed(base)?.into_iter().collect();
+        return Ok(Value::set(subsets_of_sizes(&elements, sizes)));
     }
 
+    let domain = eval(domain, env, defs)?;
     if let Expr::MatchesTuple(subject, pattern, unmatched) = predicate
         && matches!(subject.as_ref(), Expr::Var(name) if name == var)
     {
-        let mut members = eval_set(domain, env, defs)?;
-        let mut others = Vec::new();
-        for member in &members {
-            if !matches_tuple(member, pattern, *unmatched)? {
-                others.push(member.clone());
-            }
-        }
-        for other in &others {
-            members.remove(other);
-        }
-        return Ok(Value::set(members));
+        return tuples_of_pattern(var, domain, (pattern, *unmatched), predicate, env, defs);
     }
-
-    let domain_vals = eval_set(domain, env, defs)?;
+    if is_infinite(&domain) {
+        return Ok(infinite_sets::filter(var, domain, predicate, env, defs));
+    }
+    let domain_vals = infinite_sets::listed(domain)?;
     let mut result = BTreeSet::new();
     let prev = env.remove(var);
     for val in domain_vals {
@@ -1229,6 +1215,38 @@ fn set_filter_value(
     Ok(Value::set(result))
 }
 
+/// `domain`, the domain of a bound tuple of names, without its elements that are
+/// not tuples of the shape `pattern`. `test` is the test of one element `var`.
+fn tuples_of_pattern(
+    var: &Arc<str>,
+    domain: Value,
+    (pattern, unmatched): (&TuplePattern, Unmatched),
+    test: &Expr,
+    env: &Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let Value::Set(elements) = &domain else {
+        if !is_infinite(&domain) {
+            return Err(EvalError::type_mismatch("Set", domain));
+        }
+        return Ok(match infinite_sets::holds_only(&domain, pattern) {
+            true => domain,
+            false => infinite_sets::filter(var, domain, test, env, defs),
+        });
+    };
+    let matched = elements
+        .iter()
+        .map(|element| matches_tuple(element, pattern, unmatched))
+        .collect::<Result<Vec<bool>>>()?;
+    if matched.iter().all(|matched| *matched) {
+        return Ok(domain);
+    }
+    let mut tuples = infinite_sets::listed(domain)?;
+    let mut matched = matched.into_iter();
+    tuples.retain(|_| matched.next() == Some(true));
+    Ok(Value::set(tuples))
+}
+
 fn set_map_value(
     var: &Arc<str>,
     domain: &Expr,
@@ -1236,7 +1254,11 @@ fn set_map_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let domain_vals = eval_set(domain, env, defs)?;
+    let domain = eval(domain, env, defs)?;
+    if is_infinite(&domain) {
+        return Ok(infinite_sets::image(var, domain, body, env, defs));
+    }
+    let domain_vals = infinite_sets::listed(domain)?;
     let mut result = BTreeSet::new();
     let prev = env.remove(var);
     for val in domain_vals {
@@ -1255,153 +1277,146 @@ fn set_map_value(
 }
 
 fn union_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let ls = eval_set(l, env, defs)?;
-    let rs = eval_set(r, env, defs)?;
-    Ok(Value::set(ls.union(&rs).cloned().collect()))
+    let left = eval(l, env, defs)?;
+    let right = eval(r, env, defs)?;
+    infinite_sets::union(left, right)
 }
 
+/// `l \cap r`. When one side decides membership from its expression (`SUBSET S`,
+/// `[D -> R]`, `Seq(S)`) and the other is listed, the listed one is tested for
+/// membership and the first is not built.
 fn intersect_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let ls = eval_set(l, env, defs)?;
-    let rs = eval_set(r, env, defs)?;
-    Ok(Value::set(ls.intersection(&rs).cloned().collect()))
+    let sides = match (is_structural_set_expr(l), is_structural_set_expr(r)) {
+        (false, true) => Some((l, r)),
+        (true, false) => Some((r, l)),
+        _ => None,
+    };
+    let Some((source, set)) = sides else {
+        let left = eval(l, env, defs)?;
+        let right = eval(r, env, defs)?;
+        return infinite_sets::intersection(left, right);
+    };
+    match eval(source, env, defs)? {
+        Value::Set(elements) => filter_by_membership(elements, set, true, env, defs),
+        source => infinite_sets::intersection(source, eval(set, env, defs)?),
+    }
 }
 
+/// `l \ r`, with the elements of `l` tested for membership in `r` when `r` decides
+/// it from its expression.
 fn set_minus_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let ls = eval_set(l, env, defs)?;
-    let rs = eval_set(r, env, defs)?;
-    Ok(Value::set(ls.difference(&rs).cloned().collect()))
+    let left = eval(l, env, defs)?;
+    match left {
+        Value::Set(elements) if is_structural_set_expr(r) => {
+            filter_by_membership(elements, r, false, env, defs)
+        }
+        left => infinite_sets::difference(left, eval(r, env, defs)?),
+    }
+}
+
+/// The `elements` whose membership in `set` is `kept`.
+fn filter_by_membership(
+    elements: Arc<BTreeSet<Value>>,
+    set: &Expr,
+    kept: bool,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let mut result = BTreeSet::new();
+    for element in Arc::unwrap_or_clone(elements) {
+        if in_set_symbolic(&element, set, env, defs)? == kept {
+            result.insert(element);
+        }
+    }
+    Ok(Value::set(result))
 }
 
 fn cartesian_value(operands: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let sets: Vec<BTreeSet<Value>> = operands
+    let sets = operands
         .iter()
-        .map(|op| eval_set(op, env, defs))
-        .collect::<Result<_>>()?;
-    let mut acc: Vec<Vec<Value>> = vec![Vec::new()];
-    for s in &sets {
-        let mut next = Vec::with_capacity(acc.len() * s.len());
-        for prefix in &acc {
-            for v in s {
-                let mut t = prefix.clone();
-                t.push(v.clone());
-                next.push(t);
-            }
-        }
-        acc = next;
-    }
-    Ok(Value::set(acc.into_iter().map(Value::tuple).collect()))
+        .map(|operand| eval(operand, env, defs))
+        .collect::<Result<Vec<_>>>()?;
+    infinite_sets::product(sets)
 }
 
 fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if is_symbolic_set_expr(r, env, defs)? {
-        let ls = eval_set(l, env, defs)?;
-        return symbolic_superset(&ls, r, env, defs).map(Value::Bool);
-    }
-    let ls = eval_set(l, env, defs)?;
-    match eval(r, env, defs)? {
-        Value::Set(rs) => Ok(Value::Bool(is_subset(&ls, &rs)?)),
-        Value::IntSet(domain) => infinite_superset(&ls, domain).map(Value::Bool),
-        other => Err(EvalError::type_mismatch("Set", other)),
-    }
-}
-
-fn proper_subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if is_symbolic_set_expr(r, env, defs)? {
-        let ls = eval_set(l, env, defs)?;
-        return symbolic_superset(&ls, r, env, defs).map(Value::Bool);
-    }
-    let ls = eval_set(l, env, defs)?;
-    match eval(r, env, defs)? {
-        Value::Set(rs) => {
-            let proper = is_subset(&ls, &rs)? && !operands_equal(&Value::Set(rs), &Value::set(ls))?;
-            Ok(Value::Bool(proper))
+    let ls = match eval(l, env, defs)? {
+        Value::Set(ls) => ls,
+        left if is_infinite(&left) => {
+            let right = eval(r, env, defs)?;
+            return included(&left, &right);
         }
-        Value::IntSet(domain) => infinite_superset(&ls, domain).map(Value::Bool),
-        other => Err(EvalError::type_mismatch("Set", other)),
+        other => return Err(EvalError::type_mismatch("Set", other)),
+    };
+    if !is_symbolic_set_expr(r, env, defs) {
+        return included(&Value::Set(ls), &eval(r, env, defs)?);
     }
-}
-
-fn symbolic_superset(
-    subset: &BTreeSet<Value>,
-    set: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<bool> {
     lenient_membership(|| {
         every_part_contained(
-            subset
-                .iter()
-                .map(|member| in_set_symbolic(member, set, env, defs)),
+            ls.iter()
+                .map(|member| in_set_symbolic(member, r, env, defs)),
         )
     })
+    .map(Value::Bool)
 }
 
-fn infinite_superset(subset: &BTreeSet<Value>, domain: IntDomain) -> Result<bool> {
-    lenient_membership(|| {
-        every_part_contained(
-            subset
-                .iter()
-                .map(|member| infinite_set_contains(domain, member)),
-        )
-    })
+/// `left \subseteq right` as the operator evaluates it in the current mode.
+fn included(left: &Value, right: &Value) -> Result<Value> {
+    lenient_membership(|| infinite_sets::is_subset(left, right)).map(Value::Bool)
 }
 
 fn powerset_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let s = eval_set(e, env, defs)?;
-    let elements: Vec<_> = s.into_iter().collect();
-    let n = elements.len();
-    let max = crate::eval::enum_caps().powerset;
-    if n > max {
-        return Err(EvalError::domain_error(format!(
-            "SUBSET of set with {} elements is too large (max {})",
-            n, max
-        )));
-    }
-    let mut result = BTreeSet::new();
-    for mask in 0..(1u64 << n) {
-        let mut subset = BTreeSet::new();
-        for (i, elem) in elements.iter().enumerate() {
-            if mask & (1 << i) != 0 {
-                subset.insert(elem.clone());
-            }
-        }
-        result.insert(Value::set(subset));
-    }
-    Ok(Value::set(result))
+    infinite_sets::subsets(eval(e, env, defs)?)
 }
 
 fn cardinality_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let s = eval_set(e, env, defs)?;
-    Ok(Value::Int(s.len() as i64))
+    infinite_sets::cardinality(&eval(e, env, defs)?)
 }
 
+fn is_finite_set_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    Ok(Value::Bool(infinite_sets::is_finite(&eval(e, env, defs)?)?))
+}
+
+/// `UNION e`. The sets of `UNION {A, B}` and `UNION {e : x \in S}` are united as
+/// they are evaluated, without a set of them, whose order would compare them.
 fn big_union_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let outer = eval_set(e, env, defs)?;
-    let mut result = BTreeSet::new();
-    for val in outer {
-        match val {
-            Value::Set(inner) => {
-                for v in Arc::unwrap_or_clone(inner) {
-                    result.insert(v);
+    let sets = match e {
+        Expr::SetEnum(sets) => sets
+            .iter()
+            .map(|set| eval(set, env, defs))
+            .collect::<Result<Vec<_>>>()?,
+        Expr::SetMap(var, domain, set) => match eval(domain, env, defs)? {
+            Value::Set(elements) => {
+                let prev = env.remove(var);
+                let sets = elements
+                    .iter()
+                    .map(|element| {
+                        env.insert(var.clone(), element.clone());
+                        eval(set, env, defs)
+                    })
+                    .collect::<Result<Vec<_>>>();
+                match prev {
+                    Some(old) => {
+                        env.insert(var.clone(), old);
+                    }
+                    None => {
+                        env.remove(var);
+                    }
                 }
+                sets?
             }
-            Value::IntSet(d) => {
-                return Err(EvalError::domain_error(format!(
-                    "cannot enumerate the infinite set {}",
-                    d.name()
-                )));
+            domain if is_infinite(&domain) => {
+                let sets = infinite_sets::image(var, domain, set, env, defs);
+                return Ok(LazySet::UnionOf(sets).into_value());
             }
-            other => {
-                return Err(EvalError::TypeMismatch {
-                    expected: "Set",
-                    got: other,
-                    context: Some("UNION element"),
-                    span: None,
-                });
-            }
-        }
-    }
-    Ok(Value::set(result))
+            other => return Err(EvalError::type_mismatch("Set", other)),
+        },
+        _ => match eval(e, env, defs)? {
+            sets if is_infinite(&sets) => return Ok(LazySet::UnionOf(sets).into_value()),
+            sets => infinite_sets::listed(sets)?.into_iter().collect(),
+        },
+    };
+    infinite_sets::union_of(sets)
 }
 
 fn exists_value(
@@ -1411,7 +1426,7 @@ fn exists_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set(domain, env, defs)?;
+    let dom = eval_set_within_bound(domain, env, defs)?;
     let prev = env.remove(var);
     let mut found = false;
     for val in dom {
@@ -1440,7 +1455,7 @@ fn forall_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set(domain, env, defs)?;
+    let dom = eval_set_within_bound(domain, env, defs)?;
     let prev = env.remove(var);
     let mut holds = true;
     for val in dom {
@@ -1468,7 +1483,7 @@ fn choose_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set(domain, env, defs)?;
+    let dom = eval_set_within_bound(domain, env, defs)?;
     let prev = env.remove(var);
     let mut chosen = None;
     for val in &dom {
@@ -1650,7 +1665,7 @@ fn fn_call_value(
 fn fn_merge_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let lv = eval(left, env, defs)?;
     let rv = eval(right, env, defs)?;
-    match (lv.as_function_map(), rv.as_function_map()) {
+    match (function_map(&lv)?, function_map(&rv)?) {
         (Some(mut lf), Some(rf)) => {
             for (k, v) in rf {
                 lf.entry(k).or_insert(v);
@@ -1749,50 +1764,53 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
 
 /// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
 /// taken without evaluating its values only for a recursive function definition
-/// and over a domain that cannot be enumerated (`[n \in Nat |-> e]`); otherwise
-/// the function is built, so an error in one of its values is raised. A function
-/// definition that reads no state is built once per run.
+/// and over a set that is not enumerated (`[n \in Nat |-> e]`, whose value holds
+/// its domain); otherwise the function is built, so an error in one of its values
+/// is raised. A function definition that reads no state is built once per run.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let definition = match f {
+    let built_once = match f {
         Expr::Var(name) if !env.contains_key(name) => {
-            function_definition(name, defs).map(|definition| {
-                let recursive = super::ast_utils::expr_references(definition.body, name);
-                (definition, recursive)
+            function_definition(name, defs).and_then(|definition| {
+                let (_, body) = defs.get(name)?;
+                let vars = super::global_state::state_vars_in_scope()?;
+                let key = (name.clone(), Arc::as_ptr(body) as usize);
+                let constant = super::global_state::constant_function(&key, || {
+                    !super::ast_utils::references_state(body, &vars, defs)
+                });
+                let read: Vec<Value> = env
+                    .iter()
+                    .filter(|(bound, _)| super::ast_utils::expr_references(body, bound))
+                    .map(|(_, value)| value.clone())
+                    .collect();
+                constant.then_some((definition, (key, read)))
             })
         }
-        Expr::FnDef(..) => FunctionDefinition::of(f).map(|definition| (definition, false)),
         _ => None,
     };
-    let Some((definition, recursive)) = definition else {
-        return domain_of_value(eval(f, env, defs)?);
-    };
-    let built_once = match f {
-        Expr::Var(name) => defs.get(name).and_then(|(_, body)| {
-            let vars = super::global_state::state_vars_in_scope()?;
-            let key = (name.clone(), Arc::as_ptr(body) as usize);
-            let constant = super::global_state::constant_function(&key, || {
-                !super::ast_utils::references_state(body, &vars, defs)
-            });
-            let read: Vec<Value> = env
-                .iter()
-                .filter(|(bound, _)| super::ast_utils::expr_references(body, bound))
-                .map(|(_, value)| value.clone())
-                .collect();
-            constant.then_some((key, read))
-        }),
-        _ => None,
-    };
-    let checked = built_once
-        .as_ref()
-        .is_some_and(super::global_state::constant_function_built);
-    if checked || recursive || is_unenumerated_domain(definition.domain, env, defs)? {
+    if let Some((definition, key)) = &built_once
+        && super::global_state::constant_function_built(key)
+    {
         return eval(definition.domain, env, defs);
     }
+    if let Some(domain) = recursive_domain(f, env, defs) {
+        return eval(domain, env, defs);
+    }
     let domain = domain_of_value(eval(f, env, defs)?)?;
-    if let Some(key) = built_once {
+    if let Some((_, key)) = built_once {
         super::global_state::note_constant_function_built(key);
     }
     Ok(domain)
+}
+
+/// The domain of the recursive function definition `f` names, which `DOMAIN f` takes
+/// without building the function.
+pub(crate) fn recursive_domain<'a>(f: &Expr, env: &Env, defs: &'a Definitions) -> Option<&'a Expr> {
+    match f {
+        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs)
+            .filter(|definition| super::ast_utils::expr_references(definition.body, name))
+            .map(|definition| definition.domain),
+        _ => None,
+    }
 }
 
 /// The domain of the function, sequence or record `fv`.
@@ -1810,6 +1828,7 @@ fn domain_of_value(fv: Value) -> Result<Value> {
             let dom: BTreeSet<Value> = rec.keys().map(|f| Value::Str(f.clone())).collect();
             Ok(Value::set(dom))
         }
+        Value::LazyFn(function) => Ok(function.domain.clone()),
         other => Err(EvalError::type_mismatch_ctx(
             "Fn, Sequence or Record",
             other,
@@ -1818,104 +1837,15 @@ fn domain_of_value(fv: Value) -> Result<Value> {
     }
 }
 
-/// Whether `DOMAIN` of a function over `domain` takes the domain without its
-/// values, as TLC does for a set it does not enumerate: one written as such
-/// ([`is_infinite_in_tlc`]), or whose value is `Nat` or `Int` however it is
-/// reached (an `IF`, a `CHOOSE`, an instance's definition).
-fn is_unenumerated_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    if is_infinite_in_tlc(domain, env, defs)?
-        || super::helpers::is_non_enumerable_set_expr(domain, env, defs)?
-    {
-        return Ok(true);
-    }
-    Ok(super::bounded_integers::is_nat_or_int(&eval(
-        domain, env, defs,
-    )?))
-}
-
-/// Whether TLC finds the set `expr` infinite, so `DOMAIN` of a function over it
-/// does not enumerate it: `Nat`, `Int` (which the search bounds) or `STRING`,
-/// `Seq(S)`, or a set built from one by a filter, `SUBSET`, a union, a
-/// difference, a product or an intersection of two, directly, through a
-/// definition that names it, a constant the cfg substitutes by one (`S <- Pos`),
-/// or a branch of an `IF` or `CASE`. TLC enumerates a map, a function set and a record
-/// set, and fails over an infinite one, so those are not counted.
-fn is_infinite_in_tlc(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-    let any = |sets: &[&Expr], env: &mut Env| -> Result<bool> {
-        for set in sets {
-            if is_infinite_in_tlc(set, env, defs)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    Ok(match expr {
-        Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
-            Some((params, body)) if params.is_empty() => is_infinite_in_tlc(body, env, defs)?,
-            _ => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
-        },
-        Expr::Var(name) => match super::global_state::substituted_constant(name)
-            .and_then(|target| defs.get(&target).cloned())
-        {
-            Some((params, body)) if params.is_empty() => is_infinite_in_tlc(&body, env, defs)?,
-            _ => super::bounded_integers::is_nat_or_int(&eval(expr, env, defs)?),
-        },
-        Expr::SeqSet(_) => true,
-        Expr::If(_, then, otherwise) => any(&[then, otherwise], env)?,
-        Expr::Case(branches) => any(
-            &branches.iter().map(|(_, set)| set).collect::<Vec<_>>(),
-            env,
-        )?,
-        Expr::SetFilter(_, domain, _) | Expr::Powerset(domain) => {
-            is_infinite_in_tlc(domain, env, defs)?
-        }
-        Expr::SetMinus(l, _) => is_infinite_in_tlc(l, env, defs)?,
-        Expr::Intersect(l, r) => {
-            is_infinite_in_tlc(l, env, defs)? && is_infinite_in_tlc(r, env, defs)?
-        }
-        Expr::Union(l, r) => any(&[l, r], env)?,
-        Expr::Cartesian(sets) => any(&sets.iter().collect::<Vec<_>>(), env)?,
-        _ => false,
-    })
-}
-
 fn function_set_value(
     domain: &Expr,
     codomain: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set(domain, env, defs)?;
-    let cod = eval_set(codomain, env, defs)?;
-
-    fn enumerate_functions(
-        keys: &[Value],
-        codomain: &BTreeSet<Value>,
-    ) -> Vec<BTreeMap<Value, Value>> {
-        if keys.is_empty() {
-            return vec![BTreeMap::new()];
-        }
-        let key = &keys[0];
-        let rest = &keys[1..];
-        let sub_fns = enumerate_functions(rest, codomain);
-        let mut result = Vec::new();
-        for val in codomain {
-            for sub_fn in &sub_fns {
-                let mut f = sub_fn.clone();
-                f.insert(key.clone(), val.clone());
-                result.push(f);
-            }
-        }
-        result
-    }
-
-    let keys: Vec<Value> = dom.into_iter().collect();
-    let functions = enumerate_functions(&keys, &cod);
-    let set: BTreeSet<Value> = functions
-        .into_iter()
-        .map(|f| fn_as_tuple(&f).map(Value::tuple).unwrap_or(Value::func(f)))
-        .collect();
-    Ok(Value::set(set))
+    let domain = eval(domain, env, defs)?;
+    let codomain = eval(codomain, env, defs)?;
+    infinite_sets::functions(domain, codomain)
 }
 
 fn record_lit_value(
@@ -1935,13 +1865,11 @@ fn record_set_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let mut field_domains: Vec<(Arc<str>, Vec<Value>)> = Vec::new();
-    for (name, domain_expr) in fields {
-        let domain = eval_set(domain_expr, env, defs)?;
-        field_domains.push((name.clone(), domain.into_iter().collect()));
-    }
-    let result = cartesian_product_records(&field_domains);
-    Ok(Value::set(result.into_iter().map(Value::record).collect()))
+    let sets = fields
+        .iter()
+        .map(|(name, set)| Ok((name.clone(), eval(set, env, defs)?)))
+        .collect::<Result<Vec<_>>>()?;
+    infinite_sets::records(sets)
 }
 
 fn record_access_value(
@@ -1950,8 +1878,12 @@ fn record_access_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let rv = eval_record(rec, env, defs)?;
-    rv.get(field)
+    let record = eval(rec, env, defs)?;
+    if let Value::LazyFn(_) = record {
+        return apply_fn_value(record, Value::Str(field.clone()));
+    }
+    as_record(record)?
+        .get(field)
         .cloned()
         .ok_or_else(|| EvalError::domain_error(format!("field '{}' not in record", field)))
 }
@@ -1971,6 +1903,7 @@ fn tuple_access_value(tup: &Expr, idx: usize, env: &mut Env, defs: &Definitions)
     }
     let v = eval(tup, env, defs)?;
     match v {
+        Value::LazyFn(_) => apply_fn_value(v, Value::Int((idx + 1) as i64)),
         Value::Tuple(tv) => tv.get(idx).cloned().ok_or_else(|| {
             EvalError::domain_error(format!(
                 "sequence index {} out of bounds (sequence has {} elements)",
@@ -2314,27 +2247,38 @@ fn community_value(
 }
 
 fn is_a_bag_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let v = eval(bag_expr, env, defs)?;
-    if let Some(f) = v.as_function_map() {
-        for count in f.values() {
-            if let Value::Int(n) = count {
-                if *n < 1 {
-                    return Ok(Value::Bool(false));
-                }
-            } else {
-                return Ok(Value::Bool(false));
+    let is_count = |count: &Value| matches!(count, Value::Int(n) if *n >= 1);
+    Ok(Value::Bool(
+        match eval(bag_expr, env, defs)?.as_function() {
+            AsFunction::Listed(copies) => copies.values().all(is_count),
+            AsFunction::Unlisted(function) => {
+                infinite_sets::every_image(function, |count| Ok(is_count(count)))?
             }
-        }
-        Ok(Value::Bool(true))
-    } else {
-        Ok(Value::Bool(false))
-    }
+            AsFunction::NotAFunction => false,
+        },
+    ))
 }
 
 fn bag_to_set_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let f = eval_fn(bag_expr, env, defs)?;
-    let dom: BTreeSet<Value> = f.keys().cloned().collect();
-    Ok(Value::set(dom))
+    let bag = eval(bag_expr, env, defs)?;
+    bag.function_domain()
+        .ok_or_else(|| EvalError::type_mismatch("Fn", bag))
+}
+
+/// The value the bag `bag` has at `element`, 0 when it is not in the bag.
+fn copies_of(element: &Value, bag: &Value) -> Result<i64> {
+    let count = match bag.as_function() {
+        AsFunction::Listed(copies) => copies.get(element).cloned(),
+        AsFunction::Unlisted(function) => match value_contains(&function.domain, element)? {
+            true => Some(infinite_sets::apply(function, element.clone())?),
+            false => None,
+        },
+        AsFunction::NotAFunction => return Err(EvalError::type_mismatch("Fn", bag.clone())),
+    };
+    Ok(match count {
+        Some(Value::Int(count)) => count,
+        _ => 0,
+    })
 }
 
 fn set_to_bag_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2352,13 +2296,9 @@ fn bag_in_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let elem = eval(elem_expr, env, defs)?;
-    let bag = eval_fn(bag_expr, env, defs)?;
-    if let Some(Value::Int(count)) = bag.get(&elem) {
-        Ok(Value::Bool(*count >= 1))
-    } else {
-        Ok(Value::Bool(false))
-    }
+    let element = eval(elem_expr, env, defs)?;
+    let bag = eval(bag_expr, env, defs)?;
+    Ok(Value::Bool(copies_of(&element, &bag)? >= 1))
 }
 
 fn bag_add_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2384,23 +2324,13 @@ fn bag_add_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -
 
 fn bag_sub_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval_fn(right, env, defs)?;
+    let b2 = eval(right, env, defs)?;
     let mut result = BTreeMap::new();
-    for (elem, count) in &b1 {
-        let c1 = if let Value::Int(n) = count { *n } else { 0 };
-        let c2 = b2
-            .get(elem)
-            .and_then(|v| {
-                if let Value::Int(n) = v {
-                    Some(*n)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        let diff = c1 - c2;
+    for (elem, count) in b1 {
+        let c1 = if let Value::Int(n) = count { n } else { 0 };
+        let diff = c1 - copies_of(&elem, &b2)?;
         if diff > 0 {
-            result.insert(elem.clone(), Value::Int(diff));
+            result.insert(elem, Value::Int(diff));
         }
     }
     Ok(Value::func(result))
@@ -2408,9 +2338,12 @@ fn bag_sub_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -
 
 fn bag_union_value(bags_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let bags_set = eval_set(bags_expr, env, defs)?;
+    if let (1, Some(bag @ Value::LazyFn(_))) = (bags_set.len(), bags_set.first()) {
+        return Ok(bag.clone());
+    }
     let mut result: BTreeMap<Value, Value> = BTreeMap::new();
     for bag_val in bags_set {
-        if let Some(bag) = bag_val.as_function_map() {
+        if let Some(bag) = function_map(&bag_val)? {
             for (elem, count) in bag {
                 let c_new = if let Value::Int(n) = count { n } else { 0 };
                 let c_old = result
@@ -2444,20 +2377,10 @@ fn sq_subseteq_value(
     defs: &Definitions,
 ) -> Result<Value> {
     let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval_fn(right, env, defs)?;
+    let b2 = eval(right, env, defs)?;
     for (elem, count) in &b1 {
         let c1 = if let Value::Int(n) = count { *n } else { 0 };
-        let c2 = b2
-            .get(elem)
-            .and_then(|v| {
-                if let Value::Int(n) = v {
-                    Some(*n)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        if c1 > c2 {
+        if c1 > copies_of(elem, &b2)? {
             return Ok(Value::Bool(false));
         }
     }
@@ -2552,13 +2475,9 @@ fn copies_in_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let elem = eval(elem_expr, env, defs)?;
-    let bag = eval_fn(bag_expr, env, defs)?;
-    if let Some(Value::Int(count)) = bag.get(&elem) {
-        Ok(Value::Int(*count))
-    } else {
-        Ok(Value::Int(0))
-    }
+    let element = eval(elem_expr, env, defs)?;
+    let bag = eval(bag_expr, env, defs)?;
+    copies_of(&element, &bag).map(Value::Int)
 }
 
 fn if_value(

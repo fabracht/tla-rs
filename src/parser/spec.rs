@@ -25,6 +25,14 @@ enum Definition {
     Function(Expr),
 }
 
+/// What [`Parser::behavior_conjuncts`] collects.
+#[derive(Default)]
+struct BehaviorConjuncts {
+    fairness: Vec<FairnessConstraint>,
+    quantified_fairness: Vec<(Arc<str>, Expr, Expr)>,
+    liveness_properties: Vec<LivenessProperty>,
+}
+
 impl Parser {
     pub(super) fn infix_op_name(tok: &Token) -> Option<Arc<str>> {
         match tok {
@@ -77,7 +85,6 @@ impl Parser {
         let mut invariant_names = Vec::new();
 
         while *self.peek() != Token::Eof {
-            self.paren_depth = 0;
             self.list_col_stack.clear();
             self.let_scope.clear();
             self.let_instances.clear();
@@ -267,7 +274,7 @@ impl Parser {
                             };
                             let is_zero_arg = params.is_none();
                             if is_zero_arg && name.ends_with("Spec") {
-                                self.extract_fairness_and_liveness(&name, name_span, &body);
+                                self.specification_names.push((name.clone(), name_span));
                                 self.definitions.insert(name, body);
                                 continue;
                             }
@@ -335,38 +342,6 @@ impl Parser {
                 .map(|(name, body)| (name.clone(), rename(body)))
                 .collect();
             let assumes = self.assumes.iter().map(rename).collect();
-            let fairness = self
-                .fairness
-                .iter()
-                .map(|constraint| match constraint {
-                    FairnessConstraint::Weak(vars, action) => {
-                        FairnessConstraint::Weak(rename(vars), rename(action))
-                    }
-                    FairnessConstraint::Strong(vars, action) => {
-                        FairnessConstraint::Strong(rename(vars), rename(action))
-                    }
-                })
-                .collect();
-            let quantified_fairness = self
-                .quantified_fairness
-                .iter()
-                .map(|(var, domain, constraint)| {
-                    let bound = std::slice::from_ref(var);
-                    (
-                        var.clone(),
-                        rename(domain),
-                        self.rename_overridden(constraint, bound),
-                    )
-                })
-                .collect();
-            let liveness_properties = self
-                .liveness_properties
-                .iter()
-                .map(|property| LivenessProperty {
-                    formula: rename(&property.formula),
-                    ..property.clone()
-                })
-                .collect();
             let instances = self
                 .instances
                 .iter()
@@ -382,9 +357,6 @@ impl Parser {
             self.fn_definitions = fn_definitions;
             self.definitions = definitions;
             self.assumes = assumes;
-            self.fairness = fairness;
-            self.quantified_fairness = quantified_fairness;
-            self.liveness_properties = liveness_properties;
             self.instances = instances;
         }
 
@@ -410,6 +382,8 @@ impl Parser {
             .cloned()
             .collect();
 
+        let temporal = self.behavior_conjuncts();
+
         Ok(Spec {
             vars: self.variables.clone(),
             constants: self.constants.clone(),
@@ -422,9 +396,9 @@ impl Parser {
             next,
             invariants,
             invariant_names,
-            fairness: self.fairness.clone(),
-            quantified_fairness: self.quantified_fairness.clone(),
-            liveness_properties: self.liveness_properties.clone(),
+            fairness: temporal.fairness,
+            quantified_fairness: temporal.quantified_fairness,
+            liveness_properties: temporal.liveness_properties,
             safety_properties: Vec::new(),
             temporal_assumptions: Vec::new(),
             constant_substitutions: Vec::new(),
@@ -436,6 +410,11 @@ impl Parser {
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),
+            specification_names: self
+                .specification_names
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect(),
             selections: self.selection_requests.clone(),
             specification_init: None,
             slash_uses: crate::ast::SlashUses {
@@ -612,7 +591,8 @@ impl Parser {
     /// `SPECIFICATION` so, and the parser inlines the definitions those names
     /// stand for. A body that is no conjunction is its one conjunct. `None` when
     /// the conjuncts cannot be told from the tokens: a bulleted list with a token
-    /// left of its bullets, or `/\` outside brackets next to a looser operator,
+    /// left of its bullets, or continued by `\land` at their column and then `/\`
+    /// right of it, or `/\` outside brackets next to a looser operator,
     /// a binder or a keyword expression.
     fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<Option<Arc<str>>>> {
         let (start, end) = self.without_enclosing_parens(start, end);
@@ -620,6 +600,7 @@ impl Parser {
         let bullet = (self.tokens.get(start)?.value == Token::And).then(|| column(start));
         let mut separators = Vec::new();
         let mut loose = false;
+        let mut continued = false;
         let mut depth = 0usize;
         for (index, token) in self.tokens.iter().enumerate().take(end).skip(start) {
             let outside = depth == 0;
@@ -634,11 +615,16 @@ impl Parser {
                 continue;
             }
             match (&token.value, bullet) {
-                (Token::And, Some(bullet)) if column(index) == bullet => separators.push(index),
+                (Token::And | Token::Land, Some(bullet)) if column(index) == bullet => {
+                    continued |= token.value == Token::Land;
+                    separators.push(index);
+                }
+                (Token::And | Token::Land, Some(_)) if continued => return None,
                 (_, Some(bullet)) if column(index) <= bullet => return None,
-                (Token::And, None) => separators.push(index),
+                (Token::And | Token::Land, None) => separators.push(index),
                 (
                     Token::Or
+                    | Token::Lor
                     | Token::Implies
                     | Token::Equiv
                     | Token::LeadsTo
@@ -899,32 +885,50 @@ impl Parser {
         Some(params)
     }
 
-    fn extract_fairness_and_liveness(
-        &mut self,
-        name: &Arc<str>,
-        name_span: crate::span::Span,
-        expr: &Expr,
-    ) {
+    /// The temporal conjuncts of the definition that is the behavior when no cfg
+    /// defines one, as written: `Spec`, or else the only definition whose name ends in
+    /// `Spec`. [`crate::config::read_module_specifications`] reads them again through
+    /// the operators they name.
+    fn behavior_conjuncts(&mut self) -> BehaviorConjuncts {
+        let mut conjuncts = BehaviorConjuncts::default();
+        let chosen = self
+            .specification_names
+            .iter()
+            .rfind(|(name, _)| name.as_ref() == "Spec")
+            .or(match self.specification_names.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            });
+        let Some((name, span)) = chosen else {
+            return conjuncts;
+        };
+        let Some(body) = self.definitions.get(name) else {
+            return conjuncts;
+        };
         let mut liveness = Vec::new();
         let mut warnings = Vec::new();
         crate::ast::collect_temporal(
-            expr,
-            &mut self.fairness,
+            body,
+            &mut conjuncts.fairness,
             &mut liveness,
-            &mut self.quantified_fairness,
+            &mut conjuncts.quantified_fairness,
             &mut warnings,
         );
-        self.liveness_properties
-            .extend(liveness.into_iter().map(|formula| LivenessProperty {
+        conjuncts.liveness_properties = liveness
+            .into_iter()
+            .map(|formula| LivenessProperty {
                 name: name.clone(),
                 formula,
                 from_specification: true,
                 unsupported: None,
-            }));
-        for warning in warnings {
-            self.warnings
-                .push(crate::span::Spanned::new(warning, name_span));
-        }
+            })
+            .collect();
+        self.warnings.extend(
+            warnings
+                .into_iter()
+                .map(|warning| crate::span::Spanned::new(warning, *span)),
+        );
+        conjuncts
     }
 
     /// The names a `VARIABLES` (`variables` true) or `CONSTANTS` declaration adds.
@@ -1111,7 +1115,6 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Intersect(..)
         | Expr::SetMinus(..)
         | Expr::Subset(..)
-        | Expr::ProperSubset(..)
         | Expr::FnApp(..)
         | Expr::FnMerge(..)
         | Expr::SingleFn(..)

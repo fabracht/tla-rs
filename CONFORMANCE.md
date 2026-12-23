@@ -208,6 +208,12 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
 
 Three kept differences have no corpus case:
 
+- The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
+  `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
+  reports an error. Where tla-rs cannot compute the answer either, as for
+  `{n \in Nat : n < 5} = 0..4`, it reports an error too. The cases are the unit tests of
+  `src/eval/infinite_sets.rs` and `tests/infinite_sets/expressions.txt`, which records
+  TLC's outcome beside each verdict.
 - `x + 1 = x'` assigns `x'`, as `x' = x + 1` does, and `0 = x` in the initial predicate
   assigns `x`: equality is symmetric. TLC assigns only a variable on the left (page 238) and
   reports an unassigned variable. Fixture:

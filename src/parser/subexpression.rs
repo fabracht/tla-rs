@@ -470,7 +470,6 @@ impl Parser {
         tokens.push(Spanned::new(Token::Eof, end));
         let tokens = std::mem::replace(&mut self.tokens, tokens);
         let pos = std::mem::replace(&mut self.pos, 0);
-        let paren_depth = std::mem::replace(&mut self.paren_depth, 0);
         let list_cols = std::mem::take(&mut self.list_col_stack);
         let segments = std::mem::take(&mut self.operator_segments);
         let call_arguments = self.call_arguments.take();
@@ -495,7 +494,6 @@ impl Parser {
         self.call_arguments = call_arguments;
         self.operator_segments = segments;
         self.list_col_stack = list_cols;
-        self.paren_depth = paren_depth;
         self.pos = pos;
         self.tokens = tokens;
         match (parsed, complete) {

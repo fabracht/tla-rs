@@ -29,8 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::error::{EvalError, Result};
+use super::helpers::is_membership_error;
+use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
-use crate::checker::format_value_capped;
+use crate::checker::{format_value, format_value_capped};
+use crate::lazy_value::{noted_by, take_undecided};
 
 /// What a comparison of values of different kinds evaluates to.
 #[derive(Clone)]
@@ -68,7 +71,7 @@ pub(crate) fn with_on_mismatch<T>(mode: OnMismatch, body: impl FnOnce() -> T) ->
     result
 }
 
-fn mismatch_is_false() -> bool {
+pub(crate) fn mismatch_is_false() -> bool {
     ON_MISMATCH.with(|cell| matches!(&*cell.borrow(), OnMismatch::False))
 }
 
@@ -112,8 +115,21 @@ pub(crate) fn lenient_membership(test: impl FnOnce() -> Result<bool>) -> Result<
 
 /// `left = right`, or TLC's error when it cannot compare them.
 pub(crate) fn values_equal(left: &Value, right: &Value) -> Result<bool> {
+    match (left, right) {
+        (Value::LazySet(_), other) | (other, Value::LazySet(_)) if kind(other) == Kind::Set => {
+            return sets_equal(left, right);
+        }
+        (Value::LazyFn(_), other) | (other, Value::LazyFn(_)) if other.is_function() => {
+            return functions_equal(left, right);
+        }
+        _ => {}
+    }
     if left == right {
         return Ok(true);
+    }
+    if let Some(infinite) = take_undecided() {
+        return parts_equal(left, right)
+            .unwrap_or_else(|| Err(undecided("an equality", &infinite)));
     }
     match mismatch(left, right, true) {
         Some(message) => Err(EvalError::incomparable(message)),
@@ -129,29 +145,44 @@ enum TupleMatch {
     Incomparable,
 }
 
-fn tuple_match(value: &Value, pattern: &TuplePattern) -> TupleMatch {
+fn tuple_match(value: &Value, pattern: &TuplePattern) -> Result<TupleMatch> {
     let TuplePattern::Tuple(parts) = pattern else {
-        return TupleMatch::Equal;
+        return Ok(TupleMatch::Equal);
     };
     match value {
-        Value::Tuple(elements) if elements.len() != parts.len() => TupleMatch::Different,
-        Value::Tuple(elements) => elements
-            .iter()
-            .zip(parts)
-            .map(|(element, part)| tuple_match(element, part))
-            .fold(TupleMatch::Equal, |whole, part| match (whole, part) {
-                (TupleMatch::Different, _) | (_, TupleMatch::Different) => TupleMatch::Different,
-                (TupleMatch::Equal, TupleMatch::Equal) => TupleMatch::Equal,
-                _ => TupleMatch::Incomparable,
-            }),
+        Value::Tuple(elements) => elements_match(elements, parts),
+        Value::LazyFn(function) => match as_sequence(function, parts.len())? {
+            Some(elements) => elements_match(&elements, parts),
+            None => Ok(TupleMatch::Different),
+        },
         other => {
             let positions = (1..=parts.len() as i64).map(Value::Int).collect();
-            match mismatch(other, &Value::tuple(positions), false) {
+            Ok(match mismatch(other, &Value::tuple(positions), false) {
                 Some(_) => TupleMatch::Incomparable,
                 None => TupleMatch::Different,
-            }
+            })
         }
     }
+}
+
+fn elements_match(elements: &[Value], parts: &[TuplePattern]) -> Result<TupleMatch> {
+    if elements.len() != parts.len() {
+        return Ok(TupleMatch::Different);
+    }
+    let mut whole = TupleMatch::Equal;
+    for (element, part) in elements.iter().zip(parts) {
+        match tuple_match(element, part)? {
+            TupleMatch::Equal => {}
+            TupleMatch::Different => return Ok(TupleMatch::Different),
+            TupleMatch::Incomparable => whole = TupleMatch::Incomparable,
+        }
+    }
+    Ok(whole)
+}
+
+/// Whether `value` is certainly a tuple of the shape `pattern`.
+pub(crate) fn is_tuple_of(value: &Value, pattern: &TuplePattern) -> bool {
+    matches!(tuple_match(value, pattern), Ok(TupleMatch::Equal))
 }
 
 /// `value`, a member of the set a tuple of names `pattern` is bound over, equals
@@ -162,7 +193,7 @@ pub(crate) fn matches_tuple(
     pattern: &TuplePattern,
     unmatched: Unmatched,
 ) -> Result<bool> {
-    match (tuple_match(value, pattern), unmatched) {
+    match (tuple_match(value, pattern)?, unmatched) {
         (TupleMatch::Equal, _) => Ok(true),
         (TupleMatch::Different, Unmatched::Skipped) => Ok(false),
         (TupleMatch::Incomparable, Unmatched::Skipped) => {
@@ -178,16 +209,31 @@ pub(crate) fn matches_tuple(
     }
 }
 
+/// `left = right` part by part, for two sequences of the same length or records
+/// with the same fields.
+fn parts_equal(left: &Value, right: &Value) -> Option<Result<bool>> {
+    let equal = |(left, right): (&Value, &Value)| values_equal(left, right);
+    match (left, right) {
+        (Value::Tuple(l), Value::Tuple(r)) if l.len() == r.len() => {
+            Some(every_part_contained(l.iter().zip(r.iter()).map(equal)))
+        }
+        (Value::Record(l), Value::Record(r)) if l.keys().eq(r.keys()) => {
+            Some(every_part_contained(l.values().zip(r.values()).map(equal)))
+        }
+        _ => None,
+    }
+}
+
 /// `value \in set` for an enumerated set. On a miss, TLC's error when `value`
 /// cannot be compared with some member: whether they are equal is not specified,
-/// and TLC compares `value` with every member before it finds a miss. The bounded
-/// `Nat` and `Int` of the run are tested as the infinite sets they stand for.
-pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
-    if let Some(domain) = super::bounded_integers::unbounded_domain(set) {
-        return infinite_set_contains(domain, value);
-    }
-    if set.contains(value) {
+/// and TLC compares `value` with every member before it finds a miss.
+pub(crate) fn set_contains(set: &BTreeSet<Value>, value: &Value) -> Result<bool> {
+    let (contained, undecided) = noted_by(|| set.contains(value));
+    if contained {
         return Ok(true);
+    }
+    if undecided.is_some() {
+        return equals_a_member(set, value);
     }
     match incomparable_member(value, set).and_then(|member| mismatch(member, value, true)) {
         Some(message) => Err(EvalError::incomparable(message)),
@@ -195,31 +241,64 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     }
 }
 
-/// `subset \subseteq set` for enumerated sets: a member definitely outside `set`
-/// decides FALSE, otherwise one that cannot be compared with a member is an error.
-pub(crate) fn is_subset(subset: &BTreeSet<Value>, set: &Arc<BTreeSet<Value>>) -> Result<bool> {
-    lenient_membership(|| {
-        every_part_contained(subset.iter().map(|member| set_contains(set, member)))
-    })
-}
-
-/// Whether every part of a value is in its set, as `[a : S, b : T]`, `[D -> R]`,
-/// `S \X T`, `SUBSET S` and `Seq(S)` decide membership: a part definitely outside
-/// its set decides FALSE, whatever order TLC checks the parts in; otherwise the
-/// first part TLC cannot compare gives its error.
-pub(crate) fn every_part_contained(parts: impl IntoIterator<Item = Result<bool>>) -> Result<bool> {
-    let mut incomparable = None;
-    for part in parts {
-        match part {
-            Ok(true) => {}
-            Ok(false) => return Ok(false),
+/// `value \in set` when the order of the values does not find a value held by its
+/// parts, or among such members: `value` is compared with each member. Of the
+/// comparisons that decide nothing, an undecided one is reported before one TLC
+/// cannot make.
+fn equals_a_member(set: &BTreeSet<Value>, value: &Value) -> Result<bool> {
+    let (mut undecided, mut incomparable) = (None, None);
+    for member in set {
+        match values_equal(member, value) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error @ EvalError::Undecided { .. }) => {
+                undecided.get_or_insert(error);
+            }
             Err(error @ EvalError::Incomparable { .. }) => {
                 incomparable.get_or_insert(error);
             }
             Err(error) => return Err(error),
         }
     }
-    incomparable.map_or(Ok(true), Err)
+    match undecided.or(incomparable) {
+        Some(error) => Err(error),
+        None => Ok(false),
+    }
+}
+
+/// `value \in set` for the value `set` of a set.
+pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
+    match (set, value) {
+        (Value::Set(elements), _) => set_contains(elements, value),
+        (Value::IntSet(domain), _) => infinite_set_contains(*domain, value),
+        (Value::InfiniteSet(set), Value::Int(n)) => Ok(set.contains_integer(*n)),
+        (Value::InfiniteSet(set), _) if !set.others().is_empty() => {
+            set_contains(set.others(), value)
+        }
+        (Value::InfiniteSet(_), Value::Model(_)) => Ok(false),
+        (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
+        (Value::LazySet(set), _) => super::infinite_sets::contains(set, value),
+        _ => Err(EvalError::type_mismatch("Set", set.clone())),
+    }
+}
+
+/// Whether every part of a value is in its set, as `[a : S, b : T]`, `[D -> R]`,
+/// `S \X T`, `SUBSET S` and `Seq(S)` decide membership: a part definitely outside
+/// its set decides FALSE, whatever order TLC checks the parts in; otherwise the
+/// first part TLC cannot compare, or whose membership is undecided, gives its error.
+pub(crate) fn every_part_contained(parts: impl IntoIterator<Item = Result<bool>>) -> Result<bool> {
+    let mut unsettled = None;
+    for part in parts {
+        match part {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(error) if is_membership_error(&error) => {
+                unsettled.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unsettled.map_or(Ok(true), Err)
 }
 
 /// `value \in Nat`, `Int` or `STRING`: TLC errors for a value of another kind
@@ -232,13 +311,16 @@ pub(crate) fn infinite_set_contains(domain: IntDomain, value: &Value) -> Result<
             | (IntDomain::String, Value::Str(_))
     );
     if !comparable {
-        return Err(EvalError::incomparable(format!(
-            "Attempted to check if the value: {} is an element of {}.",
-            format_value_capped(value),
-            domain.name()
-        )));
+        return Err(not_in_infinite_set(value, domain.name()));
     }
     Ok(domain.contains(value))
+}
+
+fn not_in_infinite_set(value: &Value, set: &str) -> EvalError {
+    EvalError::incomparable(format!(
+        "Attempted to check if the value: {} is an element of {set}.",
+        format_value_capped(value)
+    ))
 }
 
 /// A set whose members are all of one kind, which TLC tests membership in without
@@ -249,6 +331,7 @@ pub(crate) enum MembersKind {
     Sequences,
     Records,
     Functions,
+    Tuples,
 }
 
 /// TLC's error for `value \in` a set whose members are all of a kind `value` is not.
@@ -267,6 +350,9 @@ pub(crate) fn not_a_member_kind(value: &Value, members: MembersKind) -> EvalErro
         MembersKind::Functions => format!(
             "Attempted to check if {shown} which is not a TLC function value, is in the set of functions"
         ),
+        MembersKind::Tuples => {
+            format!("Attempted to check if non-tuple {shown} is in the set of tuples")
+        }
     })
 }
 
@@ -316,14 +402,20 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
             )
         }),
         (Value::Set(l), Value::Set(r)) => sets_mismatch(l, r, describe),
-        (Value::Set(_) | Value::IntSet(_), Value::Set(_) | Value::IntSet(_)) => None,
-        (Value::Set(_) | Value::IntSet(_), _) => report(&|| {
-            format!(
-                "Attempted to check equality of the set {} with the value: {}",
-                shown(left),
-                shown(right)
-            )
-        }),
+        (
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_),
+            Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_),
+        ) => None,
+        (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_), _) => {
+            report(&|| {
+                format!(
+                    "Attempted to check equality of the set {} with the value: {}",
+                    shown(left),
+                    shown(right)
+                )
+            })
+        }
+        (Value::LazyFn(_), other) | (other, Value::LazyFn(_)) if other.is_function() => None,
         (
             Value::Tuple(_) | Value::Fn(_) | Value::Record(_),
             Value::Tuple(_) | Value::Fn(_) | Value::Record(_),
@@ -335,7 +427,7 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
                 shown(right)
             )
         }),
-        (Value::Tuple(_) | Value::Fn(_), _) => report(&|| {
+        (Value::Tuple(_) | Value::Fn(_) | Value::LazyFn(_), _) => report(&|| {
             format!(
                 "Attempted to check equality of the function {} with the value: {}",
                 shown(left),
@@ -362,8 +454,8 @@ fn kind(value: &Value) -> Kind {
         Value::Int(_) => Kind::Int,
         Value::Str(_) => Kind::Str,
         Value::Model(_) => Kind::Model,
-        Value::Set(_) | Value::IntSet(_) => Kind::Set,
-        Value::Tuple(_) | Value::Fn(_) | Value::Record(_) => Kind::Function,
+        Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => Kind::Set,
+        Value::Tuple(_) | Value::Fn(_) | Value::Record(_) | Value::LazyFn(_) => Kind::Function,
     }
 }
 
