@@ -4,6 +4,7 @@ use super::compare::{
     MembersKind, every_part_contained, not_a_member_kind, not_in_interval, operand, set_contains,
     set_values_equal, value_contains,
 };
+use super::constant_expressions::constant_value;
 use super::core::{eval, recursive_domain};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{
@@ -435,23 +436,23 @@ fn filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<Val
 /// with `x` bound to `val`, so the set is not built.
 fn in_set_filter(
     val: &Value,
-    var: &Arc<str>,
-    domain: &Expr,
-    predicate: &Expr,
+    filter: &Expr,
+    (var, domain, predicate): (&Arc<str>, &Expr, &Expr),
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    let contained = if is_lazy_domain(domain, env, defs) {
-        in_set_symbolic(val, domain, env, defs)?
-    } else {
-        match filter_domain(domain, env, defs)? {
-            Value::Set(elements) => {
-                return in_listed_filter(val, var, elements, predicate, env, defs);
+    if !is_lazy_domain(domain, env, defs) {
+        let built = constant_value(filter, env, defs, |env| {
+            match filter_domain(domain, env, defs)? {
+                Value::Set(elements) => listed_filter(var, elements, predicate, env, defs),
+                infinite => Ok(super::infinite_sets::filter(
+                    var, infinite, predicate, env, defs,
+                )),
             }
-            infinite => value_contains(&infinite, val)?,
-        }
-    };
-    if !contained {
+        })?;
+        return value_contains(&built, val);
+    }
+    if !in_set_symbolic(val, domain, env, defs)? {
         return Ok(false);
     }
     let prev = env.insert(var.clone(), val.clone());
@@ -467,16 +468,15 @@ fn in_set_filter(
     holds
 }
 
-/// `val \in {var \in elements : predicate}` with the filter built, so an error of
-/// the predicate on any element is raised.
-fn in_listed_filter(
-    val: &Value,
+/// The set `{var \in elements : predicate}`, built whole, so an error of the
+/// predicate on any element is raised.
+fn listed_filter(
     var: &Arc<str>,
     elements: Arc<BTreeSet<Value>>,
     predicate: &Expr,
     env: &mut Env,
     defs: &Definitions,
-) -> Result<bool> {
+) -> Result<Value> {
     let prev = env.remove(var);
     let kept = Arc::unwrap_or_clone(elements).into_iter().try_fold(
         BTreeSet::new(),
@@ -496,7 +496,7 @@ fn in_listed_filter(
             env.remove(var);
         }
     }
-    set_contains(&kept?, val)
+    Ok(Value::set(kept?))
 }
 
 pub(crate) fn in_set_symbolic(
@@ -603,7 +603,7 @@ pub(crate) fn in_set_symbolic(
             _ => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::SetFilter(var, domain, predicate) => {
-            in_set_filter(val, var, domain, predicate, env, defs)
+            in_set_filter(val, set_expr, (var, domain, predicate), env, defs)
         }
         Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
             Some(membership) => membership,

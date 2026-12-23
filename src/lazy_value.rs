@@ -339,6 +339,11 @@ fn undecided_between(left: &Value, right: &Value) -> Option<String> {
         .flatten()
 }
 
+/// Whether a comparison was noted as undecided and not taken yet.
+pub(crate) fn is_undecided_noted() -> bool {
+    ANY_UNDECIDED.load(Relaxed) && UNDECIDED.with(|undecided| undecided.borrow().is_some())
+}
+
 /// The infinite set of the first comparison noted as undecided on this thread
 /// since the last call.
 pub(crate) fn take_undecided() -> Option<String> {
