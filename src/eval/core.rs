@@ -5,6 +5,7 @@ use super::combinatorics::{
 use super::compare::{
     every_part_contained, lenient_membership, matches_tuple, operands_equal, value_contains,
 };
+use super::constant_expressions::{build_and_note, constant_value, is_costly, was_built};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -24,8 +25,8 @@ use super::recursive::{
     function_value_anew, with_function,
 };
 use crate::ast::{
-    AsFunction, CommunityOperator, Env, Expr, Quantifier, TlcExtOperator, TuplePattern, Unmatched,
-    Value,
+    AsFunction, CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, TuplePattern,
+    Unmatched, Value,
 };
 use crate::checker::format_value;
 use crate::lazy_value::LazySet;
@@ -472,12 +473,27 @@ fn in_next_state(
     })
 }
 
+/// Kept small so that it is inlined into [`eval`]: a call here is one more for
+/// every node evaluated.
+#[inline]
+fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if is_costly(expr) {
+        return eval_costly(expr, env, defs);
+    }
+    eval_node(expr, env, defs)
+}
+
+#[inline(never)]
+fn eval_costly(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    constant_value(expr, env, defs, |env| eval_node(expr, env, defs))
+}
+
 /// Evaluates one node by handing it to the function for its kind. Each kind
 /// has its own function so that the frame of this recursive function stays
 /// small: an unoptimized build reserves a stack slot for every local of every
 /// arm of a `match`, which made each nested evaluation take about 100 KiB of
 /// stack when the arms were written inline.
-fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| s.borrow_mut().eval_calls += 1);
 
@@ -1730,7 +1746,7 @@ fn except_value(
         }
 
         let old_val = get_nested(&result, &key_vals)?;
-        let at_key: Arc<str> = "@".into();
+        let at_key: Arc<str> = OLD_VALUE.into();
         let prev_at = env.insert(at_key.clone(), old_val);
         let v = eval(val, env, defs)?;
         match prev_at {
@@ -1753,7 +1769,7 @@ fn except_value(
 }
 
 fn old_value_value(env: &mut Env) -> Result<Value> {
-    let at_key: Arc<str> = "@".into();
+    let at_key: Arc<str> = OLD_VALUE.into();
     env.get(&at_key)
         .cloned()
         .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
@@ -1763,40 +1779,25 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
 /// taken without evaluating its values only for a recursive function definition
 /// and over a set that is not enumerated (`[n \in Nat |-> e]`, whose value holds
 /// its domain); otherwise the function is built, so an error in one of its values
-/// is raised. A function definition that reads no state is built once per run.
+/// is raised; a definition that was built without one is not built again from the
+/// same values ([`was_built`]).
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let built_once = match f {
-        Expr::Var(name) if !env.contains_key(name) => {
-            function_definition(name, defs).and_then(|definition| {
-                let (_, body) = defs.get(name)?;
-                let vars = super::global_state::state_vars_in_scope()?;
-                let key = (name.clone(), Arc::as_ptr(body) as usize);
-                let constant = super::global_state::constant_function(&key, || {
-                    !super::ast_utils::references_state(body, &vars, defs)
-                });
-                let read: Vec<Value> = env
-                    .iter()
-                    .filter(|(bound, _)| super::ast_utils::expr_references(body, bound))
-                    .map(|(_, value)| value.clone())
-                    .collect();
-                constant.then_some((definition, (key, read)))
-            })
-        }
-        _ => None,
-    };
-    if let Some((definition, key)) = &built_once
-        && super::global_state::constant_function_built(key)
-    {
-        return eval(definition.domain, env, defs);
-    }
     if let Some(domain) = recursive_domain(f, env, defs) {
         return eval(domain, env, defs);
     }
-    let domain = domain_of_value(eval(f, env, defs)?)?;
-    if let Some((_, key)) = built_once {
-        super::global_state::note_constant_function_built(key);
+    let named = match f {
+        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs)
+            .and_then(|definition| Some((name, &defs.get(name)?.1, definition.domain))),
+        _ => None,
+    };
+    let Some((name, written, domain)) = named else {
+        return domain_of_value(eval(f, env, defs)?);
+    };
+    if was_built(name, written, env, defs) {
+        return eval(domain, env, defs);
     }
-    Ok(domain)
+    let built = build_and_note(name, written, env, defs, |env| eval(f, env, defs))?;
+    domain_of_value(built)
 }
 
 /// The domain of the recursive function definition `f` names, which `DOMAIN f` takes

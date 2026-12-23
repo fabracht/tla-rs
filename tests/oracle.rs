@@ -107,6 +107,148 @@ fn test_should_pass_recursive_fn_under_operator() {
 }
 
 #[test]
+fn test_should_pass_constant_expression_reuse() {
+    let path = Path::new("test_cases/should_pass/constant_expressions/reuse.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 6),
+        other => panic!(
+            "a constant's value must not be reused for another state, bound value, instance or operator argument (TLC: 6 states), got: {other:?}"
+        ),
+    }
+}
+
+/// An expression that reads `@` and no state has another value for another `@`,
+/// also inside a `LAMBDA`, a `LET` operator or function and a function constructor,
+/// and where an `EXCEPT` in an `EXCEPT` binds `@` again: its key and base read the
+/// outer one. The counts are TLC's.
+#[test]
+fn test_should_pass_old_value_is_not_reused() {
+    for (spec, states) in [
+        ("chosen", 81),
+        ("filtered", 4096),
+        ("constructed", 25),
+        ("joined", 16),
+        ("nested", 183),
+        ("binders", 81),
+    ] {
+        let path = format!("test_cases/should_pass/old_value_reuse/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}: TLC finds {states} distinct states"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `DOMAIN g` builds the function `g`, which divides by zero for one value of `@`,
+/// read by `g` itself or by an operator it calls: an error, as in TLC, also after `g`
+/// was built for another `@`. A `g` known by the address of its body can pass here by
+/// chance; `domain_builds_a_function_for_each_old_value` in `eval` cannot.
+#[test]
+fn test_should_error_domain_of_a_function_of_the_old_value() {
+    for spec in ["domain", "domain_through_operator"] {
+        let path = format!("test_cases/should_error/old_value_reuse/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            let message = format!("{result:?}");
+            assert!(
+                message.contains("DivisionByZero"),
+                "{spec} inference={inference}: expected a division by zero, got: {message}"
+            );
+        }
+    }
+}
+
+/// A value found for `0..100` is not the one for `Nat`, which holds 500 as well and is
+/// enumerated within that range: as an operand, inside a tuple and as the argument of a
+/// function definition, also when the two are applied in turn. The counts are TLC's, but for `points` and `alternating`: TLC cannot decide
+/// `Nat \in SUBSET Int`, which is TRUE.
+#[test]
+fn test_should_pass_a_value_for_an_interval_is_not_reused_for_nat() {
+    for (spec, states) in [
+        ("operand", 6),
+        ("member", 6),
+        ("points", 6),
+        ("alternating", 4),
+    ] {
+        let path = format!("test_cases/should_pass/nat_value_reuse/{spec}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::Ok(stats) => assert_eq!(
+                    stats.distinct_states, states,
+                    "{spec} inference={inference}: TLC finds {states} distinct states"
+                ),
+                other => panic!("{spec} should pass, inference={inference}, got: {other:?}"),
+            }
+        }
+    }
+}
+
+/// The limit is `0..100` in the first four states and `Nat` in the fifth, where TLC
+/// reports `Inv` violated.
+#[test]
+fn test_should_violate_a_limit_that_becomes_nat() {
+    let path = "test_cases/should_violate/nat_value_reuse/limit.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantViolation(counterexample, _) => assert_eq!(
+                counterexample.trace.len(),
+                5,
+                "inference={inference}: TLC finds the violation at depth 5"
+            ),
+            other => panic!("Inv is violated, inference={inference}, got: {other:?}"),
+        }
+    }
+}
+
+/// The quantifier over `Nat` in the fifth state enumerates `Nat` even after the same one
+/// over `0..100`, so the search warns about it.
+#[test]
+fn test_enumerating_nat_after_an_equal_interval_is_noted() {
+    let path = Path::new("test_cases/should_pass/nat_value_reuse/enumerated.tla");
+    tla_checker::eval::reset_bounded_integer_notes();
+    let result = check_spec_file(path);
+    assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
+    let warnings = tla_checker::eval::bounded_integer_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("Nat was enumerated"),
+        "{warnings:?}"
+    );
+}
+
+/// Evaluating the constants of this spec again in each of its 2001 states takes
+/// 27 s in a release build.
+#[test]
+fn test_should_pass_costly_constant_expressions_are_evaluated_once() {
+    let path = Path::new("test_cases/should_pass/constant_expressions/costly.tla");
+    let started = std::time::Instant::now();
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2001),
+        other => panic!("TLC finds 2001 states and no error, got: {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 10, "took {elapsed:?}");
+}
+
+/// Looking at each `LET` of a chain of calls again for every call around it takes
+/// 27 s in a release build, and twice as long for each further call.
+#[test]
+fn test_should_pass_let_chain_with_instance() {
+    let path = Path::new("test_cases/should_pass/let_chain_with_instance/Chain.tla");
+    let started = std::time::Instant::now();
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 61),
+        other => panic!("TLC finds 61 states and no error, got: {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 10, "took {elapsed:?}");
+}
+
+#[test]
 fn test_should_pass_let_recursive_after_definition() {
     let path = Path::new("test_cases/should_pass/let_recursive_after_definition.tla");
     match check_spec_file(path) {

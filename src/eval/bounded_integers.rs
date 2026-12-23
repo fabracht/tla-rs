@@ -37,6 +37,20 @@ impl BoundedSet {
 
 thread_local! {
     static ENUMERATED: Cell<Option<BoundedSet>> = const { Cell::new(None) };
+    static ENUMERATIONS_EVER: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times a bounded set was enumerated on this thread, or a value found by
+/// doing so was reused ([`repeat_enumeration`]). It never goes down, so a value
+/// evaluated while it stayed the same depends on no enumeration, even one whose
+/// result was discarded.
+pub(crate) fn enumerations_ever() -> u64 {
+    ENUMERATIONS_EVER.with(Cell::get)
+}
+
+/// Counts the reuse of a value found by enumerating a bounded set.
+pub(crate) fn repeat_enumeration() {
+    ENUMERATIONS_EVER.with(|count| count.set(count.get() + 1));
 }
 
 /// What the elements of an infinite set are listed for.
@@ -63,6 +77,7 @@ pub(crate) fn integers(set: &Value, listing: Listing) -> Option<BTreeSet<Value>>
         } else {
             BoundedSet::Nat
         };
+        repeat_enumeration();
         ENUMERATED.with(|enumerated| {
             if enumerated.get().is_none() {
                 enumerated.set(Some(kind));

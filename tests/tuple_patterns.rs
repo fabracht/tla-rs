@@ -45,6 +45,23 @@ fn only_tuples_of_the_pattern_length_are_bound() {
     }
 }
 
+/// A set filtered by a tuple of names and a function's values are kept for the run:
+/// each by its own pattern, and at points of different kinds, which `=` cannot
+/// compare, without an error.
+#[test]
+fn constants_with_tuple_patterns_and_points_of_different_kinds_are_kept() {
+    for use_inference_engine in ENGINES {
+        let result = check_fixture(
+            "should_pass/constant_expressions/tuple_patterns.tla",
+            |config| config.use_inference_engine = use_inference_engine,
+        );
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 5),
+            "inference engine: {use_inference_engine}: {result:?}"
+        );
+    }
+}
+
 /// Actions, `ENABLED`, fairness and temporal properties bind the same tuples.
 #[test]
 fn only_tuples_of_the_pattern_length_take_steps() {
