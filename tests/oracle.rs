@@ -5517,7 +5517,9 @@ fn assert_fixtures_pass(directory: &str, cases: &[(&str, usize)]) {
 /// (`NestedExtended`), before a file of its name (`NestedBesideFile`), as a
 /// refinement (`NestedRefinement`), with a cfg replacement of a definition around
 /// it (`NestedReplaced`). Its declarations, `ASSUME`s and definitions are not
-/// those of the module around it (`NestedUnused`). TLC gives these state counts,
+/// those of the module around it (`NestedUnused`), and constant sets and functions of
+/// one name in two modules, or of two instances of one, keep their own values
+/// (`NestedConstants`). TLC gives these state counts,
 /// except for a nested module only a `LET` instances (`NestedLetOnly`), which it
 /// rejects as defined twice.
 #[test]
@@ -5534,6 +5536,7 @@ fn test_should_pass_nested_modules() {
             ("NestedUnused", 3),
             ("NestedUnnamed", 1),
             ("NestedLetOnly", 2),
+            ("NestedConstants", 5),
         ],
     );
 }
