@@ -24,7 +24,7 @@ pub(crate) const FEW_MEMBERS: usize = 4;
 
 /// How many sets the facts are kept of. A set takes the place of the one before it
 /// with the same `slot`.
-const KEPT_SETS: usize = 1024;
+const KEPT_SETS: usize = 16_384;
 
 /// The most forms of tuples or records one shape tells apart.
 const FORMS: usize = 64;
@@ -177,6 +177,20 @@ fn forms_admit(forms: &mut Vec<Form>, value: Parts, tags: Tags) -> bool {
     admitted
 }
 
+/// A member of `set` that stands for all of them, when they are atoms of one kind,
+/// which the order of values keeps together.
+fn only_kind(set: &Members) -> Option<&Value> {
+    let (first, last) = (set.first()?, set.last()?);
+    matches!(
+        (first, last),
+        (Value::Bool(_), Value::Bool(_))
+            | (Value::Int(_), Value::Int(_))
+            | (Value::Str(_), Value::Str(_))
+            | (Value::Model(_), Value::Model(_))
+    )
+    .then_some(first)
+}
+
 impl Shape {
     /// The shape of the members of `set`, or `None` when some of them are not known
     /// to be comparable.
@@ -209,7 +223,10 @@ impl Shape {
             | (Shape::Bool, Value::Bool(_))
             | (Shape::Int, Value::Int(_))
             | (Shape::Str, Value::Str(_)) => true,
-            (Shape::Set(members), Value::Set(set)) => members.admits_all(set.iter(), tags),
+            (Shape::Set(members), Value::Set(set)) => match only_kind(set) {
+                Some(atom) => members.admits(atom, tags),
+                None => members.admits_all(set.iter(), tags),
+            },
             (Shape::Function(domain, values), Value::Fn(entries)) => {
                 domain.admits_all(entries.keys(), tags) && values.admits_all(entries.values(), tags)
             }
@@ -248,9 +265,10 @@ impl Shape {
             | (Shape::Bool, Value::Bool(_))
             | (Shape::Int, Value::Int(_))
             | (Shape::Str, Value::Str(_)) => true,
-            (Shape::Set(members), Value::Set(set)) => {
-                set.iter().all(|member| members.accepts(member))
-            }
+            (Shape::Set(members), Value::Set(set)) => match only_kind(set) {
+                Some(atom) => members.accepts(atom),
+                None => set.iter().all(|member| members.accepts(member)),
+            },
             (Shape::Function(domain, values), Value::Fn(entries)) => entries
                 .iter()
                 .all(|(key, value)| domain.accepts(key) && values.accepts(value)),

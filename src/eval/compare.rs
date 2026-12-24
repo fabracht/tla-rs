@@ -917,8 +917,16 @@ mod tests {
             3..=6 => message(Value::Str("ack".into()), Value::Str(format!("{n}").into())),
             _ => message(Value::Int(1), Value::Int(n - 5)),
         });
+        let sets = (0..60).map(|n| {
+            let other = match n % 10 {
+                9 => Value::Str("a".into()),
+                m => Value::Int(n + m % 3 + 1),
+            };
+            Value::set(BTreeSet::from([Value::Int(n - n % 2), other]))
+        });
         let pools = [
             messages.collect(),
+            sets.collect(),
             built_from(&atoms),
             built_from(&alike),
             built_from(&nested),
