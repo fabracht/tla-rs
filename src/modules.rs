@@ -3171,11 +3171,9 @@ fn rename_substitutions(
 /// [`instance_key`], and every reference to it in the definitions renamed to
 /// that key: a constant, bound variable or definition of the caller with the same
 /// name then cannot stand in for the instance's definition, nor the instance's
-/// for a name of the caller that a `WITH` expression uses.
-/// `definitions` of the instance `alias`, each under its name and under its
-/// key, with the references between them renamed to the keys. A definition
-/// named in `local` is one the instance does not show: it is kept only under a
-/// key that no `alias!op` names.
+/// for a name of the caller that a `WITH` expression uses. A definition named in
+/// `local` is one the instance does not show: it is kept only under a key that
+/// no `alias!op` names.
 fn scope_definitions(
     alias: &Arc<str>,
     definitions: &DefinitionMap,
@@ -3889,8 +3887,9 @@ pub fn resolve_instance_list(
                         instance_key(&alias, name)
                     });
                 module_defs.extend(standard);
-                let substitutions: Vec<(Arc<str>, Expr)> =
-                    inst.substitutions.iter().cloned().chain(renames).collect();
+                let mut substitutions =
+                    declared_substitutions(&inst.substitutions, &declared_names(module));
+                substitutions.extend(renames);
                 let (params, substitutions) = parameters_apart(
                     &inst.params,
                     &substitutions,

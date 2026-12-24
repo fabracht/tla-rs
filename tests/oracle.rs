@@ -5745,6 +5745,14 @@ fn test_should_pass_named_instance_of_unnamed_instance() {
     assert_fixtures_pass("instance_named_import", &[("UnnamedNested", 3)]);
 }
 
+/// `CopiesNet` imports `CopiesNode` and declares `P(k) == INSTANCE CopiesNode
+/// WITH ...`: the instance `L` that `CopiesNode` declares has the substitutions
+/// of `P(k)` in `P(k)!Val`, and those of the import in `Val` (#592).
+#[test]
+fn test_should_pass_two_copies_of_a_module_behind_an_unnamed_instance() {
+    assert_fixtures_pass("instance_named_import", &[("UnnamedCopies", 9)]);
+}
+
 /// A module sees the named instances of what it instances `LOCAL`, and theirs
 /// (`L!Deep!C`), whether it is extended, instanced or nested (#592).
 #[test]

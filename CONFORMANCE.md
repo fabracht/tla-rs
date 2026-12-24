@@ -207,7 +207,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
 
-Four kept differences have no corpus case:
+Five kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
