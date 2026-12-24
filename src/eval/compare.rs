@@ -34,7 +34,7 @@ use super::error::{EvalError, Result};
 use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
 use super::set_facts::{
-    FEW_MEMBERS, all_comparable, all_comparable_once_asked, all_differ, are_known_to_differ,
+    FEW_MEMBERS, all_comparable, all_comparable_once_asked, all_differ, all_differ_once_asked,
 };
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
@@ -697,7 +697,7 @@ fn sets_mismatch(
         true => members_all_differ(set),
         false => all_differ(set),
     };
-    if larger.is_some_and(|set| atom_kind(set).is_some() || are_known_to_differ(set))
+    if larger.is_some_and(|set| atom_kind(set).is_some() || all_differ_once_asked(set))
         || first_difference_is_comparable(left, right)
         || first_difference_is_comparable(right, left)
     {

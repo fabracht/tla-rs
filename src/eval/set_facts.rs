@@ -606,18 +606,20 @@ pub(crate) fn all_comparable(set: &Arc<Members>, value: &Value) -> bool {
         .is_some_and(|summary| summary.accepts(value))
 }
 
+/// Whether `set` was asked about before, which it is from now on.
+fn was_asked(set: &Arc<Members>) -> bool {
+    let facts = known(set).unwrap_or_default();
+    let before = facts.asked || facts.summary.is_some();
+    if !before {
+        let asked = true;
+        keep(set, Facts { asked, ..facts });
+    }
+    before
+}
+
 /// `all_comparable` for a set asked about before, `false` the first time, so that a
 /// set asked about once is not read whole.
 pub(crate) fn all_comparable_once_asked(set: &Arc<Members>, value: &Value) -> bool {
-    let was_asked = |set: &Arc<Members>| {
-        let facts = known(set).unwrap_or_default();
-        let before = facts.asked || facts.summary.is_some();
-        if !before {
-            let asked = true;
-            keep(set, Facts { asked, ..facts });
-        }
-        before
-    };
     let whole = known(set).and_then(|facts| facts.larger_set(set));
     let whole_was_asked = whole.is_some_and(|whole| was_asked(&whole));
     (was_asked(set) || whole_was_asked) && all_comparable(set, value)
@@ -633,16 +635,9 @@ pub(crate) fn all_differ(set: &Arc<Members>) -> bool {
         .is_some_and(|summary| summary.others.is_empty())
 }
 
-/// `all_differ`, `false` when `set` was not asked about before.
-pub(crate) fn are_known_to_differ(set: &Arc<Members>) -> bool {
-    known(set)
-        .and_then(|facts| facts.summary)
-        .is_some_and(|summary| {
-            summary
-                .as_ref()
-                .as_ref()
-                .is_some_and(|summary| summary.others.is_empty())
-        })
+/// `all_differ` for a set asked about before, `false` the first time.
+pub(crate) fn all_differ_once_asked(set: &Arc<Members>) -> bool {
+    was_asked(set) && all_differ(set)
 }
 
 /// Whether every member of `set` is a tuple of the shape `pattern`, listed as one.
