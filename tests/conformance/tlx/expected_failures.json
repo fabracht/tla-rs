@@ -238,21 +238,24 @@
   "tlc": "pass 128",
   "observed": "error",
   "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: instance S not found: an operator of a parameterized instance passed as an operator argument is not resolved"
+  "reason": "evaluation error where TLC passes: instance S not found: an operator of a parameterized instance passed as an operator argument is not resolved",
+  "issue": 681
  },
  {
   "id": "InstPassOp",
   "tlc": "pass 1",
   "observed": "error",
   "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: instance O not found: an operator of a parameterized instance passed as an operator argument is not resolved"
+  "reason": "evaluation error where TLC passes: instance O not found: an operator of a parameterized instance passed as an operator argument is not resolved",
+  "issue": 681
  },
  {
   "id": "InstPassOpReexport",
   "tlc": "pass 1",
   "observed": "error",
   "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: instance S not found: an operator of a parameterized instance passed as an operator argument is not resolved"
+  "reason": "evaluation error where TLC passes: instance S not found: an operator of a parameterized instance passed as an operator argument is not resolved",
+  "issue": 681
  },
  {
   "id": "K10",
