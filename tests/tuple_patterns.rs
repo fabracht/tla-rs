@@ -90,8 +90,8 @@ fn check_fairness(cfg: &str, liveness_engine: LivenessEngine) -> CheckResult {
 }
 
 /// `\A <<p, q>> \in S : WF_v(A(p, q))` and recursive temporal operators over such
-/// a pattern: the verdicts are those TLC gives without the triple in `S`, which it
-/// refuses.
+/// a pattern: the verdicts are those TLC gives for the pairs alone, with `Leads`
+/// written out. It refuses the triples, and a recursive operator with `~>`.
 #[test]
 fn fairness_and_recursive_temporal_operators_bind_only_pairs() {
     for (cfg, engine) in [

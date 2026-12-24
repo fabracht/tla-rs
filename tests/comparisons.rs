@@ -49,7 +49,8 @@ fn a_comparison_that_depends_on_incomparable_values_is_an_error() {
     }
 }
 
-/// Comparisons a difference between comparable values settles (TLC: no error).
+/// Comparisons a difference between comparable values, or a match, settles. TLC
+/// reports an error for some, where it reaches values it cannot compare first.
 #[test]
 fn a_comparable_difference_settles_a_comparison() {
     let path = Path::new("test_cases/should_pass/comparison_settled.tla");
