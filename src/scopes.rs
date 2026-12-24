@@ -16,7 +16,7 @@ use crate::eval::{
     Definitions, Fingerprint, ParameterizedInstances, ResolvedInstances, fingerprint_of,
     let_definition, names_in, visit_subexpressions,
 };
-use crate::substitution::{is_exchangeable, name_without_level, separated};
+use crate::substitution::{is_exchangeable, name_without_level, separated, uses_let_instance};
 
 /// The new name of each binder, by its name and, for one kept apart from others of that
 /// name, the text it is around, so every copy of a definition gets the same names.
@@ -170,12 +170,39 @@ fn visit_operators<'a>(spec: &'a Spec, visit: &mut dyn FnMut(&'a [Arc<str>], &'a
 #[derive(Default)]
 struct Bindings {
     names: BTreeSet<Arc<str>>,
-    /// The names the `LET` operators and functions read, and those they are defined by.
+    /// The names the `LET` operators and functions read, those they are defined by, and those
+    /// bound around a use of an instance a `LET` declares, which can read them.
     read_by_definitions: BTreeSet<Arc<str>>,
     /// The names each `LET` value reads.
     values: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
     /// The names in `x'` and `UNCHANGED x`.
     primed: BTreeSet<Arc<str>>,
+}
+
+/// Calls `bound` with each binder of the operator `params` `body`: its names, and what they
+/// are around.
+fn visit_binders(params: &[Arc<str>], body: &Expr, bound: &impl Fn(&[Arc<str>], &[&Expr])) {
+    bound(params, &[body]);
+    visit_nodes(body, &|node| match node {
+        Expr::Forall(name, _, body)
+        | Expr::Exists(name, _, body)
+        | Expr::Choose(name, _, body)
+        | Expr::ChooseUnbounded(name, body)
+        | Expr::FnDef(name, _, body)
+        | Expr::SetFilter(name, _, body)
+        | Expr::SetMap(name, _, body) => bound(std::slice::from_ref(name), &[body]),
+        Expr::Lambda(params, body) => bound(params, &[body]),
+        Expr::Let(name, binding, body) if name.as_ref() != "_params" => {
+            match let_definition(binding) {
+                Some((params, operator)) => {
+                    bound(&params, &[operator]);
+                    bound(std::slice::from_ref(name), &[binding, body]);
+                }
+                None => bound(std::slice::from_ref(name), &[body]),
+            }
+        }
+        _ => {}
+    });
 }
 
 impl Bindings {
@@ -208,6 +235,13 @@ impl Bindings {
                 }
             }
         });
+        if uses_let_instance(body) {
+            visit_binders(params, body, &|names, inside| {
+                if inside.iter().any(|expr| uses_let_instance(expr)) {
+                    read.borrow_mut().extend(names.iter().cloned());
+                }
+            });
+        }
         self.primed.append(&mut primed.into_inner());
         self.read_by_definitions.append(&mut read.into_inner());
         for (name, mut names) in values.into_inner() {
@@ -248,30 +282,9 @@ struct BinderTexts<'a> {
 
 impl BinderTexts<'_> {
     fn add(&mut self, params: &[Arc<str>], body: &Expr) {
-        self.bound(params, &[body]);
-        let binders = RefCell::new(self);
-        visit_nodes(body, &|node| {
-            let mut binders = binders.borrow_mut();
-            match node {
-                Expr::Forall(name, _, body)
-                | Expr::Exists(name, _, body)
-                | Expr::Choose(name, _, body)
-                | Expr::ChooseUnbounded(name, body)
-                | Expr::FnDef(name, _, body)
-                | Expr::SetFilter(name, _, body)
-                | Expr::SetMap(name, _, body) => binders.bound(std::slice::from_ref(name), &[body]),
-                Expr::Lambda(params, body) => binders.bound(params, &[body]),
-                Expr::Let(name, binding, body) if name.as_ref() != "_params" => {
-                    match let_definition(binding) {
-                        Some((params, operator)) => {
-                            binders.bound(&params, &[operator]);
-                            binders.bound(std::slice::from_ref(name), &[binding, body]);
-                        }
-                        None => binders.bound(std::slice::from_ref(name), &[body]),
-                    }
-                }
-                _ => {}
-            }
+        let texts = RefCell::new(self);
+        visit_binders(params, body, &|names, inside| {
+            texts.borrow_mut().bound(names, inside);
         });
     }
 

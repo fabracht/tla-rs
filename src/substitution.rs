@@ -65,22 +65,39 @@ enum Binders {
     Separate(std::rc::Rc<crate::scopes::Separation>),
 }
 
+/// How [`names_for`] names binders. `let_instances` when what is substituted into uses an
+/// instance a `LET` declares: the `WITH` expressions of one are apart from the text and read
+/// the names around the `LET` as written, so a binder around a use of one keeps its name.
+struct Naming {
+    binders: Binders,
+    let_instances: bool,
+}
+
+const AS_WRITTEN: Naming = Naming {
+    binders: Binders::Kept,
+    let_instances: false,
+};
+
 thread_local! {
-    static BINDERS: std::cell::RefCell<Binders> = const { std::cell::RefCell::new(Binders::Kept) };
+    static NAMING: std::cell::RefCell<Naming> = const { std::cell::RefCell::new(AS_WRITTEN) };
 }
 
 /// Restores the way binders were named before [`naming_binders`] when dropped.
-struct RestoreBinders(Binders);
+struct RestoreNaming(Naming);
 
-impl Drop for RestoreBinders {
+impl Drop for RestoreNaming {
     fn drop(&mut self) {
-        let previous = std::mem::replace(&mut self.0, Binders::Kept);
-        BINDERS.with(|cell| *cell.borrow_mut() = previous);
+        let previous = std::mem::replace(&mut self.0, AS_WRITTEN);
+        NAMING.with(|cell| *cell.borrow_mut() = previous);
     }
 }
 
-fn naming_binders<T>(binders: Binders, body: impl FnOnce() -> T) -> T {
-    let _restore = RestoreBinders(BINDERS.with(|cell| cell.replace(binders)));
+fn naming_binders<T>(binders: Binders, let_instances: bool, body: impl FnOnce() -> T) -> T {
+    let naming = Naming {
+        binders,
+        let_instances,
+    };
+    let _restore = RestoreNaming(NAMING.with(|cell| cell.replace(naming)));
     body()
 }
 
@@ -113,9 +130,31 @@ pub(crate) fn is_exchangeable(name: &str) -> bool {
 
 /// The names to give the binders of `names`, which are in one scope, when their naming
 /// does not depend on what is substituted; `None` when they are [`Binders::Kept`]. `inside`
-/// is what the scope holds.
-fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
-    BINDERS.with(|cell| match &*cell.borrow() {
+/// is what the scope holds, where `subs` are applied.
+fn names_for(
+    names: &[Arc<str>],
+    inside: &[&Expr],
+    subs: &[(Arc<str>, Expr)],
+) -> Option<Vec<Arc<str>>> {
+    let (mut new, let_instances) = NAMING.with(|cell| {
+        let naming = cell.borrow();
+        new_names(&naming.binders, names, inside).map(|new| (new, naming.let_instances))
+    })?;
+    if let_instances && inside.iter().any(|expr| uses_let_instance(expr)) {
+        for (new, name) in new.iter_mut().zip(names) {
+            if !subs
+                .iter()
+                .any(|(_, replacement)| mentions(replacement, name))
+            {
+                *new = name.clone();
+            }
+        }
+    }
+    Some(new)
+}
+
+fn new_names(binders: &Binders, names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
+    match binders {
         Binders::Kept => None,
         Binders::Distinct(level) => Some(
             names
@@ -141,26 +180,35 @@ fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
                 .collect(),
         ),
         Binders::Separate(separation) => Some(separation.names(names, inside)),
-    })
+    }
+}
+
+/// Whether `expr` uses an instance a `LET` declares.
+pub(crate) fn uses_let_instance(expr: &Expr) -> bool {
+    crate::eval::refers_through_definitions(
+        expr,
+        &Definitions::new(),
+        &crate::eval::names_let_instance,
+    )
 }
 
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
 fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
-    let enter = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
+    let enter = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
         Binders::Kept | Binders::Separate(_) => {}
         Binders::Distinct(level) => *level += names.len(),
         Binders::Written { around, .. } => {
             around.extend(names.iter().cloned().zip(new.iter().cloned()));
         }
     };
-    let leave = |cell: &std::cell::RefCell<Binders>| match &mut *cell.borrow_mut() {
+    let leave = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
         Binders::Kept | Binders::Separate(_) => {}
         Binders::Distinct(level) => *level -= names.len(),
         Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
     };
-    BINDERS.with(enter);
+    NAMING.with(enter);
     let result = body();
-    BINDERS.with(leave);
+    NAMING.with(leave);
     result
 }
 
@@ -189,7 +237,9 @@ pub(crate) fn with_distinct_binders(
     subs: &[(Arc<str>, Expr)],
     level: usize,
 ) -> (Vec<Arc<str>>, Expr) {
-    naming_binders(Binders::Distinct(level), || {
+    let let_instances =
+        uses_let_instance(body) || subs.iter().any(|(_, expr)| uses_let_instance(expr));
+    naming_binders(Binders::Distinct(level), let_instances, || {
         substitute_operator(params, body, subs)
     })
 }
@@ -223,9 +273,11 @@ pub(crate) fn separated(
     body: &Expr,
     separation: std::rc::Rc<crate::scopes::Separation>,
 ) -> (Vec<Arc<str>>, Expr) {
-    naming_binders(Binders::Separate(separation), || {
-        substitute_operator(params, body, &[])
-    })
+    naming_binders(
+        Binders::Separate(separation),
+        uses_let_instance(body),
+        || substitute_operator(params, body, &[]),
+    )
 }
 
 /// `expr` with the names [`with_distinct_binders`] gave put back as they were written,
@@ -267,7 +319,7 @@ pub(crate) fn with_written_binders(expr: &Expr, is_defined: &dyn Fn(&Arc<str>) -
         written: std::rc::Rc::new(written),
         around: Vec::new(),
     };
-    naming_binders(binders, || substitute_expr(expr, &[]))
+    naming_binders(binders, false, || substitute_expr(expr, &[]))
 }
 
 /// What the names of `LET` operators that are used before they are defined hold, before
@@ -354,7 +406,7 @@ fn substitute_let_operator(
         .filter(|(target, _)| !names.contains(target))
         .cloned()
         .collect();
-    let new = names_for(&names, &[binding, body]).unwrap_or_else(|| {
+    let new = names_for(&names, &[binding, body], &visible).unwrap_or_else(|| {
         let replaced = |name: &Arc<str>| visible.iter().any(|(_, r)| mentions(r, name));
         names
             .iter()
@@ -419,7 +471,7 @@ fn substitute_bound_body(
     subs: &[(Arc<str>, Expr)],
 ) -> (Arc<str>, Expr) {
     let names = std::slice::from_ref(var);
-    if let Some(new) = names_for(names, &[body]) {
+    if let Some(new) = names_for(names, &[body], subs) {
         let subs = with_names(subs, names, &new);
         let body = inside_binders(names, &new, || substitute_expr(body, &subs));
         return (new[0].clone(), body);
@@ -492,7 +544,7 @@ fn substitute_operator_body(
         .filter(|(target, _)| !params.contains(target))
         .cloned()
         .collect();
-    if let Some(new) = names_for(params, &[body]) {
+    if let Some(new) = names_for(params, &[body], &free) {
         let subs = with_names(&free, params, &new);
         let body = inside_binders(params, &new, || substitute_expr(body, &subs));
         return (new, body);
@@ -1623,7 +1675,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 .filter(|(p, _)| !params.contains(p))
                 .cloned()
                 .collect();
-            if let Some(new) = names_for(params, &[body]) {
+            if let Some(new) = names_for(params, &[body], &filtered_subs) {
                 let subs = with_names(&filtered_subs, params, &new);
                 let body = inside_binders(params, &new, || substitute_expr(body, &subs));
                 return Expr::Lambda(new, Box::new(body));

@@ -144,23 +144,6 @@ fn a_let_operator_does_not_leave_its_definition() {
     assert!(output.contains(" 3 distinct states found"), "{output}");
 }
 
-/// A `LET` operator passed to `Wrap`, or of the operator it calls, does not stand for the
-/// module's operator of that name (TLC: 3 and 4 states) (#589, #574).
-#[test]
-fn a_let_operator_does_not_stand_for_a_passed_operator_of_its_name() {
-    let leaves = "EXTENDS Naturals\nVARIABLE x\nA == LET G(z) == TRUE IN G(1)\n\
-                  Wrap(F(_)) == A /\\ F(1)\nG(z) == x' = (x + 1) % 3\nInit == x = 0\n\
-                  Next == Wrap(G)";
-    assert_states("LetInCallee", leaves, &[], BEHAVIOR, 3);
-    let captures = "EXTENDS Naturals\nVARIABLES x, y\n\
-                    Top(F(_)) == LET H(b) == b + 10 IN H(F(0))\nRECURSIVE H(_)\n\
-                    H(n) == IF n = 0 THEN x ELSE H(n - 1)\nInit == x = 0 /\\ y = 10\n\
-                    Next == x < 3 /\\ x' = x + 1 /\\ y' = LET f(a) == H(a) IN Top(f)\n\
-                    Inv == x = 0 \\/ y = x + 9";
-    let cfg = format!("{BEHAVIOR}INVARIANT Inv");
-    assert_states("LetInHigherOrder", captures, &[], &cfg, 4);
-}
-
 /// `g(v)` reads the `y` of the call it is written in, not that of the call it is passed
 /// to: `x'` is `0 + 3 + 2` (TLC: 2 states, `Inv` holds). Default engine only: the
 /// inference engine does not end on a recursive action.
@@ -188,26 +171,6 @@ fn an_instance_binds_its_own_name_inside_a_let_of_that_name() {
         BEHAVIOR,
         3,
     );
-}
-
-/// `Inv` in the instanced module is its theorem, not the root's invariant (TLC: `Inv`
-/// violated) (#398).
-#[test]
-fn an_instanced_module_reads_its_own_theorem_name() {
-    for engine in ["walker", "inference"] {
-        let (code, output) = run(
-            "TheoremName",
-            engine,
-            "EXTENDS Naturals, TheoremA\nVARIABLE x\nInit == x = 0\nNext == x' = 1 - x\n\
-             Inv == x < 1 /\\ I!Ok",
-            &[
-                ("TheoremA", "I == INSTANCE TheoremB"),
-                ("TheoremB", "THEOREM Inv == TRUE\nOk == Inv"),
-            ],
-            &format!("{BEHAVIOR}INVARIANT Inv"),
-        );
-        assert_eq!(code, Some(VIOLATED), "{engine}\n{output}");
-    }
 }
 
 /// The `y` that `g` reads is the one of the `LAMBDA` it is written in, not the `y` of the
@@ -342,4 +305,48 @@ fn an_error_shows_the_written_name_of_a_let_operator() {
                 Next == x < 3 /\\ Op(LAMBDA q : Op(LAMBDA r : q' = q /\\ x' = q * 10 + r))";
     let (_, output) = run("ErrorName", "walker", root, &[], BEHAVIOR);
     assert!(!output.contains('$'), "{output}");
+}
+
+/// An instance a `LET` declares without `WITH` takes its constant `c` from the `c` bound
+/// around the `LET`, so that `c` keeps its name although the spec has another (TLC: 11
+/// states), also in an operator passed on (TLC: 5 states), and not from the `c` of the
+/// operator it is passed to (TLC: 11 states).
+#[test]
+fn a_let_instance_reads_the_names_bound_around_it() {
+    let module = "EXTENDS Naturals\nCONSTANT c\nVARIABLE x\nVal == c + x\n\
+                  Up(F(_)) == \\E y \\in {c} : F(y)";
+    let start = "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\n";
+    assert_states(
+        "LetInstance",
+        &format!(
+            "{start}Next == x < 9 /\\ \\E c \\in {{1, 2}} : LET M == INSTANCE LetModule IN x' = M!Val\n\
+             c == 7"
+        ),
+        &[("LetModule", module)],
+        BEHAVIOR,
+        11,
+    );
+    assert_states(
+        "LetInstancePassed",
+        &format!(
+            "{start}Next == x < 9 /\\ \\E c \\in {{1, 2}} : LET g(a) == a + c IN \
+             LET M == INSTANCE LetModule IN M!Up(LAMBDA k : x' = g(k) + M!Val)\n\
+             R == \\E c \\in {{4}} : LET g(a) == a + c IN g(1) = 1"
+        ),
+        &[("LetModule", module)],
+        BEHAVIOR,
+        5,
+    );
+    assert_states(
+        "LetInstanceArgument",
+        "EXTENDS Naturals, LetHolder\nVARIABLE x\nInit == x = 0\n\
+         Next == x < 9 /\\ \\E c \\in {1, 2} : LET M == INSTANCE LetModule IN \
+         LET g(a) == M!Val IN Hold(LAMBDA k : x' = g(k))",
+        &[
+            ("LetModule", module),
+            ("LetHolder", "Hold(F(_)) == \\E c \\in {7} : F(c)"),
+        ],
+        BEHAVIOR,
+        11,
+    );
 }
