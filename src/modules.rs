@@ -3605,14 +3605,19 @@ fn parameters_apart(
     (renamed, written.into_iter().chain(implicit).collect())
 }
 
-/// The substitutions of `substitutions` for names in `declared`.
+/// The substitutions of `substitutions` for names in `declared`, an infix
+/// operator by its [`crate::ast::infix_key`] too.
 fn declared_substitutions(
     substitutions: &[(Arc<str>, Expr)],
     declared: &[Arc<str>],
 ) -> Vec<(Arc<str>, Expr)> {
+    let names: BTreeSet<Arc<str>> = declared
+        .iter()
+        .flat_map(|name| [name.clone(), crate::ast::infix_key(name)])
+        .collect();
     substitutions
         .iter()
-        .filter(|(target, _)| declared.contains(target))
+        .filter(|(target, _)| names.contains(target))
         .cloned()
         .collect()
 }
@@ -3887,9 +3892,12 @@ pub fn resolve_instance_list(
                         instance_key(&alias, name)
                     });
                 module_defs.extend(standard);
-                let mut substitutions =
-                    declared_substitutions(&inst.substitutions, &declared_names(module));
-                substitutions.extend(renames);
+                let own_paths: BTreeSet<&Arc<str>> = renames.iter().map(|(path, _)| path).collect();
+                let outer = inst
+                    .substitutions
+                    .iter()
+                    .filter(|(target, _)| !own_paths.contains(target));
+                let substitutions: Vec<(Arc<str>, Expr)> = outer.chain(&renames).cloned().collect();
                 let (params, substitutions) = parameters_apart(
                     &inst.params,
                     &substitutions,

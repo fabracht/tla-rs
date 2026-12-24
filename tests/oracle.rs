@@ -5753,6 +5753,20 @@ fn test_should_pass_two_copies_of_a_module_behind_an_unnamed_instance() {
     assert_fixtures_pass("instance_named_import", &[("UnnamedCopies", 9)]);
 }
 
+/// The argument `N!D` of `N!R(N!D)!NotOneToThree` reads the root's `x`, which
+/// the bound `x` of the instanced module does not hide.
+#[test]
+fn test_should_pass_path_as_an_instance_argument() {
+    assert_fixtures_pass("instance_named_import", &[("ArgumentPath", 1)]);
+}
+
+/// A nested module keeps the infix operator it takes from around it, whatever
+/// the root defines as `##`.
+#[test]
+fn test_should_pass_infix_operator_of_a_nested_module() {
+    assert_fixtures_pass("nested_modules", &[("NestedOperators", 1)]);
+}
+
 /// A module sees the named instances of what it instances `LOCAL`, and theirs
 /// (`L!Deep!C`), whether it is extended, instanced or nested (#592).
 #[test]
