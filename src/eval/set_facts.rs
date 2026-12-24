@@ -11,7 +11,7 @@
 //! pointed to is never changed in place.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -26,13 +26,16 @@ pub(crate) const FEW_MEMBERS: usize = 4;
 
 /// How many sets the facts are kept of at most. All are forgotten when half of these
 /// are still in use.
-const KEPT_SETS: usize = 65_536;
+const KEPT_SETS: usize = 16_384;
 
 /// How many sets the facts are kept of before any are looked for that are gone.
 const FEW_SETS: usize = 64;
 
 /// An odd number whose product spreads the bits of a number over the upper half.
 const MIXER: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// How many of the shapes found last are looked at for one to share.
+const LAST_SHAPES: usize = 8;
 
 /// The most positions and fields one summary describes.
 const DESCRIBED_PARTS: usize = 256;
@@ -471,6 +474,7 @@ impl Summary {
 
     fn without_texts(mut self) -> Summary {
         Rc::make_mut(&mut self.shape).forget_texts();
+        self.shape = met_before(self.shape);
         self
     }
 
@@ -490,6 +494,19 @@ impl Summary {
             false => summary,
         })
     }
+}
+
+/// `shape`, or the one of the last few that is equal to it, as the sets of a run
+/// mostly have the same few shapes.
+fn met_before(shape: Rc<Shape>) -> Rc<Shape> {
+    SHAPES.with_borrow_mut(|shapes| {
+        if let Some(same) = shapes.iter().find(|other| **other == shape) {
+            return same.clone();
+        }
+        shapes.truncate(LAST_SHAPES - 1);
+        shapes.push_front(shape.clone());
+        shape
+    })
 }
 
 /// What is known about the members of a set.
@@ -529,6 +546,7 @@ impl Table {
 }
 
 thread_local! {
+    static SHAPES: RefCell<VecDeque<Rc<Shape>>> = const { RefCell::new(VecDeque::new()) };
     static KEPT: RefCell<Table> = RefCell::default();
 }
 

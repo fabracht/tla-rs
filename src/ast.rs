@@ -557,7 +557,7 @@ pub enum Expr {
     /// expression that binds the pattern binds its later names over: when one of
     /// them is empty it binds nothing, whatever this value is, and a test that would
     /// be an error is FALSE.
-    MatchesTuple(Box<Expr>, TuplePattern, Unmatched, Vec<Expr>),
+    MatchesTuple(Box<Expr>, Box<TuplePattern>, Unmatched, Vec<Expr>),
 
     Len(Box<Expr>),
     Head(Box<Expr>),
@@ -2651,4 +2651,16 @@ pub struct InvariantViolationInfo {
     pub name: String,
     pub failing_bindings: Vec<(String, Value)>,
     pub subexpression_evals: Vec<SubExprEval>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Expr;
+
+    /// The parser inlines definitions, so the expressions of a spec can be a large
+    /// part of the memory of a run.
+    #[test]
+    fn an_expression_node_takes_at_most_64_bytes() {
+        assert!(size_of::<Expr>() <= 64, "{}", size_of::<Expr>());
+    }
 }

@@ -68,33 +68,45 @@ fn matches_tuple(
     later: &[Expr],
 ) -> Expr {
     let var = Box::new(Expr::Var(var.clone()));
-    Expr::MatchesTuple(var, pattern, unmatched, later.to_vec())
+    Expr::MatchesTuple(var, Box::new(pattern), unmatched, later.to_vec())
 }
 
 /// The variable, domain and body of an expression that binds `binder` over the
 /// elements of `domain` it matches, and the names after it over the sets `later`,
-/// which those elements are added to.
+/// which those elements are added to. `later` is `None` when no name before needs it.
 fn bind_matching(
     parser: &mut Parser,
     binder: Binder,
     domain: Expr,
     body: Expr,
     unmatched: Unmatched,
-    later: &mut Vec<Expr>,
+    later: &mut Option<Vec<Expr>>,
 ) -> Result<(Arc<str>, Box<Expr>, Box<Expr>)> {
     let pattern = binder.pattern_to_test(&domain);
     let (var, body) = wrap_binder(parser, binder, body)?;
-    let elements = |later: &[Expr]| match &pattern {
+    let elements = |domain: Expr, later: &[Expr]| match &pattern {
         Some(pattern) => Expr::SetFilter(
             var.clone(),
-            Box::new(domain.clone()),
+            Box::new(domain),
             Box::new(matches_tuple(&var, pattern.clone(), unmatched, later)),
         ),
-        None => domain.clone(),
+        None => domain,
     };
-    let bound = elements(later);
-    later.push(elements(&[]));
+    let added = later.is_some().then(|| elements(domain.clone(), &[]));
+    let bound = elements(domain, later.as_deref().unwrap_or_default());
+    if let Some(later) = later {
+        later.extend(added);
+    }
     Ok((var, Box::new(bound), Box::new(body)))
+}
+
+/// What to gather the sets of `bounds` in, when one of several is a tuple of names
+/// to test.
+fn sets_to_gather(bounds: &[(Binder, Expr)]) -> Option<Vec<Expr>> {
+    let tested = bounds
+        .iter()
+        .any(|(binder, domain)| binder.pattern_to_test(domain).is_some());
+    (tested && bounds.len() > 1).then(Vec::new)
 }
 
 pub(super) fn wrap_binder(
@@ -656,9 +668,10 @@ impl Parser {
     /// each enclosing one maps the accumulated set and flattens it, so
     /// `{e : x \in S, y \in T}` is `UNION {{e : y \in T} : x \in S}`.
     fn build_set_map(&mut self, body: Expr, bounds: Vec<(Span, Expr)>) -> Result<Expr> {
-        let mut iter = self.group_bounds(bounds)?.into_iter().rev();
+        let bounds = self.group_bounds(bounds)?;
+        let mut later = sets_to_gather(&bounds);
+        let mut iter = bounds.into_iter().rev();
         let (binder, domain) = iter.next().ok_or_else(|| self.set_map_error())?;
-        let mut later = Vec::new();
         let (var, domain, body) = bind_matching(
             self,
             binder,
@@ -1107,14 +1120,8 @@ impl Parser {
             let domain = self.parse_bound_domain()?;
             self.expect(Token::Colon)?;
             let body = self.parse_expr()?;
-            let (var, domain, body) = bind_matching(
-                self,
-                binder,
-                domain,
-                body,
-                Unmatched::Skipped,
-                &mut Vec::new(),
-            )?;
+            let (var, domain, body) =
+                bind_matching(self, binder, domain, body, Unmatched::Skipped, &mut None)?;
             Ok(Expr::Choose(var, domain, body))
         } else if *self.peek() == Token::Colon {
             self.advance();
@@ -1178,7 +1185,7 @@ impl Parser {
         let body = self.parse_expr()?;
 
         let mut result = body;
-        let mut later = Vec::new();
+        let mut later = sets_to_gather(&bindings);
         for (binder, domain) in bindings.into_iter().rev() {
             let (var, domain, body) =
                 bind_matching(self, binder, domain, result, Unmatched::Skipped, &mut later)?;

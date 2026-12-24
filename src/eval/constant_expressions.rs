@@ -1180,7 +1180,7 @@ mod tests {
         let test = |pattern, unmatched| {
             powerset(Expr::MatchesTuple(
                 Box::new(var("n")),
-                pattern,
+                Box::new(pattern),
                 unmatched,
                 Vec::new(),
             ))
