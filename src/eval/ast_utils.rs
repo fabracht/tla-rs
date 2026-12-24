@@ -1982,10 +1982,14 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         | Expr::Choose(v, d, b)
         | Expr::FnDef(v, d, b)
         | Expr::SetFilter(v, d, b)
-        | Expr::SetMap(v, d, b)
-        | Expr::CustomOp(v, d, b) => {
+        | Expr::SetMap(v, d, b) => {
             refers_to_name(d, name, counts_calls)
                 || (v != name && refers_to_name(b, name, counts_calls))
+        }
+        Expr::CustomOp(operator, l, r) => {
+            (counts_calls && operator == name)
+                || refers_to_name(l, name, counts_calls)
+                || refers_to_name(r, name, counts_calls)
         }
         Expr::ChooseUnbounded(v, b) => v != name && refers_to_name(b, name, counts_calls),
         Expr::SetEnum(elems) | Expr::TupleLit(elems) | Expr::Cartesian(elems) => {

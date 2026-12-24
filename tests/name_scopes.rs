@@ -234,12 +234,15 @@ fn an_argument_with_an_infix_or_a_function_of_a_let_reads_the_names_around_it() 
                  Init == x = 0\nRECURSIVE R(_, _)\n";
     let infix = "R(v, n) == \\E y \\in {n + 1} : LET a ++ b == a + b + y IN\n\
                  \x20          IF n = 0 THEN x' = v ELSE R(v ++ 0, n - 1)\n\
-                 Next == x < 3 /\\ (R(0, 2) \\/ \\E y \\in {1, 2} : LET a ++ b == a + b * y IN Set(7 ++ 2))";
+                 Next == x < 3 /\\ (R(0, 2) \\/ \\E y \\in {1, 2} : LET a ++ b == a + b * y IN Set(7 ++ 2))\n\
+                 Inv == x \\in {0, 5, 9, 11}";
     let function = "R(v, n) == \\E y \\in {n + 1} : LET f[a \\in 0..20] == a + y IN\n\
                     \x20          IF n = 0 THEN x' = v ELSE R(f[v], n - 1)\n\
-                    Next == x < 3 /\\ (R(0, 2) \\/ \\E y \\in {1, 2} : LET f[a \\in 0..9] == a + y IN Set(f[2]))";
+                    Next == x < 3 /\\ (R(0, 2) \\/ \\E y \\in {1, 2} : LET f[a \\in 0..9] == a + y IN Set(f[2]))\n\
+                    Inv == x \\in {0, 3, 4, 5}";
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv");
     for (name, text) in [("InfixArgument", infix), ("FunctionArgument", function)] {
-        let (code, output) = run(name, "walker", &format!("{start}{text}"), &[], BEHAVIOR);
+        let (code, output) = run(name, "walker", &format!("{start}{text}"), &[], &cfg);
         assert_eq!(code, Some(OK), "{name}\n{output}");
         assert!(
             output.contains(" 4 distinct states found"),
