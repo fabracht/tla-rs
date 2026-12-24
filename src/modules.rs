@@ -3269,6 +3269,16 @@ fn definition_renamings(
         .collect()
 }
 
+/// The names an instance of `module` replaces: those it declares, and the infix
+/// operators it takes from around it, by their [`crate::ast::infix_key`].
+fn replaced_names(module: &Spec) -> Vec<Arc<str>> {
+    let taken = captured_names(module)
+        .into_iter()
+        .filter(|name| !module.defined_infix_symbols.contains(name))
+        .map(|name| crate::ast::infix_key(&name));
+    declared_names(module).into_iter().chain(taken).collect()
+}
+
 fn declared_names(module: &Spec) -> Vec<Arc<str>> {
     module
         .constants
@@ -3605,19 +3615,14 @@ fn parameters_apart(
     (renamed, written.into_iter().chain(implicit).collect())
 }
 
-/// The substitutions of `substitutions` for names in `declared`, an infix
-/// operator by its [`crate::ast::infix_key`] too.
+/// The substitutions of `substitutions` for names in `declared`.
 fn declared_substitutions(
     substitutions: &[(Arc<str>, Expr)],
     declared: &[Arc<str>],
 ) -> Vec<(Arc<str>, Expr)> {
-    let names: BTreeSet<Arc<str>> = declared
-        .iter()
-        .flat_map(|name| [name.clone(), crate::ast::infix_key(name)])
-        .collect();
     substitutions
         .iter()
-        .filter(|(target, _)| names.contains(target))
+        .filter(|(target, _)| declared.contains(target))
         .cloned()
         .collect()
 }
@@ -3648,7 +3653,7 @@ pub fn declared_instances(
     let Some(outer) = inst.alias.as_ref() else {
         return Vec::new();
     };
-    let inherited = declared_substitutions(&inst.substitutions, &declared_names(module));
+    let inherited = declared_substitutions(&inst.substitutions, &replaced_names(module));
     let paths = nested_paths(
         &module.instances,
         &mut |name| registry.get(name).map(|loaded| loaded.instances.clone()),
@@ -3838,7 +3843,7 @@ pub fn resolve_instance_list(
             };
             if inst.params.is_empty() {
                 let mut substitutions =
-                    declared_substitutions(&inst.substitutions, &declared_names(module));
+                    declared_substitutions(&inst.substitutions, &replaced_names(module));
                 substitutions.extend(renames);
                 let written = match (registry.written(&inst.module_name), &inst.alias) {
                     (Some(written), Some(_)) if crate::ast::shows_written_definitions(&alias) => {

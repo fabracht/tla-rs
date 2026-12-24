@@ -5760,6 +5760,13 @@ fn test_should_pass_path_as_an_instance_argument() {
     assert_fixtures_pass("instance_named_import", &[("ArgumentPath", 1)]);
 }
 
+/// A module that declares a constant `oplus` keeps its own infix `\oplus` in the
+/// `WITH` of its instances, whatever the module that instances it defines.
+#[test]
+fn test_should_pass_infix_operator_named_like_a_constant() {
+    assert_fixtures_pass("instance_named_import", &[("InfixAndConstant", 1)]);
+}
+
 /// A nested module keeps the infix operator it takes from around it, whatever
 /// the root defines as `##`.
 #[test]
