@@ -209,7 +209,8 @@ fn primed_argument_read_by_enabled(
 
 /// `body` evaluated with `params` replaced by `args` as expressions rather than
 /// bound to their values: for an argument that is an operator, or that refers to a
-/// primed variable without a value yet.
+/// primed variable without a value yet. One that uses an instance a `LET` declares is given
+/// as its value ([`value_of_let_instance`]).
 fn eval_substituted(
     body: &Expr,
     params: &[Arc<str>],
@@ -217,8 +218,73 @@ fn eval_substituted(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args.iter().cloned()).collect();
-    eval(&crate::substitution::applied(body, &subs), env, defs)
+    let subs: Vec<(Arc<str>, Expr)> = params
+        .iter()
+        .zip(args)
+        .map(|(param, arg)| {
+            let value = value_of_let_instance(arg, env, defs);
+            (param.clone(), value.unwrap_or_else(|| arg.clone()))
+        })
+        .collect();
+    let called = crate::substitution::applied(body, &subs);
+    let called = crate::substitution::with_parameters_of_let_instances(body, &subs, called);
+    eval(&called, env, defs)
+}
+
+/// The value of the argument `arg` of a call when it uses an instance a `LET` declares: the
+/// `WITH` expressions of the instance find the names around the call by name, which the
+/// binders of the operator called can take. `None` for an argument that uses none, that is
+/// an operator, that primes a variable or that has no value here.
+pub(crate) fn value_of_let_instance(arg: &Expr, env: &mut Env, defs: &Definitions) -> Option<Expr> {
+    let has_value = super::global_state::let_instances_loaded()
+        && crate::substitution::uses_let_instance(arg)
+        && !super::ast_utils::is_operator_reference(arg, env, defs)
+        && !super::ast_utils::contains_prime_ref(arg, defs);
+    has_value
+        .then(|| eval(arg, env, defs).ok().map(Expr::Lit))
+        .flatten()
+}
+
+/// `body` of a `LET` evaluated with `name` replaced by its value `binding`, as
+/// [`eval_substituted`] does for a call. `name` is bound too when `body` can read it
+/// through an instance a `LET` declares.
+fn eval_let_substituted(
+    name: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let substituted = crate::substitution::applied(body, &[(name.clone(), binding.clone())]);
+    with_name_of_let_instance(name, binding, body, env, defs, |env| {
+        eval(&substituted, env, defs)
+    })
+}
+
+/// `evaluate` with `name` bound to the value of `binding` when `body`, in which `name` is
+/// replaced by `binding`, uses an instance a `LET` declares, whose `WITH` expressions find
+/// it by name.
+pub(crate) fn with_name_of_let_instance<T>(
+    name: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    evaluate: impl FnOnce(&mut Env) -> T,
+) -> T {
+    let is_read =
+        super::global_state::let_instances_loaded() && crate::substitution::uses_let_instance(body);
+    let value = is_read.then(|| eval(binding, env, defs).ok()).flatten();
+    let Some(value) = value else {
+        return evaluate(env);
+    };
+    let previous = env.insert(name.clone(), value);
+    let result = evaluate(env);
+    match previous {
+        Some(previous) => env.insert(name.clone(), previous),
+        None => env.remove(name),
+    };
+    result
 }
 
 /// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
@@ -2483,18 +2549,16 @@ fn let_value(
         }
         result
     } else {
-        let bound = std::slice::from_ref(var);
-        let binding_arg = std::slice::from_ref(binding);
         if super::ast_utils::is_operator_reference(binding, env, defs)
             || primed_binding_read_by_enabled(var, binding, body, defs)
             || super::ast_utils::let_reaches_primed(var, binding, body, defs)
         {
-            return eval_substituted(body, bound, binding_arg, env, defs);
+            return eval_let_substituted(var, binding, body, env, defs);
         }
         let val = match eval(binding, env, defs) {
             Ok(value) => value,
             Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
-                return eval_substituted(body, bound, binding_arg, env, defs);
+                return eval_let_substituted(var, binding, body, env, defs);
             }
             Err(e) => match deferred_argument(&e, binding, env, defs) {
                 Some(lazy) => {

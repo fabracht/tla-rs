@@ -382,7 +382,11 @@ fn collect_in_call<T: CandidateTarget>(
     {
         let bindings: Vec<(Arc<str>, Expr)> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
-        let applied = crate::substitution::applied(body, &bindings);
+        let applied = crate::substitution::with_parameters_of_let_instances(
+            body,
+            &bindings,
+            crate::substitution::applied(body, &bindings),
+        );
         return collect_candidates_impl(&applied, env, defs, target, expanding, reached);
     }
     let saved = bind_params(params, args, env, caller_defs);
@@ -519,7 +523,9 @@ fn collect_candidates_impl<T: CandidateTarget>(
         {
             let applied =
                 crate::substitution::substitute_expr(body, &[(bound.clone(), (**binding).clone())]);
-            collect_candidates_impl(&applied, env, defs, target, expanding, reached)?;
+            super::core::with_name_of_let_instance(bound, binding, body, env, defs, |env| {
+                collect_candidates_impl(&applied, env, defs, target, expanding, reached)
+            })?;
         }
 
         Expr::Let(bound, binding, body) => match eval(binding, env, defs) {
@@ -589,7 +595,11 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 {
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip(args.iter().cloned()).collect();
-                    let applied = crate::substitution::applied(body, &bindings);
+                    let applied = crate::substitution::with_parameters_of_let_instances(
+                        body,
+                        &bindings,
+                        crate::substitution::applied(body, &bindings),
+                    );
                     expanding.push(name.clone());
                     let collected =
                         collect_candidates_impl(&applied, env, defs, target, expanding, reached);

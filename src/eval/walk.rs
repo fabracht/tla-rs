@@ -25,7 +25,9 @@ use super::ast_utils::{
     refers_through_definitions,
 };
 use super::compare::values_equal;
-use super::core::{STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts};
+use super::core::{
+    STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts, value_of_let_instance,
+};
 use super::error::{EvalError, Result};
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
@@ -34,7 +36,7 @@ use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
 use crate::intern::primed_name;
-use crate::substitution::{angle_action_step, substitute_expr};
+use crate::substitution::{angle_action_step, substitute_expr, with_parameters_of_let_instances};
 
 thread_local! {
     static USE_INFERENCE_ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -487,7 +489,8 @@ fn walk_inner(
                 let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
-                let bound = substitute_expr(body, &subs);
+                let bound =
+                    with_parameters_of_let_instances(body, &subs, substitute_expr(body, &subs));
                 in_call(
                     Some(name),
                     &args,
@@ -587,6 +590,14 @@ fn walk_inner(
                 let walked = walk(body, cont, env, &sub_ctx, run);
                 run.local_operators.pop();
                 return walked;
+            }
+            if crate::substitution::uses_let_instance(body)
+                && !super::ast_utils::is_operator_reference(binding, env, ctx.defs)
+                && let Ok(value) = eval(binding, env, ctx.defs)
+            {
+                let value = Expr::SetEnum(vec![Expr::Lit(value)]);
+                let bound = Expr::Exists(name.clone(), Box::new(value), body.clone());
+                return walk(&bound, cont, env, ctx, run);
             }
             let bound = substitute_expr(body, &[(name.clone(), (**binding).clone())]);
             walk(&bound, cont, env, ctx, run)
@@ -1223,6 +1234,9 @@ fn walk_qualified_call(
         return walk_bool(&fallback, cont, env, ctx, run);
     }
 
+    let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
+    let args = arguments_of_call(&params, &body, args, env, (ctx.defs, &merged));
+    let args = args.as_ref();
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let carries_names = args.iter().any(|arg| {
         super::ast_utils::is_operator_reference(arg, env, ctx.defs) || uses_local_operator(arg, run)
@@ -1231,8 +1245,8 @@ fn walk_qualified_call(
         true => crate::substitution::applied(&body, &subs),
         false => substitute_expr(&body, &subs),
     };
+    let bound_body = with_parameters_of_let_instances(&body, &subs, bound_body);
 
-    let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
     let sub_ctx = WalkCtx {
         vars: ctx.vars,
         state_keys: ctx.state_keys,
@@ -1273,8 +1287,10 @@ fn arguments_of_recursion<'a>(
     run: &Run<'_>,
 ) -> Cow<'a, [Expr]> {
     let uses_local = |arg: &Expr| uses_local_operator(arg, run);
-    if !args.iter().any(uses_local) || !super::ast_utils::calls_itself(name, body, defs) {
-        return Cow::Borrowed(args);
+    let is_recursive =
+        args.iter().any(uses_local) && super::ast_utils::calls_itself(name, body, defs);
+    if !is_recursive {
+        return arguments_of_call(params, body, args, env, (defs, defs));
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {
         let is_expression = !uses_local(arg)
@@ -1285,6 +1301,29 @@ fn arguments_of_recursion<'a>(
             true => arg.clone(),
             false => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
         }
+    });
+    Cow::Owned(valued.collect())
+}
+
+/// `args` of a call, each that uses an instance a `LET` declares replaced by its value
+/// ([`value_of_let_instance`]) unless `body` primes its parameter. The arguments are read
+/// with the first definitions and `body` with the second.
+fn arguments_of_call<'a>(
+    params: &[Arc<str>],
+    body: &Expr,
+    args: &'a [Expr],
+    env: &mut Env,
+    (defs, body_defs): (&Definitions, &Definitions),
+) -> Cow<'a, [Expr]> {
+    if !super::global_state::let_instances_loaded() {
+        return Cow::Borrowed(args);
+    }
+    let valued = args.iter().zip(params).map(|(arg, param)| {
+        let is_primed =
+            || super::ast_utils::reaches_primed(body, std::slice::from_ref(param), body_defs);
+        value_of_let_instance(arg, env, defs)
+            .filter(|_| !is_primed())
+            .unwrap_or_else(|| arg.clone())
     });
     Cow::Owned(valued.collect())
 }

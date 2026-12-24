@@ -353,3 +353,63 @@ fn a_let_instance_reads_the_names_bound_around_it() {
         11,
     );
 }
+
+/// `F` passed on inside `Wide` reads the `y` of its own call, which the binders of a call
+/// made while `Wide` runs do not replace (TLC: 5 states).
+#[test]
+fn an_operator_passed_on_keeps_its_names_during_the_calls_it_makes() {
+    assert_states(
+        "NestedCalls",
+        "EXTENDS Naturals\nVARIABLE x\nK == INSTANCE NestedLib\nInit == x = 1\n\
+         q == x + K!Wide(LAMBDA y : y + x - x)\n\
+         Next == x < 9 /\\ LET G(y) == q IN x' = K!Wide(G)",
+        &[(
+            "NestedLib",
+            "EXTENDS Naturals\n\
+             Same(G(_), F(_)) == IF \\E y \\in {0, 2} : G(y) = F(y) THEN 0 ELSE 3\n\
+             Wide(H(_)) == LET y == H(0) IN (LET G(p) == y IN Same(G, H)) + 2 * H(y)",
+        )],
+        BEHAVIOR,
+        5,
+    );
+}
+
+/// The `WITH` of an instance a `LET` declares reads the parameter of the `LAMBDA`, of the
+/// action or of the operator of an instance it is in (TLC: 2 states each) (#495).
+#[test]
+fn a_let_instance_reads_the_parameter_around_it() {
+    let module = (
+        "ParamModule",
+        "EXTENDS Naturals\nCONSTANT c\nVal(y) == y + c",
+    );
+    let start = "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\n";
+    let holder = "EXTENDS Naturals\nVARIABLE z\nHold(F(_)) == F(3)\n\
+                  Act(G(_), p) == LET M == INSTANCE ParamModule WITH c <- p IN z' = M!Val(G(1))";
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv");
+    for (name, text, reached) in [
+        (
+            "ParamLambda",
+            "I == INSTANCE ParamHolder WITH z <- x\n\
+             Next == x < 3 /\\ x' = I!Hold(LAMBDA k : LET M == INSTANCE ParamModule WITH c <- k IN M!Val(1))",
+            4,
+        ),
+        (
+            "ParamAction",
+            "Act(c) == LET M == INSTANCE ParamModule IN x' = M!Val(1)\nNext == x < 3 /\\ Act(2)",
+            3,
+        ),
+        (
+            "ParamInstance",
+            "I == INSTANCE ParamHolder WITH z <- x\nNext == x < 3 /\\ I!Act(LAMBDA q : q, 2)",
+            3,
+        ),
+    ] {
+        assert_states(
+            name,
+            &format!("{start}{text}\nInv == x \\in {{0, {reached}}}"),
+            &[module, ("ParamHolder", holder)],
+            &cfg,
+            2,
+        );
+    }
+}

@@ -142,10 +142,10 @@ fn names_for(
     })?;
     if let_instances && inside.iter().any(|expr| uses_let_instance(expr)) {
         for (new, name) in new.iter_mut().zip(names) {
-            if !subs
-                .iter()
-                .any(|(_, replacement)| mentions(replacement, name))
-            {
+            let is_captured = subs.iter().any(|(param, replacement)| {
+                mentions(replacement, name) && inside.iter().any(|expr| mentions(expr, param))
+            });
+            if !is_captured {
                 *new = name.clone();
             }
         }
@@ -183,13 +183,9 @@ fn new_names(binders: &Binders, names: &[Arc<str>], inside: &[&Expr]) -> Option<
     }
 }
 
-/// Whether `expr` uses an instance a `LET` declares.
+/// Whether `expr` uses an instance a `LET` declares, also in the body of a `LET` operator.
 pub(crate) fn uses_let_instance(expr: &Expr) -> bool {
-    crate::eval::refers_through_definitions(
-        expr,
-        &Definitions::new(),
-        &crate::eval::names_let_instance,
-    )
+    crate::eval::visit_subexpressions(expr, &crate::eval::names_let_instance)
 }
 
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
@@ -252,18 +248,50 @@ const CALL_LEVELS: usize = 1 << 31;
 /// call for its parameters. An argument can use a `LET` operator defined around the call,
 /// which reads names looked up where it is used, so each binder of `body` and of the
 /// arguments gets a name no call around this one gave: the names of a call that an argument
-/// brings here have smaller numbers.
+/// or a `LET` body brings here have smaller numbers.
 pub(crate) fn applied(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     let level = subs
         .iter()
-        .flat_map(|(_, argument)| {
-            let mut names = crate::eval::names_in(argument);
-            names.append(&mut crate::eval::binder_names(argument));
+        .map(|(_, argument)| argument)
+        .chain([body])
+        .flat_map(|expr| {
+            let mut names = crate::eval::names_in(expr);
+            names.append(&mut crate::eval::binder_names(expr));
             names
         })
         .map(|name| level_inside(&name))
         .fold(CALL_LEVELS, usize::max);
     with_distinct_binders(&[], body, subs, level).1
+}
+
+/// `called`, the body `body` of an operator with `subs`, the arguments of a call for its
+/// parameters, inside a `LET` of each parameter that `body` can read only through an
+/// instance a `LET` declares: the `WITH` expressions of the instance are apart from `body`,
+/// so they find the parameter by its name. A parameter that a later argument mentions is
+/// left out, since its `LET` would capture that name. A `body` that is itself an instance,
+/// the `L(x)` of `L(x)!Op`, is no value and gets no `LET`.
+pub(crate) fn with_parameters_of_let_instances(
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+    called: Expr,
+) -> Expr {
+    let is_instance = matches!(called, Expr::Var(_) | Expr::FnCall(..))
+        && crate::eval::names_let_instance(&called);
+    if is_instance || !uses_let_instance(body) {
+        return called;
+    }
+    subs.iter()
+        .enumerate()
+        .rev()
+        .filter(|(index, (param, argument))| {
+            !matches!(argument, Expr::Lambda(..))
+                && !subs[index + 1..]
+                    .iter()
+                    .any(|(_, later)| mentions(later, param))
+        })
+        .fold(called, |inner, (_, (param, argument))| {
+            Expr::Let(param.clone(), Box::new(argument.clone()), Box::new(inner))
+        })
 }
 
 /// The operator `params` `body` with the names `separation` gives its parameters, binders
@@ -1664,7 +1692,8 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 Some(Expr::Lambda(params, body)) if params.len() == args.len() => {
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip(args).collect();
-                    substitute_expr(body, &bindings)
+                    let called = substitute_expr(body, &bindings);
+                    with_parameters_of_let_instances(body, &bindings, called)
                 }
                 _ => Expr::FnCall(name.clone(), args),
             }
@@ -1732,7 +1761,8 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 Some(Expr::Lambda(params, body)) if params.len() == 2 => {
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip([l, r]).collect();
-                    substitute_expr(body, &bindings)
+                    let called = substitute_expr(body, &bindings);
+                    with_parameters_of_let_instances(body, &bindings, called)
                 }
                 _ => Expr::CustomOp(name.clone(), Box::new(l), Box::new(r)),
             }

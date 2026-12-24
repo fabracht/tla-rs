@@ -194,7 +194,11 @@ fn enter_call(
         Err(_) => {
             let bindings: Vec<(Arc<str>, Expr)> =
                 params.iter().cloned().zip(args.iter().cloned()).collect();
-            CallBody::Substituted(crate::substitution::applied(body, &bindings))
+            CallBody::Substituted(crate::substitution::with_parameters_of_let_instances(
+                body,
+                &bindings,
+                crate::substitution::applied(body, &bindings),
+            ))
         }
     }
 }
