@@ -553,8 +553,11 @@ pub enum Expr {
 
     TupleLit(Vec<Expr>),
     TupleAccess(Box<Expr>, usize),
-    /// Whether a value is a tuple of the pattern's shape.
-    MatchesTuple(Box<Expr>, TuplePattern, Unmatched),
+    /// Whether a value is a tuple of the pattern's shape. The sets are what the
+    /// expression that binds the pattern binds its later names over: when one of
+    /// them is empty it binds nothing, whatever this value is, and a test that would
+    /// be an error is FALSE.
+    MatchesTuple(Box<Expr>, TuplePattern, Unmatched, Vec<Expr>),
 
     Len(Box<Expr>),
     Head(Box<Expr>),

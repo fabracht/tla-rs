@@ -1247,9 +1247,12 @@ impl PrimeDistribution<'_> {
             ),
             RecordAccess(e, f) => RecordAccess(un(e, bound), f.clone()),
             TupleAccess(e, i) => TupleAccess(un(e, bound), *i),
-            MatchesTuple(e, pattern, unmatched) => {
-                MatchesTuple(un(e, bound), pattern.clone(), *unmatched)
-            }
+            MatchesTuple(e, pattern, unmatched, later) => MatchesTuple(
+                un(e, bound),
+                pattern.clone(),
+                *unmatched,
+                later.iter().map(|e| self.distribute(e, bound)).collect(),
+            ),
             Except(base, updates) => Except(
                 un(base, bound),
                 updates
@@ -1682,10 +1685,11 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::TupleAccess(tup, idx) => {
             Expr::TupleAccess(Box::new(substitute_expr(tup, subs)), *idx)
         }
-        Expr::MatchesTuple(value, pattern, unmatched) => Expr::MatchesTuple(
+        Expr::MatchesTuple(value, pattern, unmatched, later) => Expr::MatchesTuple(
             Box::new(substitute_expr(value, subs)),
             pattern.clone(),
             *unmatched,
+            later.iter().map(|e| substitute_expr(e, subs)).collect(),
         ),
 
         Expr::Len(e) => Expr::Len(Box::new(substitute_expr(e, subs))),

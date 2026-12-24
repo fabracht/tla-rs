@@ -28,6 +28,7 @@ use super::error::{EvalError, Result};
 use super::helpers::{
     MembershipOf, cartesian_product_records, combine, fn_as_tuple, is_membership_error,
 };
+use super::set_facts;
 use crate::ast::{AsFunction, Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
@@ -55,7 +56,7 @@ fn is_set(value: &Value) -> bool {
     matches!(value, Value::Set(_)) || is_infinite(value)
 }
 
-fn is_empty(value: &Value) -> bool {
+pub(crate) fn is_empty(value: &Value) -> bool {
     matches!(value, Value::Set(elements) if elements.is_empty())
 }
 
@@ -246,11 +247,7 @@ fn exact_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
 pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
-        (Value::Set(left), Value::Set(right)) => {
-            let mut elements = Arc::unwrap_or_clone(left);
-            elements.extend(Arc::unwrap_or_clone(right));
-            Ok(Value::set(elements))
-        }
+        (Value::Set(left), Value::Set(right)) => Ok(set_facts::union(left, right)),
         (set, empty) | (empty, set) if is_empty(&empty) => Ok(set),
         (left, right) => Ok(match exact_pair(&left, &right) {
             Some((left, right)) => left.union(&right).into_value(),
@@ -749,7 +746,7 @@ fn witnesses_contain(set: &LazySet, value: &Value) -> Result<bool> {
     let whole = set.clone().into_value();
     match witnesses(&whole) {
         found if found.is_empty() => Ok(false),
-        found => set_contains(&found, value),
+        found => set_contains(&Arc::new(found), value),
     }
 }
 

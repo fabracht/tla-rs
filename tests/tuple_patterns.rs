@@ -31,7 +31,8 @@ fn invariant_error(definition: &str, use_inference_engine: bool) -> String {
 /// `\E <<p, q>> \in S : P` is `\E p, q : <<p, q>> \in S /\ P` (Specifying Systems,
 /// page 294), so an element that equals no pair is not one of the values bound,
 /// in `\A`, `CHOOSE` and `{<<p, q>> \in S : P}` too, and a function on `1..2` is a
-/// pair.
+/// pair. An expression one of whose bounds holds nothing to bind has the value it has
+/// over nothing, whatever the members of its other bounds are.
 #[test]
 fn only_tuples_of_the_pattern_length_are_bound() {
     for use_inference_engine in ENGINES {
@@ -40,6 +41,21 @@ fn only_tuples_of_the_pattern_length_are_bound() {
         });
         assert!(
             matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+            "inference engine: {use_inference_engine}: {result:?}"
+        );
+    }
+}
+
+/// That every member of a set is a pair is remembered, also for the set with a
+/// member more: a triple added to it is still passed over.
+#[test]
+fn a_tuple_added_to_a_set_of_pairs_is_tested() {
+    for use_inference_engine in ENGINES {
+        let result = check_fixture("should_pass/tuple_pattern_growing.tla", |config| {
+            config.use_inference_engine = use_inference_engine;
+        });
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 4),
             "inference engine: {use_inference_engine}: {result:?}"
         );
     }
@@ -133,6 +149,7 @@ fn an_element_not_comparable_with_a_tuple_is_an_error() {
     for (definition, value) in [
         ("ExistsString", "\"ab\""),
         ("ForallInteger", "5"),
+        ("ExistsOfTwo", "5"),
         ("ChooseSet", "{1, 2}"),
         ("FilterRecord", "[a |-> 1, b |-> 2]"),
     ] {
@@ -152,6 +169,7 @@ fn an_element_not_comparable_with_a_tuple_is_an_error() {
 fn a_map_or_function_over_an_element_that_is_no_tuple_is_an_error() {
     for (definition, value, pattern) in [
         ("MapLonger", "<<1, 2, 3>>", "<<_, _>>"),
+        ("MapOfTwo", "<<1, 2, 3>>", "<<_, _>>"),
         ("MapFunction", "(2 :> 0 @@ 3 :> 0)", "<<_, _>>"),
         ("FunctionLonger", "<<1, 2, 3>>", "<<_, _>>"),
         ("FunctionDomain", "<<1, 2, 3>>", "<<_, _>>"),

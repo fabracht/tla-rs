@@ -24,6 +24,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
+use super::set_facts;
 use crate::ast::{
     AsFunction, CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, TuplePattern,
     Unmatched, Value,
@@ -642,9 +643,15 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 
         Expr::TupleAccess(tup, idx) => tuple_access_value(tup, *idx, env, defs),
 
-        Expr::MatchesTuple(value, pattern, unmatched) => {
+        Expr::MatchesTuple(value, pattern, unmatched, later) => {
             let value = eval(value, env, defs)?;
-            Ok(Value::Bool(matches_tuple(&value, pattern, *unmatched)?))
+            matches_tuple(&value, pattern, *unmatched)
+                .or_else(|error| {
+                    nothing_bound(later, env, defs)
+                        .then_some(false)
+                        .ok_or(error)
+                })
+                .map(Value::Bool)
         }
 
         Expr::Len(seq) => Ok(Value::Int(
@@ -1203,14 +1210,33 @@ fn set_filter_value(
     }
 
     let domain = eval(domain, env, defs)?;
-    if let Expr::MatchesTuple(subject, pattern, unmatched) = predicate
+    if let Expr::MatchesTuple(subject, pattern, unmatched, later) = predicate
         && matches!(subject.as_ref(), Expr::Var(name) if name == var)
     {
-        return tuples_of_pattern(var, domain, (pattern, *unmatched), predicate, env, defs);
+        if is_infinite(&domain) {
+            return Ok(infinite_sets::filter(var, domain, predicate, env, defs));
+        }
+        return tuples_of_pattern(domain, pattern, *unmatched).or_else(|error| {
+            nothing_bound(later, env, defs)
+                .then(|| Value::set(BTreeSet::new()))
+                .ok_or(error)
+        });
     }
     if is_infinite(&domain) {
         return Ok(infinite_sets::filter(var, domain, predicate, env, defs));
     }
+    let predicate = match (&domain, predicate) {
+        (Value::Set(elements), Expr::And(test, condition)) => match test.as_ref() {
+            Expr::MatchesTuple(subject, pattern, ..)
+                if matches!(subject.as_ref(), Expr::Var(name) if name == var)
+                    && set_facts::all_match(elements, pattern) =>
+            {
+                condition
+            }
+            _ => predicate,
+        },
+        _ => predicate,
+    };
     let domain_vals = infinite_sets::listed(domain)?;
     let mut result = BTreeSet::new();
     let prev = env.remove(var);
@@ -1231,33 +1257,31 @@ fn set_filter_value(
     Ok(Value::set(result))
 }
 
-/// `domain`, the domain of a bound tuple of names, without its elements that are
-/// not tuples of the shape `pattern`. `test` is the test of one element `var`.
-fn tuples_of_pattern(
-    var: &Arc<str>,
-    domain: Value,
-    (pattern, unmatched): (&TuplePattern, Unmatched),
-    test: &Expr,
-    env: &Env,
-    defs: &Definitions,
-) -> Result<Value> {
-    let Value::Set(elements) = &domain else {
-        if !is_infinite(&domain) {
-            return Err(EvalError::type_mismatch("Set", domain));
-        }
-        return Ok(infinite_sets::filter(var, domain, test, env, defs));
+/// `domain`, the listed domain of a bound tuple of names, without its elements that
+/// are not tuples of the shape `pattern`.
+fn tuples_of_pattern(domain: Value, pattern: &TuplePattern, unmatched: Unmatched) -> Result<Value> {
+    let Value::Set(elements) = domain else {
+        return Err(EvalError::type_mismatch("Set", domain));
     };
+    if set_facts::all_match(&elements, pattern) {
+        return Ok(Value::Set(elements));
+    }
     let matched = elements
         .iter()
         .map(|element| matches_tuple(element, pattern, unmatched))
         .collect::<Result<Vec<bool>>>()?;
-    if matched.iter().all(|matched| *matched) {
-        return Ok(domain);
-    }
-    let mut tuples = infinite_sets::listed(domain)?;
+    let mut tuples = Arc::unwrap_or_clone(elements);
     let mut matched = matched.into_iter();
     tuples.retain(|_| matched.next() == Some(true));
     Ok(Value::set(tuples))
+}
+
+/// Whether one of the sets that the names after a bound tuple of names range over is
+/// empty, so that the expression binds no names at all.
+fn nothing_bound(later: &[Expr], env: &mut Env, defs: &Definitions) -> bool {
+    later
+        .iter()
+        .any(|set| eval(set, env, defs).is_ok_and(|set| infinite_sets::is_empty(&set)))
 }
 
 fn set_map_value(

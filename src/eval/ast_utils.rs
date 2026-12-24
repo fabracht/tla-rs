@@ -1700,8 +1700,14 @@ fn refers_through_defs(
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => fields
             .iter()
             .any(|(_, e)| refers_through_defs(e, defs, visited, leaf, scope)),
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) | Expr::MatchesTuple(r, ..) => {
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => {
             refers_through_defs(r, defs, visited, leaf, scope)
+        }
+        Expr::MatchesTuple(value, _, _, later) => {
+            refers_through_defs(value, defs, visited, leaf, scope)
+                || later
+                    .iter()
+                    .any(|e| refers_through_defs(e, defs, visited, leaf, scope))
         }
         Expr::Except(b, u) => {
             refers_through_defs(b, defs, visited, leaf, scope)
@@ -1996,8 +2002,10 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => fields
             .iter()
             .any(|(_, e)| refers_to_name(e, name, counts_calls)),
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) | Expr::MatchesTuple(r, ..) => {
-            refers_to_name(r, name, counts_calls)
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => refers_to_name(r, name, counts_calls),
+        Expr::MatchesTuple(value, _, _, later) => {
+            refers_to_name(value, name, counts_calls)
+                || later.iter().any(|e| refers_to_name(e, name, counts_calls))
         }
         Expr::Except(b, u) => {
             refers_to_name(b, name, counts_calls)
@@ -2144,8 +2152,9 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
             fields.iter().any(|(_, e)| expr_contains(e, needle))
         }
-        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) | Expr::MatchesTuple(r, ..) => {
-            expr_contains(r, needle)
+        Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => expr_contains(r, needle),
+        Expr::MatchesTuple(value, _, _, later) => {
+            expr_contains(value, needle) || later.iter().any(|e| expr_contains(e, needle))
         }
         Expr::Except(b, u) => {
             expr_contains(b, needle)

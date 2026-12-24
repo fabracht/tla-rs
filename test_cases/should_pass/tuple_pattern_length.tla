@@ -43,6 +43,26 @@ FunctionsEqualToTuples ==
         /\ {<<p, q>> \in S : p = q} = {<<7, 7>>}
         /\ {p + q : <<p, q>> \in S} = {14}
         /\ [<<p, q>> \in S |-> p][7, 7] = 7
-Inv == Quantifiers /\ Choices /\ Filters /\ Functions /\ FunctionsEqualToTuples
+EmptyBounds ==
+    /\ ~ \E <<p, q>> \in SUBSET {1}, r \in {} : TRUE
+    /\ ~ \E r \in {}, <<p, q>> \in SUBSET {1} : TRUE
+    /\ ~ \E <<p, q>> \in {"ab"}, r \in {1}, s \in {} : TRUE
+    /\ ~ \E <<p, q>> \in {"ab"}, <<r, s>> \in {} : TRUE
+    /\ ~ \E <<p, q>> \in {5}, <<r, s>> \in {<<1, 2, 3>>} : TRUE
+    /\ ~ \E <<p, q>> \in {<<1, 2, 3>>}, <<r, s>> \in {5} : TRUE
+    /\ \A <<p, q>> \in SUBSET {1}, r \in {} : FALSE
+    /\ \A r \in {}, <<p, q>> \in SUBSET {1} : FALSE
+    /\ {p : <<p, q>> \in {1, 2}, r \in {}} = {}
+    /\ {p : r \in {}, <<p, q>> \in {1, 2}} = {}
+    /\ {0 : <<p, q>> \in {<<1, 2, 3>>}, r \in {}} = {}
+    /\ DOMAIN [<<p, q>> \in {1, 2}, r \in {} |-> p] = {}
+    /\ DOMAIN [r \in {}, <<p, q>> \in {1, 2} |-> p] = {}
+Inv ==
+    /\ Quantifiers
+    /\ Choices
+    /\ Filters
+    /\ Functions
+    /\ FunctionsEqualToTuples
+    /\ EmptyBounds
 Steps == <<x, y>> \in {<<0, 0>>, <<4, 5>>}
 ====

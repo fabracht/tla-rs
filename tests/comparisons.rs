@@ -18,10 +18,12 @@ fn check_invariant(definition: &str, use_inference_engine: bool) -> CheckResult 
     check(&prepared.spec, &prepared.domains, &config)
 }
 
-/// `{1, "a"} = {1}` depends on whether `1 = "a"`, which TLA+ does not specify:
-/// TLC's error, in whatever order the members are compared.
+/// No difference between comparable values settles `{1, "a"} = {1}`, and TLA+ does
+/// not specify `1 = "a"`: TLC's error, in whatever order the members are compared.
+/// `{"a", "b"} \subseteq {1}` is FALSE whatever `1 = "a"` is, but TLC looks for each
+/// member alone, and the error is kept.
 #[test]
-fn a_comparison_that_depends_on_incomparable_values_is_an_error() {
+fn a_comparison_no_comparable_difference_settles_is_an_error() {
     for definition in [
         "SetsLonger",
         "SetsShorter",

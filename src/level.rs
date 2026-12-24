@@ -121,7 +121,6 @@ impl<'a> LevelAnalysis<'a> {
             | Expr::BagCardinality(e)
             | Expr::RecordAccess(e, _)
             | Expr::TupleAccess(e, _)
-            | Expr::MatchesTuple(e, ..)
             | Expr::LabeledAction(_, e) => self.levels_in(e, locals),
             Expr::And(l, r)
             | Expr::Or(l, r)
@@ -187,6 +186,9 @@ impl<'a> LevelAnalysis<'a> {
             | Expr::Cartesian(items)
             | Expr::TLCExt(_, items)
             | Expr::Community(_, items) => self.all_levels(items, locals),
+            Expr::MatchesTuple(e, _, _, later) => self
+                .levels_in(e, locals)
+                .max(self.all_levels(later, locals)),
             Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
                 fields.iter().fold(Levels::CONSTANT, |acc, (_, e)| {
                     acc.max(self.levels_in(e, locals))

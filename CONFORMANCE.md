@@ -221,11 +221,15 @@ Three kept differences have no corpus case:
 - `\E <<p, q>> \in S : P`, `\A`, `CHOOSE` and `{<<p, q>> \in S : P}` bind only the pairs in
   `S`: they are defined by `<<p, q>> \in S` (page 294) or `y = <<p, q>>` (pages 296 and 301),
   so a member that is not equal to any pair, such as `<<1, 2, 3>>`, `[k \in {2, 3} |-> 0]` or a
-  model value, is passed over. TLC does this for a tuple of another length in the set filter
-  it enumerates. In a quantifier, in `CHOOSE` and in a filter over a set such as `Seq(S)`, it
-  reports an error for any member that is not a pair, if it reaches it before the result is
-  decided. So with `S == {<<1>>, <<4, 5>>}`, `{<<p, q>> \in S : p = 4} = {<<4, 5>>}` passes in
-  TLC and `\E <<p, q>> \in S : p = 4` is an error. Whether a number, a set or a record with two
+  model value, is passed over. In a quantifier, in `CHOOSE` and in a filter over a set such as
+  `Seq(S)`, TLC reports an error for any member that is not a pair, if it reaches it before the
+  result is decided. In a filter over a set it enumerates, its versions differ for a tuple of
+  another length: TLC v1.8.0 (rev 7c00e6c) passes over it, and TLC 2026.10.03 (rev 1813307)
+  binds the first elements of a longer one and stops at a shorter one with "Index 1 out of
+  bounds for length 1". So with `S == {<<1>>, <<4, 5>>}`,
+  `{<<p, q>> \in S : p = 4} = {<<4, 5>>}` passes in the first only, and
+  `\E <<p, q>> \in S : p = 4` is an error in both. When another bound of the expression is
+  empty there is nothing to bind, and no member is tested, as in TLC. Whether a number, a set or a record with two
   fields equals a pair is not specified, and a string is a tuple of characters (page 307)
   whose values neither checker has, so both report an error.
   `{e : <<p, q>> \in S}` and `[<<p, q>> \in S |-> e]` are defined over every member of `S`
@@ -239,9 +243,12 @@ Three kept differences have no corpus case:
   reports an error when it reaches a part it cannot compare first: writing the fields of a
   record in another order changes its answer. Fixtures:
   `test_cases/should_pass/equality_kinds_missed_tuple_order.tla` and
-  `equality_kinds_missed_model_value_order.tla`. Where no comparable part decides, as in
-  `{1, "a"} = {1}` or a membership test that misses with a member it cannot compare, the
-  answer depends on whether `1 = "a"`, and both report an error in any order.
+  `equality_kinds_missed_model_value_order.tla`. Where no such difference settles it, as in
+  `{1, "a"} = {1}` or a membership test that misses with a member it cannot compare, both
+  report an error in any order. The answer then depends on an equality TLA+ does not specify,
+  such as `1 = "a"`, with one exception: `\subseteq` looks for each member alone, so
+  `{1, 2} \subseteq {"a"}` is an error in both, although 1 and 2 cannot both equal `"a"` and
+  it is FALSE whatever `1 = "a"` is.
 
 ## Adding a corpus
 

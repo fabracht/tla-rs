@@ -12,7 +12,9 @@
 //! differs from another when one of its members is comparable with every member of
 //! the other and equal to none, or when it holds more members, all comparable with
 //! each other and so different, than the other has. A value is outside a set when
-//! it is comparable with every member and equal to none.
+//! it is comparable with every member and equal to none. A set is included in
+//! another when each member is in it, looked for alone: `{1, 2} \subseteq {"a"}` is
+//! TLC's error, although it is FALSE whatever `1 = "a"` is.
 //!
 //! TLC compares the parts in an order this checker does not know (it orders strings
 //! by their first use in the run), and stops at the first pair that differs, so it
@@ -31,6 +33,7 @@ use std::sync::Arc;
 use super::error::{EvalError, Result};
 use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
+use super::set_facts::{FEW_MEMBERS, all_comparable};
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
 use crate::lazy_value::{noted_by, take_undecided};
@@ -223,7 +226,16 @@ fn parts_equal(left: &Value, right: &Value) -> Option<Result<bool>> {
 /// `value \in set` for an enumerated set. On a miss, TLC's error when `value`
 /// cannot be compared with some member: whether they are equal is not specified,
 /// and TLC compares `value` with every member before it finds a miss.
-pub(crate) fn set_contains(set: &BTreeSet<Value>, value: &Value) -> Result<bool> {
+pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<bool> {
+    contained(set, Some(set), value)
+}
+
+/// `value \in set`. `shared` is `set` when more values may be looked for in it.
+fn contained(
+    set: &BTreeSet<Value>,
+    shared: Option<&Arc<BTreeSet<Value>>>,
+    value: &Value,
+) -> Result<bool> {
     let (contained, undecided) = noted_by(|| set.contains(value));
     if contained {
         return Ok(true);
@@ -231,7 +243,7 @@ pub(crate) fn set_contains(set: &BTreeSet<Value>, value: &Value) -> Result<bool>
     if undecided.is_some() {
         return equals_a_member(set, value);
     }
-    match incomparable_member(value, set).and_then(|member| mismatch(member, value, true)) {
+    match incomparable_member(value, set, shared).and_then(|member| mismatch(member, value, true)) {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
@@ -269,7 +281,7 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
         (Value::IntSet(domain), _) => infinite_set_contains(*domain, value),
         (Value::InfiniteSet(set), Value::Int(n)) => Ok(set.contains_integer(*n)),
         (Value::InfiniteSet(set), _) if !set.others().is_empty() => {
-            set_contains(set.others(), value)
+            contained(set.others(), None, value)
         }
         (Value::InfiniteSet(_), Value::Model(_)) => Ok(false),
         (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
@@ -474,24 +486,67 @@ fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
     (atom && first == last).then_some(first)
 }
 
-/// A set with more members is searched through its order.
-const SCANNED_MEMBERS: usize = 32;
+/// Whether two different values cannot be compared, for a search over many members
+/// that mostly can.
+fn cannot_compare(member: &Value, value: &Value) -> bool {
+    !holds_a_difference(member, value) && mismatch(member, value, false).is_some()
+}
+
+/// Whether two values are seen to be unequal from atoms of one kind that differ, or
+/// from the lengths of tuples or the fields of records.
+fn holds_a_difference(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Bool(l), Value::Bool(r)) => l != r,
+        (Value::Int(l), Value::Int(r)) => l != r,
+        (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l != r,
+        (Value::Tuple(l), Value::Tuple(r)) => {
+            l.len() != r.len()
+                || l.iter()
+                    .zip(r.iter())
+                    .any(|(left, right)| holds_a_difference(left, right))
+        }
+        (Value::Record(l), Value::Record(r)) => {
+            l.len() != r.len()
+                || l.iter()
+                    .zip(r.iter())
+                    .any(|((left_field, left), (right_field, right))| {
+                        left_field != right_field || holds_a_difference(left, right)
+                    })
+        }
+        _ => false,
+    }
+}
+
+/// A set of tuples or records with more members is searched through its order, so
+/// that a set asked about once is not read whole.
+const ORDERED_MEMBERS: usize = 32;
 
 /// The first member of `set` that `value`, which is not in it, cannot be compared
-/// with.
-fn incomparable_member<'a>(value: &Value, set: &'a BTreeSet<Value>) -> Option<&'a Value> {
-    let incomparable = |member: &&Value| mismatch(member, value, false).is_some();
+/// with. The members are compared with `value` one by one only when there are few,
+/// or when neither their order nor what all of them have in common decides it.
+/// `shared` is `set` when more values may be looked for in it.
+fn incomparable_member<'a>(
+    value: &Value,
+    set: &'a BTreeSet<Value>,
+    shared: Option<&Arc<BTreeSet<Value>>>,
+) -> Option<&'a Value> {
+    let incomparable = |member: &&Value| cannot_compare(member, value);
     match atom_kind(set).map(|atom| kinds_incomparable(kind(value), atom)) {
         Some(Some(false)) => None,
         Some(Some(true)) => set.first(),
-        _ if set.len() <= SCANNED_MEMBERS => set.iter().find(incomparable),
+        _ if set.len() <= FEW_MEMBERS => set.iter().find(incomparable),
         _ => match (value, set.first(), set.last()) {
-            (Value::Tuple(parts), Some(Value::Tuple(_)), Some(Value::Tuple(_))) => {
-                incomparable_in_order(set, value, parts.as_ref())
+            (Value::Tuple(parts), Some(Value::Tuple(_)), Some(Value::Tuple(_)))
+                if set.len() > ORDERED_MEMBERS =>
+            {
+                incomparable_in_order(set, shared, value, parts.as_ref())
             }
-            (Value::Record(fields), Some(Value::Record(_)), Some(Value::Record(_))) => {
-                incomparable_in_order(set, value, fields.as_ref())
+            (Value::Record(fields), Some(Value::Record(_)), Some(Value::Record(_)))
+                if set.len() > ORDERED_MEMBERS =>
+            {
+                incomparable_in_order(set, shared, value, fields.as_ref())
             }
+            _ if all_comparable(set, shared, value) => None,
             _ => set.iter().find(incomparable),
         },
     }
@@ -555,9 +610,11 @@ impl OrderedParts for BTreeMap<Arc<str>, Value> {
 /// `value` up to a part are next to each other, ordered by the kind of that part.
 /// Where all of them hold an atom comparable with an atom of `value`, those that
 /// differ there are different values, and only the ones equal there are left to
-/// search. Otherwise the members that agree so far are compared one by one.
+/// search. Otherwise the members that agree so far are compared one by one, unless
+/// all members are known to be comparable.
 fn incomparable_in_order<'a>(
     set: &'a BTreeSet<Value>,
+    shared: Option<&Arc<BTreeSet<Value>>>,
     value: &Value,
     ordered: &impl OrderedParts,
 ) -> Option<&'a Value> {
@@ -577,16 +634,22 @@ fn incomparable_in_order<'a>(
             Value::Str(_) | Value::Model(_) => Some(Value::set(BTreeSet::new())),
             _ => None,
         };
-        let all_comparable = after_kind.is_some_and(|after| {
+        let same_kind = after_kind.is_some_and(|after| {
             let first = agreeing(least.clone()).next();
             first
                 .is_none_or(|(_, other)| kinds_incomparable(kind(part), kind(other)) == Some(false))
                 && agreeing(after).next().is_none()
         });
-        if !all_comparable {
-            return agreeing(least)
-                .map(|(member, _)| member)
-                .find(|member| mismatch(member, value, false).is_some());
+        if !same_kind {
+            let mut members = agreeing(least).map(|(member, _)| member);
+            let found = members
+                .by_ref()
+                .take(ORDERED_MEMBERS)
+                .find(|member| cannot_compare(member, value));
+            if found.is_some() || members.next().is_none() || all_comparable(set, shared, value) {
+                return found;
+            }
+            return set.iter().find(|member| cannot_compare(member, value));
         }
     }
     None
@@ -616,7 +679,7 @@ fn sets_mismatch(
     }
     let has_comparable_difference = |set: &BTreeSet<Value>, other: &BTreeSet<Value>| {
         set.difference(other)
-            .any(|member| incomparable_member(member, other).is_none())
+            .any(|member| incomparable_member(member, other, None).is_none())
     };
     if has_comparable_difference(left, right)
         || has_comparable_difference(right, left)
@@ -625,10 +688,10 @@ fn sets_mismatch(
         return None;
     }
     match left.difference(right).next() {
-        Some(member) => mismatch(member, incomparable_member(member, right)?, describe),
+        Some(member) => mismatch(member, incomparable_member(member, right, None)?, describe),
         None => {
             let member = right.difference(left).next()?;
-            mismatch(incomparable_member(member, left)?, member, describe)
+            mismatch(incomparable_member(member, left, None)?, member, describe)
         }
     }
 }
@@ -777,10 +840,10 @@ mod tests {
                             .find(|member| mismatch(member, value, false).is_some());
                         let found = match value {
                             Value::Tuple(parts) => {
-                                incomparable_in_order(&set, value, parts.as_ref())
+                                incomparable_in_order(&set, None, value, parts.as_ref())
                             }
                             Value::Record(fields) => {
-                                incomparable_in_order(&set, value, fields.as_ref())
+                                incomparable_in_order(&set, None, value, fields.as_ref())
                             }
                             _ => compared,
                         };
@@ -789,5 +852,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Values of many shapes: sets, functions, tuples and records whose parts are
+    /// `parts`, some of them told apart only by a string.
+    fn built_from(parts: &[Value]) -> Vec<Value> {
+        let set = |members: &[&Value]| Value::set(members.iter().copied().cloned().collect());
+        let function = |entries: &[(&Value, &Value)]| {
+            Value::func(
+                entries
+                    .iter()
+                    .map(|(key, value)| (Value::clone(key), Value::clone(value)))
+                    .collect(),
+            )
+        };
+        let record = |fields: &[(&str, &Value)]| {
+            Value::Record(Arc::new(
+                fields
+                    .iter()
+                    .map(|(field, value)| ((*field).into(), Value::clone(value)))
+                    .collect(),
+            ))
+        };
+        let (zero, one, two) = (Value::Int(0), Value::Int(1), Value::Int(2));
+        let (req, ack) = (Value::Str("req".into()), Value::Str("ack".into()));
+        let pairs = parts.iter().flat_map(|a| parts.iter().map(move |b| (a, b)));
+        let mut values = vec![set(&[]), Value::tuple(Vec::new())];
+        values.extend(parts.iter().flat_map(|a| {
+            [
+                Value::tuple(vec![a.clone()]),
+                function(&[(a, &one)]),
+                record(&[("t", &req), ("v", a)]),
+                record(&[("t", &ack), ("v", a)]),
+                record(&[("v", a)]),
+            ]
+        }));
+        values.extend(pairs.flat_map(|(a, b)| {
+            [
+                set(&[a, b]),
+                Value::tuple(vec![a.clone(), b.clone()]),
+                function(&[(&zero, a), (&one, b)]),
+                function(&[(&two, a), (b, &zero)]),
+                record(&[("f", a), ("g", b)]),
+            ]
+        }));
+        values
+    }
+
+    /// What is known about all the members of a set must agree with comparing each,
+    /// for a set asked about first, asked about again, and grown from one that was.
+    #[test]
+    fn what_all_members_share_finds_what_comparing_every_member_finds() {
+        let atoms = choices();
+        let alike = [Value::Int(1), Value::Int(2), Value::Model("m".into())];
+        let nested: Vec<Value> = built_from(&alike).into_iter().step_by(3).collect();
+        let message = |tag: Value, content: Value| {
+            Value::Record(Arc::new(BTreeMap::from([
+                ("t".into(), tag),
+                ("v".into(), content),
+            ])))
+        };
+        let messages = (0..40).map(|n| match n % 8 {
+            0..=2 => message(Value::Str("req".into()), Value::Int(n)),
+            3..=6 => message(Value::Str("ack".into()), Value::Str(format!("{n}").into())),
+            _ => message(Value::Int(1), Value::Int(n - 5)),
+        });
+        let pools = [
+            messages.collect(),
+            built_from(&atoms),
+            built_from(&alike),
+            built_from(&nested),
+            built_from(&alike)
+                .into_iter()
+                .chain(built_from(&atoms).into_iter().step_by(7))
+                .collect(),
+        ];
+        let mut seed = 1_u64;
+        let mut below = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % bound
+        };
+        let (mut errors, mut answers) = (0, 0);
+        for _ in 0..4000 {
+            for pool in &pools {
+                let (start, step, size) = (below(pool.len()), 1 + below(6), 5 + below(40));
+                let members: BTreeSet<Value> = pool
+                    .iter()
+                    .skip(start)
+                    .step_by(step)
+                    .take(size)
+                    .cloned()
+                    .collect();
+                let set = Arc::new(members);
+                let added = Arc::new(BTreeSet::from([pool[below(pool.len())].clone()]));
+                let queries: Vec<&Value> = (0..4).map(|_| &pool[below(pool.len())]).collect();
+                let mut agrees = |set: &Arc<BTreeSet<Value>>| {
+                    for value in queries.iter().filter(|value| !set.contains(value)) {
+                        let compared = set.iter().find(|m| mismatch(m, value, false).is_some());
+                        assert_eq!(
+                            incomparable_member(value, set, Some(set)),
+                            compared,
+                            "{value:?} in {set:?}"
+                        );
+                        *if compared.is_some() {
+                            &mut errors
+                        } else {
+                            &mut answers
+                        } += 1;
+                    }
+                };
+                agrees(&set);
+                match crate::eval::set_facts::union(set, added) {
+                    Value::Set(grown) => agrees(&grown),
+                    other => panic!("a union is a set, not {other:?}"),
+                }
+            }
+        }
+        assert!(errors > 1000 && answers > 1000, "{errors} {answers}");
     }
 }

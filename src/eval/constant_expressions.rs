@@ -1178,7 +1178,12 @@ mod tests {
     fn a_test_against_a_tuple_of_names_reads_its_value_and_is_told_apart_by_its_pattern() {
         let tuple = |length| TuplePattern::Tuple(vec![TuplePattern::Name; length]);
         let test = |pattern, unmatched| {
-            powerset(Expr::MatchesTuple(Box::new(var("n")), pattern, unmatched))
+            powerset(Expr::MatchesTuple(
+                Box::new(var("n")),
+                pattern,
+                unmatched,
+                Vec::new(),
+            ))
         };
         let pair = test(tuple(2), Unmatched::Skipped);
         for other in [
