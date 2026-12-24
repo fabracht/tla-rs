@@ -269,7 +269,15 @@ pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
 pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
-        (Value::Set(left), Value::Set(right)) => Ok(Value::set(left.as_ref() & right.as_ref())),
+        (Value::Set(left), Value::Set(right)) => {
+            let part = left.as_ref() & right.as_ref();
+            let smaller = if left.len() < right.len() {
+                &left
+            } else {
+                &right
+            };
+            Ok(set_facts::subset(smaller, part))
+        }
         (Value::Set(listed), other) | (other, Value::Set(listed)) => {
             members_that_are(listed, &other, true)
         }
@@ -284,7 +292,10 @@ pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
 pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
-        (Value::Set(left), Value::Set(right)) => Ok(Value::set(left.as_ref() - right.as_ref())),
+        (Value::Set(left), Value::Set(right)) => {
+            let part = left.as_ref() - right.as_ref();
+            Ok(set_facts::subset(&left, part))
+        }
         (Value::Set(listed), other) => members_that_are(listed, &other, false),
         (left, empty) if is_empty(&empty) => Ok(left),
         (left, right) => Ok(match exact_pair(&left, &right) {
@@ -297,12 +308,12 @@ pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
 /// The elements of `listed` whose membership in `set` is `kept`.
 fn members_that_are(listed: Arc<BTreeSet<Value>>, set: &Value, kept: bool) -> Result<Value> {
     let mut result = BTreeSet::new();
-    for element in Arc::unwrap_or_clone(listed) {
-        if value_contains(set, &element)? == kept {
-            result.insert(element);
+    for element in listed.iter() {
+        if value_contains(set, element)? == kept {
+            result.insert(element.clone());
         }
     }
-    Ok(Value::set(result))
+    Ok(set_facts::subset(&listed, result))
 }
 
 /// The union of the sets `sets`, in order.

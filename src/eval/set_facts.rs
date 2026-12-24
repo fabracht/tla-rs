@@ -517,6 +517,11 @@ struct Facts {
     summary: Option<Rc<Option<Summary>>>,
     /// A pattern every member is a tuple of.
     pattern: Option<Rc<TuplePattern>>,
+    /// A set all of them are members of, which may be asked instead, as many such
+    /// sets can be made of the same one.
+    whole: Option<Weak<Members>>,
+    /// Whether the set was asked about.
+    asked: bool,
 }
 
 struct Kept {
@@ -564,7 +569,10 @@ fn summary(set: &Arc<Members>) -> Rc<Option<Summary>> {
     if let Some(summary) = facts.summary {
         return summary;
     }
-    let summary = Rc::new(Summary::of(set));
+    let summary = match facts.larger_set(set) {
+        Some(whole) => among(summary(&whole), set),
+        None => Rc::new(Summary::of(set)),
+    };
     keep(
         set,
         Facts {
@@ -573,6 +581,19 @@ fn summary(set: &Arc<Members>) -> Rc<Option<Summary>> {
         },
     );
     summary
+}
+
+/// The summary of the set `part` of the members `summary` is about. Where they have
+/// too little in common, none of `part` is looked for.
+fn among(summary: Rc<Option<Summary>>, part: &Members) -> Rc<Option<Summary>> {
+    match summary.as_ref() {
+        Some(known) if known.others.iter().any(|other| !part.contains(other)) => {
+            let mut fewer = known.clone();
+            fewer.others.retain(|other| part.contains(other));
+            Rc::new(Some(fewer))
+        }
+        _ => summary,
+    }
 }
 
 /// Whether `value` can be compared with every member of `set`, as far as the kinds of
@@ -588,13 +609,18 @@ pub(crate) fn all_comparable(set: &Arc<Members>, value: &Value) -> bool {
 /// `all_comparable` for a set asked about before, `false` the first time, so that a
 /// set asked about once is not read whole.
 pub(crate) fn all_comparable_once_asked(set: &Arc<Members>, value: &Value) -> bool {
-    match known(set) {
-        Some(_) => all_comparable(set, value),
-        None => {
-            keep(set, Facts::default());
-            false
+    let was_asked = |set: &Arc<Members>| {
+        let facts = known(set).unwrap_or_default();
+        let before = facts.asked || facts.summary.is_some();
+        if !before {
+            let asked = true;
+            keep(set, Facts { asked, ..facts });
         }
-    }
+        before
+    };
+    let whole = known(set).and_then(|facts| facts.larger_set(set));
+    let whole_was_asked = whole.is_some_and(|whole| was_asked(&whole));
+    (was_asked(set) || whole_was_asked) && all_comparable(set, value)
 }
 
 /// Whether the members of `set` can be compared with each other, as far as the kinds
@@ -607,6 +633,18 @@ pub(crate) fn all_differ(set: &Arc<Members>) -> bool {
         .is_some_and(|summary| summary.others.is_empty())
 }
 
+/// `all_differ`, `false` when `set` was not asked about before.
+pub(crate) fn are_known_to_differ(set: &Arc<Members>) -> bool {
+    known(set)
+        .and_then(|facts| facts.summary)
+        .is_some_and(|summary| {
+            summary
+                .as_ref()
+                .as_ref()
+                .is_some_and(|summary| summary.others.is_empty())
+        })
+}
+
 /// Whether every member of `set` is a tuple of the shape `pattern`, listed as one.
 pub(crate) fn all_match(set: &Arc<Members>, pattern: &TuplePattern) -> bool {
     if set.len() <= FEW_MEMBERS {
@@ -616,7 +654,10 @@ pub(crate) fn all_match(set: &Arc<Members>, pattern: &TuplePattern) -> bool {
     if facts.pattern.as_deref() == Some(pattern) {
         return true;
     }
-    let all = set.iter().all(|member| is_tuple_of(member, pattern));
+    let all = facts
+        .larger_set(set)
+        .is_some_and(|whole| all_match(&whole, pattern))
+        || set.iter().all(|member| is_tuple_of(member, pattern));
     if all {
         keep(
             set,
@@ -664,7 +705,33 @@ pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
     Value::Set(union)
 }
 
+/// `part`, some of the members of `whole`, with what is known about all of them.
+pub(crate) fn subset(whole: &Arc<Members>, part: Members) -> Value {
+    if part.len() == whole.len() {
+        return Value::Set(whole.clone());
+    }
+    let part = Arc::new(part);
+    if part.len() > FEW_MEMBERS {
+        let facts = known(whole).unwrap_or_default();
+        let largest = facts.larger_set(&part).unwrap_or_else(|| whole.clone());
+        let facts = Facts {
+            summary: facts.summary.map(|summary| among(summary, &part)),
+            whole: Some(Arc::downgrade(&largest)),
+            ..facts
+        };
+        keep(&part, facts);
+    }
+    Value::Set(part)
+}
+
 impl Facts {
+    /// The set these facts are to be found for instead of `set`: one with all its
+    /// members and not many more.
+    fn larger_set(&self, set: &Members) -> Option<Arc<Members>> {
+        let whole = self.whole.as_ref()?.upgrade()?;
+        (whole.len() <= 2 * set.len()).then_some(whole)
+    }
+
     /// The facts about a set these are about with the members `added`. A summary they
     /// do not fit in is made anew when it is asked for.
     fn with(self, added: &Members) -> Facts {
@@ -678,6 +745,36 @@ impl Facts {
             pattern: self
                 .pattern
                 .filter(|pattern| added.iter().all(|member| is_tuple_of(member, pattern))),
+            whole: None,
+            asked: self.asked,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_set_that_shrank_many_times_is_asked_about_without_deep_recursion() {
+        let shrink = || {
+            let pair = |n| Value::tuple(vec![Value::Int(n), Value::Int(0)]);
+            let mut sets = vec![Arc::new((0..2_000).map(pair).collect::<Members>())];
+            for n in 0..999 {
+                let last = &sets[sets.len() - 1];
+                let mut fewer = last.as_ref().clone();
+                fewer.remove(&pair(n));
+                match subset(last, fewer) {
+                    Value::Set(set) => sets.push(set),
+                    other => panic!("not a set: {other:?}"),
+                }
+            }
+            all_differ(&sets[sets.len() - 1])
+        };
+        let asked = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(shrink)
+            .unwrap();
+        assert!(asked.join().unwrap());
     }
 }

@@ -65,7 +65,7 @@ fn matches_tuple(
     var: &Arc<str>,
     pattern: TuplePattern,
     unmatched: Unmatched,
-    later: &[Expr],
+    later: &[Arc<Expr>],
 ) -> Expr {
     let var = Box::new(Expr::Var(var.clone()));
     Expr::MatchesTuple(var, Box::new(pattern), unmatched, later.to_vec())
@@ -80,11 +80,11 @@ fn bind_matching(
     domain: Expr,
     body: Expr,
     unmatched: Unmatched,
-    later: &mut Option<Vec<Expr>>,
+    later: &mut Option<Vec<Arc<Expr>>>,
 ) -> Result<(Arc<str>, Box<Expr>, Box<Expr>)> {
     let pattern = binder.pattern_to_test(&domain);
     let (var, body) = wrap_binder(parser, binder, body)?;
-    let elements = |domain: Expr, later: &[Expr]| match &pattern {
+    let elements = |domain: Expr, later: &[Arc<Expr>]| match &pattern {
         Some(pattern) => Expr::SetFilter(
             var.clone(),
             Box::new(domain),
@@ -92,7 +92,9 @@ fn bind_matching(
         ),
         None => domain,
     };
-    let added = later.is_some().then(|| elements(domain.clone(), &[]));
+    let added = later
+        .is_some()
+        .then(|| Arc::new(elements(domain.clone(), &[])));
     let bound = elements(domain, later.as_deref().unwrap_or_default());
     if let Some(later) = later {
         later.extend(added);
@@ -102,7 +104,7 @@ fn bind_matching(
 
 /// What to gather the sets of `bounds` in, when one of several is a tuple of names
 /// to test.
-fn sets_to_gather(bounds: &[(Binder, Expr)]) -> Option<Vec<Expr>> {
+fn sets_to_gather(bounds: &[(Binder, Expr)]) -> Option<Vec<Arc<Expr>>> {
     let tested = bounds
         .iter()
         .any(|(binder, domain)| binder.pattern_to_test(domain).is_some());

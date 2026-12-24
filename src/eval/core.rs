@@ -1237,13 +1237,16 @@ fn set_filter_value(
         },
         _ => predicate,
     };
-    let domain_vals = infinite_sets::listed(domain)?;
+    let whole = match domain {
+        Value::Set(elements) => elements,
+        other => return Err(EvalError::type_mismatch("Set", other)),
+    };
     let mut result = BTreeSet::new();
     let prev = env.remove(var);
-    for val in domain_vals {
+    for val in whole.iter() {
         env.insert(var.clone(), val.clone());
         if eval_bool(predicate, env, defs)? {
-            result.insert(val);
+            result.insert(val.clone());
         }
     }
     match prev {
@@ -1254,7 +1257,7 @@ fn set_filter_value(
             env.remove(var);
         }
     }
-    Ok(Value::set(result))
+    Ok(set_facts::subset(&whole, result))
 }
 
 /// `domain`, the listed domain of a bound tuple of names, without its elements that
@@ -1270,15 +1273,18 @@ fn tuples_of_pattern(domain: Value, pattern: &TuplePattern, unmatched: Unmatched
         .iter()
         .map(|element| matches_tuple(element, pattern, unmatched))
         .collect::<Result<Vec<bool>>>()?;
-    let mut tuples = Arc::unwrap_or_clone(elements);
-    let mut matched = matched.into_iter();
-    tuples.retain(|_| matched.next() == Some(true));
-    Ok(Value::set(tuples))
+    let tuples = elements
+        .iter()
+        .zip(matched)
+        .filter(|(_, matched)| *matched)
+        .map(|(element, _)| element.clone())
+        .collect();
+    Ok(set_facts::subset(&elements, tuples))
 }
 
 /// Whether one of the sets that the names after a bound tuple of names range over is
 /// empty, so that the expression binds no names at all.
-fn nothing_bound(later: &[Expr], env: &mut Env, defs: &Definitions) -> bool {
+fn nothing_bound(later: &[Arc<Expr>], env: &mut Env, defs: &Definitions) -> bool {
     later
         .iter()
         .any(|set| eval(set, env, defs).is_ok_and(|set| infinite_sets::is_empty(&set)))
@@ -1360,12 +1366,12 @@ fn filter_by_membership(
     defs: &Definitions,
 ) -> Result<Value> {
     let mut result = BTreeSet::new();
-    for element in Arc::unwrap_or_clone(elements) {
-        if in_set_symbolic(&element, set, env, defs)? == kept {
-            result.insert(element);
+    for element in elements.iter() {
+        if in_set_symbolic(element, set, env, defs)? == kept {
+            result.insert(element.clone());
         }
     }
-    Ok(Value::set(result))
+    Ok(set_facts::subset(&elements, result))
 }
 
 fn cartesian_value(operands: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Value> {

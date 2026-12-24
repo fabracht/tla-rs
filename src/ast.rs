@@ -557,7 +557,7 @@ pub enum Expr {
     /// expression that binds the pattern binds its later names over: when one of
     /// them is empty it binds nothing, whatever this value is, and a test that would
     /// be an error is FALSE.
-    MatchesTuple(Box<Expr>, Box<TuplePattern>, Unmatched, Vec<Expr>),
+    MatchesTuple(Box<Expr>, Box<TuplePattern>, Unmatched, Vec<Arc<Expr>>),
 
     Len(Box<Expr>),
     Head(Box<Expr>),

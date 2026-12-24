@@ -246,9 +246,9 @@ Three kept differences have no corpus case:
   `equality_kinds_missed_model_value_order.tla`. Where no such difference settles it, as in
   `{1, "a"} = {1}` or a membership test that misses with a member it cannot compare, both
   report an error in any order. The answer then depends on an equality TLA+ does not specify,
-  such as `1 = "a"`, with one exception: `\subseteq` looks for each member alone, so
-  `{1, 2} \subseteq {"a"}` is an error in both, although 1 and 2 cannot both equal `"a"` and
-  it is FALSE whatever `1 = "a"` is.
+  such as `1 = "a"`, except where several comparisons are FALSE only taken together. Both
+  look at each alone, so `{1, 2} \subseteq {"a"}` and `<<1, 2>> = <<"a", "a">>` are errors in
+  both, although 1 and 2 cannot both equal `"a"` and each is FALSE whatever `1 = "a"` is.
 
 ## Adding a corpus
 

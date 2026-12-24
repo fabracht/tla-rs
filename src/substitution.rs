@@ -1251,7 +1251,10 @@ impl PrimeDistribution<'_> {
                 un(e, bound),
                 pattern.clone(),
                 *unmatched,
-                later.iter().map(|e| self.distribute(e, bound)).collect(),
+                later
+                    .iter()
+                    .map(|e| Arc::new(self.distribute(e, bound)))
+                    .collect(),
             ),
             Except(base, updates) => Except(
                 un(base, bound),
@@ -1689,7 +1692,10 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(value, subs)),
             pattern.clone(),
             *unmatched,
-            later.iter().map(|e| substitute_expr(e, subs)).collect(),
+            later
+                .iter()
+                .map(|e| Arc::new(substitute_expr(e, subs)))
+                .collect(),
         ),
 
         Expr::Len(e) => Expr::Len(Box::new(substitute_expr(e, subs))),

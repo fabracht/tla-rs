@@ -33,7 +33,9 @@ use std::sync::Arc;
 use super::error::{EvalError, Result};
 use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
-use super::set_facts::{FEW_MEMBERS, all_comparable, all_comparable_once_asked, all_differ};
+use super::set_facts::{
+    FEW_MEMBERS, all_comparable, all_comparable_once_asked, all_differ, are_known_to_differ,
+};
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
 use crate::lazy_value::{noted_by, take_undecided};
@@ -536,6 +538,7 @@ fn incomparable_member<'a>(value: &Value, set: &'a Arc<BTreeSet<Value>>) -> Opti
         Some(Some(true)) => set.first(),
         _ if set.len() <= FEW_MEMBERS => set.iter().find(incomparable),
         _ if set.len() <= ORDERED_MEMBERS
+            && !matches!(value, Value::Set(_))
             && set.iter().all(|member| holds_a_difference(member, value)) =>
         {
             None
@@ -669,11 +672,22 @@ fn members_all_differ(set: &BTreeSet<Value>) -> bool {
     })
 }
 
+/// Whether the first member of `set` that is not in `other` is known to differ from
+/// every member of it.
+fn first_difference_is_comparable(set: &BTreeSet<Value>, other: &Arc<BTreeSet<Value>>) -> bool {
+    set.difference(other)
+        .next()
+        .is_some_and(|member| incomparable_member(member, other).is_none())
+}
+
 fn sets_mismatch(
     left: &Arc<BTreeSet<Value>>,
     right: &Arc<BTreeSet<Value>>,
     describe: bool,
 ) -> Option<String> {
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
     let larger = match left.len().cmp(&right.len()) {
         Ordering::Less => Some(right),
         Ordering::Equal => None,
@@ -681,8 +695,14 @@ fn sets_mismatch(
     };
     let all_are_different = |set: &Arc<BTreeSet<Value>>| match set.len() <= FEW_MEMBERS {
         true => members_all_differ(set),
-        false => atom_kind(set).is_some() || all_differ(set),
+        false => all_differ(set),
     };
+    if larger.is_some_and(|set| atom_kind(set).is_some() || are_known_to_differ(set))
+        || first_difference_is_comparable(left, right)
+        || first_difference_is_comparable(right, left)
+    {
+        return None;
+    }
     if larger.is_some_and(all_are_different) {
         return None;
     }
@@ -778,6 +798,7 @@ fn functions_mismatch(left: &Value, right: &Value, describe: bool) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::infinite_sets::{difference, intersection, union};
 
     fn choices() -> Vec<Value> {
         vec![
@@ -1115,10 +1136,21 @@ mod tests {
                     }
                 };
                 agrees(&set);
-                match crate::eval::set_facts::union(set, added) {
-                    Value::Set(grown) => agrees(&grown),
-                    other => panic!("a union is a set, not {other:?}"),
-                }
+                let drop = 2 + below(9);
+                let kept = Value::set(set.iter().skip(drop % 3).step_by(drop).cloned().collect());
+                let whole = Value::Set(set.clone());
+                let mut made = |result: Result<Value>| match result {
+                    Ok(Value::Set(set)) => {
+                        agrees(&set);
+                        Value::Set(set)
+                    }
+                    other => panic!("not a set: {other:?}"),
+                };
+                let fewer = made(difference(whole.clone(), kept));
+                let grown = made(union(fewer.clone(), Value::Set(added.clone())));
+                let common = made(intersection(grown.clone(), whole));
+                made(difference(grown, Value::Set(added)));
+                made(union(common, fewer));
             }
         }
         assert!(errors > 1000 && answers > 1000, "{errors} {answers}");
