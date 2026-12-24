@@ -1898,22 +1898,16 @@ fn refers_through_defs(
             }
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {
-                    use super::global_state::RESOLVED_INSTANCES;
-                    RESOLVED_INSTANCES.with(|inst_ref| {
-                        let instances = inst_ref.borrow();
-                        if let Some(instance_defs) = instances.get(instance_name)
-                            && let Some((_, body)) = instance_defs.get(op)
-                        {
-                            let marker: Arc<str> = Arc::from(format!("{instance_name}!{op}"));
-                            if !visited.insert(marker.clone()) {
-                                return false;
-                            }
-                            let result = refers_through_defs(body, defs, visited, leaf, scope);
-                            visited.remove(&marker);
-                            return result;
-                        }
-                        scope.unknown_calls_match
-                    })
+                    let Some((_, (_, body))) = instance_operator(instance_expr, op) else {
+                        return scope.unknown_calls_match;
+                    };
+                    let marker: Arc<str> = Arc::from(format!("{instance_name}!{op}"));
+                    if !visited.insert(marker.clone()) {
+                        return false;
+                    }
+                    let result = refers_through_defs(&body, defs, visited, leaf, scope);
+                    visited.remove(&marker);
+                    result
                 }
                 _ => scope.unknown_calls_match,
             }
@@ -2366,6 +2360,27 @@ mod prime_ref_tests {
         let d = defs(vec![("En", vec!["a"], Expr::EnabledOp(Box::new(v("a"))))]);
         let action = Expr::Eq(Box::new(prime("x")), Box::new(v("x")));
         assert!(!contains_free_prime_ref(&call("En", vec![action]), &d));
+    }
+
+    #[test]
+    fn an_instance_operator_is_read_while_a_copy_of_a_let_instance_is_made() {
+        let name = |text: &str| -> Arc<str> { text.into() };
+        let call = |instance: &str| {
+            Expr::QualifiedCall(Box::new(Expr::Var(name(instance))), name("Op"), Vec::new())
+        };
+        let operator = |body: Expr| Definitions::from([(name("Op"), (Vec::new(), Arc::new(body)))]);
+        let outer = Expr::Let(
+            name("q$1"),
+            Box::new(Expr::Var(name("q"))),
+            Box::new(call("M@P@0")),
+        );
+        crate::eval::set_resolved_instances(std::collections::BTreeMap::from([
+            (name("I"), operator(outer)),
+            (name("M@P@0"), operator(Expr::Var(name("q$1")))),
+        ]));
+        let is_primed = contains_free_prime_ref(&call("I"), &Definitions::new());
+        crate::eval::clear_resolved_instances();
+        assert!(!is_primed);
     }
 
     #[test]
