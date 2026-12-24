@@ -364,7 +364,10 @@ fn build_function(
         return Ok(whole);
     }
     if function.building.replace(true) {
-        let name = function.name.as_deref().unwrap_or("a function");
+        let name = function
+            .name
+            .as_deref()
+            .map_or("a function", crate::ast::written_name);
         return Err(EvalError::domain_error(format!(
             "`{name}` is used as a whole value in its own definition"
         )));

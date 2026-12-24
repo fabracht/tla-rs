@@ -143,7 +143,7 @@ impl Drop for ConstantExpressions<'_> {
 
 /// Stands for how an expression is written, in 128 bits: a copy of each costly
 /// expression would take, for nested ones, memory quadratic in their depth.
-type Fingerprint = (u64, u64);
+pub(crate) type Fingerprint = (u64, u64);
 
 /// Two hashes in one pass, the second of the same bytes after a prefix.
 struct Fingerprinter(DefaultHasher, DefaultHasher);
@@ -159,12 +159,25 @@ impl Hasher for Fingerprinter {
     }
 }
 
+/// Two hashers for a [`Fingerprint`].
+fn fingerprinter() -> Fingerprinter {
+    let mut hashers = Fingerprinter(DefaultHasher::new(), DefaultHasher::new());
+    hashers.1.write_u8(1);
+    hashers
+}
+
+/// The fingerprint of `texts` as they are written.
+pub(crate) fn fingerprint_of(texts: &[&Expr]) -> Fingerprint {
+    let mut hashers = fingerprinter();
+    texts.hash(&mut hashers);
+    (hashers.0.finish(), hashers.1.finish())
+}
+
 /// The fingerprint of `expr`. A collection written into it as a value, as a constant
 /// of the cfg may be, counts as itself, not as those equal to it ([`is_known_same`]);
 /// the expressions of a run hold theirs, so no other one has its address.
 fn fingerprint(expr: &Expr) -> Fingerprint {
-    let mut hashers = Fingerprinter(DefaultHasher::new(), DefaultHasher::new());
-    hashers.1.write_u8(1);
+    let mut hashers = fingerprinter();
     expr.hash(&mut hashers);
     let hashers = RefCell::new(hashers);
     visit_subexpressions(expr, &|e| {

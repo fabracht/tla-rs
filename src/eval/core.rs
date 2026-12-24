@@ -218,7 +218,7 @@ fn eval_substituted(
     defs: &Definitions,
 ) -> Result<Value> {
     let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args.iter().cloned()).collect();
-    eval(&substitute_expr(body, &subs), env, defs)
+    eval(&crate::substitution::applied(body, &subs), env, defs)
 }
 
 /// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
@@ -925,7 +925,7 @@ fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Val
             if is_rigid_function(&definition, defs) {
                 return function_value(Some(name), &definition, env, defs);
             }
-            return in_next_state(name, env, |env| {
+            return in_next_state(&crate::ast::written_name(name), env, |env| {
                 function_value_anew(Some(name), &definition, env, defs)
             });
         }
@@ -1620,7 +1620,7 @@ fn fn_call_value(
         if args.len() != params.len() {
             return Err(EvalError::domain_error(format!(
                 "function {} expects {} args, got {}",
-                name,
+                crate::ast::written_name(name),
                 params.len(),
                 args.len()
             )));
@@ -2713,9 +2713,11 @@ fn apply_function_definition_at(
         FunctionTarget::Current(name, definition) => {
             apply_function(name, &definition, key, env, defs)
         }
-        FunctionTarget::Next(name, definition) => in_next_state(name, env, |env| {
-            apply_function_anew(Some(name), &definition, key, env, defs)
-        }),
+        FunctionTarget::Next(name, definition) => {
+            in_next_state(&crate::ast::written_name(name), env, |env| {
+                apply_function_anew(Some(name), &definition, key, env, defs)
+            })
+        }
         FunctionTarget::Instance(op, scoped, instance_defs) => {
             match function_definition(&scoped, &instance_defs) {
                 Some(definition) => {

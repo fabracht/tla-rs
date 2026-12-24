@@ -78,7 +78,9 @@ pub(crate) use self::ast_utils::{
     references_state, references_state_through, refers_through_definitions, refers_to_let_instance,
     uses_run_dependent_builtin, visit_subexpressions,
 };
-pub(crate) use self::constant_expressions::keep_constant_expressions;
+pub(crate) use self::constant_expressions::{
+    Fingerprint, fingerprint_of, keep_constant_expressions,
+};
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::{
     evaluate_trace_at, loaded_instances, loads_tlcext, track_trace, with_state_vars,

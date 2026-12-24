@@ -763,7 +763,10 @@ fn walk_named(
     if run.action.is_some() {
         return walk(body, cont, env, ctx, run);
     }
-    run.action = Some(label);
+    run.action = Some(match label.contains('$') {
+        true => crate::ast::written_name(&label).into(),
+        false => label,
+    });
     let result = walk(body, cont, env, ctx, run);
     run.action = None;
     result
@@ -1221,7 +1224,13 @@ fn walk_qualified_call(
     }
 
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
-    let bound_body = substitute_expr(&body, &subs);
+    let carries_names = args.iter().any(|arg| {
+        super::ast_utils::is_operator_reference(arg, env, ctx.defs) || uses_local_operator(arg, run)
+    });
+    let bound_body = match carries_names {
+        true => crate::substitution::applied(&body, &subs),
+        false => substitute_expr(&body, &subs),
+    };
 
     let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
     let sub_ctx = WalkCtx {
@@ -1242,6 +1251,13 @@ fn walk_qualified_call(
     })
 }
 
+/// Whether `arg` uses a `LET` operator defined around the call it is an argument of.
+fn uses_local_operator(arg: &Expr, run: &Run<'_>) -> bool {
+    run.local_operators
+        .iter()
+        .any(|operator| super::ast_utils::mentions(arg, operator))
+}
+
 /// `args` of a call of the operator `name`, each that uses a `LET` operator defined around
 /// the call replaced by its value when `name` calls itself: the call can be inside an
 /// earlier call of `name`, and the body defines the `LET` operator again, with other values
@@ -1256,11 +1272,7 @@ fn arguments_of_recursion<'a>(
     defs: &Definitions,
     run: &Run<'_>,
 ) -> Cow<'a, [Expr]> {
-    let uses_local = |arg: &Expr| {
-        run.local_operators
-            .iter()
-            .any(|operator| super::ast_utils::mentions(arg, operator))
-    };
+    let uses_local = |arg: &Expr| uses_local_operator(arg, run);
     if !args.iter().any(uses_local) || !super::ast_utils::calls_itself(name, body, defs) {
         return Cow::Borrowed(args);
     }

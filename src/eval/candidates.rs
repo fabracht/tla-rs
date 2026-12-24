@@ -382,7 +382,7 @@ fn collect_in_call<T: CandidateTarget>(
     {
         let bindings: Vec<(Arc<str>, Expr)> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
-        let applied = crate::substitution::substitute_expr(body, &bindings);
+        let applied = crate::substitution::applied(body, &bindings);
         return collect_candidates_impl(&applied, env, defs, target, expanding, reached);
     }
     let saved = bind_params(params, args, env, caller_defs);
@@ -589,7 +589,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 {
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip(args.iter().cloned()).collect();
-                    let applied = crate::substitution::substitute_expr(body, &bindings);
+                    let applied = crate::substitution::applied(body, &bindings);
                     expanding.push(name.clone());
                     let collected =
                         collect_candidates_impl(&applied, env, defs, target, expanding, reached);

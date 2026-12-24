@@ -194,6 +194,28 @@ pub(crate) fn with_distinct_binders(
     })
 }
 
+/// The first number of the names [`applied`] gives: more than the binders a spec can hold,
+/// which are counted from 0 when it is read.
+const CALL_LEVELS: usize = 1 << 31;
+
+/// `body` of an operator called during the evaluation, with `subs`, the arguments of the
+/// call for its parameters. An argument can use a `LET` operator defined around the call,
+/// which reads names looked up where it is used, so each binder of `body` and of the
+/// arguments gets a name no call around this one gave: the names of a call that an argument
+/// brings here have smaller numbers.
+pub(crate) fn applied(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+    let level = subs
+        .iter()
+        .flat_map(|(_, argument)| {
+            let mut names = crate::eval::names_in(argument);
+            names.append(&mut crate::eval::binder_names(argument));
+            names
+        })
+        .map(|name| level_inside(&name))
+        .fold(CALL_LEVELS, usize::max);
+    with_distinct_binders(&[], body, subs, level).1
+}
+
 /// The operator `params` `body` with the names `separation` gives its parameters, binders
 /// and `LET` operators.
 pub(crate) fn separated(
@@ -1004,8 +1026,10 @@ impl std::fmt::Display for PrimedName<'_> {
             Expr::QualifiedCall(alias, op, args) if self.name == PRIMED => {
                 write!(f, "{}!{op}{}", instance(alias), arguments(args))
             }
-            Expr::FnCall(op, args) if self.name == PRIMED => write!(f, "{op}{}", arguments(args)),
-            _ => f.write_str(self.name),
+            Expr::FnCall(op, args) if self.name == PRIMED => {
+                write!(f, "{}{}", crate::ast::written_name(op), arguments(args))
+            }
+            _ => f.write_str(&InstanceAbstraction::written_variable(self.name)),
         }
     }
 }

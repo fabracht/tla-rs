@@ -194,7 +194,7 @@ fn enter_call(
         Err(_) => {
             let bindings: Vec<(Arc<str>, Expr)> =
                 params.iter().cloned().zip(args.iter().cloned()).collect();
-            CallBody::Substituted(crate::substitution::substitute_expr(body, &bindings))
+            CallBody::Substituted(crate::substitution::applied(body, &bindings))
         }
     }
 }
@@ -494,6 +494,7 @@ impl Collector<'_> {
                     let params = params.clone();
                     let body = body.clone();
                     let recursive = super::ast_utils::calls_itself(name, &body, defs);
+                    let written = crate::ast::written_name(name);
                     let depth = self.expanding.iter().filter(|open| *open == name).count();
                     let entered = enter_call(&params, args, &body, env, defs);
                     let collected = match entered {
@@ -504,7 +505,7 @@ impl Collector<'_> {
                         {
                             restore_env(env, saved);
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` does not settle while variables it reads are not yet assigned"
+                                "cannot collect the initial values of {var}: recursive `{written}` does not settle while variables it reads are not yet assigned"
                             )))
                         }
                         CallBody::Bound(saved) => {
@@ -521,7 +522,7 @@ impl Collector<'_> {
                             if recursive && grows_when_substituted(args, env, defs) =>
                         {
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` is called with an argument that depends on variables not yet assigned and is not a name"
+                                "cannot collect the initial values of {var}: recursive `{written}` is called with an argument that depends on variables not yet assigned and is not a name"
                             )))
                         }
                         CallBody::Substituted(_)
@@ -530,7 +531,7 @@ impl Collector<'_> {
                                     || self.calls >= MAX_INIT_RECURSIVE_CALLS) =>
                         {
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` does not settle while variables it reads are not yet assigned"
+                                "cannot collect the initial values of {var}: recursive `{written}` does not settle while variables it reads are not yet assigned"
                             )))
                         }
                         CallBody::Substituted(applied) => {

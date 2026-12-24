@@ -209,3 +209,137 @@ fn an_instanced_module_reads_its_own_theorem_name() {
         assert_eq!(code, Some(VIOLATED), "{engine}\n{output}");
     }
 }
+
+/// The `y` that `g` reads is the one of the `LAMBDA` it is written in, not the `y` of the
+/// instance's operator it is passed to (TLC: 4 states), also when that operator is the one
+/// that takes the `LAMBDA` (TLC: 5 states) (#574).
+#[test]
+fn an_operator_passed_to_an_instance_reads_the_names_around_it() {
+    let sets = "EXTENDS Naturals\nMap(F(_)) == {F(y) : y \\in {1, 2}}\n\
+                Over(F(_), S) == UNION {F(y) : y \\in S}\n\
+                Some(F(_)) == \\E y \\in {1, 2} : LET g(a) == a + y IN F(g(0))";
+    let start = "EXTENDS Naturals\nVARIABLE x\nK == INSTANCE InstanceSets\nInit == x = 0\n";
+    assert_states(
+        "InstanceClosure",
+        &format!(
+            "{start}Next == x < 3 /\\ x' \\in \
+             K!Over(LAMBDA y : LET g(a) == a + y IN K!Map(g), {{1, 2}})"
+        ),
+        &[("InstanceSets", sets)],
+        BEHAVIOR,
+        4,
+    );
+    assert_states(
+        "InstanceNested",
+        &format!("{start}Next == x < 3 /\\ K!Some(LAMBDA q : K!Some(LAMBDA r : x' = q * 10 + r))"),
+        &[("InstanceSets", sets)],
+        BEHAVIOR,
+        5,
+    );
+}
+
+/// The cfg's `Base <- D` is the `D` of the root module inside a set, a `LET` value, a `LET`
+/// operator, a `LAMBDA` and a function that bind a `D` of their own (TLC: 1 state, `Inv`
+/// holds) (#333).
+#[test]
+fn an_override_is_not_captured_by_a_binder() {
+    assert_states(
+        "OverrideBinder",
+        "EXTENDS Naturals, OverrideBinders\nVARIABLE x\nD == 2\nInit == x = 0\n\
+         Next == UNCHANGED x\n\
+         Inv == InSet({5}) = {7} /\\ InValue = 12 /\\ InOperator(1) = 3 /\\ InLambda = 5 \
+         /\\ InFunction(20) = 22",
+        &[(
+            "OverrideBinders",
+            "EXTENDS Naturals\nBase == 1\nInSet(S) == {D + Base : D \\in S}\n\
+             InValue == LET D == 10 IN Base + D\n\
+             InOperator(z) == LET D(q) == q + Base IN D(z)\n\
+             Ap(F(_)) == F(3)\nInLambda == Ap(LAMBDA D : D + Base)\n\
+             InFunction(D) == [k \\in {1} |-> D + Base][1]",
+        )],
+        &format!("CONSTANT Base <- D\n{BEHAVIOR}INVARIANT Inv"),
+        1,
+    );
+}
+
+/// An infix operator or a function of a `LET` in an argument reads the `y` around it, not
+/// that of the operator called (TLC: 4 states each). Default engine only: the inference
+/// engine does not end on a recursive action.
+#[test]
+fn an_argument_with_an_infix_or_a_function_of_a_let_reads_the_names_around_it() {
+    let start = "EXTENDS Naturals\nVARIABLE x\nSet(v) == \\E y \\in {5} : x' = v\n\
+                 Init == x = 0\nRECURSIVE R(_, _)\n";
+    let infix = "R(v, n) == \\E y \\in {n + 1} : LET a ++ b == a + b + y IN\n\
+                 \x20          IF n = 0 THEN x' = v ELSE R(v ++ 0, n - 1)\n\
+                 Next == x < 3 /\\ (R(0, 2) \\/ \\E y \\in {1, 2} : LET a ++ b == a + b * y IN Set(7 ++ 2))";
+    let function = "R(v, n) == \\E y \\in {n + 1} : LET f[a \\in 0..20] == a + y IN\n\
+                    \x20          IF n = 0 THEN x' = v ELSE R(f[v], n - 1)\n\
+                    Next == x < 3 /\\ (R(0, 2) \\/ \\E y \\in {1, 2} : LET f[a \\in 0..9] == a + y IN Set(f[2]))";
+    for (name, text) in [("InfixArgument", infix), ("FunctionArgument", function)] {
+        let (code, output) = run(name, "walker", &format!("{start}{text}"), &[], BEHAVIOR);
+        assert_eq!(code, Some(OK), "{name}\n{output}");
+        assert!(
+            output.contains(" 4 distinct states found"),
+            "{name}\n{output}"
+        );
+    }
+}
+
+/// The names of many `LET` values that read one another are kept apart in a time that does
+/// not double with each: `Apply` finds the `y` of the root, so there are 3 states.
+#[test]
+fn values_that_read_one_another_do_not_slow_the_separation() {
+    let chain: String = (0..40)
+        .map(|index| {
+            let read: Vec<String> = (0..index).map(|earlier| format!("a{earlier}")).collect();
+            let value = match read.is_empty() {
+                true => "0".to_string(),
+                false => read.join(" + "),
+            };
+            format!("LET a{index} == {value} IN ")
+        })
+        .collect();
+    assert_states(
+        "ValueChain",
+        &format!(
+            "EXTENDS Naturals, ArgumentApply, ArgumentDefines\nG(z) == y = x\nInit == x = 0\n\
+             P == {chain}a39 = 0\nQ == {chain}LET g(z) == z + a39 IN g(1) = 1\n\
+             Next == x' \\in 0..2 /\\ Apply(G)\nInv == P /\\ Q"
+        ),
+        &[
+            ("ArgumentApply", "Apply(F(_)) == \\E y \\in {7} : F(1)"),
+            ("ArgumentDefines", "VARIABLE x\ny == x"),
+        ],
+        &format!("{BEHAVIOR}INVARIANT Inv"),
+        3,
+    );
+}
+
+/// The action of a step is the `LET` operator by its name as written, though its `y` and
+/// `Apply`'s are kept apart (TLC: 3 states).
+#[test]
+fn a_step_of_a_let_operator_shows_its_written_name() {
+    let root = "EXTENDS Naturals, StepApply\nVARIABLE x\nInit == x = 0\n\
+                Next == \\/ \\E y \\in {1} : LET Step(k) == x' = x + y IN x < 2 /\\ Apply(Step)\n\
+                \x20       \\/ \\E y \\in {9} : LET Step(k) == x' = y IN x = 9 /\\ Step(1)\n\
+                Inv == x < 2\nStep(z) == z\ny == x";
+    let others = [("StepApply", "Apply(F(_)) == \\E y \\in {7} : F(1)")];
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv");
+    for engine in ["walker", "inference"] {
+        let (code, output) = run("StepLabel", engine, root, &others, &cfg);
+        assert_eq!(code, Some(VIOLATED), "{engine}\n{output}");
+        assert!(output.contains("  x = 2  (was: 1)"), "{engine}\n{output}");
+        assert!(!output.contains('$'), "{engine}\n{output}");
+    }
+}
+
+/// An error shows a `LET` operator by its name as written, though each call of `Op` gives
+/// it another.
+#[test]
+fn an_error_shows_the_written_name_of_a_let_operator() {
+    let root = "EXTENDS Naturals\nVARIABLE x\n\
+                Op(F(_)) == \\E y \\in {1, 2} : LET g(a) == a + y IN F(g(0))\nInit == x = 0\n\
+                Next == x < 3 /\\ Op(LAMBDA q : Op(LAMBDA r : q' = q /\\ x' = q * 10 + r))";
+    let (_, output) = run("ErrorName", "walker", root, &[], BEHAVIOR);
+    assert!(!output.contains('$'), "{output}");
+}
