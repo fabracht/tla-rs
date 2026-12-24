@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
@@ -481,9 +481,28 @@ pub fn set_resolved_instances(instances: ResolvedInstances) {
     RESOLVED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
 }
 
+thread_local! {
+    static INSTANCES_BEING_COPIED: RefCell<BTreeSet<Arc<str>>> = const { RefCell::new(BTreeSet::new()) };
+}
+
 /// Adds the instance `copy` to those of the run, unless it is there: `resolved` or
-/// `parameterized` of `alias`, whichever kind that is.
+/// `parameterized` of `alias`, whichever kind that is. A copy whose making asks for itself is
+/// made once: two instances can name each other, as one that a module declares in a `LET`
+/// takes the operators of that module for the names its own module leaves open.
 pub(crate) fn copy_let_instance(
+    alias: &str,
+    copy: &Arc<str>,
+    resolved: impl FnOnce(&Definitions) -> Definitions,
+    parameterized: impl FnOnce(&super::ParameterizedInstance) -> super::ParameterizedInstance,
+) {
+    if !INSTANCES_BEING_COPIED.with(|copies| copies.borrow_mut().insert(copy.clone())) {
+        return;
+    }
+    add_copy(alias, copy, resolved, parameterized);
+    INSTANCES_BEING_COPIED.with(|copies| copies.borrow_mut().remove(copy));
+}
+
+fn add_copy(
     alias: &str,
     copy: &Arc<str>,
     resolved: impl FnOnce(&Definitions) -> Definitions,

@@ -668,3 +668,29 @@ fn a_let_instance_in_a_passed_lambda_reads_the_name_bound_around_the_call() {
         4,
     );
 }
+
+/// Each operator of the instanced module declares an instance that takes the operators of
+/// that module for names its own module leaves open, so each instance names the other
+/// (TLC: 3 states).
+#[test]
+fn two_let_instances_that_name_each_other_are_copied_once() {
+    assert_states(
+        "NamingEachOther",
+        "EXTENDS Naturals\nVARIABLE x\n\
+         a (+) b == LET M == INSTANCE NamedOuter WITH z <- a, c <- b IN M!Rd(b)\n\
+         Init == x = 0\nNext == \\E p, q \\in 0..1 : x < 2 /\\ p (+) q = 7 /\\ x' = x + 1",
+        &[
+            (
+                "NamedOuter",
+                "EXTENDS Naturals\nVARIABLE z\nCONSTANT c\n\
+                 Rd(q) == LET N(h) == INSTANCE NamedInner WITH e <- h + c + z IN N(q)!W(q)",
+            ),
+            (
+                "NamedInner",
+                "EXTENDS Naturals\nCONSTANT e\nW(q) == LET h == q IN h + 2 * e",
+            ),
+        ],
+        BEHAVIOR,
+        3,
+    );
+}

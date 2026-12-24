@@ -882,13 +882,25 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
     }
 }
 
-/// Whether an instance a `LET` declares that `expr` uses reads `name` where it is used
-/// ([`instance_reads`]).
+/// Whether an instance a `LET` declares that `expr` uses reads `name` ([`instance_reads`]).
 pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
+    used_instance_reads(expr, name, &RefCell::default())
+}
+
+/// Whether the instance `alias` of the run, one a `LET` declares, reads `name` where it is
+/// used, through its `WITH` expressions, which its definitions hold, or through another such
+/// instance that they use.
+pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
+    instance_reads_unless_seen(alias, name, &RefCell::default())
+}
+
+/// [`let_instance_reads`] apart from the instances in `seen`, which can use one another.
+fn used_instance_reads(expr: &Expr, name: &Arc<str>, seen: &RefCell<BTreeSet<Arc<str>>>) -> bool {
     visit_subexpressions(expr, &|part| match part {
         Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
             Expr::Var(alias) | Expr::FnCall(alias, _) => {
-                crate::ast::is_let_instance_alias(alias) && instance_reads(alias, name)
+                crate::ast::is_let_instance_alias(alias)
+                    && instance_reads_unless_seen(alias, name, seen)
             }
             _ => false,
         },
@@ -896,12 +908,17 @@ pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
     })
 }
 
-/// Whether the instance `alias` of the run, one a `LET` declares, reads `name` where it is
-/// used, through its `WITH` expressions, which its definitions hold, or through another such
-/// instance that they use.
-pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
+/// [`instance_reads`], `false` for an instance in `seen`, to which it adds `alias`.
+fn instance_reads_unless_seen(
+    alias: &Arc<str>,
+    name: &Arc<str>,
+    seen: &RefCell<BTreeSet<Arc<str>>>,
+) -> bool {
     use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
-    let reads = |text: &Expr| mentions(text, name) || let_instance_reads(text, name);
+    if !seen.borrow_mut().insert(alias.clone()) {
+        return false;
+    }
+    let reads = |text: &Expr| mentions(text, name) || used_instance_reads(text, name, seen);
     let defines_read = |definitions: &Definitions| {
         definitions
             .values()
