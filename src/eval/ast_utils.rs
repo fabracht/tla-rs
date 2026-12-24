@@ -882,36 +882,40 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
     }
 }
 
-/// Whether an instance a `LET` declares that `expr` uses reads `name` where it is used,
-/// through its `WITH` expressions, which its definitions hold: for the instances of the
-/// run. One that is not loaded, or that uses another such instance, counts as reading it.
+/// Whether an instance a `LET` declares that `expr` uses reads `name` where it is used
+/// ([`instance_reads`]).
 pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
+    visit_subexpressions(expr, &|part| match part {
+        Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
+            Expr::Var(alias) | Expr::FnCall(alias, _) => {
+                crate::ast::is_let_instance_alias(alias) && instance_reads(alias, name)
+            }
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// Whether the instance `alias` of the run, one a `LET` declares, reads `name` where it is
+/// used, through its `WITH` expressions, which its definitions hold. One that uses another
+/// such instance counts as reading it.
+pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
     use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
-    let reads = |text: &Expr| {
-        mentions(text, name) || visit_subexpressions(text, &|part| names_let_instance(part))
-    };
+    let reads =
+        |text: &Expr| mentions(text, name) || visit_subexpressions(text, &names_let_instance);
     let defines_read = |definitions: &Definitions| {
         definitions
             .values()
             .any(|(params, body)| !params.contains(name) && reads(body))
     };
-    visit_subexpressions(expr, &|part| match part {
-        Expr::QualifiedCall(instance, ..) if names_let_instance(instance) => {
-            match instance.as_ref() {
-                Expr::Var(alias) => RESOLVED_INSTANCES
-                    .with(|instances| instances.borrow().get(alias).is_none_or(defines_read)),
-                Expr::FnCall(alias, _) => PARAMETERIZED_INSTANCES.with(|instances| {
-                    instances.borrow().get(alias).is_none_or(|instance| {
-                        defines_read(&instance.module_defs)
-                            || !instance.params.contains(name)
-                                && instance.substitutions.iter().any(|(_, with)| reads(with))
-                    })
-                }),
-                _ => true,
-            }
-        }
-        _ => false,
-    })
+    RESOLVED_INSTANCES.with(|instances| instances.borrow().get(alias).is_some_and(defines_read))
+        || PARAMETERIZED_INSTANCES.with(|instances| {
+            instances.borrow().get(alias).is_some_and(|instance| {
+                !instance.params.contains(name)
+                    && (defines_read(&instance.module_defs)
+                        || instance.substitutions.iter().any(|(_, with)| reads(with)))
+            })
+        })
 }
 
 /// Whether `expr` can take different values in different states: it refers to a
@@ -1026,6 +1030,12 @@ pub(crate) fn visit_names(expr: &Expr, visit: &dyn Fn(&Arc<str>)) {
         | Expr::SetFilter(name, ..)
         | Expr::SetMap(name, ..)
         | Expr::CustomOp(name, ..) => visit(name),
+        Expr::QualifiedCall(instance, ..) if names_let_instance(instance) => {
+            if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
+                crate::substitution::names_given_to_instance(alias)
+                    .for_each(|name| visit(&name.into()));
+            }
+        }
         Expr::Let(name, binding, _) => {
             visit(name);
             if let Some((params, _)) = parameterized_let_op(binding) {
@@ -1970,6 +1980,17 @@ pub(crate) fn mentions(expr: &Expr, name: &Arc<str>) -> bool {
     refers_to_name(expr, name, true)
 }
 
+/// Whether `instance`, the one of a call `I!Op`, is a copy of a `LET` instance that reads
+/// `name` instead of another name.
+fn reads_through_copy(instance: &Expr, name: &Arc<str>) -> bool {
+    match instance {
+        Expr::Var(alias) | Expr::FnCall(alias, _) if names_let_instance(instance) => {
+            crate::substitution::names_given_to_instance(alias).any(|given| given == &**name)
+        }
+        _ => false,
+    }
+}
+
 fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
     match expr {
         Expr::Var(n) => n == name,
@@ -2102,6 +2123,7 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         }
         Expr::QualifiedCall(instance, _, args) => {
             refers_to_name(instance, name, counts_calls)
+                || reads_through_copy(instance, name)
                 || args.iter().any(|a| refers_to_name(a, name, counts_calls))
         }
         Expr::Lambda(params, body) => {

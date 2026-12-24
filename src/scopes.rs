@@ -7,7 +7,7 @@
 //! before the spec is evaluated ([`separate_names`], [`separate_instances`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,11 +15,77 @@ use crate::ast::{Expr, FairnessConstraint, SafetyProperty, Spec};
 use crate::eval::{
     Definitions, Fingerprint, fingerprint_of, let_definition, names_in, visit_subexpressions,
 };
-use crate::substitution::{is_exchangeable, name_without_level, separated, uses_let_instance};
+use crate::substitution::{
+    SharedDefinitions, is_exchangeable, name_without_level, separated, uses_let_instance,
+};
+
+/// The fingerprints of the `LET`s, quantifiers, conjunctions and disjunctions of one text, by
+/// address, so that one of a text nested in others is not computed again for each of those:
+/// each is made of those of its parts.
+#[derive(Default)]
+struct Texts(HashMap<*const Expr, Fingerprint>);
+
+impl Texts {
+    /// Of the text `expr`, which must outlive the use of the result.
+    fn of(expr: &Expr) -> Self {
+        let mut texts = Self::default();
+        texts.add(expr);
+        texts
+    }
+
+    fn add(&mut self, expr: &Expr) -> Fingerprint {
+        let fingerprint = match parts_of(expr) {
+            Some((name, parts)) => {
+                combined(expr, name, parts.into_iter().map(|part| self.add(part)))
+            }
+            None => return fingerprint_of(&[expr]),
+        };
+        self.0.insert(std::ptr::from_ref(expr), fingerprint);
+        fingerprint
+    }
+
+    fn fingerprint(&self, expr: &Expr) -> Fingerprint {
+        if let Some(fingerprint) = self.0.get(&std::ptr::from_ref(expr)) {
+            return *fingerprint;
+        }
+        match parts_of(expr) {
+            Some((name, parts)) => {
+                let parts = parts.into_iter().map(|part| self.fingerprint(part));
+                combined(expr, name, parts)
+            }
+            None => fingerprint_of(&[expr]),
+        }
+    }
+
+    fn inside(&self, inside: &[&Expr]) -> Vec<Fingerprint> {
+        inside.iter().map(|expr| self.fingerprint(expr)).collect()
+    }
+}
+
+/// The name that `expr` binds and its parts, for the kinds of expression that [`Texts`]
+/// makes the fingerprint of from those of the parts.
+fn parts_of(expr: &Expr) -> Option<(Option<&Arc<str>>, Vec<&Expr>)> {
+    match expr {
+        Expr::Let(name, first, second)
+        | Expr::Forall(name, first, second)
+        | Expr::Exists(name, first, second) => Some((Some(name), vec![first, second])),
+        Expr::And(first, second) | Expr::Or(first, second) => Some((None, vec![first, second])),
+        _ => None,
+    }
+}
+
+fn combined(
+    expr: &Expr,
+    name: Option<&Arc<str>>,
+    parts: impl Iterator<Item = Fingerprint>,
+) -> Fingerprint {
+    let parts: Vec<Fingerprint> = parts.collect();
+    fingerprint_of(&(std::mem::discriminant(expr), name, parts))
+}
 
 /// The new name of each binder, by its name and, for one kept apart from others of that
 /// name, the text it is around, so every copy of a definition gets the same names.
-type GivenNames = BTreeMap<(Arc<str>, Option<Fingerprint>), Arc<str>>;
+type GivenNames = BTreeMap<(Arc<str>, Vec<Fingerprint>), Arc<str>>;
 
 /// The names the binders of a spec get. A binder is any place that gives a name a
 /// meaning in a part of the text: a quantifier and the like, an operator's parameter, a
@@ -31,6 +97,8 @@ pub(crate) struct Separation {
     /// value that some step primes: a value has no next value, whatever else has its name.
     shared: BTreeSet<Arc<str>>,
     given: RefCell<GivenNames>,
+    /// Those of the operator whose binders are being named.
+    texts: RefCell<Texts>,
     used: Rc<RefCell<UsedNames>>,
 }
 
@@ -77,8 +145,11 @@ impl Separation {
         if !self.concerns(name) {
             return name.clone();
         }
-        let shared = self.shared.contains(name);
-        let key = (name.clone(), shared.then(|| fingerprint_of(inside)));
+        let around = match self.shared.contains(name) {
+            true => self.texts.borrow().inside(inside),
+            false => Vec::new(),
+        };
+        let key = (name.clone(), around);
         self.given
             .borrow_mut()
             .entry(key)
@@ -112,8 +183,15 @@ impl Separation {
         params: &[Arc<str>],
         body: &Expr,
     ) -> Option<(Vec<Arc<str>>, Expr)> {
-        self.applies_to(params, body)
-            .then(|| separated(params, body, self.clone()))
+        if !self.applies_to(params, body) {
+            return None;
+        }
+        if !self.shared.is_empty() {
+            self.texts.replace(Texts::of(body));
+        }
+        let separate = separated(params, body, self.clone());
+        self.texts.take();
+        Some(separate)
     }
 
     fn separate(self: &Rc<Self>, expr: &mut Expr) {
@@ -123,10 +201,17 @@ impl Separation {
     }
 
     fn separate_definitions(self: &Rc<Self>, definitions: &mut Definitions) {
+        let mut separate = SharedDefinitions::new();
         for definition in definitions.values_mut() {
-            if let Some((params, body)) = self.operator(&definition.0, &definition.1) {
+            let written = definition.1.clone();
+            if let Some((_, separate)) = separate.get(&Arc::as_ptr(&written)) {
+                *definition = separate.clone();
+                continue;
+            }
+            if let Some((params, body)) = self.operator(&definition.0, &written) {
                 *definition = (params, Arc::new(body));
             }
+            separate.insert(Arc::as_ptr(&written), (written, definition.clone()));
         }
     }
 }
@@ -182,6 +267,9 @@ fn visit_operators<'a>(spec: &'a Spec, visit: &mut dyn FnMut(&'a [Arc<str>], &'a
 /// What the binders and the `LET` definitions of some operators hold.
 #[derive(Default)]
 struct Bindings {
+    /// The bodies already counted: a definition of an instance has two names, and those of
+    /// the root are in the definitions of the run too.
+    added: HashSet<*const Expr>,
     names: HashSet<Arc<str>>,
     /// The names the `LET` operators and functions read, those they are defined by, and those
     /// bound around a use of an instance a `LET` declares, which can read them.
@@ -220,6 +308,9 @@ fn visit_binders(params: &[Arc<str>], body: &Expr, bound: &impl Fn(&[Arc<str>], 
 
 impl Bindings {
     fn add(&mut self, params: &[Arc<str>], body: &Expr) {
+        if !self.added.insert(std::ptr::from_ref(body)) {
+            return;
+        }
         let names = RefCell::new(&mut self.names);
         let count = |name: &Arc<str>| {
             let mut names = names.borrow_mut();
@@ -296,22 +387,23 @@ impl Bindings {
 /// the two that tell it is the name of several.
 struct BinderTexts<'a> {
     candidates: &'a BTreeSet<Arc<str>>,
-    texts: BTreeMap<Arc<str>, BTreeSet<Fingerprint>>,
+    texts: BTreeMap<Arc<str>, BTreeSet<Vec<Fingerprint>>>,
 }
 
 impl BinderTexts<'_> {
     fn add(&mut self, params: &[Arc<str>], body: &Expr) {
+        let of_body = Texts::of(body);
         let texts = RefCell::new(self);
         visit_binders(params, body, &|names, inside| {
-            texts.borrow_mut().bound(names, inside);
+            texts.borrow_mut().bound(names, inside, &of_body);
         });
     }
 
-    fn bound(&mut self, names: &[Arc<str>], inside: &[&Expr]) {
+    fn bound(&mut self, names: &[Arc<str>], inside: &[&Expr], of_body: &Texts) {
         for name in names.iter().filter(|name| self.candidates.contains(*name)) {
             let texts = self.texts.entry(name.clone()).or_default();
             if texts.len() < 2 {
-                texts.insert(fingerprint_of(inside));
+                texts.insert(of_body.inside(inside));
             }
         }
     }
@@ -356,6 +448,7 @@ pub(crate) fn separate_names(spec: &mut Spec) {
         taken,
         shared,
         given: RefCell::default(),
+        texts: RefCell::default(),
         used: UsedNames::of(used),
     });
     if !separation.renames_some() {
@@ -440,8 +533,24 @@ pub(crate) fn separate_instances(
             taken: taken.clone(),
             shared: BTreeSet::new(),
             given: RefCell::default(),
+            texts: RefCell::default(),
             used: used.clone(),
         });
         separation.separate_definitions(instance);
     }
+}
+
+/// Makes the copies of `LET` instances that the renaming of the binders around their uses
+/// asks for, in `spec`, `definitions` and the instances of the run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_renamed_instances(spec: &Spec, definitions: &Definitions) {
+    if !crate::substitution::has_let_instance() {
+        return;
+    }
+    let load = crate::substitution::load_renamed_instances;
+    visit_operators(spec, &mut |_, body| load(body));
+    definitions.values().for_each(|(_, body)| load(body));
+    crate::eval::definitions_of_instances()
+        .iter()
+        .for_each(|body| load(body));
 }

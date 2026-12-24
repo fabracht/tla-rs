@@ -226,9 +226,7 @@ fn eval_substituted(
             (param.clone(), value.unwrap_or_else(|| arg.clone()))
         })
         .collect();
-    let called = crate::substitution::applied(body, &subs);
-    let called = crate::substitution::with_parameters_of_let_instances(body, &subs, called);
-    eval(&called, env, defs)
+    eval(&crate::substitution::applied(body, &subs), env, defs)
 }
 
 /// The value of the argument `arg` of a call when it uses an instance a `LET` declares: the
@@ -245,8 +243,7 @@ pub(crate) fn value_of_let_instance(arg: &Expr, env: &mut Env, defs: &Definition
 }
 
 /// `body` of a `LET` evaluated with `name` replaced by its value `binding`, as
-/// [`eval_substituted`] does for a call. `name` is bound too when `body` can read it
-/// through an instance a `LET` declares.
+/// [`eval_substituted`] does for a call.
 fn eval_let_substituted(
     name: &Arc<str>,
     binding: &Expr,
@@ -254,34 +251,35 @@ fn eval_let_substituted(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let substituted = crate::substitution::applied(body, &[(name.clone(), binding.clone())]);
-    with_name_of_let_instance(name, binding, body, env, defs, |env| {
-        eval(&substituted, env, defs)
+    let_substituted(name, binding, body, env, defs, |body, env| {
+        eval(body, env, defs)
     })
 }
 
-/// `evaluate` with `name` bound to the value of `binding` when `body`, in which `name` is
-/// replaced by `binding`, uses an instance a `LET` declares, whose `WITH` expressions find
-/// it by name.
-pub(crate) fn with_name_of_let_instance<T>(
+/// `evaluate` with the `body` of a `LET` in which `name` is replaced by `binding`, and with
+/// what an instance a `LET` declares reads as `name` bound to the value of `binding`, if it
+/// has one.
+pub(crate) fn let_substituted<T>(
     name: &Arc<str>,
     binding: &Expr,
     body: &Expr,
     env: &mut Env,
     defs: &Definitions,
-    evaluate: impl FnOnce(&mut Env) -> T,
+    evaluate: impl FnOnce(&Expr, &mut Env) -> T,
 ) -> T {
-    let is_read = crate::substitution::uses_let_instance(body);
-    let value = is_read.then(|| eval(binding, env, defs).ok()).flatten();
-    let Some(value) = value else {
-        return evaluate(env);
-    };
-    let previous = env.insert(name.clone(), value);
-    let result = evaluate(env);
-    match previous {
-        Some(previous) => env.insert(name.clone(), previous),
-        None => env.remove(name),
-    };
+    let subs = [(name.clone(), binding.clone())];
+    let (body, read) = crate::substitution::called(body, &subs);
+    let mut bound = Vec::new();
+    for (name, binding) in read {
+        if let Ok(value) = eval(&binding, env, defs) {
+            env.insert(name.clone(), value);
+            bound.push(name);
+        }
+    }
+    let result = evaluate(&body, env);
+    for name in &bound {
+        env.remove(name);
+    }
     result
 }
 
@@ -858,98 +856,92 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         }
 
         Expr::QualifiedCall(instance_expr, op, args) => match instance_expr.as_ref() {
-            Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|inst_ref| {
-                let instances = inst_ref.borrow();
-                let instance_defs = instances
-                    .get(instance_name)
-                    .ok_or_else(|| EvalError::missing_instance(instance_name, defs, "instance"))?;
-
-                let (params, body) = instance_defs.get(op).ok_or_else(|| {
-                    EvalError::domain_error(format!(
-                        "operator {op} not found in instance {}",
-                        crate::ast::instance_display(instance_name)
-                    ))
-                })?;
-
-                if args.len() != params.len() {
-                    return Err(EvalError::domain_error(format!(
-                        "{}!{} expects {} args, got {}",
-                        crate::ast::instance_display(instance_name),
-                        op,
-                        params.len(),
-                        args.len()
-                    )));
-                }
-
-                let merged_defs =
-                    super::with_instance_definitions(defs, instance_name, instance_defs);
-
-                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
-                    || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
-                    || primed_argument_read_by_enabled(params, args, body, &merged_defs)
-                {
-                    return eval_substituted(body, params, args, env, &merged_defs);
-                }
-                if params.is_empty()
-                    && let Some(definition) = FunctionDefinition::of(body)
-                {
-                    return function_value(Some(op), &definition, env, &merged_defs);
-                }
-
-                eval_call(body, params, args, env, defs, &merged_defs, true)
-            }),
-            Expr::FnCall(instance_name, instance_args) => {
-                PARAMETERIZED_INSTANCES.with(|inst_ref| {
+            Expr::Var(instance_name) => {
+                let (params, body, merged_defs) = RESOLVED_INSTANCES.with(|inst_ref| {
                     let instances = inst_ref.borrow();
-                    let param_inst = instances.get(instance_name).ok_or_else(|| {
-                        EvalError::missing_instance(instance_name, defs, "parameterized instance")
+                    let instance_defs = instances.get(instance_name).ok_or_else(|| {
+                        EvalError::missing_instance(instance_name, defs, "instance")
                     })?;
-
-                    if instance_args.len() != param_inst.params.len() {
-                        return Err(EvalError::domain_error(format!(
-                            "parameterized instance {} expects {} args, got {}",
-                            crate::ast::instance_display(instance_name),
-                            param_inst.params.len(),
-                            instance_args.len()
-                        )));
-                    }
-
-                    let vars = super::global_state::state_vars_in_scope();
-                    let inst_args =
-                        super::instance_arguments(instance_args, env, defs, vars.as_deref());
-                    let instance_defs =
-                        super::resolve_parameterized_defs_symbolic(param_inst, inst_args);
-
-                    let scoped = crate::ast::instance_key(instance_name, op);
-                    let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
+                    let (params, body) = instance_defs.get(op).ok_or_else(|| {
                         EvalError::domain_error(format!(
                             "operator {op} not found in instance {}",
                             crate::ast::instance_display(instance_name)
                         ))
                     })?;
-
                     if args.len() != params.len() {
                         return Err(EvalError::domain_error(format!(
-                            "{}(...)!{} expects {} args, got {}",
+                            "{}!{} expects {} args, got {}",
                             crate::ast::instance_display(instance_name),
                             op,
                             params.len(),
                             args.len()
                         )));
                     }
-
                     let merged_defs =
-                        super::with_instance_definitions(defs, instance_name, &instance_defs);
-
-                    if super::ast_utils::instance_call_passes_operator(args, env, defs)?
-                        || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
-                        || primed_argument_read_by_enabled(params, args, body, &merged_defs)
-                    {
-                        return eval_substituted(body, params, args, env, &merged_defs);
-                    }
-
-                    eval_call(body, params, args, env, defs, &merged_defs, true)
-                })
+                        super::with_instance_definitions(defs, instance_name, instance_defs);
+                    Ok((params.clone(), body.clone(), merged_defs))
+                })?;
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                    || super::ast_utils::operator_primes_parameter(&params, &body, &merged_defs)
+                    || primed_argument_read_by_enabled(&params, args, &body, &merged_defs)
+                {
+                    return eval_substituted(&body, &params, args, env, &merged_defs);
+                }
+                if params.is_empty()
+                    && let Some(definition) = FunctionDefinition::of(&body)
+                {
+                    return function_value(Some(op), &definition, env, &merged_defs);
+                }
+                eval_call(&body, &params, args, env, defs, &merged_defs, true)
+            }
+            Expr::FnCall(instance_name, instance_args) => {
+                let expected = PARAMETERIZED_INSTANCES.with(|inst_ref| {
+                    let instances = inst_ref.borrow();
+                    instances
+                        .get(instance_name)
+                        .map(|instance| instance.params.len())
+                });
+                let expected = expected.ok_or_else(|| {
+                    EvalError::missing_instance(instance_name, defs, "parameterized instance")
+                })?;
+                if instance_args.len() != expected {
+                    return Err(EvalError::domain_error(format!(
+                        "parameterized instance {} expects {expected} args, got {}",
+                        crate::ast::instance_display(instance_name),
+                        instance_args.len()
+                    )));
+                }
+                let vars = super::global_state::state_vars_in_scope();
+                let inst_args =
+                    super::instance_arguments(instance_args, env, defs, vars.as_deref());
+                let instance_defs =
+                    super::global_state::parameterized_definitions(instance_name, inst_args)
+                        .unwrap_or_default();
+                let scoped = crate::ast::instance_key(instance_name, op);
+                let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
+                    EvalError::domain_error(format!(
+                        "operator {op} not found in instance {}",
+                        crate::ast::instance_display(instance_name)
+                    ))
+                })?;
+                if args.len() != params.len() {
+                    return Err(EvalError::domain_error(format!(
+                        "{}(...)!{} expects {} args, got {}",
+                        crate::ast::instance_display(instance_name),
+                        op,
+                        params.len(),
+                        args.len()
+                    )));
+                }
+                let merged_defs =
+                    super::with_instance_definitions(defs, instance_name, &instance_defs);
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                    || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
+                    || primed_argument_read_by_enabled(params, args, body, &merged_defs)
+                {
+                    return eval_substituted(body, params, args, env, &merged_defs);
+                }
+                eval_call(body, params, args, env, defs, &merged_defs, true)
             }
             Expr::Unparsed(unparsed) => Err(EvalError::unparsed(unparsed)),
             _ => Err(EvalError::domain_error(format!(

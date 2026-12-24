@@ -2031,7 +2031,11 @@ impl Normalizer<'_> {
                 _ => None,
             };
             let error = alias
-                .and_then(|alias| self.instances.unresolved.get(alias))
+                .and_then(|alias| {
+                    self.instances
+                        .unresolved
+                        .get(crate::substitution::instance_without_renames(alias))
+                })
                 .or(self.instances.resolution_error.as_ref());
             if let Some(error) = error {
                 self.unsupported
@@ -2051,7 +2055,11 @@ impl Normalizer<'_> {
         if !crate::eval::reaches_temporal(body, &merged) || self.defers(&key, body, &merged) {
             return call.clone();
         }
-        if !self.instances.renaming_variables.contains(&alias) {
+        if !self
+            .instances
+            .renaming_variables
+            .contains(crate::substitution::instance_without_renames(&alias))
+        {
             let name = instance_display(&alias);
             let message = || {
                 format!(
@@ -2104,15 +2112,18 @@ impl Normalizer<'_> {
 
     fn instance_definitions(&self, instance: &Expr) -> Option<(Arc<str>, DefinitionMap)> {
         match instance {
-            Expr::Var(alias) => self
-                .instances
-                .resolved
-                .get(alias)
-                .map(|defs| (alias.clone(), defs.clone())),
-            Expr::FnCall(alias, args) => self.instances.parameterized.get(alias).map(|template| {
-                let defs = crate::eval::resolve_parameterized_defs_symbolic(template, args.clone());
-                (alias.clone(), defs)
-            }),
+            Expr::Var(alias) => {
+                let resolved = |alias: &str| self.instances.resolved.get(alias);
+                let defs = crate::substitution::instance_or_copy(alias, resolved)?;
+                Some((alias.clone(), defs))
+            }
+            Expr::FnCall(alias, args) => {
+                let templates = |alias: &str| self.instances.parameterized.get(alias);
+                let template = crate::substitution::template_or_copy(alias, templates)?;
+                let defs =
+                    crate::eval::resolve_parameterized_defs_symbolic(&template, args.clone());
+                Some((alias.clone(), defs))
+            }
             _ => None,
         }
     }

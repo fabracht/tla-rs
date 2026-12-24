@@ -167,7 +167,7 @@ fn fingerprinter() -> Fingerprinter {
 }
 
 /// The fingerprint of `texts` as they are written.
-pub(crate) fn fingerprint_of(texts: &[&Expr]) -> Fingerprint {
+pub(crate) fn fingerprint_of(texts: &impl Hash) -> Fingerprint {
     let mut hashers = fingerprinter();
     texts.hash(&mut hashers);
     (hashers.0.finish(), hashers.1.finish())

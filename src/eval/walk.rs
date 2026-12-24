@@ -36,7 +36,7 @@ use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
 use crate::intern::primed_name;
-use crate::substitution::{angle_action_step, substitute_expr, with_parameters_of_let_instances};
+use crate::substitution::{angle_action_step, applied, called, substitute_expr, uses_let_instance};
 
 thread_local! {
     static USE_INFERENCE_ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -489,8 +489,10 @@ fn walk_inner(
                 let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
-                let bound =
-                    with_parameters_of_let_instances(body, &subs, substitute_expr(body, &subs));
+                let bound = match uses_let_instance(body) || args.iter().any(uses_let_instance) {
+                    true => applied(body, &subs),
+                    false => substitute_expr(body, &subs),
+                };
                 in_call(
                     Some(name),
                     &args,
@@ -533,7 +535,13 @@ fn walk_inner(
             let dom = eval_set_within_bound(domain, env, ctx.defs)?;
             let items: Vec<Expr> = dom
                 .into_iter()
-                .map(|val| substitute_expr(body, &[(var.clone(), Expr::Lit(val))]))
+                .map(|val| {
+                    let subs = [(var.clone(), Expr::Lit(val))];
+                    match uses_let_instance(body) {
+                        true => applied(body, &subs),
+                        false => substitute_expr(body, &subs),
+                    }
+                })
                 .collect();
             let mark = run.journal.len();
             advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
@@ -591,12 +599,15 @@ fn walk_inner(
                 run.local_operators.pop();
                 return walked;
             }
-            if crate::substitution::uses_let_instance(body)
+            if uses_let_instance(body)
                 && !super::ast_utils::is_operator_reference(binding, env, ctx.defs)
                 && let Ok(value) = eval(binding, env, ctx.defs)
             {
-                let value = Expr::SetEnum(vec![Expr::Lit(value)]);
-                let bound = Expr::Exists(name.clone(), Box::new(value), body.clone());
+                let (body, read) = called(body, &[(name.clone(), Expr::Lit(value))]);
+                let bound = read.into_iter().fold(body, |body, (name, value)| {
+                    let value = Expr::SetEnum(vec![value]);
+                    Expr::Exists(name, Box::new(value), Box::new(body))
+                });
                 return walk(&bound, cont, env, ctx, run);
             }
             let bound = substitute_expr(body, &[(name.clone(), (**binding).clone())]);
@@ -1188,7 +1199,7 @@ fn walk_qualified_call(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
-    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    use super::global_state::RESOLVED_INSTANCES;
 
     if let Some(error) = super::ast_utils::rejected_operator_argument(args) {
         return Err(error);
@@ -1202,20 +1213,13 @@ fn walk_qualified_call(
         }),
         Expr::FnCall(instance_name, instance_args) => {
             let inst_args = super::instance_arguments(instance_args, env, ctx.defs, Some(ctx.vars));
-            PARAMETERIZED_INSTANCES.with(|r| {
-                let instances = r.borrow();
-                let param_inst = instances.get(instance_name)?;
-                if instance_args.len() != param_inst.params.len() {
-                    return None;
-                }
-                let instance_defs =
-                    super::resolve_parameterized_defs_symbolic(param_inst, inst_args.clone());
-                let (params, body) =
-                    instance_defs.get(&crate::ast::instance_key(instance_name, op))?;
-                let params = params.clone();
-                let body = body.clone();
-                Some((instance_defs, params, body))
-            })
+            super::global_state::parameterized_definitions(instance_name, inst_args).and_then(
+                |instance_defs| {
+                    let key = crate::ast::instance_key(instance_name, op);
+                    let (params, body) = instance_defs.get(&key).cloned()?;
+                    Some((instance_defs, params, body))
+                },
+            )
         }
         _ => None,
     };
@@ -1239,13 +1243,14 @@ fn walk_qualified_call(
     let args = args.as_ref();
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let carries_names = args.iter().any(|arg| {
-        super::ast_utils::is_operator_reference(arg, env, ctx.defs) || uses_local_operator(arg, run)
+        super::ast_utils::is_operator_reference(arg, env, ctx.defs)
+            || uses_local_operator(arg, run)
+            || uses_let_instance(arg)
     });
-    let bound_body = match carries_names {
-        true => crate::substitution::applied(&body, &subs),
+    let bound_body = match carries_names || uses_let_instance(&body) {
+        true => applied(&body, &subs),
         false => substitute_expr(&body, &subs),
     };
-    let bound_body = with_parameters_of_let_instances(&body, &subs, bound_body);
 
     let sub_ctx = WalkCtx {
         vars: ctx.vars,
@@ -1315,7 +1320,7 @@ pub(super) fn arguments_of_call<'a>(
     env: &mut Env,
     (defs, body_defs): (&Definitions, &Definitions),
 ) -> Cow<'a, [Expr]> {
-    if !args.iter().any(crate::substitution::uses_let_instance) {
+    if !args.iter().any(uses_let_instance) {
         return Cow::Borrowed(args);
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {

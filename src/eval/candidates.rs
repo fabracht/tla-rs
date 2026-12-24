@@ -383,11 +383,7 @@ fn collect_in_call<T: CandidateTarget>(
         let args = super::walk::arguments_of_call(params, body, args, env, (caller_defs, defs));
         let bindings: Vec<(Arc<str>, Expr)> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
-        let applied = crate::substitution::with_parameters_of_let_instances(
-            body,
-            &bindings,
-            crate::substitution::applied(body, &bindings),
-        );
+        let applied = crate::substitution::applied(body, &bindings);
         return collect_candidates_impl(&applied, env, defs, target, expanding, reached);
     }
     let saved = bind_params(params, args, env, caller_defs);
@@ -522,10 +518,8 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 || super::ast_utils::is_operator_reference(binding, env, defs)
                 || super::ast_utils::let_reaches_primed(bound, binding, body, defs) =>
         {
-            let applied =
-                crate::substitution::substitute_expr(body, &[(bound.clone(), (**binding).clone())]);
-            super::core::with_name_of_let_instance(bound, binding, body, env, defs, |env| {
-                collect_candidates_impl(&applied, env, defs, target, expanding, reached)
+            super::core::let_substituted(bound, binding, body, env, defs, |body, env| {
+                collect_candidates_impl(body, env, defs, target, expanding, reached)
             })?;
         }
 
@@ -598,11 +592,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
                         super::walk::arguments_of_call(params, body, args, env, (defs, defs));
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip(args.iter().cloned()).collect();
-                    let applied = crate::substitution::with_parameters_of_let_instances(
-                        body,
-                        &bindings,
-                        crate::substitution::applied(body, &bindings),
-                    );
+                    let applied = crate::substitution::applied(body, &bindings);
                     expanding.push(name.clone());
                     let collected =
                         collect_candidates_impl(&applied, env, defs, target, expanding, reached);
@@ -629,20 +619,61 @@ fn collect_candidates_impl<T: CandidateTarget>(
 
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {
-                    RESOLVED_INSTANCES.with(|inst_ref| -> Result<()> {
+                    let called = RESOLVED_INSTANCES.with(|inst_ref| {
                         let instances = inst_ref.borrow();
-                        if let Some(instance_defs) = instances.get(instance_name)
-                            && let Some((params, body)) = instance_defs.get(op)
-                            && params.len() == args.len()
-                            && (contains_prime_ref(body, defs)
-                                || super::ast_utils::instance_call_passes_operator(
-                                    args, env, defs,
-                                )?)
-                        {
+                        let instance_defs = instances.get(instance_name)?;
+                        let (params, body) = instance_defs.get(op)?;
+                        (params.len() == args.len()).then(|| {
                             let merged_defs = super::with_instance_definitions(
                                 defs,
                                 instance_name,
                                 instance_defs,
+                            );
+                            (params.clone(), body.clone(), merged_defs)
+                        })
+                    });
+                    if let Some((params, body, merged_defs)) = called
+                        && (contains_prime_ref(&body, defs)
+                            || super::ast_utils::instance_call_passes_operator(args, env, defs)?)
+                    {
+                        collect_in_call(
+                            InstanceCall {
+                                params: &params,
+                                args,
+                                body: &body,
+                            },
+                            env,
+                            (defs, &merged_defs),
+                            target,
+                            expanding,
+                            reached,
+                        )?;
+                    }
+                }
+                Expr::FnCall(instance_name, instance_args) => {
+                    let takes_args = PARAMETERIZED_INSTANCES.with(|inst_ref| {
+                        inst_ref
+                            .borrow()
+                            .get(instance_name)
+                            .is_some_and(|instance| instance.params.len() == instance_args.len())
+                    });
+                    if takes_args {
+                        let vars = super::global_state::state_vars_in_scope();
+                        let inst_args =
+                            super::instance_arguments(instance_args, env, defs, vars.as_deref());
+                        let instance_defs = super::global_state::parameterized_definitions(
+                            instance_name,
+                            inst_args,
+                        )
+                        .unwrap_or_default();
+                        let scoped = crate::ast::instance_key(instance_name, op);
+                        if let Some((params, body)) = instance_defs.get(&scoped)
+                            && params.len() == args.len()
+                        {
+                            let merged_defs = super::with_instance_definitions(
+                                defs,
+                                instance_name,
+                                &instance_defs,
                             );
                             collect_in_call(
                                 InstanceCall { params, args, body },
@@ -653,49 +684,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
                                 reached,
                             )?;
                         }
-                        Ok(())
-                    })?;
-                }
-                Expr::FnCall(instance_name, instance_args) => {
-                    PARAMETERIZED_INSTANCES.with(|inst_ref| -> Result<()> {
-                        let instances = inst_ref.borrow();
-                        if let Some(param_inst) = instances.get(instance_name)
-                            && instance_args.len() == param_inst.params.len()
-                        {
-                            let vars = super::global_state::state_vars_in_scope();
-                            let inst_args = super::instance_arguments(
-                                instance_args,
-                                env,
-                                defs,
-                                vars.as_deref(),
-                            );
-                            {
-                                let instance_defs = super::resolve_parameterized_defs_symbolic(
-                                    param_inst, inst_args,
-                                );
-                                let scoped = crate::ast::instance_key(instance_name, op);
-
-                                if let Some((params, body)) = instance_defs.get(&scoped)
-                                    && params.len() == args.len()
-                                {
-                                    let merged_defs = super::with_instance_definitions(
-                                        defs,
-                                        instance_name,
-                                        &instance_defs,
-                                    );
-                                    collect_in_call(
-                                        InstanceCall { params, args, body },
-                                        env,
-                                        (defs, &merged_defs),
-                                        target,
-                                        expanding,
-                                        reached,
-                                    )?;
-                                }
-                            }
-                        }
-                        Ok(())
-                    })?;
+                    }
                 }
                 _ => {}
             }

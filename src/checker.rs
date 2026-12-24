@@ -1022,6 +1022,7 @@ pub fn prepare_spec(
                 set_resolved_instances(static_instances);
                 set_parameterized_instances(param_instances);
                 crate::eval::set_resolved_instance_vars(instance_vars);
+                crate::scopes::load_renamed_instances(spec, &defs);
             }
             Err(e) => {
                 if !quiet {

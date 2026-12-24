@@ -442,3 +442,33 @@ fn an_argument_with_a_let_instance_reads_the_names_around_the_call() {
         5,
     );
 }
+
+/// A `LET` operator called where an instance a `LET` declares reads the parameter `q`, to
+/// which the argument of the call is bound, reads the other `q` around its own `LET`
+/// (TLC: 3 states).
+#[test]
+fn a_let_operator_and_a_let_instance_read_different_names() {
+    assert_states(
+        "TwoReaders",
+        "EXTENDS Naturals\nVARIABLE x\nI == INSTANCE TwoReadersLib WITH z <- x\np == x\n\
+         Init == x = 0\nNext == LET G(y) == p + 1 IN I!Act(G, 1)",
+        &[
+            (
+                "TwoReadersLib",
+                "EXTENDS Naturals\nVARIABLE z\n\
+                 Above(H(_), q) == LET M == INSTANCE TwoReadersModule WITH c <- q IN\n\
+                     M!Count(LAMBDA p : H(p))\n\
+                 Pick(H(_), q) == LET M == INSTANCE TwoReadersModule WITH c <- q IN M!Val(H(q))\n\
+                 Act(G(_), p) == \\E c \\in {G(p)} :\n\
+                     z' = Pick(LAMBDA y : LET F(q) == y IN Above(F, p), (c + 3 * c) % 5)",
+            ),
+            (
+                "TwoReadersModule",
+                "EXTENDS Naturals, FiniteSets\nCONSTANT c\nVal(y) == (y + 2 * c) % 5\n\
+                 Count(F(_)) == Cardinality({y \\in 0..2 : F(y) > c})",
+            ),
+        ],
+        BEHAVIOR,
+        3,
+    );
+}
