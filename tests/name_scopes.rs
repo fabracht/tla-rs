@@ -694,3 +694,28 @@ fn two_let_instances_that_name_each_other_are_copied_once() {
         3,
     );
 }
+
+/// The instance `N` that the module of `M` declares reads the `q` of the call of `Aa` that
+/// uses it, through the `WITH` expression of `M`, also when the argument of that call is
+/// another call of `Aa` (TLC: 2 states).
+#[test]
+fn a_nested_instance_reads_the_parameter_of_its_own_call() {
+    assert_value(
+        "NestedReadsItsCall",
+        "Aa(q) == LET M(p) == INSTANCE CallOuter WITH c <- p + q IN M(q)!Val(q)\n\
+         V == LET g(y) == Aa(y) IN Aa(g(1))\n\
+         Next == x = 0 /\\ x' = V\nInv == x \\in {0, 49}",
+        &[
+            (
+                "CallOuter",
+                "EXTENDS Naturals\nCONSTANT c\n\
+                 Val(p) == LET N(h) == INSTANCE CallInner WITH e <- h + c IN N(p)!W(c)",
+            ),
+            (
+                "CallInner",
+                "EXTENDS Naturals\nCONSTANT e\nW(c) == e + 2 * c",
+            ),
+        ],
+        2,
+    );
+}

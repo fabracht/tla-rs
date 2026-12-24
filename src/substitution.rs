@@ -471,14 +471,22 @@ pub(crate) fn template_or_copy<'a>(
 }
 
 /// `instance`, with parameters, as its copy `copy` reads its names: in its `WITH` expressions
-/// too, not under the names they are for.
+/// too, not under the names they are for, and in the instances its module declares in turn,
+/// which its substitutions name.
 fn renamed_template(
     copy: &Arc<str>,
     instance: &crate::eval::ParameterizedInstance,
 ) -> crate::eval::ParameterizedInstance {
     let renames = instance_name_renames(copy, &instance.params);
     let renamed = |(target, with): &(Arc<str>, Expr)| {
-        let with = naming_as(COPYING, || substitute_expr(with, &renames));
+        let with = naming_as(COPYING, || match with {
+            Expr::Lambda(params, nested) if names_instance(nested) => {
+                let nested = substitute_instance(nested, &renames);
+                Expr::Lambda(params.clone(), Box::new(nested))
+            }
+            _ if names_instance(with) => substitute_instance(with, &renames),
+            _ => substitute_expr(with, &renames),
+        });
         (target.clone(), with)
     };
     crate::eval::ParameterizedInstance {
