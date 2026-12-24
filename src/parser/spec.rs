@@ -157,6 +157,12 @@ impl Parser {
                 .cloned()
                 .collect(),
             theorem_names: self.theorem_names.clone(),
+            declared: self
+                .variables
+                .iter()
+                .chain(&self.constants)
+                .cloned()
+                .collect(),
         };
         Parser {
             tokens,
@@ -171,6 +177,7 @@ impl Parser {
             assume_sites: Vec::new(),
             specification_names: Vec::new(),
             local_infix_ops: BTreeSet::new(),
+            local_definitions: BTreeSet::new(),
             defined_infix_ops: BTreeSet::new(),
             selection_requests: BTreeMap::new(),
             definition_sites: BTreeMap::new(),
@@ -181,7 +188,8 @@ impl Parser {
     /// Leaves out of a nested module the definitions of the modules around it,
     /// and declares their names as constants of it: an instance of the module
     /// then takes them from where it is declared, by the implicit substitution.
-    fn declare_enclosing_names(&mut self) {
+    /// Returns every name the module sees of those around it.
+    fn declare_enclosing_names(&mut self) -> BTreeSet<Arc<str>> {
         let inherited = std::mem::take(&mut self.enclosing.definitions);
         let own = |name: &Arc<str>| !inherited.contains(name);
         self.definitions.retain(|name, _| own(name));
@@ -195,11 +203,14 @@ impl Parser {
             .instances
             .iter()
             .filter_map(|instance| instance.alias.clone());
+        let mut captured = std::mem::take(&mut self.enclosing.declared);
         for name in inherited.into_iter().chain(instances) {
             if !self.constants.contains(&name) && !self.variables.contains(&name) {
-                self.constants.push(name);
+                self.constants.push(name.clone());
+                captured.insert(name);
             }
         }
+        captured
     }
 
     /// The module an `INSTANCE` or `EXTENDS` of `name` refers to here: the path
@@ -328,10 +339,11 @@ impl Parser {
                             local: true,
                             ..inst
                         });
-                    } else if let Token::Ident(_) = self.peek() {
-                        if let Some(symbol) = Self::infix_op_name(self.peek_n(1)) {
-                            self.local_infix_ops.insert(symbol);
-                        }
+                    } else if let Token::Ident(name) = self.peek().clone() {
+                        match Self::infix_op_name(self.peek_n(1)) {
+                            Some(symbol) => self.local_infix_ops.insert(symbol),
+                            None => self.local_definitions.insert(name),
+                        };
                         self.skip_to_next_definition();
                     }
                 }
@@ -404,7 +416,10 @@ impl Parser {
                             self.defined_infix_ops.insert(symbol.clone());
                             self.fn_definitions.insert(symbol, (vec![name, rhs], body));
                         }
-                        Definition::Instance(inst) => self.instances.push(inst),
+                        Definition::Instance(inst) => self.instances.push(InstanceDecl {
+                            local: self.local_definitions.contains(&name),
+                            ..inst
+                        }),
                         Definition::Function(body) => {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
                             self.function_names.insert(name.clone());
@@ -509,7 +524,7 @@ impl Parser {
             self.instances = instances;
         }
 
-        self.declare_enclosing_names();
+        let captured = self.declare_enclosing_names();
 
         let mut all_defs: crate::eval::Definitions = self
             .fn_definitions
@@ -528,6 +543,7 @@ impl Parser {
                     path,
                     extends: self.enclosing.extends.clone(),
                     instances: self.enclosing.instances.clone(),
+                    captured,
                 })
             });
 
@@ -556,6 +572,7 @@ impl Parser {
             theorem_names: self.theorem_names.clone(),
             infix_symbols: self.user_infix_ops.clone(),
             local_infix_symbols: self.local_infix_ops.clone(),
+            local_definitions: self.local_definitions.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),

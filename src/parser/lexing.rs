@@ -21,6 +21,9 @@ pub(super) struct Enclosing {
     /// The operators they define before it.
     pub(super) definitions: BTreeSet<Arc<str>>,
     pub(super) theorem_names: BTreeSet<Arc<str>>,
+    /// The variables and constants they declare before it, and those they see
+    /// themselves.
+    pub(super) declared: BTreeSet<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -88,6 +91,7 @@ pub struct Parser {
     /// definition instead of the built-in, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
     pub(super) local_infix_ops: BTreeSet<Arc<str>>,
+    pub(super) local_definitions: BTreeSet<Arc<str>>,
     pub(super) defined_infix_ops: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
     pub(super) infix_constants: BTreeSet<Arc<str>>,
@@ -118,9 +122,8 @@ pub struct Parser {
 }
 
 impl Parser {
-    /// The cfg's replacement of the definition `name` refers to in this module,
-    /// which a nested module may see in one around it: none when the module
-    /// declares `name` a constant.
+    /// The cfg's replacement of the definition `name` refers to in this module:
+    /// none when the module declares `name` a constant.
     pub(super) fn override_here(&self, name: &str) -> Option<&super::Override> {
         let replacements = self.operator_overrides.get(name)?;
         let module = self.module_name.as_ref()?;
@@ -131,18 +134,8 @@ impl Parser {
         {
             return None;
         }
-        let used_in = |module: &Arc<str>| {
-            super::replacement_in(replacements, module)
-                .filter(|replaced| replaced.users.contains(module))
-        };
-        let own = (self.definitions.contains_key(name) || self.fn_definitions.contains_key(name))
-            && !self.enclosing.definitions.contains(name);
-        match own {
-            true => used_in(module),
-            false => std::iter::once(module)
-                .chain(self.enclosing.modules.iter().rev())
-                .find_map(used_in),
-        }
+        super::replacement_in(replacements, module)
+            .filter(|replaced| replaced.users.contains(module))
     }
 
     /// Whether the cfg replaces the operator `name` refers to in this module.
@@ -207,6 +200,7 @@ impl Parser {
             definition_sites: BTreeMap::new(),
             user_infix_ops: BTreeSet::new(),
             local_infix_ops: BTreeSet::new(),
+            local_definitions: BTreeSet::new(),
             defined_infix_ops: BTreeSet::new(),
             infix_params: BTreeSet::new(),
             infix_constants: BTreeSet::new(),

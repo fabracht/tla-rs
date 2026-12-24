@@ -5541,6 +5541,61 @@ fn test_should_pass_nested_modules() {
     );
 }
 
+/// What a nested module sees, by the rules of SANY (#605). It uses the names of
+/// its own `EXTENDS` and `INSTANCE` before the module around it imports the same
+/// ones (`NestedOwnImports`). An `INSTANCE` shows definitions only: a name that
+/// the instanced module declares or defines `LOCAL` stays the one around it
+/// (`NestedInstancedNames`), also where another module has instanced it `LOCAL`
+/// before (`NestedAfterLocalImport`). A name that the module around it imports
+/// reaches a nested module instanced by its sibling (`NestedSiblingImport`), and
+/// those of an extended module reach its nested modules when they are `LOCAL`
+/// (`NestedLocalNames`). A module nested in an extended one can be extended,
+/// before a file of its name (`NestedExtendedTogether`). A cfg replacement can
+/// name a module only an unused nested one imports (`NestedUnusedReplacement`),
+/// and reaches a nested module that takes the operator from around it, not one
+/// that extends another definition of it (`NestedReplacement`). TLC gives these
+/// state counts.
+#[test]
+fn test_should_pass_names_a_nested_module_sees() {
+    assert_fixtures_pass(
+        "nested_modules",
+        &[
+            ("NestedOwnImports", 3),
+            ("NestedInstancedNames", 3),
+            ("NestedAfterLocalImport", 3),
+            ("NestedSiblingImport", 3),
+            ("NestedLocalNames", 3),
+            ("NestedExtendedTogether", 3),
+            ("NestedUnusedReplacement", 3),
+            ("NestedReplacement", 3),
+        ],
+    );
+}
+
+/// The definitions of the root do not stand in for the names a nested module sees
+/// of the module around it, which would hide the violations TLC reports (#605).
+#[test]
+fn test_should_violate_names_a_nested_module_sees() {
+    for (name, length) in [
+        ("NestedInstancedNamesViolated", 2),
+        ("NestedSiblingImportViolated", 1),
+    ] {
+        let path = format!("test_cases/should_violate/nested_modules/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::InvariantViolation(counterexample, _) => assert_eq!(
+                    counterexample.trace.len(),
+                    length,
+                    "{name}, inference={inference}"
+                ),
+                other => {
+                    panic!("{name}, inference={inference}: TLC reports a violation, got: {other:?}")
+                }
+            }
+        }
+    }
+}
+
 /// A nested module sees the variables around it, but one it does not use does not
 /// make `WITH y <- x` more than a renaming, so the legacy engine applies its
 /// fairness, of a named and of an unnamed instance. When the module uses `x`, its
@@ -5568,7 +5623,8 @@ fn test_fairness_of_a_nested_module() {
 
 /// A name that only a nested module defines or imports is not in scope in the
 /// module around it, a module instanced without a name does not show the modules
-/// nested in it, and a nested module cannot define a name again that the module
+/// nested in it, a nested module does not show a name that its `INSTANCE` brings
+/// in and the module around it already has, and a nested module cannot define a name again that the module
 /// around it defines before (#605). SANY rejects each.
 #[test]
 fn test_should_error_nested_module_names_out_of_scope() {
@@ -5578,6 +5634,7 @@ fn test_should_error_nested_module_names_out_of_scope() {
         ("NestedInstanceLeaks", "instance J not found"),
         ("NestedThroughInstance", "instance I not found"),
         ("NestedRedefinition", "multiple definitions of `Foo`"),
+        ("NestedImportHidden", "operator Foo not found in instance I"),
     ];
     for (name, expected) in cases {
         let path = format!("test_cases/should_error/nested_modules/{name}.tla");
@@ -5594,7 +5651,8 @@ fn test_should_error_nested_module_names_out_of_scope() {
 
 /// A name that an unnamed `INSTANCE` brings in is in scope after it only: a use
 /// of it before, in the root or in a module it extends or instances, is SANY's
-/// "Unknown operator" (#605).
+/// "Unknown operator" (#605), also where a module it extends has the name by a
+/// `LOCAL INSTANCE`.
 #[test]
 fn test_should_error_use_before_unnamed_instance() {
     let cases = [
@@ -5617,6 +5675,10 @@ fn test_should_error_use_before_unnamed_instance() {
             "the definition of `Early` uses `Ten` before",
         ),
         ("EarlyNamed", "the definition of `Early` uses `Ten` before"),
+        (
+            "EarlyAfterLocal",
+            "the definition of `Early` uses `Ten` before",
+        ),
         (
             "EarlyUnnamed",
             "the definition of `Early` uses `Ten` before",
@@ -5642,11 +5704,40 @@ fn test_should_pass_use_after_unnamed_instance() {
     );
 }
 
+/// Of two modules that bring in the same name, by `EXTENDS` or an unnamed
+/// `INSTANCE`, the first counts, for operators and named instances alike, and
+/// each module's own definitions keep using its own, a named instance of the
+/// module before one of the same name that its `INSTANCE` brings in
+/// (`FirstImportWins`); so does
+/// a name around a nested module before its own `INSTANCE`
+/// (`AroundBeforeImport`). TLA+ gives a double definition no meaning, and SANY
+/// warns and keeps the first. A parameter of a named instance is not the
+/// definition of its name that a later `INSTANCE` brings in
+/// (`ParameterBeforeImport`).
+#[test]
+fn test_should_pass_first_of_two_imports_of_a_name() {
+    assert_fixtures_pass(
+        "instance_order",
+        &[
+            ("FirstImportWins", 3),
+            ("AroundBeforeImport", 3),
+            ("ParameterBeforeImport", 3),
+        ],
+    );
+}
+
 /// A named instance declared in a module instanced without a name is in scope
 /// where that `INSTANCE` is, with its substitutions applied (#592).
 #[test]
 fn test_should_pass_named_instance_of_unnamed_instance() {
     assert_fixtures_pass("instance_named_import", &[("UnnamedNested", 3)]);
+}
+
+/// A module sees the named instances of what it instances `LOCAL`, and theirs
+/// (`L!Deep!C`), whether it is extended, instanced or nested (#592).
+#[test]
+fn test_should_pass_paths_through_a_local_instance() {
+    assert_fixtures_pass("instance_named_import", &[("LocalInstancePaths", 3)]);
 }
 
 /// Under `Set <- [Base] Def`, `L!J!Set` through a `LET L == INSTANCE` shows the

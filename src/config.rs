@@ -769,6 +769,11 @@ pub fn override_operators(
 ) -> Result<Spec, String> {
     let root = crate::parser::parse(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = match spec_path {
+        Some(spec_path) => crate::modules::link_nested_modules(root, spec_path),
+        None => root,
+    };
     let assigned: Vec<(Arc<str>, Value)> = cli_constants
         .iter()
         .chain(
@@ -1170,6 +1175,22 @@ fn add_module_scoped(
     Ok(values)
 }
 
+/// The modules nested in `module` that see `name` in one around them.
+fn nested_capturing(module: &Spec, name: &str) -> Vec<Arc<str>> {
+    module
+        .nested_modules
+        .values()
+        .flat_map(|nested| {
+            let own = nested
+                .nested
+                .as_ref()
+                .filter(|scope| scope.captured.contains(name))
+                .map(|scope| scope.path.clone());
+            own.into_iter().chain(nested_capturing(nested, name))
+        })
+        .collect()
+}
+
 /// The root module and the modules of its spec, as far as a cfg substitution
 /// needs them: which definition of an operator each module sees.
 struct ModuleView<'a> {
@@ -1305,6 +1326,24 @@ impl<'a> ModuleView<'a> {
         }
     }
 
+    /// Adds to `users` the modules that see `name` in one of them around them.
+    fn add_capturing(&mut self, name: &str, users: &mut BTreeSet<Arc<str>>) {
+        let mut capturing = nested_capturing(self.root, name);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(modules) = self.modules.as_mut() {
+            capturing.extend(modules.capturing(name));
+        }
+        capturing.sort_by_key(|module| module.matches('!').count());
+        for module in capturing {
+            if module
+                .rsplit_once('!')
+                .is_some_and(|(outer, _)| users.contains(outer))
+            {
+                users.insert(module);
+            }
+        }
+    }
+
     /// The replacement of the definition of `name` in `home` by `target` that a
     /// cfg substitution scoped to a module makes: as in TLC, it replaces the
     /// definition's body, so it reaches every module whose definition of `name`
@@ -1329,6 +1368,7 @@ impl<'a> ModuleView<'a> {
                 users.insert(root_name.clone());
             }
         }
+        self.add_capturing(name, &mut users);
         crate::parser::Override {
             target,
             home,
@@ -1360,6 +1400,7 @@ impl<'a> ModuleView<'a> {
                 users.insert(root_name.clone());
             }
         }
+        self.add_capturing(name, &mut users);
         crate::parser::Override {
             target,
             home,
@@ -2889,6 +2930,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
@@ -2959,6 +3001,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
@@ -3029,6 +3072,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
@@ -3101,6 +3145,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
@@ -3175,6 +3220,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
@@ -3295,6 +3341,7 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),

@@ -850,6 +850,10 @@ pub struct NestedScope {
     pub extends: Vec<Arc<str>>,
     /// The instances that those around it declare before it.
     pub instances: Vec<InstanceDecl>,
+    /// The names among the module's `vars` and `constants` that it does not
+    /// declare but sees of the modules around it. A module that imports it gets
+    /// none of them from it.
+    pub captured: BTreeSet<Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -894,6 +898,9 @@ pub struct Spec {
     /// The infix symbols the module defines `LOCAL`: the modules extending it do
     /// not see those definitions.
     pub local_infix_symbols: BTreeSet<Arc<str>>,
+    /// The other names the module defines `LOCAL`, which the modules importing it
+    /// do not see either.
+    pub local_definitions: BTreeSet<Arc<str>>,
     /// The infix operators the module's own definitions are written as
     /// (`a \o b == ...`), without the symbols it was parsed as inheriting: an
     /// identifier of the same name (`o == 7`) does not define the operator.
