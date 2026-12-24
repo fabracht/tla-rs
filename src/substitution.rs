@@ -107,6 +107,9 @@ const LEVEL: &str = "$$";
 
 /// The number of binders that must be counted before a binder inside the one of `name`.
 pub(crate) fn level_inside(name: &str) -> usize {
+    if !name.contains('$') {
+        return 0;
+    }
     name.rsplit_once(LEVEL)
         .and_then(|(_, level)| level.parse::<usize>().ok())
         .map_or(0, |level| level + 1)
@@ -183,9 +186,19 @@ fn new_names(binders: &Binders, names: &[Arc<str>], inside: &[&Expr]) -> Option<
     }
 }
 
+/// Whether a module read so far has a `LET` that declares an instance, so that the specs
+/// without one are not searched for its uses at each call.
+static HAS_LET_INSTANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that a `LET` of a module declares an instance.
+pub(crate) fn declares_let_instance() {
+    HAS_LET_INSTANCE.store(true, std::sync::atomic::Ordering::Release);
+}
+
 /// Whether `expr` uses an instance a `LET` declares, also in the body of a `LET` operator.
 pub(crate) fn uses_let_instance(expr: &Expr) -> bool {
-    crate::eval::visit_subexpressions(expr, &crate::eval::names_let_instance)
+    HAS_LET_INSTANCE.load(std::sync::atomic::Ordering::Acquire)
+        && crate::eval::visit_subexpressions(expr, &crate::eval::names_let_instance)
 }
 
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
@@ -252,15 +265,9 @@ const CALL_LEVELS: usize = 1 << 31;
 pub(crate) fn applied(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     let level = subs
         .iter()
-        .map(|(_, argument)| argument)
-        .chain([body])
-        .flat_map(|expr| {
-            let mut names = crate::eval::names_in(expr);
-            names.append(&mut crate::eval::binder_names(expr));
-            names
-        })
-        .map(|name| level_inside(&name))
-        .fold(CALL_LEVELS, usize::max);
+        .map(|(_, argument)| crate::eval::highest_level_inside(argument))
+        .fold(crate::eval::highest_level_inside(body), usize::max)
+        .max(CALL_LEVELS);
     with_distinct_binders(&[], body, subs, level).1
 }
 

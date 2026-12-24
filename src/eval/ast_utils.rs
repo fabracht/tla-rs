@@ -947,6 +947,44 @@ pub(crate) fn names_in(expr: &Expr) -> BTreeSet<Arc<str>> {
     })
 }
 
+/// The highest [`crate::substitution::level_inside`] of a name in `expr`.
+pub(crate) fn highest_level_inside(expr: &Expr) -> usize {
+    let highest = std::cell::Cell::new(0);
+    visit_subexpressions(expr, &|part| {
+        visit_names(part, &|name| {
+            highest.set(highest.get().max(crate::substitution::level_inside(name)));
+        });
+        false
+    });
+    highest.get()
+}
+
+/// Calls `visit` with the names that `expr` itself uses or binds, those in its parts left
+/// out.
+pub(crate) fn visit_names(expr: &Expr, visit: &dyn Fn(&Arc<str>)) {
+    match expr {
+        Expr::Var(name)
+        | Expr::Prime(name)
+        | Expr::FnCall(name, _)
+        | Expr::Forall(name, ..)
+        | Expr::Exists(name, ..)
+        | Expr::Choose(name, ..)
+        | Expr::ChooseUnbounded(name, _)
+        | Expr::FnDef(name, ..)
+        | Expr::SetFilter(name, ..)
+        | Expr::SetMap(name, ..)
+        | Expr::CustomOp(name, ..) => visit(name),
+        Expr::Let(name, binding, _) => {
+            visit(name);
+            if let Some((params, _)) = parameterized_let_op(binding) {
+                params.iter().for_each(visit);
+            }
+        }
+        Expr::Unchanged(names) | Expr::Lambda(names, _) => names.iter().for_each(visit),
+        _ => {}
+    }
+}
+
 /// The names `collect` adds for each part of `expr`.
 fn collected_names(
     expr: &Expr,

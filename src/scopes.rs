@@ -7,14 +7,13 @@
 //! before the spec is evaluated ([`separate_names`], [`separate_instances`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::{Expr, FairnessConstraint, SafetyProperty, Spec};
 use crate::eval::{
-    Definitions, Fingerprint, ParameterizedInstances, ResolvedInstances, fingerprint_of,
-    let_definition, names_in, visit_subexpressions,
+    Definitions, Fingerprint, fingerprint_of, let_definition, names_in, visit_subexpressions,
 };
 use crate::substitution::{is_exchangeable, name_without_level, separated, uses_let_instance};
 
@@ -37,12 +36,12 @@ pub(crate) struct Separation {
 
 /// The names of a spec, and the first number to try for the next name made from each.
 struct UsedNames {
-    names: BTreeSet<Arc<str>>,
+    names: HashSet<Arc<str>>,
     next: BTreeMap<Arc<str>, usize>,
 }
 
 impl UsedNames {
-    fn of(names: BTreeSet<Arc<str>>) -> Rc<RefCell<Self>> {
+    fn of(names: HashSet<Arc<str>>) -> Rc<RefCell<Self>> {
         let next = BTreeMap::new();
         Rc::new(RefCell::new(Self { names, next }))
     }
@@ -89,9 +88,23 @@ impl Separation {
 
     fn applies_to(&self, params: &[Arc<str>], body: &Expr) -> bool {
         params.iter().any(|param| self.concerns(param))
-            || crate::eval::binder_names(body)
-                .iter()
-                .any(|name| self.concerns(name))
+            || visit_subexpressions(body, &|part| match part {
+                Expr::Forall(name, ..)
+                | Expr::Exists(name, ..)
+                | Expr::Choose(name, ..)
+                | Expr::ChooseUnbounded(name, _)
+                | Expr::FnDef(name, ..)
+                | Expr::SetFilter(name, ..)
+                | Expr::SetMap(name, ..) => self.concerns(name),
+                Expr::Lambda(params, _) => params.iter().any(|param| self.concerns(param)),
+                Expr::Let(name, binding, _) => {
+                    self.concerns(name)
+                        || let_definition(binding).is_some_and(|(params, _)| {
+                            params.iter().any(|param| self.concerns(param))
+                        })
+                }
+                _ => false,
+            })
     }
 
     fn operator(
@@ -169,7 +182,7 @@ fn visit_operators<'a>(spec: &'a Spec, visit: &mut dyn FnMut(&'a [Arc<str>], &'a
 /// What the binders and the `LET` definitions of some operators hold.
 #[derive(Default)]
 struct Bindings {
-    names: BTreeSet<Arc<str>>,
+    names: HashSet<Arc<str>>,
     /// The names the `LET` operators and functions read, those they are defined by, and those
     /// bound around a use of an instance a `LET` declares, which can read them.
     read_by_definitions: BTreeSet<Arc<str>>,
@@ -207,13 +220,19 @@ fn visit_binders(params: &[Arc<str>], body: &Expr, bound: &impl Fn(&[Arc<str>], 
 
 impl Bindings {
     fn add(&mut self, params: &[Arc<str>], body: &Expr) {
-        self.names.extend(params.iter().cloned());
-        self.names.extend(names_in(body));
-        self.names.extend(crate::eval::binder_names(body));
+        let names = RefCell::new(&mut self.names);
+        let count = |name: &Arc<str>| {
+            let mut names = names.borrow_mut();
+            if !names.contains(name) {
+                names.insert(name.clone());
+            }
+        };
+        params.iter().for_each(count);
         let read = RefCell::new(BTreeSet::new());
         let values = RefCell::new(Vec::new());
         let primed = RefCell::new(BTreeSet::new());
         visit_nodes(body, &|node| {
+            crate::eval::visit_names(node, &count);
             match node {
                 Expr::Prime(name) => {
                     primed.borrow_mut().insert(name.clone());
@@ -332,7 +351,7 @@ pub(crate) fn separate_names(spec: &mut Spec) {
     let mut shared = binders.shared();
     shared.extend(bindings.primed_values());
     let taken: BTreeSet<Arc<str>> = global_names(spec, &spec.definitions).cloned().collect();
-    let used = bindings.names.union(&taken).cloned().collect();
+    let used = bindings.names.iter().chain(&taken).cloned().collect();
     let separation = Rc::new(Separation {
         taken,
         shared,
@@ -389,11 +408,12 @@ pub(crate) fn separate_names(spec: &mut Spec) {
 /// a step primes: an operator passed to one of
 /// the instances is called inside its binders, and one passed to an instance's constant is
 /// given what its binders hold.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn separate_instances(
     spec: &Spec,
     definitions: &Definitions,
-    instances: &mut ResolvedInstances,
-    parameterized: &mut ParameterizedInstances,
+    instances: &mut crate::eval::ResolvedInstances,
+    parameterized: &mut crate::eval::ParameterizedInstances,
 ) {
     let mut bindings = Bindings::default();
     for (params, body) in definitions.values() {
@@ -409,7 +429,7 @@ pub(crate) fn separate_instances(
     let mut taken = bindings.reached_by_definitions();
     taken.extend(bindings.primed_values());
     taken.extend(global_names(spec, definitions).cloned());
-    let used = UsedNames::of(bindings.names.union(&taken).cloned().collect());
+    let used = UsedNames::of(bindings.names.iter().chain(&taken).cloned().collect());
     let of_instances = instances.values_mut().chain(
         parameterized
             .values_mut()

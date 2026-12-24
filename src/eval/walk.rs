@@ -1315,7 +1315,7 @@ fn arguments_of_call<'a>(
     env: &mut Env,
     (defs, body_defs): (&Definitions, &Definitions),
 ) -> Cow<'a, [Expr]> {
-    if !super::global_state::let_instances_loaded() {
+    if !args.iter().any(crate::substitution::uses_let_instance) {
         return Cow::Borrowed(args);
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {

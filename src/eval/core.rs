@@ -236,8 +236,7 @@ fn eval_substituted(
 /// binders of the operator called can take. `None` for an argument that uses none, that is
 /// an operator, that primes a variable or that has no value here.
 pub(crate) fn value_of_let_instance(arg: &Expr, env: &mut Env, defs: &Definitions) -> Option<Expr> {
-    let has_value = super::global_state::let_instances_loaded()
-        && crate::substitution::uses_let_instance(arg)
+    let has_value = crate::substitution::uses_let_instance(arg)
         && !super::ast_utils::is_operator_reference(arg, env, defs)
         && !super::ast_utils::contains_prime_ref(arg, defs);
     has_value
@@ -272,8 +271,7 @@ pub(crate) fn with_name_of_let_instance<T>(
     defs: &Definitions,
     evaluate: impl FnOnce(&mut Env) -> T,
 ) -> T {
-    let is_read =
-        super::global_state::let_instances_loaded() && crate::substitution::uses_let_instance(body);
+    let is_read = crate::substitution::uses_let_instance(body);
     let value = is_read.then(|| eval(binding, env, defs).ok()).flatten();
     let Some(value) = value else {
         return evaluate(env);

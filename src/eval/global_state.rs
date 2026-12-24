@@ -287,14 +287,6 @@ pub(crate) fn instances_loaded() -> bool {
         || PARAMETERIZED_INSTANCES.with(|instances| !instances.borrow().is_empty())
 }
 
-/// Whether the run has an instance that a `LET` declares.
-pub(crate) fn let_instances_loaded() -> bool {
-    let is_declared_by_let = |alias: &Arc<str>| crate::ast::is_let_instance_alias(alias);
-    RESOLVED_INSTANCES.with(|instances| instances.borrow().keys().any(is_declared_by_let))
-        || PARAMETERIZED_INSTANCES
-            .with(|instances| instances.borrow().keys().any(is_declared_by_let))
-}
-
 pub(crate) fn state_vars_in_scope() -> Option<Vec<Arc<str>>> {
     STATE_VARS.with(|cell| cell.borrow().clone())
 }

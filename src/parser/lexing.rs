@@ -205,6 +205,7 @@ impl Parser {
     pub(super) fn fresh_instance_alias(&mut self, name: &str) -> Arc<str> {
         let n = self.fresh_counter;
         self.fresh_counter += 1;
+        crate::substitution::declares_let_instance();
         let module = self.module_name.as_deref().unwrap_or_default();
         format!("{name}@{module}@{n}").into()
     }
