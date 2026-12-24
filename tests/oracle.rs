@@ -5704,26 +5704,38 @@ fn test_should_pass_use_after_unnamed_instance() {
     );
 }
 
-/// Of two modules that bring in the same name, by `EXTENDS` or an unnamed
-/// `INSTANCE`, the first counts, for operators and named instances alike, and
-/// each module's own definitions keep using its own, a named instance of the
-/// module before one of the same name that its `INSTANCE` brings in
-/// (`FirstImportWins`); so does
-/// a name around a nested module before its own `INSTANCE`
-/// (`AroundBeforeImport`). TLA+ gives a double definition no meaning, and SANY
-/// warns and keeps the first. A parameter of a named instance is not the
-/// definition of its name that a later `INSTANCE` brings in
-/// (`ParameterBeforeImport`).
+/// A module's own named instance comes before one of the same name that its
+/// `INSTANCE` brings in (`OwnInstanceFirst`), and a name around a nested module
+/// before the one of its own `INSTANCE` (`AroundBeforeImport`), as in SANY. A
+/// parameter of a named instance is not the definition of its name that a later
+/// `INSTANCE` brings in (`ParameterBeforeImport`).
 #[test]
-fn test_should_pass_first_of_two_imports_of_a_name() {
+fn test_should_pass_own_name_before_an_imported_one() {
     assert_fixtures_pass(
         "instance_order",
         &[
-            ("FirstImportWins", 3),
+            ("OwnInstanceFirst", 3),
             ("AroundBeforeImport", 3),
             ("ParameterBeforeImport", 3),
         ],
     );
+}
+
+/// A module that extends one of two modules defining the same name uses that
+/// definition, whatever else the root extends: TLC reports the violation, and
+/// the state count.
+#[test]
+fn test_same_name_in_two_imported_modules() {
+    assert_fixtures_pass("same_name_imports", &[("SameNameCopies", 1)]);
+    let path = "test_cases/should_violate/same_name_imports/SameNameViolated.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantViolation(counterexample, _) => {
+                assert_eq!(counterexample.trace.len(), 3, "inference={inference}")
+            }
+            other => panic!("inference={inference}: TLC reports a violation, got: {other:?}"),
+        }
+    }
 }
 
 /// A named instance declared in a module instanced without a name is in scope
