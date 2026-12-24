@@ -719,3 +719,41 @@ fn a_nested_instance_reads_the_parameter_of_its_own_call() {
         2,
     );
 }
+
+/// The outer of two calls of the same `LAMBDA`, whose instance reads `y`, still has its `y`
+/// after the inner one, which its argument makes, is done (TLC: 4 states).
+#[test]
+fn a_call_inside_another_leaves_what_the_instance_of_the_outer_one_reads() {
+    assert_states(
+        "CallInsideAnother",
+        "EXTENDS Naturals, SelfApplier\n\
+         I == INSTANCE SumOfCalls WITH z <- x, c <- (x + 2 * x) % 5\n\
+         Init == x \\in {0, 3}\n\
+         V == Bb(LAMBDA y : LET M == INSTANCE MapTwice WITH c <- [k \\in 0..4 |-> x][y]\n\
+                             IN M!Map(I!Pb, [p \\in 0..4 |-> y][x]))\n\
+         Next == x < 9 /\\ x' = 9 + V",
+        &[
+            (
+                "SelfApplier",
+                "EXTENDS Naturals\n\
+         VARIABLE x\n\
+         Bb(g(_)) == LET q[y \\in 0..4] == g([p \\in 0..4 |-> y][y]) IN q[g(g(1))]",
+            ),
+            (
+                "SumOfCalls",
+                "EXTENDS Naturals, FiniteSets\n\
+         VARIABLES z, c\n\
+         Pa(p(_)) == LET k[q \\in 0..4] == CHOOSE g \\in 0..4 : g = Cardinality({y \\in 0..3 : q = z}) IN k[p(z)]\n\
+         Pb(f) == Pa(LAMBDA g : (Pa(LAMBDA y : g) + (LET q[p \\in 0..4] == p IN q[c])) % 5)",
+            ),
+            (
+                "MapTwice",
+                "EXTENDS Naturals\n\
+         CONSTANT c\n\
+         Map(f(_), q) == LET y == f(q) IN f((y + c) % 5)",
+            ),
+        ],
+        BEHAVIOR,
+        4,
+    );
+}

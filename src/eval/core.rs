@@ -272,13 +272,16 @@ pub(crate) fn let_substituted<T>(
     let mut bound = Vec::new();
     for (name, binding) in read {
         if let Ok(value) = eval(&binding, env, defs) {
-            env.insert(name.clone(), value);
-            bound.push(name);
+            let shadowed = env.insert(name.clone(), value);
+            bound.push((name, shadowed));
         }
     }
     let result = evaluate(&body, env);
-    for name in &bound {
-        env.remove(name);
+    for (name, shadowed) in bound.into_iter().rev() {
+        match shadowed {
+            Some(value) => env.insert(name, value),
+            None => env.remove(&name),
+        };
     }
     result
 }
