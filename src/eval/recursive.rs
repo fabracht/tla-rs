@@ -547,7 +547,7 @@ fn eval_with_memo_inner(
                 local_defs.insert(var.clone(), (vec![], Arc::new((**binding).clone())));
                 return eval_with_memo(body, env, &local_defs, function);
             }
-            if crate::substitution::uses_let_instance(body) {
+            if crate::substitution::is_read_by_instance(var, body) {
                 return super::core::let_substituted(var, binding, body, env, defs, |body, env| {
                     eval_with_memo(body, env, defs, function)
                 });

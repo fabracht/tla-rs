@@ -5,18 +5,25 @@
 //! belongs to the text that binds it. The two agree as long as no binder has the name of
 //! something that an operator called inside it reads, so such a binder gets another name
 //! before the spec is evaluated ([`separate_names`], [`separate_instances`]).
+//!
+//! The `WITH` expressions of an instance that a `LET` declares are kept apart from the text
+//! around it. Before a definition is used anywhere, each binder they can read gets a name that
+//! nothing else has, in the text and in them ([`own_instance_scopes`]), so that it still means
+//! that binder after other modules' expressions are substituted next to it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ast::{Expr, FairnessConstraint, SafetyProperty, Spec};
+use crate::ast::{Expr, FairnessConstraint, InstanceDecl, SafetyProperty, Spec};
 use crate::eval::{
-    Definitions, Fingerprint, fingerprint_of, let_definition, names_in, visit_subexpressions,
+    Definitions, Fingerprint, fingerprint_of, let_definition, mentions, names_in,
+    names_let_instance, visit_subexpressions,
 };
 use crate::substitution::{
-    SharedDefinitions, is_exchangeable, name_without_level, separated, uses_let_instance,
+    SharedDefinitions, instance_without_renames, is_exchangeable, is_owned, name_without_level,
+    names_given_to_instance, owned_name, owning, separated,
 };
 
 /// The fingerprints of the `LET`s, quantifiers, conjunctions and disjunctions of one text, by
@@ -28,12 +35,19 @@ struct Texts(HashMap<*const Expr, Fingerprint>);
 impl Texts {
     /// Of the text `expr`, which must outlive the use of the result.
     fn of(expr: &Expr) -> Self {
-        let mut texts = Self::default();
-        texts.add(expr);
-        texts
+        let texts = RefCell::new(Self::default());
+        visit_nodes(expr, &|part| {
+            if parts_of(part).is_some() {
+                texts.borrow_mut().add(part);
+            }
+        });
+        texts.into_inner()
     }
 
     fn add(&mut self, expr: &Expr) -> Fingerprint {
+        if let Some(fingerprint) = self.0.get(&std::ptr::from_ref(expr)) {
+            return *fingerprint;
+        }
         let fingerprint = match parts_of(expr) {
             Some((name, parts)) => {
                 combined(expr, name, parts.into_iter().map(|part| self.add(part)))
@@ -133,7 +147,9 @@ impl Separation {
     }
 
     fn concerns(&self, name: &Arc<str>) -> bool {
-        is_exchangeable(name) && (self.taken.contains(name) || self.shared.contains(name))
+        is_exchangeable(name)
+            && !is_owned(name)
+            && (self.taken.contains(name) || self.shared.contains(name))
     }
 
     /// The names of the binders `names`, which are around `inside`.
@@ -216,6 +232,153 @@ impl Separation {
     }
 }
 
+/// The names bound around the instances that the `LET`s of one definition declare. The `WITH`
+/// expressions of such an instance are kept apart from the text, where nothing tells whose
+/// name they read, so each binder they can read gets a name that no other text of the run has.
+pub(crate) struct InstanceScopes {
+    module: Arc<str>,
+    declared: Vec<InstanceDecl>,
+    given: RefCell<GivenNames>,
+    next: Cell<usize>,
+    read: RefCell<BTreeMap<Arc<str>, ReadNames>>,
+}
+
+/// What an instance reads instead of each name; `None` for a name that several binders around
+/// its uses have, none of which is around its declaration.
+type ReadNames = BTreeMap<Arc<str>, Option<Arc<str>>>;
+
+impl InstanceScopes {
+    /// The new names of the binders `names`, which are around `inside`.
+    pub(crate) fn names(&self, names: &[Arc<str>], inside: &[&Expr]) -> Vec<Arc<str>> {
+        let used: BTreeSet<Arc<str>> = inside.iter().flat_map(|expr| let_instances(expr)).collect();
+        let name = |name: &Arc<str>| {
+            let is_read = is_exchangeable(name)
+                && !is_owned(name)
+                && used.iter().any(|alias| self.can_read(alias, name));
+            match is_read {
+                true => self.owned(name, inside),
+                false => name.clone(),
+            }
+        };
+        names.iter().map(name).collect()
+    }
+
+    fn owned(&self, name: &Arc<str>, inside: &[&Expr]) -> Arc<str> {
+        let around = inside.iter().map(fingerprint_of).collect();
+        self.given
+            .borrow_mut()
+            .entry((name.clone(), around))
+            .or_insert_with(|| {
+                let number = self.next.replace(self.next.get() + 1);
+                owned_name(name, &self.module, number)
+            })
+            .clone()
+    }
+
+    /// Whether the instance `alias` can read a `name` bound around it: a `WITH` expression
+    /// has it, or its module can declare it and no `WITH` expression is for it, or `alias` is
+    /// that of a copy that was given the name.
+    fn can_read(&self, alias: &str, name: &Arc<str>) -> bool {
+        let base = instance_without_renames(alias);
+        let is_of = |instance: &&InstanceDecl| instance.alias.as_deref() == Some(base);
+        let is_given = names_given_to_instance(alias).any(|given| given == &**name);
+        is_given
+            || self.declared.iter().find(is_of).is_some_and(|instance| {
+                let withs = &instance.substitutions;
+                !instance.params.contains(name)
+                    && (withs.iter().all(|(target, _)| target != name)
+                        || withs.iter().any(|(_, with)| {
+                            mentions(with, name)
+                                || let_instances(with)
+                                    .iter()
+                                    .any(|other| self.can_read(other, name))
+                        }))
+            })
+    }
+
+    /// Notes that a use of the instance `alias` is where `subs` give names.
+    pub(crate) fn read_by(&self, alias: &str, subs: &[(Arc<str>, Expr)]) {
+        let mut read = self.read.borrow_mut();
+        for (from, to) in subs {
+            if let Expr::Var(to) = to
+                && is_owned(to)
+                && self.can_read(alias, from)
+            {
+                read.entry(alias.into())
+                    .or_default()
+                    .entry(from.clone())
+                    .and_modify(|noted| *noted = noted.take().filter(|noted| noted == to))
+                    .or_insert_with(|| Some(to.clone()));
+            }
+        }
+    }
+
+    fn renames(&self, alias: &str) -> Vec<(Arc<str>, Expr)> {
+        let read = self.read.borrow();
+        let renames = read.get(alias).into_iter().flatten();
+        renames
+            .filter_map(|(from, to)| Some((from.clone(), Expr::Var(to.clone()?))))
+            .collect()
+    }
+}
+
+/// The instances of `LET`s that `expr` uses.
+fn let_instances(expr: &Expr) -> BTreeSet<Arc<str>> {
+    let used = RefCell::new(BTreeSet::new());
+    visit_nodes(expr, &|part| {
+        if let Expr::Var(alias) | Expr::FnCall(alias, _) = part
+            && names_let_instance(part)
+        {
+            used.borrow_mut().insert(alias.clone());
+        }
+        if let Expr::QualifiedCall(instance, ..) = part
+            && let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref()
+            && names_let_instance(instance)
+        {
+            used.borrow_mut().insert(alias.clone());
+        }
+    });
+    used.into_inner()
+}
+
+/// The operator `params` `body` of `module` and `declared`, the instances its `LET`s declare,
+/// with a name of its own for each binder that one of these can read. `next` is the number of
+/// the next such name.
+pub(crate) fn own_instance_scopes(
+    module: &Arc<str>,
+    next: usize,
+    (params, body): (&[Arc<str>], &Expr),
+    declared: &[InstanceDecl],
+) -> (Vec<Arc<str>>, Expr, Vec<InstanceDecl>, usize) {
+    let scopes = Rc::new(InstanceScopes {
+        module: module.clone(),
+        declared: declared.to_vec(),
+        given: RefCell::default(),
+        next: Cell::new(next),
+        read: RefCell::default(),
+    });
+    let (params, body) = owning(params, body, &[], &scopes);
+    let mut instances = declared.to_vec();
+    for instance in instances.iter_mut().rev() {
+        let renames = instance
+            .alias
+            .iter()
+            .flat_map(|alias| scopes.renames(alias));
+        let renames: Vec<(Arc<str>, Expr)> = renames.collect();
+        let is_written = |name: &Arc<str>| instance.substitutions.iter().any(|(to, _)| to == name);
+        let implicit: Vec<(Arc<str>, Expr)> = renames
+            .iter()
+            .filter(|(from, _)| !is_written(from))
+            .cloned()
+            .collect();
+        for (_, with) in &mut instance.substitutions {
+            *with = owning(&[], with, &renames, &scopes).1;
+        }
+        instance.substitutions.extend(implicit);
+    }
+    (params, body, instances, scopes.next.get())
+}
+
 /// Calls `visit` with `expr` and each part of it, as written.
 fn visit_nodes(expr: &Expr, visit: &dyn Fn(&Expr)) {
     visit_subexpressions(expr, &|part| {
@@ -271,8 +434,7 @@ struct Bindings {
     /// the root are in the definitions of the run too.
     added: HashSet<*const Expr>,
     names: HashSet<Arc<str>>,
-    /// The names the `LET` operators and functions read, those they are defined by, and those
-    /// bound around a use of an instance a `LET` declares, which can read them.
+    /// The names the `LET` operators and functions read, and those they are defined by.
     read_by_definitions: BTreeSet<Arc<str>>,
     /// The names each `LET` value reads.
     values: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
@@ -345,13 +507,6 @@ impl Bindings {
                 }
             }
         });
-        if uses_let_instance(body) {
-            visit_binders(params, body, &|names, inside| {
-                if inside.iter().any(|expr| uses_let_instance(expr)) {
-                    read.borrow_mut().extend(names.iter().cloned());
-                }
-            });
-        }
         self.primed.append(&mut primed.into_inner());
         self.read_by_definitions.append(&mut read.into_inner());
         for (name, mut names) in values.into_inner() {
@@ -526,7 +681,7 @@ pub(crate) fn separate_instances(
     let of_instances = instances.values_mut().chain(
         parameterized
             .values_mut()
-            .map(|instance| &mut instance.module_defs),
+            .map(|instance| &mut Arc::make_mut(instance).module_defs),
     );
     for instance in of_instances {
         let separation = Rc::new(Separation {

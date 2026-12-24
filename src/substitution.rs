@@ -63,6 +63,9 @@ enum Binders {
     },
     /// Each by the name the separation gives for it.
     Separate(std::rc::Rc<crate::scopes::Separation>),
+    /// Each that an instance a `LET` of the definition declares can read by the name of its
+    /// own that the scopes give.
+    Owned(std::rc::Rc<crate::scopes::InstanceScopes>),
 }
 
 /// How [`names_for`] names binders. `is_run` during the evaluation, when the instances of the
@@ -125,6 +128,21 @@ pub(crate) fn name_at_level(name: &str, level: usize) -> Arc<str> {
     format!("{name}{LEVEL}{level}").into()
 }
 
+/// What tells the name of a binder that a `LET` instance can read from every other name of the
+/// run, before the module and a number.
+const OWNED: &str = "$_";
+
+/// The name of the binder `name` of the module `module` that no other has: the `number`th.
+pub(crate) fn owned_name(name: &str, module: &str, number: usize) -> Arc<str> {
+    format!("{name}{OWNED}{module}_{number}").into()
+}
+
+/// Whether `name` is one [`owned_name`] gives, or one made from it for a call: a name that
+/// means the same binder in every text, also in one that an instance brings from elsewhere.
+pub(crate) fn is_owned(name: &str) -> bool {
+    name.contains(OWNED)
+}
+
 /// Whether the name of a binder is one a module writes, which can be exchanged for
 /// another, rather than one the parser or an instance gives a meaning.
 pub(crate) fn is_exchangeable(name: &str) -> bool {
@@ -165,6 +183,7 @@ fn new_names(binders: &Binders, names: &[Arc<str>], inside: &[&Expr]) -> Option<
                 .collect(),
         ),
         Binders::Separate(separation) => Some(separation.names(names, inside)),
+        Binders::Owned(scopes) => Some(scopes.names(names, inside)),
     }
 }
 
@@ -190,14 +209,14 @@ pub(crate) fn uses_let_instance(expr: &Expr) -> bool {
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
 fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
     let enter = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
-        Binders::Kept | Binders::Separate(_) => {}
+        Binders::Kept | Binders::Separate(_) | Binders::Owned(_) => {}
         Binders::Distinct(level) => *level += names.len(),
         Binders::Written { around, .. } => {
             around.extend(names.iter().cloned().zip(new.iter().cloned()));
         }
     };
     let leave = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
-        Binders::Kept | Binders::Separate(_) => {}
+        Binders::Kept | Binders::Separate(_) | Binders::Owned(_) => {}
         Binders::Distinct(level) => *level -= names.len(),
         Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
     };
@@ -263,13 +282,15 @@ pub(crate) fn called(body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Expr, Vec<(Arc<
         .map(|(_, argument)| crate::eval::highest_level_inside(argument))
         .fold(crate::eval::highest_level_inside(body), usize::max)
         .max(CALL_LEVELS);
-    if names_instance(body) || !uses_let_instance(body) {
+    let is_read = |(param, _): &(Arc<str>, Expr)| is_read_by_instance(param, body);
+    if names_instance(body) || !subs.iter().any(is_read) {
         return (with_distinct_binders(&[], body, subs, level).1, Vec::new());
     }
     let read: Vec<(Arc<str>, Arc<str>, Expr)> = subs
         .iter()
         .filter(|(param, argument)| {
             !matches!(argument, Expr::Lambda(..) | Expr::Var(_))
+                && is_read_by_instance(param, body)
                 && crate::eval::let_instance_reads(body, param)
         })
         .enumerate()
@@ -308,22 +329,27 @@ const RENAMED: &str = "@=";
 
 /// The alias of the instance `alias` a `LET` declares when `subs` are applied around its use:
 /// its `WITH` expressions, which are apart from the text, read the names around the `LET`, so
-/// for a name that a binder there got instead of another, it is that of a copy that reads the
-/// new one, and during the evaluation also for a parameter that stands for another name. The
-/// copy is made at once if the instance is loaded, and otherwise with it
-/// ([`load_renamed_instances`]).
+/// for a binder of [`owned_name`] that gets another name, it is that of a copy that reads the
+/// new one. Any other name in the text of the instance can come from a module around it, and
+/// is not the one `subs` replace, unless an earlier renaming of the use gave it. The copy is
+/// made at once if the instance is loaded, and otherwise with it ([`load_renamed_instances`]).
 fn renamed_instance(alias: &Arc<str>, subs: &[(Arc<str>, Expr)]) -> Arc<str> {
+    let scopes = NAMING.with(|cell| match &cell.borrow().binders {
+        Binders::Owned(scopes) => Some(scopes.clone()),
+        _ => None,
+    });
+    if let Some(scopes) = scopes {
+        scopes.read_by(instance_without_renames(alias), subs);
+    }
+    let is_given = |name: &Arc<str>| names_given_to_instance(alias).any(|given| given == &**name);
     let is_run = NAMING.with(|cell| cell.borrow().is_run);
-    let is_renaming = |from: &Arc<str>, to: &Arc<str>| {
-        name_as_written(from) == name_as_written(to)
-            || is_run && crate::eval::instance_reads(alias, from)
-    };
     let renames: Vec<(&Arc<str>, &Arc<str>)> = subs
         .iter()
         .filter_map(|(from, to)| match to {
-            Expr::Var(to) if to != from && is_renaming(from, to) => Some((from, to)),
+            Expr::Var(to) if to != from && (is_owned(from) || is_given(from)) => Some((from, to)),
             _ => None,
         })
+        .filter(|(from, _)| !is_run || crate::eval::instance_reads(alias, from))
         .collect();
     if renames.is_empty() {
         return alias.clone();
@@ -344,6 +370,9 @@ fn renamed_instance(alias: &Arc<str>, subs: &[(Arc<str>, Expr)]) -> Arc<str> {
     if all.is_empty() {
         return base.into();
     }
+    if !all.values().all(|to| is_owned(to)) {
+        READS_OTHER_NAMES.store(true, std::sync::atomic::Ordering::Release);
+    }
     let written: Vec<String> = all
         .iter()
         .map(|(from, to)| format!("{from}={to}"))
@@ -351,6 +380,18 @@ fn renamed_instance(alias: &Arc<str>, subs: &[(Arc<str>, Expr)]) -> Arc<str> {
     let copy: Arc<str> = format!("{base}{RENAMED}{}", written.join(",")).into();
     load_renamed_instance(&copy);
     copy
+}
+
+/// Whether a copy of a `LET` instance reads a name that is not one of [`owned_name`].
+static READS_OTHER_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an instance a `LET` declares that `body` uses can read `name`, one bound around
+/// `body`, so that it needs the name and not only its value in `body`.
+pub(crate) fn is_read_by_instance(name: &str, body: &Expr) -> bool {
+    has_let_instance()
+        && (is_owned(name)
+            || READS_OTHER_NAMES.load(std::sync::atomic::Ordering::Acquire)
+                && uses_let_instance(body))
 }
 
 /// `name` without what tells it apart from others written the same.
@@ -421,11 +462,11 @@ pub(crate) fn instance_or_copy<'a>(
 /// [`instance_or_copy`] for an instance with parameters.
 pub(crate) fn template_or_copy<'a>(
     alias: &Arc<str>,
-    templates: impl Fn(&str) -> Option<&'a crate::eval::ParameterizedInstance>,
-) -> Option<crate::eval::ParameterizedInstance> {
+    templates: impl Fn(&str) -> Option<&'a Arc<crate::eval::ParameterizedInstance>>,
+) -> Option<Arc<crate::eval::ParameterizedInstance>> {
     match alias.split_once(RENAMED) {
         None => templates(alias).cloned(),
-        Some((base, _)) => templates(base).map(|found| renamed_template(alias, found.clone())),
+        Some((base, _)) => templates(base).map(|found| Arc::new(renamed_template(alias, found))),
     }
 }
 
@@ -433,14 +474,19 @@ pub(crate) fn template_or_copy<'a>(
 /// too, not under the names they are for.
 fn renamed_template(
     copy: &Arc<str>,
-    mut instance: crate::eval::ParameterizedInstance,
+    instance: &crate::eval::ParameterizedInstance,
 ) -> crate::eval::ParameterizedInstance {
-    instance.module_defs = renamed_definitions(copy, &instance.params, &instance.module_defs);
     let renames = instance_name_renames(copy, &instance.params);
-    for (_, with) in &mut instance.substitutions {
-        *with = naming_as(COPYING, || substitute_expr(with, &renames));
+    let renamed = |(target, with): &(Arc<str>, Expr)| {
+        let with = naming_as(COPYING, || substitute_expr(with, &renames));
+        (target.clone(), with)
+    };
+    crate::eval::ParameterizedInstance {
+        params: instance.params.clone(),
+        module_defs: renamed_definitions(copy, &instance.params, &instance.module_defs),
+        substitutions: instance.substitutions.iter().map(renamed).collect(),
+        abstraction: instance.abstraction.clone(),
     }
-    instance
 }
 
 const COPYING: Naming = Naming {
@@ -478,7 +524,9 @@ fn renamed_definitions(
             .filter(|name| name.starts_with(&*prefix))
             .map(|name| (name.clone(), Expr::Var(key(name)))),
     );
-    let renamed = naming_as(COPYING, || apply_substitutions(definitions, &renames));
+    let renamed = naming_as(COPYING, || {
+        apply_shared_substitutions(definitions, &renames)
+    });
     renamed
         .into_iter()
         .map(|(name, definition)| (key(&name), definition))
@@ -490,7 +538,8 @@ fn renamed_definitions(
 /// a `LET` around the result binds to its argument. A `body` that is itself an instance, the
 /// `L(x)` of `L(x)!Op`, is no value and gets no `LET`.
 fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
-    if names_instance(body) || !uses_let_instance(body) {
+    let is_read = |(param, _): &(Arc<str>, Expr)| is_read_by_instance(param, body);
+    if names_instance(body) || !subs.iter().any(is_read) {
         return substitute_expr(body, subs);
     }
     if NAMING.with(|cell| cell.borrow().is_run) {
@@ -533,6 +582,19 @@ fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 /// Whether `expr` is an instance a `LET` declares, and not a use of one.
 fn names_instance(expr: &Expr) -> bool {
     matches!(expr, Expr::Var(_) | Expr::FnCall(..)) && crate::eval::names_let_instance(expr)
+}
+
+/// The operator `params` `body` with the names `scopes` gives its parameters, binders and
+/// `LET` operators and with `subs`, while `scopes` notes those its `LET` instances read.
+pub(crate) fn owning(
+    params: &[Arc<str>],
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+    scopes: &std::rc::Rc<crate::scopes::InstanceScopes>,
+) -> (Vec<Arc<str>>, Expr) {
+    naming_binders(Binders::Owned(scopes.clone()), || {
+        substitute_operator(params, body, subs)
+    })
 }
 
 /// The operator `params` `body` with the names `separation` gives its parameters, binders
@@ -636,10 +698,10 @@ fn defined_with(name: &Arc<str>, expr: &Expr) -> Vec<Arc<str>> {
     let Some((_, id)) = name.rsplit_once(FORWARD) else {
         return names;
     };
-    let id = name_without_level(id);
+    let id = name_as_written(id);
     let mut rest = expr;
     while let Expr::Let(other, _, body) = rest {
-        let same = |(_, other): (&str, &str)| name_without_level(other) == id;
+        let same = |(_, other): (&str, &str)| name_as_written(other) == id;
         if other.rsplit_once(FORWARD).is_some_and(same) {
             if names.contains(other) {
                 break;
@@ -759,6 +821,21 @@ pub(crate) type SharedDefinitions =
     std::collections::HashMap<*const Expr, (Arc<Expr>, (Vec<Arc<str>>, Arc<Expr>))>;
 
 pub fn apply_substitutions(module_defs: &Definitions, subs: &[(Arc<str>, Expr)]) -> Definitions {
+    module_defs
+        .iter()
+        .map(|(name, (params, body))| {
+            let (params, body) = substitute_operator(params, body, subs);
+            (name.clone(), (params, Arc::new(body)))
+        })
+        .collect()
+}
+
+/// [`apply_substitutions`] for definitions that are there under two names, which share what
+/// their body becomes.
+pub(crate) fn apply_shared_substitutions(
+    module_defs: &Definitions,
+    subs: &[(Arc<str>, Expr)],
+) -> Definitions {
     let mut substituted = SharedDefinitions::new();
     let mut result = BTreeMap::new();
     for (name, (params, body)) in module_defs {
@@ -771,6 +848,9 @@ pub fn apply_substitutions(module_defs: &Definitions, subs: &[(Arc<str>, Expr)])
     result
 }
 
+/// [`apply_substitutions`] or [`apply_shared_substitutions`].
+pub type Substitute = fn(&Definitions, &[(Arc<str>, Expr)]) -> Definitions;
+
 /// [`apply_substitutions`] for the definitions of an instance, which `ENABLED`
 /// and fairness in them see through `abstraction` when the instance has one, and
 /// with the abstract copies of every definition when they hold one.
@@ -778,6 +858,7 @@ pub fn apply_instance_substitutions(
     module_defs: &Definitions,
     subs: &[(Arc<str>, Expr)],
     abstraction: Option<&InstanceAbstraction>,
+    apply: Substitute,
 ) -> Definitions {
     let abstraction = abstraction.filter(|abstraction| {
         module_defs
@@ -785,9 +866,9 @@ pub fn apply_instance_substitutions(
             .any(|(_, body)| abstraction.applies_to(body))
     });
     let Some(abstraction) = abstraction else {
-        return apply_substitutions(module_defs, subs);
+        return apply(module_defs, subs);
     };
-    let mut result = abstraction.substituting(|| apply_substitutions(module_defs, subs));
+    let mut result = abstraction.substituting(|| apply(module_defs, subs));
     for (name, (params, body)) in module_defs {
         let (params, body) = abstraction.abstract_operator(params, body, subs);
         result.insert(

@@ -36,7 +36,9 @@ use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
 use crate::intern::primed_name;
-use crate::substitution::{angle_action_step, applied, called, substitute_expr, uses_let_instance};
+use crate::substitution::{
+    angle_action_step, applied, is_read_by_instance, substitute_expr, uses_let_instance,
+};
 
 thread_local! {
     static USE_INFERENCE_ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -489,7 +491,9 @@ fn walk_inner(
                 let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
-                let bound = match uses_let_instance(body) || args.iter().any(uses_let_instance) {
+                let bound = match params.iter().any(|param| is_read_by_instance(param, body))
+                    || args.iter().any(uses_let_instance)
+                {
                     true => applied(body, &subs),
                     false => substitute_expr(body, &subs),
                 };
@@ -521,23 +525,19 @@ fn walk_inner(
                 if ctx.satisfied(run) {
                     break;
                 }
-                let shadowed = env.insert(var.clone(), val);
-                run.journal.push((var.clone(), shadowed));
-                let r = walk(body, cont, env, ctx, run);
-                let (name, prev) = run.journal.pop().expect("journal balanced");
-                restore(env, &name, prev);
-                r?;
+                walk_with_value(var, val, body, cont, env, ctx, run)?;
             }
             Ok(())
         }
 
         Expr::Forall(var, domain, body) => {
             let dom = eval_set_within_bound(domain, env, ctx.defs)?;
+            let is_read = is_read_by_instance(var, body);
             let items: Vec<Expr> = dom
                 .into_iter()
                 .map(|val| {
                     let subs = [(var.clone(), Expr::Lit(val))];
-                    match uses_let_instance(body) {
+                    match is_read {
                         true => applied(body, &subs),
                         false => substitute_expr(body, &subs),
                     }
@@ -599,16 +599,11 @@ fn walk_inner(
                 run.local_operators.pop();
                 return walked;
             }
-            if uses_let_instance(body)
+            if is_read_by_instance(name, body)
                 && !super::ast_utils::is_operator_reference(binding, env, ctx.defs)
                 && let Ok(value) = eval(binding, env, ctx.defs)
             {
-                let (body, read) = called(body, &[(name.clone(), Expr::Lit(value))]);
-                let bound = read.into_iter().fold(body, |body, (name, value)| {
-                    let value = Expr::SetEnum(vec![value]);
-                    Expr::Exists(name, Box::new(value), Box::new(body))
-                });
-                return walk(&bound, cont, env, ctx, run);
+                return walk_with_value(name, value, body, cont, env, ctx, run);
             }
             let bound = substitute_expr(body, &[(name.clone(), (**binding).clone())]);
             walk(&bound, cont, env, ctx, run)
@@ -620,6 +615,24 @@ fn walk_inner(
 
         _ => walk_bool(node, cont, env, ctx, run),
     }
+}
+
+/// `body` walked with `name` bound to `value`.
+fn walk_with_value(
+    name: &Arc<str>,
+    value: Value,
+    body: &Expr,
+    cont: &Cont<'_>,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<()> {
+    let shadowed = env.insert(name.clone(), value);
+    run.journal.push((name.clone(), shadowed));
+    let walked = walk(body, cont, env, ctx, run);
+    let (name, previous) = run.journal.pop().expect("journal balanced");
+    restore(env, &name, previous);
+    walked
 }
 
 /// Whether every state variable of the phase is bound as a whole on this
@@ -1247,7 +1260,10 @@ fn walk_qualified_call(
             || uses_local_operator(arg, run)
             || uses_let_instance(arg)
     });
-    let bound_body = match carries_names || uses_let_instance(&body) {
+    let is_read = subs
+        .iter()
+        .any(|(param, _)| is_read_by_instance(param, &body));
+    let bound_body = match carries_names || is_read {
         true => applied(&body, &subs),
         false => substitute_expr(&body, &subs),
     };

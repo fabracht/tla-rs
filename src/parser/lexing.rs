@@ -26,6 +26,8 @@ pub struct Parser {
     pub(super) specification_names: Vec<(Arc<str>, crate::span::Span)>,
     pub(super) warnings: Vec<Spanned<String>>,
     pub(super) fresh_counter: u64,
+    /// How many binders have a name of [`Self::own_scopes`].
+    pub(super) owned_names: usize,
     /// The source text with its precomputed line-start index, so `line_of` and
     /// `column_of` resolve a byte offset by binary search instead of rescanning
     /// from the start on every token — the difference between O(n) and O(n²)
@@ -165,6 +167,7 @@ impl Parser {
             specification_names: Vec::new(),
             warnings: Vec::new(),
             fresh_counter: 0,
+            owned_names: 0,
             let_scope: Vec::new(),
             named_levels: std::cell::Cell::new(0),
             let_instances: Vec::new(),

@@ -124,14 +124,14 @@ impl EvalError {
         if let Some(held) = super::global_state::deferred_error(name.trim_end_matches('\'')) {
             return held;
         }
-        let written = crate::substitution::name_without_level(&name);
+        let written = crate::ast::written_name(&name);
         let candidates: Vec<&str> = env
             .keys()
             .chain(defs.keys())
             .filter(|candidate| {
                 !crate::substitution::InstanceAbstraction::is_fresh_variable(candidate)
             })
-            .map(|candidate| crate::substitution::name_without_level(candidate))
+            .map(|candidate| crate::ast::written_name(candidate))
             .filter(|candidate| *candidate != written)
             .collect();
         let suggestion = find_similar(written, candidates.into_iter(), 2)

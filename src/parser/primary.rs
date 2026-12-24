@@ -1031,6 +1031,7 @@ impl Parser {
     }
 
     pub(super) fn parse_lambda(&mut self) -> Result<Expr> {
+        let declared = self.instances.len();
         let mut params = vec![self.expect_ident()?];
         while *self.peek() == Token::Comma {
             self.advance();
@@ -1038,6 +1039,7 @@ impl Parser {
         }
         self.expect(Token::Colon)?;
         let body = self.parse_expr()?;
+        let (params, body) = self.own_scopes(params, body, declared);
         Ok(Expr::Lambda(params, Box::new(body)))
     }
 

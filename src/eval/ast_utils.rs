@@ -897,12 +897,11 @@ pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
 }
 
 /// Whether the instance `alias` of the run, one a `LET` declares, reads `name` where it is
-/// used, through its `WITH` expressions, which its definitions hold. One that uses another
-/// such instance counts as reading it.
+/// used, through its `WITH` expressions, which its definitions hold, or through another such
+/// instance that they use.
 pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
     use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
-    let reads =
-        |text: &Expr| mentions(text, name) || visit_subexpressions(text, &names_let_instance);
+    let reads = |text: &Expr| mentions(text, name) || let_instance_reads(text, name);
     let defines_read = |definitions: &Definitions| {
         definitions
             .values()

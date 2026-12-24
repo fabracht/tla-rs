@@ -34,7 +34,7 @@ pub struct ParameterizedInstance {
     pub abstraction: Option<crate::substitution::InstanceAbstraction>,
 }
 
-pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
+pub type ParameterizedInstances = BTreeMap<Arc<str>, Arc<ParameterizedInstance>>;
 
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::eval_with_context;
@@ -175,7 +175,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
     param_inst: &ParameterizedInstance,
     inst_arg_exprs: Vec<Expr>,
 ) -> Definitions {
-    use crate::substitution::{apply_instance_substitutions, substitute_expr};
+    use crate::substitution::{apply_instance_substitutions, apply_substitutions, substitute_expr};
 
     let param_subs: Vec<(Arc<str>, Expr)> = param_inst
         .params
@@ -196,6 +196,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
         &param_inst.module_defs,
         &all_subs,
         param_inst.abstraction.as_ref(),
+        apply_substitutions,
     )
 }
 

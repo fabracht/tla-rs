@@ -18,7 +18,7 @@ enum Definition {
     },
     Infix {
         symbol: Arc<str>,
-        rhs: Arc<str>,
+        params: Vec<Arc<str>>,
         body: Expr,
     },
     Instance(InstanceDecl),
@@ -130,7 +130,9 @@ impl Parser {
                         _ => None,
                     };
                     let (line, column) = self.source.line_col(self.current_span().start);
+                    let declared = self.instances.len();
                     let expr = self.parse_expr()?;
+                    let (_, expr) = self.own_scopes(Vec::new(), expr, declared);
                     if let Some(name) = named
                         && !self.constants.contains(&name)
                         && !self.variables.contains(&name)
@@ -159,11 +161,13 @@ impl Parser {
                         let start = self.pos;
                         let warnings = self.warnings.len();
                         let integer_slash = self.integer_slash;
+                        let declared = self.instances.len();
                         match self.parse_expr() {
                             Ok(expr)
                                 if self.at_unit_start()
                                     || matches!(self.peek(), Token::Ident(word) if word.as_ref() == "PROOF") =>
                             {
+                                let (_, expr) = self.own_scopes(Vec::new(), expr, declared);
                                 self.theorem_names.insert(name.clone());
                                 self.definitions.insert(name, expr);
                                 if !self.at_unit_start() {
@@ -231,8 +235,11 @@ impl Parser {
                         _ => None,
                     };
                     let column = self.column_of(name_span.start);
+                    let declared = self.instances.len();
                     let definition = match &infix {
-                        Some((symbol, _)) => self.parse_infix_definition(symbol.clone(), column),
+                        Some((symbol, _)) => {
+                            self.parse_infix_definition(name.clone(), symbol.clone(), column)
+                        }
                         None => self.parse_definition(&name, column),
                     };
                     let definition = match definition {
@@ -242,6 +249,7 @@ impl Parser {
                             self.recover_definition(&name, name_pos, name_span, infix, error)
                         }
                     };
+                    let definition = self.owning_scopes(definition, declared);
                     if self.theorem_names.remove(&name) {
                         self.definitions.remove(&name);
                     }
@@ -250,10 +258,14 @@ impl Parser {
                         self.slash_defined = true;
                     }
                     match definition {
-                        Definition::Infix { symbol, rhs, body } => {
+                        Definition::Infix {
+                            symbol,
+                            params,
+                            body,
+                        } => {
                             self.user_infix_ops.insert(symbol.clone());
                             self.defined_infix_ops.insert(symbol.clone());
-                            self.fn_definitions.insert(symbol, (vec![name, rhs], body));
+                            self.fn_definitions.insert(symbol, (params, body));
                         }
                         Definition::Instance(inst) => self.instances.push(inst),
                         Definition::Function(body) => {
@@ -468,12 +480,84 @@ impl Parser {
         }
     }
 
-    fn parse_infix_definition(&mut self, symbol: Arc<str>, column: u32) -> Result<Definition> {
+    fn parse_infix_definition(
+        &mut self,
+        lhs: Arc<str>,
+        symbol: Arc<str>,
+        column: u32,
+    ) -> Result<Definition> {
         self.advance();
         let rhs = self.expect_ident()?;
         self.expect(Token::EqEq)?;
         let body = self.parse_definition_body(column)?;
-        Ok(Definition::Infix { symbol, rhs, body })
+        let params = vec![lhs, rhs];
+        Ok(Definition::Infix {
+            symbol,
+            params,
+            body,
+        })
+    }
+
+    /// `definition` with [`Self::own_scopes`] for the instances from `declared` on.
+    fn owning_scopes(&mut self, definition: Definition, declared: usize) -> Definition {
+        match definition {
+            Definition::Infix {
+                symbol,
+                params,
+                body,
+            } => {
+                let (params, body) = self.own_scopes(params, body, declared);
+                Definition::Infix {
+                    symbol,
+                    params,
+                    body,
+                }
+            }
+            Definition::Function(body) => {
+                Definition::Function(self.own_scopes(Vec::new(), body, declared).1)
+            }
+            Definition::Operator { params, body } => {
+                let is_constant = params.is_none();
+                let written = params.unwrap_or_default();
+                let (params, body) = self.own_scopes(written, body, declared);
+                let params = (!is_constant).then_some(params);
+                Definition::Operator { params, body }
+            }
+            Definition::Instance(instance) => {
+                let substitutions = instance.substitutions.into_iter();
+                let substitutions = substitutions
+                    .map(|(target, with)| (target, self.own_scopes(Vec::new(), with, declared).1))
+                    .collect();
+                Definition::Instance(InstanceDecl {
+                    substitutions,
+                    ..instance
+                })
+            }
+        }
+    }
+
+    /// The operator `params` `body` with a name of its own for each binder that an instance
+    /// its `LET`s declare, one from `declared` on, can read
+    /// ([`crate::scopes::own_instance_scopes`]).
+    pub(super) fn own_scopes(
+        &mut self,
+        params: Vec<Arc<str>>,
+        body: Expr,
+        declared: usize,
+    ) -> (Vec<Arc<str>>, Expr) {
+        if self.instances.len() == declared {
+            return (params, body);
+        }
+        let module = self.module_name.clone().unwrap_or_default();
+        let (params, body, instances, next) = crate::scopes::own_instance_scopes(
+            &module,
+            self.owned_names,
+            (&params, &body),
+            &self.instances[declared..],
+        );
+        self.instances.splice(declared.., instances);
+        self.owned_names = next;
+        (params, body)
     }
 
     /// The definition a cfg `name <- target` substitution puts in place of `name`.
@@ -846,7 +930,12 @@ impl Parser {
                 let shown: Arc<str> = crate::ast::infix_display(&symbol).into();
                 let label = format!("infix operator '{shown}'");
                 let body = self.unparsed(&shown, &label, name_span, error);
-                Definition::Infix { symbol, rhs, body }
+                let params = vec![name.clone(), rhs];
+                Definition::Infix {
+                    symbol,
+                    params,
+                    body,
+                }
             }
             None => {
                 let label = format!("operator '{name}'");

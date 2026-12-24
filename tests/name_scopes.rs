@@ -472,3 +472,199 @@ fn a_let_operator_and_a_let_instance_read_different_names() {
         3,
     );
 }
+
+const VALUED: &str = "EXTENDS Naturals\nCONSTANT c\nVal(p) == p + 10 * c\nOne(g) == g + c";
+
+/// [`assert_states`] for a spec with the variable `x`, 0 at first, and the invariant `Inv`.
+fn assert_value(name: &str, root: &str, others: &[(&str, &str)], states: usize) {
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv");
+    let root = format!("EXTENDS Naturals\nVARIABLE x\nInit == x = 0\n{root}");
+    assert_states(name, &root, others, &cfg, states);
+}
+
+/// The instance `R(1)` of the action reads the `n` of its `\E` for `Range`'s `n`, whose
+/// name the operators of `Range` keep (TLC: 3 states).
+#[test]
+fn a_let_instance_with_parameters_reads_the_name_bound_around_it() {
+    assert_value(
+        "ParameterizedLetInstance",
+        "Total(k) == LET R(d) == INSTANCE ParameterizedRange WITH n <- d + k IN R(1)!Sum\n\
+         Next == x < 9 /\\ \\E n \\in {1, 2} :\n\
+           LET R(d) == INSTANCE ParameterizedRange WITH n <- n + d IN x' = R(1)!Sum\n\
+         n == 5\nInv == x \\in {0, 6, 12}",
+        &[(
+            "ParameterizedRange",
+            "EXTENDS Naturals\nCONSTANT n\nSum == n * (n + 1)",
+        )],
+        3,
+    );
+}
+
+/// `Limit` is the `n + 1` of the variable `n` in the instance `M` of `Ok` too, not that of
+/// `Ok`'s parameter `n` (TLC: 4 states, `Inv` never violated).
+#[test]
+fn a_let_instance_keeps_the_state_expression_its_module_is_instanced_with() {
+    assert_states(
+        "StateLimit",
+        "EXTENDS Naturals\nVARIABLE n\nC == INSTANCE StateClock WITH Limit <- n + 1\n\
+         Init == n = 0\nNext == n < 3 /\\ n' = n + 1\nInv == C!Ok(2) => n >= 2",
+        &[
+            (
+                "StateClock",
+                "EXTENDS Naturals\nCONSTANT Limit\n\
+                 Ok(n) == LET M == INSTANCE StateBelow WITH Max <- Limit IN M!Below(n)",
+            ),
+            (
+                "StateBelow",
+                "EXTENDS Naturals\nCONSTANT Max\nBelow(v) == v < Max",
+            ),
+        ],
+        &format!("{BEHAVIOR}INVARIANT Inv"),
+        4,
+    );
+}
+
+/// The same with a set map whose variable is the state variable of the `WITH`, and the
+/// implicit substitution of `c` (TLC: 1 state, `I!T(5)` is `{35}`).
+#[test]
+fn a_let_instance_inside_a_binder_keeps_the_state_expression_of_its_module() {
+    assert_value(
+        "StateImplicit",
+        "Next == UNCHANGED x\nI == INSTANCE StateMap WITH c <- x + 3\nInv == I!T(5) = {35}",
+        &[
+            (
+                "StateMap",
+                "EXTENDS Naturals\nCONSTANT c\n\
+                 T(a) == {LET M == INSTANCE StateValue IN M!Val(x) : x \\in {a}}",
+            ),
+            ("StateValue", VALUED),
+        ],
+        1,
+    );
+}
+
+/// The instance `N` that the module of `M` declares in a `LET` reads the `c` of `M`, the
+/// parameter `c` of the operator that declares `M` (TLC: 1 state, `C(1)` is 1).
+#[test]
+fn a_let_instance_of_a_module_with_a_let_instance_reads_a_parameter() {
+    assert_value(
+        "NestedLetInstance",
+        "Next == UNCHANGED x\nC(c) == LET M == INSTANCE NestedOuter IN M!Par\n\
+         D(S) == \\E c \\in S : LET M == INSTANCE NestedOuter IN M!Par = 1\nc == 7\n\
+         Inv == C(1) = 1 /\\ D({1}) /\\ ~D({2})",
+        &[
+            (
+                "NestedOuter",
+                "CONSTANT c\nPar == LET N(h) == INSTANCE NestedInner WITH e <- c IN N(1)!W",
+            ),
+            ("NestedInner", "CONSTANT e\nW == e"),
+        ],
+        1,
+    );
+}
+
+/// An instance in the `WITH` of another reads the variable `x` and the definition `g`, not
+/// the parameters of the operators that use the constant (TLC: 1 state, the values are 25,
+/// 23 and 24).
+#[test]
+fn a_let_instance_in_a_with_reads_the_names_around_it() {
+    let inner = |with: &str| format!("(LET N == INSTANCE WithValue WITH c <- {with} IN N!Val(2))");
+    let outer = |with: &str| format!("LET M == INSTANCE WithValue WITH c <- {}", inner(with));
+    let root = format!(
+        "Next == UNCHANGED x\nE == {} IN M!One(3)\nF == {} IN M!Bound\n\
+         G(q) == {} IN M!One(q)\nInv == E = 25 /\\ F = {{23}} /\\ G(2) = 24",
+        outer("g"),
+        outer("x + 2"),
+        outer("q"),
+    );
+    assert_states(
+        "WithInWith",
+        &format!("EXTENDS Naturals, WithDefines\nVARIABLE x\nInit == x = 0\n{root}"),
+        &[
+            ("WithDefines", "g == 2"),
+            (
+                "WithValue",
+                &format!("{VALUED}\nBound == {{x + c : x \\in {{1}}}}"),
+            ),
+        ],
+        &format!("{BEHAVIOR}INVARIANT Inv"),
+        1,
+    );
+}
+
+/// The parameter `q` of `Ha` is what its instance reads, not the `q` that the module
+/// defines after it, when the module is instanced too (TLC: 1 state, the values are 1 and
+/// 11) (#722).
+#[test]
+fn a_let_instance_reads_a_parameter_and_not_a_later_definition() {
+    assert_value(
+        "LaterInstance",
+        "Next == UNCHANGED x\nI == INSTANCE LaterDefines\nInv == I!Ha(0) = 1 /\\ I!Ha(1) = 11",
+        &[
+            (
+                "LaterDefines",
+                "EXTENDS Naturals\n\
+                 Ha(q) == LET M == INSTANCE LaterValue WITH c <- q IN M!Val(1)\nq == 2",
+            ),
+            ("LaterValue", VALUED),
+        ],
+        1,
+    );
+}
+
+/// The error of an unbounded `CHOOSE` shows its variable as written, also when a later
+/// definition has the name.
+#[test]
+fn an_unbounded_choose_is_reported_with_the_name_written() {
+    let root = "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\n\
+                Next == x' = CHOOSE y : y > x\ny == 3";
+    for engine in ["walker", "inference"] {
+        let (code, output) = run("ChooseName", engine, root, &[], BEHAVIOR);
+        assert_ne!(code, Some(OK), "{engine}\n{output}");
+        assert!(output.contains("CHOOSE y : "), "{engine}\n{output}");
+        assert!(!output.contains('$'), "{engine}\n{output}");
+    }
+}
+
+/// The instance of a `LAMBDA` reads the parameter `y` of the `LAMBDA`, which is passed to an
+/// operator inside an action (TLC: 5 states).
+#[test]
+fn a_let_instance_in_a_lambda_reads_its_parameter_in_an_action() {
+    assert_states(
+        "LambdaInstance",
+        "EXTENDS Naturals\nVARIABLE x\nBb(p(_)) == p(x)\n\
+         Ba(p) == x' = Bb(LAMBDA y : (LET M == INSTANCE LambdaValue WITH c <- y IN M!Val(y)) % 5)\n\
+         Init == x \\in {0, 3}\nNext == Ba(x)",
+        &[(
+            "LambdaValue",
+            "EXTENDS Naturals\nCONSTANT c\nVal(p) == (p + 2 * c) % 5",
+        )],
+        BEHAVIOR,
+        5,
+    );
+}
+
+/// The instance of a `LAMBDA` that is passed to an operator of the same module reads the `q`
+/// bound around the call, not the `q` that the root defines (TLC: 4 states).
+#[test]
+fn a_let_instance_in_a_passed_lambda_reads_the_name_bound_around_the_call() {
+    assert_states(
+        "PassedLambda",
+        "EXTENDS Naturals\nVARIABLE x\nI == INSTANCE PassedCaller WITH z <- x\n\
+         Init == x = 0\nNext == I!Pc(1)\nq == 5",
+        &[
+            (
+                "PassedCaller",
+                "EXTENDS Naturals\nVARIABLE z\nPa(f, g(_)) == g(f)\n\
+                 Pc(f) == \\E q \\in 0..2 :\n\
+                   z' = Pa(1, LAMBDA k : LET M == INSTANCE PassedValue WITH c <- q IN M!Val(f))",
+            ),
+            (
+                "PassedValue",
+                "EXTENDS Naturals\nCONSTANT c\nVal(p) == p + 2 * c",
+            ),
+        ],
+        BEHAVIOR,
+        4,
+    );
+}

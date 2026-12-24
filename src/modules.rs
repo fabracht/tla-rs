@@ -10,7 +10,9 @@ use crate::ast::{
 };
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
-use crate::substitution::{InstanceAbstraction, apply_instance_substitutions, substitute_expr};
+use crate::substitution::{
+    InstanceAbstraction, apply_instance_substitutions, apply_shared_substitutions, substitute_expr,
+};
 
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
@@ -3043,8 +3045,12 @@ pub fn resolve_instance_list(
                     &scoped,
                     twin_renames,
                 );
-                let mut substituted =
-                    apply_instance_substitutions(&scoped, &substitutions, abstraction.as_ref());
+                let mut substituted = apply_instance_substitutions(
+                    &scoped,
+                    &substitutions,
+                    abstraction.as_ref(),
+                    apply_shared_substitutions,
+                );
                 let standard =
                     standard_infix_definitions(&interface.standard_modules, &substituted, |name| {
                         name.into()
@@ -3067,8 +3073,17 @@ pub fn resolve_instance_list(
                         instance_key(&alias, name)
                     });
                 module_defs.extend(standard);
-                let substitutions: Vec<(Arc<str>, Expr)> =
-                    inst.substitutions.iter().cloned().chain(renames).collect();
+                let declared = declared_names(module);
+                let substitutions: Vec<(Arc<str>, Expr)> = inst
+                    .substitutions
+                    .iter()
+                    .filter(|(target, with)| {
+                        declared.contains(target)
+                            || !matches!(with, Expr::Var(name) if crate::substitution::is_owned(name))
+                    })
+                    .cloned()
+                    .chain(renames)
+                    .collect();
                 let (params, substitutions) = parameters_apart(
                     &inst.params,
                     &substitutions,
@@ -3086,12 +3101,12 @@ pub fn resolve_instance_list(
                 );
                 parameterized.insert(
                     alias,
-                    ParameterizedInstance {
+                    Arc::new(ParameterizedInstance {
                         params,
                         module_defs,
                         substitutions,
                         abstraction,
-                    },
+                    }),
                 );
             }
         }

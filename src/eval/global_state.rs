@@ -487,7 +487,7 @@ pub(crate) fn copy_let_instance(
     alias: &str,
     copy: &Arc<str>,
     resolved: impl FnOnce(&Definitions) -> Definitions,
-    parameterized: impl FnOnce(super::ParameterizedInstance) -> super::ParameterizedInstance,
+    parameterized: impl FnOnce(&super::ParameterizedInstance) -> super::ParameterizedInstance,
 ) {
     let original = RESOLVED_INSTANCES.with(|instances| {
         let instances = instances.borrow();
@@ -506,7 +506,7 @@ pub(crate) fn copy_let_instance(
         is_new.then(|| instances.get(alias).cloned()).flatten()
     });
     if let Some(instance) = original {
-        let instance = parameterized(instance);
+        let instance = Arc::new(parameterized(&instance));
         PARAMETERIZED_INSTANCES.with(|instances| {
             instances.borrow_mut().insert(copy.clone(), instance);
         });

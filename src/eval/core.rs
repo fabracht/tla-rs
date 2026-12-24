@@ -650,20 +650,27 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         Expr::Choose(var, domain, body) => choose_value(var, domain, body, env, defs),
 
         Expr::Unbounded(quantifier @ (Quantifier::Forall | Quantifier::Exists), var) => {
+            let var = crate::ast::written_name(var);
             Err(EvalError::domain_error(format!(
                 "attempted to evaluate the unbounded {quantifier} {var} : ..., which TLC does not \
                  evaluate: bound it ({quantifier} {var} \\in S : ...)"
             )))
         }
-        Expr::Unbounded(quantifier, var) => Err(EvalError::domain_error(format!(
-            "attempted to evaluate the temporal quantifier {quantifier} {var} : ..., which TLC \
-             cannot handle"
-        ))),
+        Expr::Unbounded(quantifier, var) => {
+            let var = crate::ast::written_name(var);
+            Err(EvalError::domain_error(format!(
+                "attempted to evaluate the temporal quantifier {quantifier} {var} : ..., which TLC \
+                 cannot handle"
+            )))
+        }
 
-        Expr::ChooseUnbounded(var, _) => Err(EvalError::domain_error(format!(
-            "attempted to evaluate the unbounded CHOOSE {var} : ..., which TLC does not evaluate: \
-             bound it (CHOOSE {var} \\in S : ...) or override its definition with a model value in the cfg"
-        ))),
+        Expr::ChooseUnbounded(var, _) => {
+            let var = crate::ast::written_name(var);
+            Err(EvalError::domain_error(format!(
+                "attempted to evaluate the unbounded CHOOSE {var} : ..., which TLC does not evaluate: \
+                 bound it (CHOOSE {var} \\in S : ...) or override its definition with a model value in the cfg"
+            )))
+        }
 
         Expr::FnApp(f, arg) => fn_app_value(f, arg, env, defs),
 
