@@ -102,7 +102,7 @@ pub(crate) fn value_in_function_set(
 ) -> Result<bool> {
     match val.as_function() {
         AsFunction::Listed(entries) => {
-            let val_domain = entries.keys().cloned().collect();
+            let val_domain = Arc::new(entries.keys().cloned().collect());
             if !is_function_domain(&val_domain, domain_expr, env, defs)? {
                 return Ok(false);
             }
@@ -126,14 +126,14 @@ pub(crate) fn value_in_function_set(
 
 /// Whether the domain `val_domain` of a function value is the set `expr`.
 fn is_function_domain(
-    val_domain: &BTreeSet<Value>,
+    val_domain: &Arc<BTreeSet<Value>>,
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
     match operand(eval(expr, env, defs))? {
         Value::Set(domain) => set_values_equal(val_domain, &domain),
-        domain => sets_equal(&Value::set(val_domain.clone()), &domain),
+        domain => sets_equal(&Value::Set(val_domain.clone()), &domain),
     }
 }
 

@@ -11,31 +11,31 @@
 //! pointed to is never changed in place.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+use super::compare::cannot_compare;
 use crate::ast::{TuplePattern, Value};
 
 type Members = BTreeSet<Value>;
 
-/// The facts about a set with at most this many members are not kept.
+/// The facts about a set with at most this many members are not kept, and at most
+/// this many members may be left out of what is said about all of them.
 pub(crate) const FEW_MEMBERS: usize = 4;
 
-/// How many sets the facts are kept of. A set takes the place of the one before it
-/// with the same `slot`.
-const KEPT_SETS: usize = 16_384;
+/// How many sets the facts are kept of at most. All are forgotten when half of these
+/// are still in use.
+const KEPT_SETS: usize = 65_536;
 
-/// The most forms of tuples or records one shape tells apart.
-const FORMS: usize = 64;
+/// How many sets the facts are kept of before any are looked for that are gone.
+const FEW_SETS: usize = 64;
 
-/// Whether tuples or records that differ in the string at some position or field are
-/// told apart by it, as the messages of a protocol are by their `type`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tags {
-    Ignored,
-    Read,
-}
+/// An odd number whose product spreads the bits of a number over the upper half.
+const MIXER: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The most positions and fields one summary describes.
+const DESCRIBED_PARTS: usize = 256;
 
 /// Values every two of which `=` can compare, or a model value, which it compares
 /// with anything: two that differ do so in a part both have, or in their domains,
@@ -54,15 +54,36 @@ enum Shape {
     Record(Vec<Form>),
 }
 
-/// Tuples of one length, or records with the same fields.
+/// Tuples of one length, or records with the same fields. Two forms of one domain
+/// hold different texts at some position, as the messages of a protocol do in their
+/// `type`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Form {
     /// The fields, none for a tuple.
-    fields: Vec<Arc<str>>,
-    /// The string all of them hold at a position, where tags are read and it is one.
-    tags: Vec<Option<Arc<str>>>,
-    /// The shape of the values at each position.
-    parts: Vec<Shape>,
+    fields: Rc<[Arc<str>]>,
+    parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Part {
+    shape: Shape,
+    texts: Texts,
+}
+
+/// Two bits for each string or model value seen, so that one whose bits are not both
+/// here was not seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Texts(u128);
+
+/// How a value stands to a shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// It may not be comparable with every value of the shape.
+    Unknown,
+    /// It is comparable with them, and the shape says less than it does.
+    New,
+    /// It is of the shape already.
+    Same,
 }
 
 /// A tuple or a record.
@@ -80,9 +101,9 @@ impl<'a> Parts<'a> {
         }
     }
 
-    fn fields(self) -> Vec<Arc<str>> {
+    fn fields(self) -> Rc<[Arc<str>]> {
         match self {
-            Parts::Elements(_) => Vec::new(),
+            Parts::Elements(_) => Rc::new([]),
             Parts::Fields(fields) => fields.keys().cloned().collect(),
         }
     }
@@ -102,27 +123,52 @@ impl<'a> Parts<'a> {
     }
 }
 
-fn tag(value: &Value, tags: Tags) -> Option<&Arc<str>> {
-    match (tags, value) {
-        (Tags::Read, Value::Str(text)) => Some(text),
-        _ => None,
+impl Texts {
+    const NONE: Texts = Texts(0);
+    /// Nothing is known not to have been seen.
+    const ALL: Texts = Texts(u128::MAX);
+
+    /// The text of a string or a model value.
+    fn of(value: &Value) -> Option<Texts> {
+        let (Value::Str(text) | Value::Model(text)) = value else {
+            return None;
+        };
+        let hash = text.bytes().fold(text.len() as u64 + 1, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(MIXER).rotate_left(23)
+        });
+        Some(Texts(1 << (hash % 64) | 1 << (64 + (hash >> 32) % 64)))
+    }
+
+    fn include(self, text: Texts) -> bool {
+        self.0 & text.0 == text.0
+    }
+
+    fn with(self, text: Texts) -> Texts {
+        Texts(self.0 | text.0)
+    }
+
+    /// Whether no text has been seen by both.
+    fn are_apart_from(self, other: Texts) -> bool {
+        let both = self.0 & other.0;
+        both as u64 == 0 || both >> 64 == 0
+    }
+}
+
+impl Part {
+    /// Whether every value seen here differs from `value` as a string or model value.
+    fn differs_from(&self, value: &Value) -> bool {
+        matches!(self.shape, Shape::Any | Shape::Str)
+            && self.texts != Texts::ALL
+            && Texts::of(value).is_some_and(|text| !self.texts.include(text))
+    }
+
+    /// Whether `value` is no text, or one of those seen here.
+    fn has_seen(&self, value: &Value) -> bool {
+        self.texts == Texts::ALL || Texts::of(value).is_none_or(|text| self.texts.include(text))
     }
 }
 
 impl Form {
-    fn of(value: Parts, tags: Tags) -> Form {
-        let mut own = Vec::with_capacity(value.len());
-        value.all(|_, part| {
-            own.push(tag(part, tags).cloned());
-            true
-        });
-        Form {
-            fields: value.fields(),
-            tags: own,
-            parts: vec![Shape::Any; value.len()],
-        }
-    }
-
     fn has_domain_of(&self, value: Parts) -> bool {
         self.parts.len() == value.len()
             && match value {
@@ -131,50 +177,116 @@ impl Form {
             }
     }
 
-    fn is_tagged_as(&self, value: Parts, tags: Tags) -> bool {
-        tags == Tags::Ignored
-            || value.all(|position, part| self.tags[position].as_ref() == tag(part, tags))
+    /// How a tuple or record with the domain of this form stands to it.
+    fn fit(&self, value: Parts) -> Fit {
+        let mut fit = Fit::Same;
+        value.all(|position, part| {
+            fit = fit.min(self.parts[position].shape.fit(part));
+            fit != Fit::Unknown
+        });
+        match fit {
+            Fit::Unknown if !value.all(|at, part| !self.parts[at].differs_from(part)) => Fit::New,
+            Fit::Same if !value.all(|at, part| self.parts[at].has_seen(part)) => Fit::New,
+            fit => fit,
+        }
     }
 
-    /// Whether every value of this form differs from the tuple or record in a string.
-    fn differs_in_a_tag(&self, value: Parts) -> bool {
-        !value.all(|position, part| match (&self.tags[position], part) {
-            (Some(own), Value::Str(text)) => own == text,
-            _ => true,
+    /// Whether the parts of the value are of the shapes here.
+    fn accepts_parts(&self, value: Parts) -> bool {
+        value.all(|at, part| self.parts[at].shape.fit(part) != Fit::Unknown)
+    }
+
+    fn admits(&mut self, value: Parts, room: &mut usize) -> bool {
+        value.all(|position, value| {
+            let part = &mut self.parts[position];
+            part.texts = Texts::of(value).map_or(part.texts, |text| part.texts.with(text));
+            part.shape.admits(value, room)
         })
-    }
-
-    /// Whether the tuple or record can be compared with every one of this form.
-    fn accepts(&self, value: Parts) -> bool {
-        !self.has_domain_of(value)
-            || self.differs_in_a_tag(value)
-            || value.all(|position, part| self.parts[position].accepts(part))
-    }
-
-    fn admits(&mut self, value: Parts, tags: Tags) -> bool {
-        value.all(|position, part| self.parts[position].admits(part, tags))
     }
 }
 
-/// Whether the tuple or record can be compared with every one of `forms`, which then
-/// have its form.
-fn forms_admit(forms: &mut Vec<Form>, value: Parts, tags: Tags) -> bool {
+/// How a tuple or record stands to values of `forms`.
+fn fit_forms(forms: &[Form], value: Parts) -> Fit {
+    let fits = forms
+        .iter()
+        .filter(|form| form.has_domain_of(value))
+        .map(|form| form.fit(value));
+    let mut best = Fit::New;
+    for fit in fits {
+        if fit == Fit::Unknown {
+            return fit;
+        }
+        best = best.max(fit);
+    }
+    best
+}
+
+/// Makes one of `forms` the form of a tuple or record that can be compared with all
+/// of them.
+fn forms_admit(forms: &mut Vec<Form>, value: Parts, room: &mut usize) -> bool {
     let own = forms
         .iter_mut()
-        .find(|form| form.has_domain_of(value) && form.is_tagged_as(value, tags));
+        .find(|form| form.has_domain_of(value) && form.accepts_parts(value));
     if let Some(form) = own {
-        return form.admits(value, tags);
+        return form.admits(value, room);
     }
-    let told_apart = forms
-        .iter()
-        .all(|form| !form.has_domain_of(value) || form.differs_in_a_tag(value));
-    if !told_apart || forms.len() == FORMS {
+    let Some(left) = room.checked_sub(value.len() + 1) else {
         return false;
-    }
-    let mut form = Form::of(value, tags);
-    let admitted = form.admits(value, tags);
+    };
+    *room = left;
+    let part = Part {
+        shape: Shape::Any,
+        texts: Texts::NONE,
+    };
+    let mut form = Form {
+        fields: value.fields(),
+        parts: vec![part; value.len()],
+    };
+    let admitted = form.admits(value, room);
     forms.push(form);
     admitted
+}
+
+/// Forgets the texts that are not needed to tell the forms of one domain apart, so
+/// that a value with a new text elsewhere changes nothing.
+fn forget_texts(forms: &mut [Form]) {
+    let needed: Vec<Option<usize>> = forms.iter().map(|form| telling_part(form, forms)).collect();
+    for (form, needed) in forms.iter_mut().zip(needed) {
+        for (position, part) in form.parts.iter_mut().enumerate() {
+            part.shape.forget_texts();
+            if needed.is_none_or(|needed| needed != position) {
+                part.texts = Texts::ALL;
+            }
+        }
+    }
+}
+
+/// The position with the fewest texts at which all forms with the domain of `form`
+/// hold different ones, when there are several.
+fn telling_part(form: &Form, forms: &[Form]) -> Option<usize> {
+    let alike: Vec<&Form> = forms
+        .iter()
+        .filter(|other| other.parts.len() == form.parts.len() && other.fields == form.fields)
+        .collect();
+    let tells = |position: &usize| {
+        let mut seen = alike.iter().map(|form| &form.parts[*position]);
+        seen.all(|part| matches!(part.shape, Shape::Any | Shape::Str))
+            && alike.iter().enumerate().all(|(index, form)| {
+                let texts = form.parts[*position].texts;
+                alike[index + 1..]
+                    .iter()
+                    .all(|other| texts.are_apart_from(other.parts[*position].texts))
+            })
+    };
+    let texts = |position: &usize| -> u32 {
+        alike
+            .iter()
+            .map(|form| form.parts[*position].texts.0.count_ones())
+            .sum()
+    };
+    (alike.len() > 1)
+        .then(|| (0..form.parts.len()).filter(tells).min_by_key(texts))
+        .flatten()
 }
 
 /// A member of `set` that stands for all of them, when they are atoms of one kind,
@@ -192,20 +304,78 @@ fn only_kind(set: &Members) -> Option<&Value> {
 }
 
 impl Shape {
-    /// The shape of the members of `set`, or `None` when some of them are not known
-    /// to be comparable.
-    fn of_members(set: &Members, tags: Tags) -> Option<Shape> {
-        let mut shape = Shape::Any;
-        shape.admits_all(set, tags).then_some(shape)
+    /// How this stands to values of the shape `atom`.
+    fn fit_atom(&self, atom: Shape) -> Fit {
+        match self {
+            Shape::Any => Fit::New,
+            shape if *shape == atom => Fit::Same,
+            _ => Fit::Unknown,
+        }
     }
 
-    fn admits_all<'a>(&mut self, values: impl IntoIterator<Item = &'a Value>, tags: Tags) -> bool {
-        values.into_iter().all(|value| self.admits(value, tags))
+    fn fit_all<'a>(&self, values: impl IntoIterator<Item = &'a Value>) -> Fit {
+        let mut fit = Fit::Same;
+        for value in values {
+            fit = fit.min(self.fit(value));
+            if fit == Fit::Unknown {
+                break;
+            }
+        }
+        fit
+    }
+
+    fn fit(&self, value: &Value) -> Fit {
+        match (self, value) {
+            (_, Value::Model(_))
+            | (Shape::Bool, Value::Bool(_))
+            | (Shape::Int, Value::Int(_))
+            | (Shape::Str, Value::Str(_)) => Fit::Same,
+            (Shape::Any, _) => Fit::New,
+            (Shape::Set(members), Value::Set(set)) => match only_kind(set) {
+                Some(atom) => members.fit(atom),
+                None => members.fit_all(set.iter()),
+            },
+            (Shape::Function(domain, values), Value::Fn(entries)) => domain
+                .fit_all(entries.keys())
+                .min(values.fit_all(entries.values())),
+            (Shape::Function(domain, values), Value::Tuple(elements)) if !elements.is_empty() => {
+                domain
+                    .fit_atom(Shape::Int)
+                    .min(values.fit_all(elements.iter()))
+            }
+            (Shape::Function(domain, values), Value::Record(fields)) if !fields.is_empty() => {
+                domain
+                    .fit_atom(Shape::Str)
+                    .min(values.fit_all(fields.values()))
+            }
+            (Shape::Function(..), Value::Tuple(_) | Value::Record(_)) => Fit::Same,
+            (Shape::Tuple(forms), Value::Tuple(elements)) => {
+                fit_forms(forms, Parts::Elements(elements))
+            }
+            (Shape::Record(forms), Value::Record(fields)) => {
+                fit_forms(forms, Parts::Fields(fields))
+            }
+            _ => Fit::Unknown,
+        }
+    }
+
+    fn admits_all<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = &'a Value>,
+        room: &mut usize,
+    ) -> bool {
+        values.into_iter().all(|value| self.admits(value, room))
     }
 
     /// Whether `value` can be compared with every value of this shape, which then
-    /// becomes the shape of `value` too.
-    fn admits(&mut self, value: &Value, tags: Tags) -> bool {
+    /// becomes the shape of `value` too. `room` is how many more parts it may
+    /// describe.
+    fn admits(&mut self, value: &Value, room: &mut usize) -> bool {
+        match self.fit(value) {
+            Fit::Unknown => return false,
+            Fit::Same => return true,
+            Fit::New => {}
+        }
         if matches!(self, Shape::Any) {
             *self = match value {
                 Value::Bool(_) => Shape::Bool,
@@ -215,92 +385,121 @@ impl Shape {
                 Value::Fn(_) => Shape::Function(Box::new(Shape::Any), Box::new(Shape::Any)),
                 Value::Tuple(_) => Shape::Tuple(Vec::new()),
                 Value::Record(_) => Shape::Record(Vec::new()),
-                _ => Shape::Any,
+                _ => return false,
             };
         }
         match (&mut *self, value) {
-            (_, Value::Model(_))
-            | (Shape::Bool, Value::Bool(_))
-            | (Shape::Int, Value::Int(_))
-            | (Shape::Str, Value::Str(_)) => true,
             (Shape::Set(members), Value::Set(set)) => match only_kind(set) {
-                Some(atom) => members.admits(atom, tags),
-                None => members.admits_all(set.iter(), tags),
+                Some(atom) => members.admits(atom, room),
+                None => members.admits_all(set.iter(), room),
             },
             (Shape::Function(domain, values), Value::Fn(entries)) => {
-                domain.admits_all(entries.keys(), tags) && values.admits_all(entries.values(), tags)
+                domain.admits_all(entries.keys(), room) && values.admits_all(entries.values(), room)
             }
             (Shape::Function(domain, values), Value::Tuple(elements)) => {
-                (elements.is_empty() || domain.becomes(Shape::Int))
-                    && values.admits_all(elements.iter(), tags)
+                **domain = Shape::Int;
+                values.admits_all(elements.iter(), room)
             }
             (Shape::Function(domain, values), Value::Record(fields)) => {
-                (fields.is_empty() || domain.becomes(Shape::Str))
-                    && values.admits_all(fields.values(), tags)
+                **domain = Shape::Str;
+                values.admits_all(fields.values(), room)
             }
             (Shape::Tuple(forms), Value::Tuple(elements)) => {
-                forms_admit(forms, Parts::Elements(elements), tags)
+                forms_admit(forms, Parts::Elements(elements), room)
             }
             (Shape::Record(forms), Value::Record(fields)) => {
-                forms_admit(forms, Parts::Fields(fields), tags)
+                forms_admit(forms, Parts::Fields(fields), room)
             }
-            _ => false,
+            _ => true,
         }
     }
 
-    /// Whether this is `atom`, or no kind yet and then becomes `atom`.
-    fn becomes(&mut self, atom: Shape) -> bool {
-        if matches!(self, Shape::Any) {
-            *self = atom;
-            return true;
+    fn forget_texts(&mut self) {
+        match self {
+            Shape::Any | Shape::Bool | Shape::Int | Shape::Str => {}
+            Shape::Set(members) => members.forget_texts(),
+            Shape::Function(domain, values) => {
+                domain.forget_texts();
+                values.forget_texts();
+            }
+            Shape::Tuple(forms) | Shape::Record(forms) => forget_texts(forms),
         }
-        *self == atom
+    }
+}
+
+/// What the members of a set have in common.
+#[derive(Clone)]
+struct Summary {
+    /// The shape of all members but the `others`.
+    shape: Rc<Shape>,
+    /// A few members that may not be comparable with the rest.
+    others: Vec<Value>,
+    /// How many more parts `shape` may describe.
+    room: usize,
+}
+
+impl Summary {
+    /// The members met first decide the shape, so that one member unlike the rest
+    /// spoils it from one end of the set only.
+    fn of(set: &Members) -> Option<Summary> {
+        Summary::of_members(set.iter()).or_else(|| Summary::of_members(set.iter().rev()))
     }
 
-    /// Whether `value` can be compared with every value of this shape.
+    fn of_members<'a>(mut members: impl Iterator<Item = &'a Value>) -> Option<Summary> {
+        let mut summary = Summary {
+            shape: Rc::new(Shape::Any),
+            others: Vec::new(),
+            room: DESCRIBED_PARTS,
+        };
+        members
+            .all(|member| summary.admits(member))
+            .then(|| summary.without_texts())
+    }
+
+    fn admits(&mut self, member: &Value) -> bool {
+        match self.shape.fit(member) {
+            Fit::Same => true,
+            Fit::New => Rc::make_mut(&mut self.shape).admits(member, &mut self.room),
+            Fit::Unknown => {
+                if !self.others.contains(member) {
+                    self.others.push(member.clone());
+                }
+                self.others.len() <= FEW_MEMBERS
+            }
+        }
+    }
+
+    fn without_texts(mut self) -> Summary {
+        Rc::make_mut(&mut self.shape).forget_texts();
+        self
+    }
+
+    /// Whether `value` can be compared with every member.
     fn accepts(&self, value: &Value) -> bool {
-        match (self, value) {
-            (Shape::Any, _)
-            | (_, Value::Model(_))
-            | (Shape::Bool, Value::Bool(_))
-            | (Shape::Int, Value::Int(_))
-            | (Shape::Str, Value::Str(_)) => true,
-            (Shape::Set(members), Value::Set(set)) => match only_kind(set) {
-                Some(atom) => members.accepts(atom),
-                None => set.iter().all(|member| members.accepts(member)),
-            },
-            (Shape::Function(domain, values), Value::Fn(entries)) => entries
-                .iter()
-                .all(|(key, value)| domain.accepts(key) && values.accepts(value)),
-            (Shape::Function(domain, values), Value::Tuple(elements)) => {
-                (elements.is_empty() || matches!(**domain, Shape::Any | Shape::Int))
-                    && elements.iter().all(|element| values.accepts(element))
-            }
-            (Shape::Function(domain, values), Value::Record(fields)) => {
-                (fields.is_empty() || matches!(**domain, Shape::Any | Shape::Str))
-                    && fields.values().all(|value| values.accepts(value))
-            }
-            (Shape::Tuple(forms), Value::Tuple(elements)) => {
-                let parts = Parts::Elements(elements);
-                forms.iter().all(|form| form.accepts(parts))
-            }
-            (Shape::Record(forms), Value::Record(fields)) => {
-                let parts = Parts::Fields(fields);
-                forms.iter().all(|form| form.accepts(parts))
-            }
-            _ => false,
-        }
+        self.shape.fit(value) != Fit::Unknown
+            && !self.others.iter().any(|other| cannot_compare(other, value))
+    }
+
+    /// The summary with the members `added`, or `None` when they do not fit in.
+    fn with(&self, added: &Members) -> Option<Summary> {
+        let mut summary = self.clone();
+        let admitted = added.iter().all(|member| summary.admits(member));
+        let changed = !Rc::ptr_eq(&summary.shape, &self.shape);
+        admitted.then(|| match changed {
+            true => summary.without_texts(),
+            false => summary,
+        })
     }
 }
 
 /// What is known about the members of a set.
 #[derive(Clone, Default)]
 struct Facts {
-    /// Their shape and how it reads tags, once asked for: `None` inside when they
-    /// have no common one.
-    shape: Option<Option<(Rc<Shape>, Tags)>>,
+    /// Their summary, once asked for: `None` inside when they have too little in
+    /// common.
+    summary: Option<Rc<Option<Summary>>>,
     /// A pattern every member is a tuple of.
-    pattern: Option<TuplePattern>,
+    pattern: Option<Rc<TuplePattern>>,
 }
 
 struct Kept {
@@ -308,58 +507,86 @@ struct Kept {
     facts: Facts,
 }
 
-thread_local! {
-    static KEPT: RefCell<Vec<Option<Kept>>> = const { RefCell::new(Vec::new()) };
+/// The facts about sets, by the address of each.
+#[derive(Default)]
+struct Table {
+    sets: HashMap<*const Members, Kept>,
+    /// How many sets there may be before those that are gone are looked for.
+    room: usize,
 }
 
-fn slot(set: &Arc<Members>) -> usize {
-    let address = Arc::as_ptr(set) as usize / std::mem::align_of::<Members>();
-    (address ^ (address / KEPT_SETS)) % KEPT_SETS
+impl Table {
+    fn put(&mut self, kept: Kept) {
+        if self.sets.len() >= self.room {
+            self.sets.retain(|_, kept| kept.set.strong_count() > 0);
+            if 2 * self.sets.len() > KEPT_SETS {
+                self.sets.clear();
+            }
+            self.room = (2 * self.sets.len()).max(FEW_SETS);
+        }
+        self.sets.insert(kept.set.as_ptr(), kept);
+    }
+}
+
+thread_local! {
+    static KEPT: RefCell<Table> = RefCell::default();
 }
 
 fn known(set: &Arc<Members>) -> Option<Facts> {
-    KEPT.with_borrow(|kept| {
-        let kept = kept.get(slot(set))?.as_ref()?;
-        std::ptr::eq(kept.set.as_ptr(), Arc::as_ptr(set)).then(|| kept.facts.clone())
-    })
+    KEPT.with_borrow(|kept| Some(kept.sets.get(&Arc::as_ptr(set))?.facts.clone()))
 }
 
 fn keep(set: &Arc<Members>, facts: Facts) {
-    KEPT.with_borrow_mut(|kept| {
-        if kept.is_empty() {
-            kept.resize_with(KEPT_SETS, || None);
-        }
-        kept[slot(set)] = Some(Kept {
-            set: Arc::downgrade(set),
-            facts,
-        });
-    });
+    let set = Arc::downgrade(set);
+    KEPT.with_borrow_mut(|kept| kept.put(Kept { set, facts }));
 }
 
-/// Whether `value` and the members of `set` are known to be comparable, each with
-/// each, from the kinds of their parts alone. `shared` is `set` when it can be asked
-/// about again.
-pub(crate) fn all_comparable(set: &Members, shared: Option<&Arc<Members>>, value: &Value) -> bool {
-    let facts = shared.and_then(known).unwrap_or_default();
-    let shape = match facts.shape {
-        Some(shape) => shape,
+fn summary(set: &Arc<Members>) -> Rc<Option<Summary>> {
+    let facts = known(set).unwrap_or_default();
+    if let Some(summary) = facts.summary {
+        return summary;
+    }
+    let summary = Rc::new(Summary::of(set));
+    keep(
+        set,
+        Facts {
+            summary: Some(summary.clone()),
+            ..facts
+        },
+    );
+    summary
+}
+
+/// Whether `value` can be compared with every member of `set`, as far as the kinds of
+/// their parts tell.
+pub(crate) fn all_comparable(set: &Arc<Members>, value: &Value) -> bool {
+    let summary = summary(set);
+    summary
+        .as_ref()
+        .as_ref()
+        .is_some_and(|summary| summary.accepts(value))
+}
+
+/// `all_comparable` for a set asked about before, `false` the first time, so that a
+/// set asked about once is not read whole.
+pub(crate) fn all_comparable_once_asked(set: &Arc<Members>, value: &Value) -> bool {
+    match known(set) {
+        Some(_) => all_comparable(set, value),
         None => {
-            let shape = [Tags::Ignored, Tags::Read]
-                .into_iter()
-                .find_map(|tags| Some((Rc::new(Shape::of_members(set, tags)?), tags)));
-            if let Some(set) = shared {
-                keep(
-                    set,
-                    Facts {
-                        shape: Some(shape.clone()),
-                        ..facts
-                    },
-                );
-            }
-            shape
+            keep(set, Facts::default());
+            false
         }
-    };
-    shape.is_some_and(|(shape, _)| shape.accepts(value))
+    }
+}
+
+/// Whether the members of `set` can be compared with each other, as far as the kinds
+/// of their parts tell.
+pub(crate) fn all_differ(set: &Arc<Members>) -> bool {
+    let summary = summary(set);
+    summary
+        .as_ref()
+        .as_ref()
+        .is_some_and(|summary| summary.others.is_empty())
 }
 
 /// Whether every member of `set` is a tuple of the shape `pattern`, listed as one.
@@ -368,7 +595,7 @@ pub(crate) fn all_match(set: &Arc<Members>, pattern: &TuplePattern) -> bool {
         return set.iter().all(|member| is_tuple_of(member, pattern));
     }
     let facts = known(set).unwrap_or_default();
-    if facts.pattern.as_ref() == Some(pattern) {
+    if facts.pattern.as_deref() == Some(pattern) {
         return true;
     }
     let all = set.iter().all(|member| is_tuple_of(member, pattern));
@@ -376,7 +603,7 @@ pub(crate) fn all_match(set: &Arc<Members>, pattern: &TuplePattern) -> bool {
         keep(
             set,
             Facts {
-                pattern: Some(pattern.clone()),
+                pattern: Some(Rc::new(pattern.clone())),
                 ..facts
             },
         );
@@ -420,15 +647,16 @@ pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
 }
 
 impl Facts {
-    /// The facts about a set these are about with the members `added`.
+    /// The facts about a set these are about with the members `added`. A summary they
+    /// do not fit in is made anew when it is asked for.
     fn with(self, added: &Members) -> Facts {
         Facts {
-            shape: match self.shape {
-                Some(Some((mut shape, tags))) => Rc::make_mut(&mut shape)
-                    .admits_all(added, tags)
-                    .then_some(Some((shape, tags))),
-                unknown_or_none => unknown_or_none,
-            },
+            summary: self.summary.and_then(|summary| match summary.as_ref() {
+                Some(known) if known.shape.fit_all(added) != Fit::Same => {
+                    known.with(added).map(|grown| Rc::new(Some(grown)))
+                }
+                _ => Some(summary),
+            }),
             pattern: self
                 .pattern
                 .filter(|pattern| added.iter().all(|member| is_tuple_of(member, pattern))),
