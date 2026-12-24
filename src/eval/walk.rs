@@ -1308,7 +1308,7 @@ fn arguments_of_recursion<'a>(
 /// `args` of a call, each that uses an instance a `LET` declares replaced by its value
 /// ([`value_of_let_instance`]) unless `body` primes its parameter. The arguments are read
 /// with the first definitions and `body` with the second.
-fn arguments_of_call<'a>(
+pub(super) fn arguments_of_call<'a>(
     params: &[Arc<str>],
     body: &Expr,
     args: &'a [Expr],

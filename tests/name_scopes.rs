@@ -355,22 +355,24 @@ fn a_let_instance_reads_the_names_bound_around_it() {
 }
 
 /// `F` passed on inside `Wide` reads the `y` of its own call, which the binders of a call
-/// made while `Wide` runs do not replace (TLC: 5 states).
+/// made while `Wide` runs do not replace (TLC: 4 states).
 #[test]
 fn an_operator_passed_on_keeps_its_names_during_the_calls_it_makes() {
     assert_states(
         "NestedCalls",
-        "EXTENDS Naturals\nVARIABLE x\nK == INSTANCE NestedLib\nInit == x = 1\n\
-         q == x + K!Wide(LAMBDA y : y + x - x)\n\
-         Next == x < 9 /\\ LET G(y) == q IN x' = K!Wide(G)",
+        "EXTENDS Naturals\nVARIABLE x\nK == INSTANCE NestedLib WITH z <- x\nInit == x = 1\n\
+         Next == (LET G(y) == 1 IN K!Act(G, 1))\n\
+             \\/ \\E y \\in {x, 1} : x' = LET G(p) == y IN LET H(p) == G(x) IN\n\
+                  LET F(p) == 1 IN K!Same(H, F)",
         &[(
             "NestedLib",
-            "EXTENDS Naturals\n\
+            "EXTENDS Naturals\nVARIABLE z\n\
              Same(G(_), F(_)) == IF \\E y \\in {0, 2} : G(y) = F(y) THEN 0 ELSE 3\n\
-             Wide(H(_)) == LET y == H(0) IN (LET G(p) == y IN Same(G, H)) + 2 * H(y)",
+             Wide(H(_)) == LET y == H(1) IN ((LET G(p) == y IN Same(G, H)) + 2 * H(y)) % 5\n\
+             Act(G(_), q) == \\E y \\in {G(q), 1} : z' = Wide(G)",
         )],
         BEHAVIOR,
-        5,
+        4,
     );
 }
 
@@ -412,4 +414,31 @@ fn a_let_instance_reads_the_parameter_around_it() {
             2,
         );
     }
+}
+
+/// An argument that uses an instance a `LET` declares, given to an operator that binds the
+/// name of the constant of the instance, reads the constant around the call (TLC: 5 states).
+#[test]
+fn an_argument_with_a_let_instance_reads_the_names_around_the_call() {
+    assert_states(
+        "ArgumentInstance",
+        "EXTENDS Naturals, FiniteSets\nVARIABLE x\nI == INSTANCE ArgumentLib WITH z <- x\n\
+         H(q) == Cardinality({y \\in 0..2 : 0 > q})\nc == LET q == x IN H(q)\nInit == x = 0\n\
+         Next == LET F(p) == 1 IN I!Pick(F, LET M == INSTANCE ArgumentModule IN\n\
+             (M!Val(I!Zero(LAMBDA p : c)) + x) % 5)",
+        &[
+            (
+                "ArgumentLib",
+                "EXTENDS Naturals\nVARIABLE z\nZero(F(_)) == LET p == F(F(1)) IN 0\n\
+                 Pick(G(_), q) == \\E c \\in {G(q), 1} :\n\
+                     z' = LET M == INSTANCE ArgumentModule IN (M!Val(q) + c) % 5",
+            ),
+            (
+                "ArgumentModule",
+                "EXTENDS Naturals\nCONSTANT c\nVal(y) == (y + 2 * c) % 5",
+            ),
+        ],
+        BEHAVIOR,
+        5,
+    );
 }

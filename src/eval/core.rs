@@ -238,7 +238,9 @@ fn eval_substituted(
 pub(crate) fn value_of_let_instance(arg: &Expr, env: &mut Env, defs: &Definitions) -> Option<Expr> {
     let has_value = crate::substitution::uses_let_instance(arg)
         && !super::ast_utils::is_operator_reference(arg, env, defs)
-        && !super::ast_utils::contains_prime_ref(arg, defs);
+        && !super::ast_utils::refers_through_definitions(arg, defs, &|part| {
+            matches!(part, Expr::Prime(_) | Expr::Unchanged(_))
+        });
     has_value
         .then(|| eval(arg, env, defs).ok().map(Expr::Lit))
         .flatten()

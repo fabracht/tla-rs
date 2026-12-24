@@ -380,6 +380,7 @@ fn collect_in_call<T: CandidateTarget>(
     if super::ast_utils::instance_call_passes_operator(args, env, caller_defs)?
         || super::ast_utils::operator_primes_parameter(params, body, defs)
     {
+        let args = super::walk::arguments_of_call(params, body, args, env, (caller_defs, defs));
         let bindings: Vec<(Arc<str>, Expr)> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
         let applied = crate::substitution::with_parameters_of_let_instances(
@@ -593,6 +594,8 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 }) || super::ast_utils::operator_primes_parameter(params, body, defs))
                     && !expanding.contains(name)
                 {
+                    let args =
+                        super::walk::arguments_of_call(params, body, args, env, (defs, defs));
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip(args.iter().cloned()).collect();
                     let applied = crate::substitution::with_parameters_of_let_instances(
