@@ -139,16 +139,21 @@ fn names_for(
     inside: &[&Expr],
     subs: &[(Arc<str>, Expr)],
 ) -> Option<Vec<Arc<str>>> {
-    let (mut new, let_instances) = NAMING.with(|cell| {
+    let (mut new, let_instances, is_run) = NAMING.with(|cell| {
         let naming = cell.borrow();
-        new_names(&naming.binders, names, inside).map(|new| (new, naming.let_instances))
+        let is_run = matches!(naming.binders, Binders::Distinct(level) if level >= CALL_LEVELS);
+        new_names(&naming.binders, names, inside).map(|new| (new, naming.let_instances, is_run))
     })?;
     if let_instances && inside.iter().any(|expr| uses_let_instance(expr)) {
         for (new, name) in new.iter_mut().zip(names) {
+            let is_read = !is_run
+                || inside
+                    .iter()
+                    .any(|expr| crate::eval::let_instance_reads(expr, name));
             let is_captured = subs.iter().any(|(param, replacement)| {
                 mentions(replacement, name) && inside.iter().any(|expr| mentions(expr, param))
             });
-            if !is_captured {
+            if is_read && !is_captured {
                 *new = name.clone();
             }
         }

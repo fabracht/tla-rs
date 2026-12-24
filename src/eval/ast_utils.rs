@@ -680,6 +680,26 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
     )
 }
 
+/// Whether the text of `expr` or of a definition it uses primes something, where
+/// [`contains_prime_ref`] also counts each operator it cannot look into.
+pub(crate) fn holds_prime(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_defs(
+        expr,
+        defs,
+        &mut Visits::default(),
+        &|part| matches!(part, Expr::Prime(_) | Expr::Unchanged(_)),
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: true,
+            follows_definitions: true,
+        },
+    )
+}
+
 /// Whether `body` primes one of `params`: it applies `'` or `UNCHANGED` to one,
 /// uses one in the subscript of `[A]_v` or `<<A>>_v` (which primes `v`),
 /// evaluates a call that mentions one in the next state (`Op(p)'`), or passes one
@@ -860,6 +880,38 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
         }),
         _ => None,
     }
+}
+
+/// Whether an instance a `LET` declares that `expr` uses reads `name` where it is used,
+/// through its `WITH` expressions, which its definitions hold: for the instances of the
+/// run. One that is not loaded, or that uses another such instance, counts as reading it.
+pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
+    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    let reads = |text: &Expr| {
+        mentions(text, name) || visit_subexpressions(text, &|part| names_let_instance(part))
+    };
+    let defines_read = |definitions: &Definitions| {
+        definitions
+            .values()
+            .any(|(params, body)| !params.contains(name) && reads(body))
+    };
+    visit_subexpressions(expr, &|part| match part {
+        Expr::QualifiedCall(instance, ..) if names_let_instance(instance) => {
+            match instance.as_ref() {
+                Expr::Var(alias) => RESOLVED_INSTANCES
+                    .with(|instances| instances.borrow().get(alias).is_none_or(defines_read)),
+                Expr::FnCall(alias, _) => PARAMETERIZED_INSTANCES.with(|instances| {
+                    instances.borrow().get(alias).is_none_or(|instance| {
+                        defines_read(&instance.module_defs)
+                            || !instance.params.contains(name)
+                                && instance.substitutions.iter().any(|(_, with)| reads(with))
+                    })
+                }),
+                _ => true,
+            }
+        }
+        _ => false,
+    })
 }
 
 /// Whether `expr` can take different values in different states: it refers to a
@@ -2056,8 +2108,13 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
             !params.contains(name) && refers_to_name(body, name, counts_calls)
         }
         Expr::Let(v, binding, body) => {
-            refers_to_name(binding, name, counts_calls)
-                || (v != name && refers_to_name(body, name, counts_calls))
+            let in_binding = match parameterized_let_op(binding) {
+                Some((params, operator)) => {
+                    !params.contains(name) && refers_to_name(operator, name, counts_calls)
+                }
+                None => refers_to_name(binding, name, counts_calls),
+            };
+            in_binding || (v != name && refers_to_name(body, name, counts_calls))
         }
         Expr::Case(branches) => branches.iter().any(|(c, r)| {
             refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
