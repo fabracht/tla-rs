@@ -1159,6 +1159,19 @@ fn refers_to_state(
     )
 }
 
+/// Whether `expr` reads or writes what the search leaves behind: the statistics of
+/// `TLCGet` and the `TLCSet` registers.
+pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &|e| {
+        matches!(
+            e,
+            Expr::TLCSet(..)
+                | Expr::TLCGet(_)
+                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+        )
+    })
+}
+
 /// Whether evaluating `expr` once more could be observed: it uses a built-in with
 /// a side effect (`TLCSet`, `Print`, `PrintT`) or whose value depends on the run
 /// (`TLCGet`, `TLCGetOrDefault`, `RandomElement`, the time), directly or through
