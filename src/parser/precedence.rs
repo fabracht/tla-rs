@@ -209,7 +209,7 @@ pub(super) struct OperatorUse {
     pub(super) span: Span,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct OperatorSegment {
     pending: Vec<OperatorUse>,
 }

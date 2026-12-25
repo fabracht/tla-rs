@@ -206,7 +206,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
 
-Three kept differences have no corpus case:
+Five kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
@@ -249,6 +249,26 @@ Three kept differences have no corpus case:
   such as `1 = "a"`, except where several comparisons are FALSE only taken together. Both
   look at each alone, so `{1, 2} \subseteq {"a"}` and `<<1, 2>> = <<"a", "a">>` are errors in
   both, although 1 and 2 cannot both equal `"a"` and each is FALSE whatever `1 = "a"` is.
+- In a module `M` instanced with `r <- 0`, `LET J == INSTANCE N WITH w <- r IN ENABLED J!A`
+  asks whether some next value of `M`'s own variable `r` makes `J!A` true. The meaning of the
+  `LET` is that of its body in `M`, with the definitions the `INSTANCE` makes there (section
+  17.4, page 326), so `J!A` is `N`'s `A` with `r` for `w`. The instance of `M` then replaces
+  the primed variables under `ENABLED` by new names before it substitutes `0` for `r`
+  (section 17.8, pages 335-338). TLC gives that answer when `J` is declared outside the
+  `LET`, when another `ENABLED` surrounds the `LET`, and for this same formula as a
+  `PROPERTY`, checked in the initial states; under `INVARIANT` or `[]` it substitutes `0` for
+  `r` first and finds `0' = 0 + 1` never enabled. An invariant that says the two ways of
+  declaring `J` agree passes when TLC checks `M` and is violated when it checks an instance
+  of `M`, while an instance keeps every valid formula valid (page 334). Fixtures:
+  `test_cases/should_pass/instance_enabled/EnabledLetInstanceOutside.tla` (`INVARIANT`) and
+  `test_cases/should_pass/instance_let_enabled/LetEnabledProperty.tla` (`PROPERTY`) (#641).
+- A nested module that only a `LET N == INSTANCE Inner` names is instanced as any other: a
+  nested module can be used in an `INSTANCE` later in its enclosing module (section 17.5.7,
+  page 332), and the one of a `LET` is evaluated in the current context (page 326). TLC
+  also reads the nested module as if it were in a file of its own, and then reports it as
+  "Multiply-defined module". An unused `K == INSTANCE Inner` outside the `LET` makes TLC
+  accept the same spec. Fixture:
+  `test_cases/should_pass/nested_modules/NestedLetOnly.tla`.
 
 ## Adding a corpus
 
