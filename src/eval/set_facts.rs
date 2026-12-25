@@ -678,7 +678,8 @@ fn is_tuple_of(value: &Value, pattern: &TuplePattern) -> bool {
     }
 }
 
-/// `left \cup right`, with what is known about the larger set carried over.
+/// `left \cup right`, with what is known about the larger set carried over. When the
+/// other adds more than a few members, only a summary they fit in is worth it.
 pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
     let (larger, added) = if left.len() < right.len() {
         (&right, &left)
@@ -688,7 +689,8 @@ pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
     let facts = (larger.len() > FEW_MEMBERS)
         .then(|| known(larger))
         .flatten()
-        .map(|facts| facts.with(added));
+        .map(|facts| facts.with(added))
+        .filter(|facts| added.len() <= FEW_MEMBERS || facts.has_summary());
     let mut elements = Arc::unwrap_or_clone(left);
     elements.extend(Arc::unwrap_or_clone(right));
     let union = Arc::new(elements);
@@ -699,11 +701,15 @@ pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
 }
 
 /// `part`, some of the members of `whole`, with what is known about all of them. Atoms
-/// of one kind need no facts.
+/// of one kind need no facts, but a summary made for others among them is kept for the
+/// sets made from `part`.
 pub(crate) fn subset(whole: &Arc<Members>, part: Members) -> Value {
     let part = Arc::new(part);
-    if part.len() > FEW_MEMBERS && only_kind(&part).is_none() {
-        let facts = known(whole).unwrap_or_default();
+    if part.len() <= FEW_MEMBERS {
+        return Value::Set(part);
+    }
+    let facts = known(whole).unwrap_or_default();
+    if facts.has_summary() || only_kind(&part).is_none() {
         let largest = facts.larger_set(&part).unwrap_or_else(|| whole.clone());
         let facts = Facts {
             summary: facts.summary.and_then(|summary| among(summary, &part)),
@@ -716,6 +722,10 @@ pub(crate) fn subset(whole: &Arc<Members>, part: Members) -> Value {
 }
 
 impl Facts {
+    fn has_summary(&self) -> bool {
+        matches!(self.summary.as_deref(), Some(Some(_)))
+    }
+
     /// The set these facts are to be found for instead of `set`: one with all its
     /// members and not many more.
     fn larger_set(&self, set: &Members) -> Option<Arc<Members>> {
@@ -764,7 +774,28 @@ mod tests {
         assert!(all_differ(&set));
         let grown = members(union(set, pairs(50..150)));
         assert_eq!(grown.len(), 150);
-        assert!(known(&grown).is_some_and(|facts| facts.summary.is_some()));
+        assert!(known(&grown).is_some_and(|facts| facts.has_summary()));
+    }
+
+    #[test]
+    fn a_union_that_adds_many_members_of_another_kind_starts_anew() {
+        let set = pairs(0..100);
+        assert!(all_differ(&set));
+        let mixed = (0..6).map(|n| Value::tuple(vec![Value::Int(n), Value::Str("a".into())]));
+        let grown = members(union(set, Arc::new(mixed.collect())));
+        assert!(known(&grown).is_none());
+    }
+
+    #[test]
+    fn a_subset_of_atoms_keeps_the_summary_made_for_two_kinds() {
+        let none = Value::Model("none".into());
+        let numbers = || (0..100).map(Value::Int).collect::<Members>();
+        let mut with_none = numbers();
+        with_none.insert(none);
+        let with_none = Arc::new(with_none);
+        assert!(all_differ(&with_none));
+        let fewer = members(subset(&with_none, numbers()));
+        assert!(known(&fewer).is_some_and(|facts| facts.has_summary()));
     }
 
     #[test]
