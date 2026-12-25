@@ -30,6 +30,8 @@ fn a_constraint_that_is_the_constant_false_is_an_error() {
             ("ACTION_CONSTRAINT False", "action constraint"),
             ("CONSTRAINT Instanced", "constraint"),
             ("ACTION_CONSTRAINT Instanced", "action constraint"),
+            ("CONSTRAINT InstancedOperator", "constraint"),
+            ("CONSTRAINT SmallNat False", "constraint"),
         ] {
             let (status, text) = check(directive, engine);
             assert_eq!(status, Some(151), "{directive}: {text}");
@@ -51,7 +53,9 @@ fn a_constraint_that_is_true_or_no_constant_is_left_to_the_search() {
         ("CONSTRAINT InstancedTrue", 3),
         ("CONSTRAINT InstancedReading", 3),
         ("CONSTRAINT InstancedLevel", 0),
-        ("CONSTRAINT AtLevel", 0),
+        ("CONSTRAINT InstancedTwice", 3),
+        ("CONSTRAINT Selecting", 3),
+        ("CONSTRAINT Printing", 0),
         ("CONSTRAINT OverNat", 0),
     ] {
         let (status, text) = check(directive, "walker");
@@ -59,4 +63,10 @@ fn a_constraint_that_is_true_or_no_constant_is_left_to_the_search() {
         let found = format!("{states} distinct states found");
         assert!(text.contains(&found), "{directive}: {text}");
     }
+}
+
+#[test]
+fn a_constraint_on_a_constant_that_the_cfg_gives_the_level_is_left_to_the_search() {
+    let (status, text) = check("CONSTRAINT AtLevel", "walker");
+    assert_eq!(status, Some(0), "{text}");
 }

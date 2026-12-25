@@ -18,4 +18,12 @@ CONSTANT Level
 Current == TLCGet("level")
 AtLevel == Level >= 1 /\ Level < 3
 OverNat == \E n \in Nat : n > 200
+SmallNat == \E n \in Nat : n > 3
+InstancedTwice == M(M(TLCGet("level"))!Sum)!Sum >= 7
+Reached(n) == n <= TLCGet("level")
+S == INSTANCE ConstrainedBy WITH Limit <- 1
+Selecting == S!Some(Reached)
+Large(n) == n > 5
+Printing == ~PrintT("printed")
+InstancedOperator == M(5)!Holds(Large)
 ====

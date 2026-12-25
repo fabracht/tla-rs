@@ -510,25 +510,26 @@ fn init_without_constants(
         None => spec.init.iter().flat_map(init_conjuncts).collect(),
     };
     for (name, conjunct) in conjuncts {
-        let is_constant = crate::eval::is_constant_in_run(conjunct, &spec.vars, defs);
-        let Some(name) = name.filter(|_| is_constant) else {
+        let value = name
+            .filter(|_| is_seen_as_constant(conjunct, spec, defs))
+            .and_then(|name| Some((name, value_in_run(conjunct, domains, defs)?)));
+        let Some((name, value)) = value else {
             kept.push(conjunct.clone());
             continue;
         };
-        match eval(conjunct, &mut domains.clone(), defs) {
-            Ok(Value::Bool(true)) => {}
-            Ok(Value::Bool(false)) => {
+        match value {
+            Value::Bool(true) => {}
+            Value::Bool(false) => {
                 return Err(PrepareSpecError::FalseConstant(format!(
                     "the spec is trivially false because {name} is false"
                 )));
             }
-            Ok(other) => {
+            other => {
                 return Err(PrepareSpecError::FalseConstant(format!(
                     "the operator {name}, which equals {}, cannot be used as a spec",
                     constant_text(&other)
                 )));
             }
-            Err(_) => kept.push(conjunct.clone()),
         }
     }
     Ok(kept
@@ -536,10 +537,50 @@ fn init_without_constants(
         .reduce(|left, right| Expr::And(Box::new(left), Box::new(right))))
 }
 
+/// Whether no variable, `TLCGet` or `TLCSet` is seen in `expr`. An instance with parameters
+/// can hide one, which its evaluation then shows ([`value_in_run`]).
+fn is_seen_as_constant(expr: &Expr, spec: &Spec, defs: &Definitions) -> bool {
+    !crate::eval::is_seen_to_read_variables(expr, &spec.vars, defs)
+        && !crate::eval::uses_search_data(expr, defs)
+}
+
+/// The value `expr` has in every state, evaluated where the variables have none: `None` when
+/// that fails or reads what changes during the search.
+fn value_in_run(expr: &Expr, constants: &Env, defs: &Definitions) -> Option<Value> {
+    let evaluate = || eval(expr, &mut constants.clone(), defs);
+    match crate::eval::noting_search_reads(evaluate) {
+        (Ok(value), false) => Some(value),
+        _ => None,
+    }
+}
+
+/// `domains` without the constants the cfg replaces by a definition that has no
+/// [`value_in_run`], or that uses one of these.
+fn constants_of_run(spec: &Spec, domains: &Env, defs: &Definitions) -> Env {
+    let mut constants = domains.clone();
+    loop {
+        let varying: Vec<&Arc<str>> = spec
+            .constant_substitutions
+            .iter()
+            .filter(|(name, target)| {
+                constants.contains_key(name)
+                    && value_in_run(&Expr::Var(target.clone()), &constants, defs).is_none()
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if varying.is_empty() {
+            return constants;
+        }
+        for name in varying {
+            constants.remove(name);
+        }
+    }
+}
+
 /// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
-/// equal to FALSE, which leaves nothing to check. One that is no Boolean, fails to
-/// evaluate, reads `TLCGet` through a constant the cfg replaces, or is FALSE only for
-/// `Nat` or `Int` enumerated up to a bound is kept for the search.
+/// equal to FALSE, which leaves nothing to check. One that is no Boolean, has no
+/// [`value_in_run`], prints or takes a random element, or is FALSE only for `Nat` or `Int`
+/// enumerated up to a bound is kept for the search.
 fn refuse_false_constraints(
     spec: &Spec,
     config: &CheckerConfig,
@@ -566,21 +607,19 @@ fn refuse_false_constraints(
                     expr,
                 }),
         );
-    let varying: Vec<Arc<str>> = spec
-        .constant_substitutions
-        .iter()
-        .filter(|(_, target)| crate::eval::uses_search_data(&Expr::Var(target.clone()), defs))
-        .map(|(name, _)| name)
-        .chain(&spec.vars)
-        .cloned()
-        .collect();
+    let is_false = |expr: &Expr, constants: &Env| {
+        let enumerations = crate::eval::enumerations_ever();
+        let (value, seen) = crate::eval::without_effects(|| value_in_run(expr, constants, defs));
+        value == Some(Value::Bool(false))
+            && !seen.effect_run
+            && crate::eval::enumerations_ever() == enumerations
+    };
     for constraint in constraints {
-        if crate::eval::is_constant_in_run(constraint.expr, &varying, defs)
-            && let Ok(value @ Value::Bool(false)) =
-                eval(constraint.expr, &mut domains.clone(), defs)
-            && crate::eval::bounded_integer_warnings().is_empty()
+        if is_seen_as_constant(constraint.expr, spec, defs)
+            && is_false(constraint.expr, domains)
+            && is_false(constraint.expr, &constants_of_run(spec, domains, defs))
         {
-            return Err(constraint.equal_to(&value));
+            return Err(constraint.equal_to(&Value::Bool(false)));
         }
     }
     Ok(())
@@ -1436,7 +1475,6 @@ fn check_prepared(
             Err(error) => return CheckResult::PrepareError(error),
         },
     };
-
     let no_state = Expr::Lit(Value::Bool(false));
     let init_expr = match (&constant_init, spec.init.as_ref()) {
         (Some(Some(init)), _) => init,
