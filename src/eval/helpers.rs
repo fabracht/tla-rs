@@ -851,6 +851,7 @@ pub(crate) fn in_set_symbolic(
             match val {
                 Value::Int(number) => Ok((lo..=hi).contains(number)),
                 Value::Model(_) => Ok(false),
+                _ if lo > hi => Ok(false),
                 _ => Err(not_in_interval(val, lo, hi)),
             }
         }
@@ -860,11 +861,24 @@ pub(crate) fn in_set_symbolic(
         }
         Expr::Intersect(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
-            combine(MembershipOf::Intersect, left, right)
+            let is_listed = |env: &Env| {
+                !is_symbolic_set_expr(l, env, defs) || !is_symbolic_set_expr(r, env, defs)
+            };
+            match combine(MembershipOf::Intersect, left, right) {
+                Err(EvalError::Incomparable { .. }) if is_listed(env) => {
+                    in_evaluated_set(val, set_expr, env, defs)
+                }
+                membership => membership,
+            }
         }
         Expr::SetMinus(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
-            combine(MembershipOf::SetMinus, left, right)
+            match combine(MembershipOf::SetMinus, left, right) {
+                Err(EvalError::Incomparable { .. }) if !is_symbolic_set_expr(l, env, defs) => {
+                    in_evaluated_set(val, set_expr, env, defs)
+                }
+                membership => membership,
+            }
         }
         Expr::Cartesian(sets) if is_symbolic_set_expr(set_expr, env, defs) => {
             in_product(val, sets.len(), |(position, item)| {
