@@ -500,22 +500,6 @@
   "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!TLCFP is not supported by tla-rs\""
  },
  {
-  "id": "M2",
-  "tlc": "violation assumption",
-  "observed": "pass 4",
-  "group": "POSTCONDITION is not checked",
-  "reason": "miss: TLC reports a violation: ok:",
-  "issue": 433
- },
- {
-  "id": "M4",
-  "tlc": "violation assumption",
-  "observed": "pass 4",
-  "group": "POSTCONDITION is not checked",
-  "reason": "miss: TLC reports a violation: ok:",
-  "issue": 433
- },
- {
   "id": "N1",
   "tlc": "pass 1",
   "observed": "violation property",
@@ -883,21 +867,6 @@
   "observed": "error",
   "group": "cfg syntax not accepted",
   "reason": "cfg syntax not accepted: error parsing TSFPossibleOk.cfg: expected directive keyword, got Ident(\"_POSSIBLE\")"
- },
- {
-  "id": "TSFPost",
-  "tlc": "violation assumption",
-  "observed": "error",
-  "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing TSFPost.cfg: expected directive keyword, got Ident(\"POSTCONDITIONS\")"
- },
- {
-  "id": "TSFPostConst",
-  "tlc": "error",
-  "observed": "pass 4",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 438
  },
  {
   "id": "TSRPropForallInv",

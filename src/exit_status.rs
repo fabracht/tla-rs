@@ -7,6 +7,7 @@ pub enum ExitStatus {
     Success,
     Failure,
     ViolationAssumption,
+    ViolationPostcondition,
     ViolationDeadlock,
     ViolationSafety,
     ViolationLiveness,
@@ -23,7 +24,7 @@ impl ExitStatus {
         match self {
             ExitStatus::Success => 0,
             ExitStatus::Failure => 1,
-            ExitStatus::ViolationAssumption => 10,
+            ExitStatus::ViolationAssumption | ExitStatus::ViolationPostcondition => 10,
             ExitStatus::ViolationDeadlock => 11,
             ExitStatus::ViolationSafety => 12,
             ExitStatus::ViolationLiveness => 13,
@@ -69,6 +70,7 @@ impl CheckResult {
             CheckResult::Ok(stats) => {
                 ExitStatus::of_violations(stats).unwrap_or(ExitStatus::Success)
             }
+            CheckResult::PostconditionFailure(..) => ExitStatus::ViolationPostcondition,
             CheckResult::InvariantViolation(..) => ExitStatus::ViolationSafety,
             CheckResult::RefinementViolation(..)
             | CheckResult::LivenessViolation(..)
@@ -120,9 +122,9 @@ impl PrepareSpecError {
             | PrepareSpecError::ConstantSubstitution(_)
             | PrepareSpecError::FalseConstant(_)
             | PrepareSpecError::MissingInit => ExitStatus::ErrorConfigParse,
-            PrepareSpecError::InvalidSymmetry(..) | PrepareSpecError::NonModelValueSymmetry(..) => {
-                ExitStatus::Error
-            }
+            PrepareSpecError::InvalidSymmetry(..)
+            | PrepareSpecError::NonModelValueSymmetry(..)
+            | PrepareSpecError::ConstantPostcondition(_) => ExitStatus::Error,
         }
     }
 }
@@ -132,6 +134,7 @@ impl ConfigError {
         match self {
             ConfigError::UnparsedDefinition(_) => ExitStatus::ErrorSpecParse,
             ConfigError::Invalid(_) => ExitStatus::ErrorConfigParse,
+            ConfigError::Postcondition(_) => ExitStatus::Error,
         }
     }
 }

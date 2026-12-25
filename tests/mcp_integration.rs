@@ -2316,3 +2316,49 @@ fn check_spec_state_constraint_enabled_substitutes_a_primed_argument() {
         other => panic!("expected ok, got {other:?}"),
     }
 }
+
+fn check_postcondition(constants: BTreeMap<String, String>, max_states: u64) -> CheckOutcome {
+    runner::check_spec(&CheckSpecInput {
+        spec_path: "test_cases/postcondition/Post.tla".to_string(),
+        max_states,
+        max_depth: 50,
+        max_seconds: 30,
+        constants,
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    })
+    .outcome
+}
+
+#[test]
+fn check_spec_reports_a_failed_postcondition() {
+    match check_postcondition(BTreeMap::new(), 100) {
+        CheckOutcome::PostconditionViolation {
+            postcondition,
+            error,
+            stats,
+            ..
+        } => {
+            assert_eq!(postcondition, "AllFound");
+            assert!(error.is_none());
+            assert_eq!(stats.states_explored, 4);
+        }
+        other => panic!("expected a postcondition violation, got {other:?}"),
+    }
+    let four = BTreeMap::from([("Limit".to_string(), "4".to_string())]);
+    assert!(matches!(
+        check_postcondition(four, 100),
+        CheckOutcome::Ok { .. }
+    ));
+    assert!(matches!(
+        check_postcondition(BTreeMap::new(), 2),
+        CheckOutcome::LimitReached { .. }
+    ));
+}

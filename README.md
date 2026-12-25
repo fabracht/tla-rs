@@ -74,7 +74,7 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 |--------|---------|
 | 0 | No error found |
 | 1 | Invalid command line; `--max-states` or `--max-depth` reached with no violation found; a failed `--scenario`, `--sweep`, `--replay` or `--present` run |
-| 10 | An `ASSUME` is FALSE or fails to evaluate |
+| 10 | An `ASSUME` is FALSE or fails to evaluate, or a cfg `POSTCONDITION` that is FALSE or fails when nothing else does |
 | 11 | Deadlock |
 | 12 | Invariant violated (also a `PROPERTY` of the form `[]P`) |
 | 13 | Temporal property violated: a liveness property, a `PROPERTY` action part `[][A]_v` or initial-state predicate, or the `--check-refinement` mapping |

@@ -76,6 +76,7 @@ pub(crate) use self::ast_utils::{
     hides_temporal_operator, mentions, mentions_enabled, names_in, parameterized_let_op,
     primes_parameter, reaches_temporal, reads_variables, references_state,
     references_state_through, refers_through_definitions, uses_name, uses_run_dependent_builtin,
+    uses_search_data,
 };
 pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};

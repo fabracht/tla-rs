@@ -135,7 +135,8 @@
                 <code>max_seconds</code> budgets. Returns <code>ok</code>,
                 <code>invariant_violation</code> (with trace + actions), <code>deadlock</code>,
                 <code>liveness_violation</code> (prefix + cycle), <code>property_violation</code> (a cfg
-                <code>PROPERTY</code> failing on an initial state or a transition), <code>limit_reached</code>, or structured <code>error</code>.
+                <code>PROPERTY</code> failing on an initial state or a transition),
+                <code>postcondition_violation</code> (a cfg <code>POSTCONDITION</code> that fails after the search), <code>limit_reached</code>, or structured <code>error</code>.
               </td>
             </tr>
             <tr>
