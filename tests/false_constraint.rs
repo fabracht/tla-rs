@@ -5,7 +5,8 @@ use std::process::Command;
 fn check(directive: &str, engine: &str) -> (Option<i32>, String) {
     let name = format!("false_{}_{engine}.cfg", directive.replace(' ', "_"));
     let cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let directives = "INIT Init\nNEXT Next\nCONSTANT N = 3\nCHECK_DEADLOCK FALSE";
+    let directives =
+        "INIT Init\nNEXT Next\nCONSTANT N = 3\nCONSTANT Level <- Current\nCHECK_DEADLOCK FALSE";
     std::fs::write(&cfg, format!("{directives}\n{directive}\n")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
         .env("TLA_ENGINE", engine)
@@ -27,10 +28,13 @@ fn a_constraint_that_is_the_constant_false_is_an_error() {
         for (directive, kind) in [
             ("CONSTRAINT False", "constraint"),
             ("ACTION_CONSTRAINT False", "action constraint"),
+            ("CONSTRAINT Instanced", "constraint"),
+            ("ACTION_CONSTRAINT Instanced", "action constraint"),
         ] {
             let (status, text) = check(directive, engine);
             assert_eq!(status, Some(151), "{directive}: {text}");
-            let error = format!("the {kind} False is equal to FALSE");
+            let name = directive.rsplit(' ').next().unwrap();
+            let error = format!("the {kind} {name} is equal to FALSE");
             assert!(text.contains(&error), "{directive}: {text}");
         }
     }
@@ -44,6 +48,11 @@ fn a_constraint_that_is_true_or_no_constant_is_left_to_the_search() {
         ("CONSTRAINT AtStart", 0),
         ("CONSTRAINT Reading", 0),
         ("ACTION_CONSTRAINT Reading", 1),
+        ("CONSTRAINT InstancedTrue", 3),
+        ("CONSTRAINT InstancedReading", 3),
+        ("CONSTRAINT InstancedLevel", 0),
+        ("CONSTRAINT AtLevel", 0),
+        ("CONSTRAINT OverNat", 0),
     ] {
         let (status, text) = check(directive, "walker");
         assert_eq!(status, Some(0), "{directive}: {text}");

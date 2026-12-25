@@ -9,4 +9,13 @@ True == N < 5
 AtStart == TLCGet("level") < 1
 Number == N
 Reading == x > 5
+M(K) == INSTANCE ConstrainedBy WITH Limit <- K
+Instanced == M(5)!Above
+InstancedTrue == M(1)!Above
+InstancedReading == M(x)!Above
+InstancedLevel == M(5)!Early
+CONSTANT Level
+Current == TLCGet("level")
+AtLevel == Level >= 1 /\ Level < 3
+OverNat == \E n \in Nat : n > 200
 ====

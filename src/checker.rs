@@ -510,8 +510,7 @@ fn init_without_constants(
         None => spec.init.iter().flat_map(init_conjuncts).collect(),
     };
     for (name, conjunct) in conjuncts {
-        let is_constant = !reads_variables(conjunct, &spec.vars, defs)
-            && !crate::eval::uses_search_data(conjunct, defs);
+        let is_constant = crate::eval::is_constant_in_run(conjunct, &spec.vars, defs);
         let Some(name) = name.filter(|_| is_constant) else {
             kept.push(conjunct.clone());
             continue;
@@ -538,8 +537,9 @@ fn init_without_constants(
 }
 
 /// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
-/// equal to FALSE, which leaves nothing to check. One that is no Boolean or fails to
-/// evaluate is kept for the search.
+/// equal to FALSE, which leaves nothing to check. One that is no Boolean, fails to
+/// evaluate, reads `TLCGet` through a constant the cfg replaces, or is FALSE only for
+/// `Nat` or `Int` enumerated up to a bound is kept for the search.
 fn refuse_false_constraints(
     spec: &Spec,
     config: &CheckerConfig,
@@ -566,12 +566,19 @@ fn refuse_false_constraints(
                     expr,
                 }),
         );
+    let varying: Vec<Arc<str>> = spec
+        .constant_substitutions
+        .iter()
+        .filter(|(_, target)| crate::eval::uses_search_data(&Expr::Var(target.clone()), defs))
+        .map(|(name, _)| name)
+        .chain(&spec.vars)
+        .cloned()
+        .collect();
     for constraint in constraints {
-        let is_constant = !reads_variables(constraint.expr, &spec.vars, defs)
-            && !crate::eval::uses_search_data(constraint.expr, defs);
-        if is_constant
+        if crate::eval::is_constant_in_run(constraint.expr, &varying, defs)
             && let Ok(value @ Value::Bool(false)) =
                 eval(constraint.expr, &mut domains.clone(), defs)
+            && crate::eval::bounded_integer_warnings().is_empty()
         {
             return Err(constraint.equal_to(&value));
         }

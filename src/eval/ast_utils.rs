@@ -451,7 +451,9 @@ enum LetScope {
 /// ([`is_deferred_definition`]) is not entered: it was walked when it was made, and
 /// holds no prime and no call of a definition other than an earlier deferred one, so
 /// walking it again only repeats work. Without `follows_definitions`, `expr` is
-/// walked as written: no name or call is resolved, an instance's included.
+/// walked as written: no name or call is resolved, an instance's included. The operator of an
+/// instance with parameters is an unresolved call unless `resolves_parameterized` is set,
+/// since its module is substituted for each call.
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     lets: LetScope,
@@ -461,6 +463,7 @@ struct Walk {
     substitutes_operators: bool,
     skips_deferred: bool,
     follows_definitions: bool,
+    resolves_parameterized: bool,
 }
 
 /// The definitions [`refers_through_defs`] is inside on the current path, and the
@@ -539,6 +542,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: true,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -698,6 +702,7 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -721,6 +726,7 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -741,6 +747,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: true,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -761,6 +768,7 @@ pub(crate) fn holds_prime(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: true,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1038,6 +1046,7 @@ pub(crate) fn references_state_through(
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1167,6 +1176,7 @@ const WRITTEN_ALONE: Walk = Walk {
     skips_enabled: false,
     skips_deferred: false,
     follows_definitions: true,
+    resolves_parameterized: false,
 };
 
 /// The names `collect` adds for each part of `expr`.
@@ -1226,6 +1236,7 @@ fn refers_to_state(
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1233,14 +1244,38 @@ fn refers_to_state(
 /// Whether `expr` reads or writes what the search leaves behind: the statistics of
 /// `TLCGet` and the `TLCSet` registers.
 pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &|e| {
-        matches!(
-            e,
-            Expr::TLCSet(..)
-                | Expr::TLCGet(_)
-                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-        )
-    })
+    refers_through_definitions(expr, defs, &is_search_data)
+}
+
+fn is_search_data(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::TLCSet(..)
+            | Expr::TLCGet(_)
+            | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+    )
+}
+
+/// Whether `expr` has one value in the whole run, also through the operators of instances
+/// with parameters: it reads none of `vars` and nothing that the search leaves behind.
+pub(crate) fn is_constant_in_run(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let varies = |e: &Expr| reads_state_itself(e, vars, false) || is_search_data(e);
+    !refers_through_defs(
+        expr,
+        defs,
+        &mut Visits::default(),
+        &varies,
+        Walk {
+            substitutes_operators: true,
+            lets: LetScope::Resolved,
+            unknown_calls_match: true,
+            operator_parameters_match: false,
+            skips_enabled: false,
+            skips_deferred: false,
+            follows_definitions: true,
+            resolves_parameterized: true,
+        },
+    )
 }
 
 /// Whether evaluating `expr` once more could be observed: it uses a built-in with
@@ -1275,6 +1310,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1299,6 +1335,7 @@ pub(crate) fn needs_effects_in_order(
                     skips_enabled: false,
                     skips_deferred: false,
                     follows_definitions: true,
+                    resolves_parameterized: false,
                 },
             ))
 }
@@ -1331,6 +1368,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1355,6 +1393,7 @@ pub(crate) fn refers_through_definitions(
             substitutes_operators: true,
             skips_deferred: true,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1565,6 +1604,7 @@ pub(crate) fn hides_temporal_operator(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: true,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1588,6 +1628,7 @@ fn refers_through_named_definitions(
             substitutes_operators: false,
             skips_deferred: true,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1624,6 +1665,7 @@ pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1644,6 +1686,7 @@ pub(crate) fn visit_subexpressions(expr: &Expr, visit: &dyn Fn(&Expr) -> bool) -
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: false,
+            resolves_parameterized: false,
         },
     )
 }
@@ -1665,6 +1708,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            resolves_parameterized: false,
         },
     )
 }
@@ -2003,6 +2047,29 @@ fn refers_through_defs(
                     }
                     let result = refers_through_defs(&body, defs, visited, leaf, scope);
                     visited.remove(&marker);
+                    result
+                }
+                Expr::FnCall(alias, instance_args) if scope.resolves_parameterized => {
+                    let key = crate::ast::instance_key(alias, op);
+                    let resolved = super::global_state::parameterized_definitions(
+                        alias,
+                        instance_args.clone(),
+                    );
+                    let Some(resolved) = resolved.filter(|resolved| resolved.contains_key(&key))
+                    else {
+                        return scope.unknown_calls_match;
+                    };
+                    let mut within = defs.clone();
+                    within.extend(resolved);
+                    let result = match (within.get(&key), visited.insert(key.clone())) {
+                        (Some((_, body)), true) => {
+                            let result = refers_through_defs(body, &within, visited, leaf, scope);
+                            visited.remove(&key);
+                            result
+                        }
+                        _ => false,
+                    };
+                    visited.leave_scope(&within);
                     result
                 }
                 _ => scope.unknown_calls_match,
