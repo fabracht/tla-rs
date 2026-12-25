@@ -1,7 +1,5 @@
 use super::Definitions;
-use super::ast_utils::{
-    names_of, parameterized_let_op, refers_through_definitions, visit_subexpressions,
-};
+use super::ast_utils::{names_of, parameterized_let_op, visit_subexpressions};
 use crate::ast::Expr;
 use crate::lazy_value::without_noting;
 use crate::scopes::outline_of_call;
@@ -85,32 +83,60 @@ pub(super) fn may_be_costly(expr: &Expr, defs: &Definitions) -> bool {
     is_costly_inside(expr, defs, &RefCell::new(Vec::new()))
 }
 
-/// Whether evaluating `expr` takes little time wherever it is done: it has no binder that
-/// goes through a set, no fold and nothing that [`may_be_costly`], and neither have the
-/// definitions it uses or, if it uses one, the operators of an instance.
-pub(crate) fn is_cheap(expr: &Expr, defs: &Definitions) -> bool {
-    let goes_through_a_set = |part: &Expr| {
-        matches!(
-            part,
-            Expr::Exists(..)
-                | Expr::Forall(..)
-                | Expr::Choose(..)
-                | Expr::ChooseUnbounded(..)
-                | Expr::SetFilter(..)
-                | Expr::SetMap(..)
-                | Expr::FnDef(..)
-                | Expr::BigUnion(_)
-                | Expr::Community(..)
-        )
+/// How many parts an expression that [`is_simple`] has at most, with those of the
+/// definitions it uses, counted at each use.
+const MAX_SIMPLE_PARTS: usize = 1000;
+
+/// Whether evaluating `expr` takes little time whatever its values are: it is a small
+/// combination of literals, names and definitions without parameters by the operators of
+/// logic and arithmetic, comparisons, `IF` and listed sets, tuples and records. Whatever
+/// else it has, such as a call or a bound name, counts as not simple.
+pub(crate) fn is_simple(expr: &Expr, defs: &Definitions) -> bool {
+    has_simple_parts(expr, defs, &mut { MAX_SIMPLE_PARTS })
+}
+
+fn has_simple_parts(expr: &Expr, defs: &Definitions, left: &mut usize) -> bool {
+    let Some(fewer) = left.checked_sub(1) else {
+        return false;
     };
-    let uses = |is_found: &dyn Fn(&Expr) -> bool| refers_through_definitions(expr, defs, is_found);
-    !uses(&goes_through_a_set)
-        && !may_be_costly(expr, defs)
-        && !(uses(&|part| matches!(part, Expr::QualifiedCall(..)))
-            && super::global_state::instance_definitions()
-                .iter()
-                .flat_map(|definitions| definitions.values())
-                .any(|(_, body)| visit_subexpressions(body, &goes_through_a_set)))
+    *left = fewer;
+    let mut are_simple =
+        |parts: &[&Expr]| parts.iter().all(|part| has_simple_parts(part, defs, left));
+    match expr {
+        Expr::Lit(_) => true,
+        Expr::Var(name) => match defs.get(name) {
+            Some((params, body)) => params.is_empty() && are_simple(&[body]),
+            None => true,
+        },
+        Expr::Not(a) | Expr::Neg(a) | Expr::RecordAccess(a, _) | Expr::TupleAccess(a, _) => {
+            are_simple(&[a])
+        }
+        Expr::And(a, b)
+        | Expr::Or(a, b)
+        | Expr::Implies(a, b)
+        | Expr::Equiv(a, b)
+        | Expr::Eq(a, b)
+        | Expr::Neq(a, b)
+        | Expr::In(a, b)
+        | Expr::NotIn(a, b)
+        | Expr::Add(a, b)
+        | Expr::Sub(a, b)
+        | Expr::Mul(a, b)
+        | Expr::Div(a, b)
+        | Expr::Mod(a, b)
+        | Expr::Lt(a, b)
+        | Expr::Le(a, b)
+        | Expr::Gt(a, b)
+        | Expr::Ge(a, b) => are_simple(&[a, b]),
+        Expr::If(a, b, c) => are_simple(&[a, b, c]),
+        Expr::SetEnum(parts) | Expr::TupleLit(parts) => {
+            are_simple(&parts.iter().collect::<Vec<_>>())
+        }
+        Expr::RecordLit(fields) => {
+            are_simple(&fields.iter().map(|(_, part)| part).collect::<Vec<_>>())
+        }
+        _ => false,
+    }
 }
 
 fn is_costly_inside(expr: &Expr, defs: &Definitions, inside: &RefCell<Vec<Arc<str>>>) -> bool {

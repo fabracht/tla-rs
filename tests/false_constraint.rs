@@ -95,6 +95,8 @@ fn a_constraint_the_search_does_not_reach_is_not_evaluated() {
         ("Init", "CONSTRAINT Reading Endless", "walker", 0),
         ("Init", "CONSTRAINT Reading Endless", "inference", 0),
         ("OneState", "ACTION_CONSTRAINT Endless", "walker", 1),
+        ("OneState", "ACTION_CONSTRAINT EndlessByName", "walker", 1),
+        ("OneState", "ACTION_CONSTRAINT Range", "walker", 1),
         ("OneState", "ACTION_CONSTRAINT Endless", "inference", 1),
         ("NoState", "CONSTRAINT Endless", "walker", 0),
         ("NoState", "CONSTRAINT OverNat", "walker", 0),

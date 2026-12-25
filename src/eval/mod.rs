@@ -100,7 +100,7 @@ pub(crate) use self::global_state::{
 };
 pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
 pub(crate) use self::infinite_sets::state_value;
-pub(crate) use self::operator_calls::is_cheap;
+pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 

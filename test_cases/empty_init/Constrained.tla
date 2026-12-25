@@ -1,5 +1,5 @@
 ---- MODULE Constrained ----
-EXTENDS Integers, TLC
+EXTENDS Integers, FiniteSets, TLC
 CONSTANT N
 VARIABLE x
 Init == x = 0
@@ -32,6 +32,8 @@ Subsets == \E s \in SUBSET {1, 2} : N \in s
 RECURSIVE Up(_)
 Up(n) == Up(n + 1)
 Endless == Up(0)
+EndlessByName == SelectSeq(<<1>>, Up) = <<>>
+Range == Cardinality((1..100000000) \ {5}) = 3
 Negative == x < 0
 CONSTANT Shown
 Announced == IF PrintT("announced") THEN 3 ELSE 4

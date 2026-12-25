@@ -646,7 +646,7 @@ impl<'a> UnjudgedConstraints<'a> {
         let constraints: Vec<_> = constraints_of(config).collect();
         let mut waiting = Vec::with_capacity(constraints.len());
         for constraint in &constraints {
-            let waits = !crate::eval::is_cheap(constraint.expr, defs);
+            let waits = !crate::eval::is_simple(constraint.expr, defs);
             if !waits {
                 refuse_false_constraint(constraint, spec, domains, defs)?;
             }
