@@ -34,7 +34,8 @@ use super::error::{EvalError, Result};
 use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
 use super::set_facts::{
-    FEW_MEMBERS, all_comparable, all_comparable_once_asked, all_differ, all_differ_once_asked,
+    FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_differ,
+    all_differ_once_asked,
 };
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
@@ -242,6 +243,10 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     }
 }
 
+/// How many members each member of two sets is compared with on average before it is
+/// worth finding out which of them may not be comparable, which reads both sets whole.
+const MANY_COMPARISONS: usize = 64;
+
 /// TLC's error when one of `missed`, the elements of `whole` that are not in `set`,
 /// cannot be compared with a member of `set`, as for `value \in set`.
 pub(crate) fn misses_are_comparable<'a>(
@@ -259,9 +264,19 @@ pub(crate) fn misses_are_comparable<'a>(
     if is_shorter && set.iter().all(|member| all_comparable(whole, member)) {
         return Ok(());
     }
-    let message = missed.into_iter().find_map(|value| {
-        incomparable_member(value, set).and_then(|member| mismatch(member, value, true))
-    });
+    let message = if pairs > MANY_COMPARISONS * (whole.len() + set.len()) {
+        let unlike = Unlike::between(whole, set);
+        missed.into_iter().find_map(|value| {
+            unlike
+                .members_for(value)
+                .find(|member| cannot_compare(member, value))
+                .and_then(|member| mismatch(member, value, true))
+        })
+    } else {
+        missed.into_iter().find_map(|value| {
+            incomparable_member(value, set).and_then(|member| mismatch(member, value, true))
+        })
+    };
     match message {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(()),

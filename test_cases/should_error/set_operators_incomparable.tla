@@ -16,4 +16,11 @@ Many == {<<i, x>> : i \in 1..40} \ {<<i, IF i = 7 THEN "a" ELSE 1>> : i \in 1..4
 InIntersection == 0 \in {y \in {"a", 0} \cap {0} : x = 0}
 FilterSubtracted == (0 - 1) \in Nat \ {u \in {1, 2} : u = "a" /\ x = 0}
 FilterSubtractedInFilter == (0 - 1) \in {s \in Nat \ {u \in {1, 2} : u = "a"} : x = 0}
+Within(e, S) == e \in S
+FromNat == Within(1 + x, Nat \ {"a"})
+WithNat == {x, 1} \cap (Nat \ {"a"}) = {0, 1}
+InBoth == Within(1 + x, Nat \cap (Int \ {"a"}))
+OutsideNat == Within("b", (Nat \cup {"b"}) \ Nat)
+Pairs(odd) == {<<{i}, IF i = odd THEN "a" ELSE i>> : i \in 1..200}
+ManySets == Pairs(0) \ Pairs(x + 7) = {<<{7}, 7>>}
 ====

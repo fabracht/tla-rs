@@ -38,7 +38,7 @@ const MIXER: u64 = 0x9E37_79B9_7F4A_7C15;
 const LAST_SHAPES: usize = 8;
 
 /// The most positions and fields one summary describes.
-const DESCRIBED_PARTS: usize = 256;
+const DESCRIBED_PARTS: usize = 1024;
 
 /// Values every two of which `=` can compare, or a model value, which it compares
 /// with anything: two that differ do so in a part both have, or in their domains,
@@ -493,6 +493,45 @@ impl Summary {
             true => summary.without_texts(),
             false => summary,
         })
+    }
+}
+
+/// The members of two sets that may not be comparable with each other: every other
+/// member of one can be compared with every other member of the other.
+pub(crate) struct Unlike<'a> {
+    set: &'a Members,
+    /// The members of the first set that may not be comparable with the rest of it, in
+    /// order.
+    odd: Vec<&'a Value>,
+    /// The members of `set` that may not be comparable with that rest.
+    apart: Vec<&'a Value>,
+}
+
+impl<'a> Unlike<'a> {
+    pub(crate) fn between(whole: &'a Members, set: &'a Members) -> Self {
+        let (mut shape, mut room) = (Shape::Any, usize::MAX);
+        let odd = whole
+            .iter()
+            .filter(|member| !shape.admits(member, &mut room))
+            .collect();
+        let apart = set
+            .iter()
+            .filter(|member| shape.fit(member) == Fit::Unknown)
+            .collect();
+        Unlike { set, odd, apart }
+    }
+
+    /// The members of the second set to compare with `value`, a member of the first.
+    pub(crate) fn members_for(&self, value: &Value) -> impl Iterator<Item = &'a Value> {
+        let all = self.odd.binary_search(&value).is_ok();
+        let (every, some) = match all {
+            true => (Some(self.set.iter()), None),
+            false => (None, Some(self.apart.clone())),
+        };
+        every
+            .into_iter()
+            .flatten()
+            .chain(some.into_iter().flatten())
     }
 }
 

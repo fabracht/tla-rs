@@ -244,6 +244,17 @@ fn exact_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
     Some((IntegerSet::of(left)?, IntegerSet::of(right)?))
 }
 
+/// [`exact_pair`] for an operator that tests the elements of one set as `\in` the
+/// other: only when each member that is not an integer is a model value, which differs
+/// from every other value. `1 \in Nat \ {"a"}` compares `1` with `"a"`, which is found
+/// only when the element is asked about.
+fn exactly_tested_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
+    exact_pair(left, right).filter(|(left, right)| {
+        let mut others = left.others().iter().chain(right.others().iter());
+        others.all(|other| matches!(other, Value::Model(_)))
+    })
+}
+
 pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
@@ -289,7 +300,7 @@ pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
         (Value::Set(listed), other) | (other, Value::Set(listed)) => {
             members_that_are(listed, &other, true)
         }
-        (left, right) => Ok(match exact_pair(&left, &right) {
+        (left, right) => Ok(match exactly_tested_pair(&left, &right) {
             Some((left, right)) => left.intersection(&right).into_value(),
             None => LazySet::Intersection(left, right).into_value(),
         }),
@@ -310,7 +321,7 @@ pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
         }
         (Value::Set(listed), other) => members_that_are(listed, &other, false),
         (left, empty) if is_empty(&empty) => Ok(left),
-        (left, right) => Ok(match exact_pair(&left, &right) {
+        (left, right) => Ok(match exactly_tested_pair(&left, &right) {
             Some((left, right)) => left.difference(&right).into_value(),
             None => LazySet::Difference(left, right).into_value(),
         }),

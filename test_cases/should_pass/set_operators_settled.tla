@@ -5,6 +5,7 @@ VARIABLE x
 Init == x = 0
 Next == x < 3 /\ x' = x + 1
 Mixed == {<<i, IF i % 2 = 0 THEN none ELSE i>> : i \in 1..20}
+Pairs(last) == {<<{i}, IF i = 200 THEN "a" ELSE i>> : i \in 1..last}
 Settled ==
     /\ {x, none} \cap {x} = {x}
     /\ {x, none} \ {none} = {x}
@@ -19,4 +20,8 @@ Settled ==
     /\ Mixed \ {<<2, none>>} = {<<i, IF i % 2 = 0 THEN none ELSE i>> : i \in 1..20 \ {2}}
     /\ Mixed \cap {<<i, i>> : i \in 1..20} = {<<i, i>> : i \in {j \in 1..20 : j % 2 = 1}}
     /\ (x - 10) \notin Nat \ {u \in {1, 2} : u = x}
+    /\ 1 \in (Nat \cup {none}) \ {none}
+    /\ none \in (Nat \cup {none}) \ Nat
+    /\ x + 1 \in (Nat \cup {none}) \cap (Int \ {x})
+    /\ Pairs(200) \ Pairs(199) = {<<{200}, "a">>}
 ====
