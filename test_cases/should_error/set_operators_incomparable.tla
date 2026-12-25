@@ -21,6 +21,9 @@ FromNat == Within(1 + x, Nat \ {"a"})
 WithNat == {x, 1} \cap (Nat \ {"a"}) = {0, 1}
 InBoth == Within(1 + x, Nat \cap (Int \ {"a"}))
 OutsideNat == Within("b", (Nat \cup {"b"}) \ Nat)
+MinusWithNat == {x - 1} \ (Nat \cup {"a"}) = {0 - 1}
+CapWithNat == ((x - 3)..3) \cap (Nat \cup {"a"}) = 0..3
+BelowNat == Within(x - 1, Int \ (Nat \cup {"a"}))
 Pairs(odd) == {<<{i}, IF i = odd THEN "a" ELSE i>> : i \in 1..200}
 ManySets == Pairs(0) \ Pairs(x + 7) = {<<{7}, 7>>}
 ====

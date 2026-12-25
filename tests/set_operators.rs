@@ -20,7 +20,7 @@ fn an_element_that_cannot_be_compared_is_an_error() {
         .into_keys()
         .filter(|name| !["Init", "Next", "Within", "Pairs"].contains(&name.as_ref()))
         .collect();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 21);
     for name in names {
         for use_inference_engine in ENGINES {
             let mut prepared = prepare_from_path(path, None, &[]).expect("fixture prepares");

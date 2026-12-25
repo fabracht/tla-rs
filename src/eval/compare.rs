@@ -321,11 +321,11 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
     match (set, value) {
         (Value::Set(elements), _) => set_contains(elements, value),
         (Value::IntSet(domain), _) => infinite_set_contains(*domain, value),
-        (Value::InfiniteSet(set), Value::Int(n)) => Ok(set.contains_integer(*n)),
+        (Value::InfiniteSet(set), Value::Int(n)) if set.contains_integer(*n) => Ok(true),
         (Value::InfiniteSet(set), _) if !set.others().is_empty() => {
             set_contains(set.others(), value)
         }
-        (Value::InfiniteSet(_), Value::Model(_)) => Ok(false),
+        (Value::InfiniteSet(_), Value::Int(_) | Value::Model(_)) => Ok(false),
         (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
         (Value::LazySet(set), _) => super::infinite_sets::contains(set, value),
         _ => Err(EvalError::type_mismatch("Set", set.clone())),
@@ -537,7 +537,8 @@ pub(crate) fn cannot_compare(member: &Value, value: &Value) -> bool {
 }
 
 /// Whether two values are seen to be unequal from atoms of one kind that differ, from
-/// the lengths of tuples or the fields of records, or from sets of atoms of one kind.
+/// the lengths of tuples or the fields of records, from such values of two functions with
+/// one domain, or from sets of atoms of one kind.
 fn holds_a_difference(left: &Value, right: &Value) -> bool {
     #[cfg(test)]
     tests::count_a_comparison();
@@ -558,6 +559,12 @@ fn holds_a_difference(left: &Value, right: &Value) -> bool {
                     .any(|((left_field, left), (right_field, right))| {
                         left_field != right_field || holds_a_difference(left, right)
                     })
+        }
+        (Value::Fn(l), Value::Fn(r)) => {
+            l.keys().eq(r.keys())
+                && l.values()
+                    .zip(r.values())
+                    .any(|(left, right)| holds_a_difference(left, right))
         }
         (Value::Set(l), Value::Set(r)) => {
             let atoms = match l.len().cmp(&r.len()) {
