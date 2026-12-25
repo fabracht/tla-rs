@@ -769,6 +769,11 @@ pub fn override_operators(
 ) -> Result<Spec, String> {
     let root = crate::parser::parse(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = match spec_path {
+        Some(spec_path) => crate::modules::link_nested_modules(root, spec_path),
+        None => root,
+    };
     let assigned: Vec<(Arc<str>, Value)> = cli_constants
         .iter()
         .chain(
@@ -1170,6 +1175,22 @@ fn add_module_scoped(
     Ok(values)
 }
 
+/// The modules nested in `module` that see `name` in one around them.
+fn nested_capturing(module: &Spec, name: &str) -> Vec<Arc<str>> {
+    module
+        .nested_modules
+        .values()
+        .flat_map(|nested| {
+            let own = nested
+                .nested
+                .as_ref()
+                .filter(|scope| scope.captured.contains(name))
+                .map(|scope| scope.path.clone());
+            own.into_iter().chain(nested_capturing(nested, name))
+        })
+        .collect()
+}
+
 /// The root module and the modules of its spec, as far as a cfg substitution
 /// needs them: which definition of an operator each module sees.
 struct ModuleView<'a> {
@@ -1305,6 +1326,24 @@ impl<'a> ModuleView<'a> {
         }
     }
 
+    /// Adds to `users` the modules that see `name` in one of them around them.
+    fn add_capturing(&mut self, name: &str, users: &mut BTreeSet<Arc<str>>) {
+        let mut capturing = nested_capturing(self.root, name);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(modules) = self.modules.as_mut() {
+            capturing.extend(modules.capturing(name));
+        }
+        capturing.sort_by_key(|module| module.matches('!').count());
+        for module in capturing {
+            if module
+                .rsplit_once('!')
+                .is_some_and(|(outer, _)| users.contains(outer))
+            {
+                users.insert(module);
+            }
+        }
+    }
+
     /// The replacement of the definition of `name` in `home` by `target` that a
     /// cfg substitution scoped to a module makes: as in TLC, it replaces the
     /// definition's body, so it reaches every module whose definition of `name`
@@ -1329,6 +1368,7 @@ impl<'a> ModuleView<'a> {
                 users.insert(root_name.clone());
             }
         }
+        self.add_capturing(name, &mut users);
         crate::parser::Override {
             target,
             home,
@@ -1360,6 +1400,7 @@ impl<'a> ModuleView<'a> {
                 users.insert(root_name.clone());
             }
         }
+        self.add_capturing(name, &mut users);
         crate::parser::Override {
             target,
             home,
@@ -1398,7 +1439,7 @@ fn temporal_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
         ..InstanceDefinitions::default()
     };
     match resolution {
-        Ok(Ok((resolved, parameterized, instance_vars))) => {
+        Ok(Ok((resolved, parameterized, _))) => {
             let unresolved = spec
                 .instances
                 .iter()
@@ -1415,7 +1456,6 @@ fn temporal_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
                 })
                 .collect();
             InstanceDefinitions {
-                renaming_variables: instances_renaming_variables(spec, &instance_vars),
                 resolved,
                 parameterized,
                 resolution_error: None,
@@ -1432,42 +1472,6 @@ fn temporal_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
 #[cfg(target_arch = "wasm32")]
 fn temporal_instances(_: &Spec, _: &CheckerConfig) -> InstanceDefinitions {
     InstanceDefinitions::default()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn instances_renaming_variables(
-    spec: &Spec,
-    instance_vars: &BTreeMap<Arc<str>, Vec<Arc<str>>>,
-) -> BTreeSet<Arc<str>> {
-    spec.instances
-        .iter()
-        .filter(|instance| instance.params.is_empty())
-        .filter_map(|instance| {
-            let alias = instance.alias.clone()?;
-            let module_vars = instance_vars.get(&alias)?;
-            let substituted = |var: &Arc<str>| {
-                instance
-                    .substitutions
-                    .iter()
-                    .find(|(name, _)| name == var)
-                    .map(|(_, expr)| expr)
-            };
-            let targets: Option<BTreeSet<&Arc<str>>> = module_vars
-                .iter()
-                .map(|var| {
-                    let target = match substituted(var) {
-                        None => Some(var),
-                        Some(Expr::Var(name)) => Some(name),
-                        Some(_) => None,
-                    };
-                    target.filter(|name| spec.vars.contains(*name))
-                })
-                .collect();
-            targets
-                .is_some_and(|targets| targets.len() == module_vars.len())
-                .then_some(alias)
-        })
-        .collect()
 }
 
 pub fn apply_config(
@@ -1914,16 +1918,7 @@ fn add_property_parts(spec: &mut Spec, name: &Arc<str>, parts: Vec<PropertyPart>
                 name: name.clone(),
                 formula,
                 from_specification: false,
-                unsupported: None,
             }),
-            PropertyPart::UnsupportedLiveness(formula, message) => {
-                spec.liveness_properties.push(LivenessProperty {
-                    name: name.clone(),
-                    formula,
-                    from_specification: false,
-                    unsupported: Some(message),
-                })
-            }
         }
     }
     if let Some(predicate) = invariant {
@@ -2217,7 +2212,6 @@ fn read_module_behavior(
                 name: name.clone(),
                 formula: formula.clone(),
                 from_specification: true,
-                unsupported: None,
             })
         })
         .collect();
@@ -2936,11 +2930,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3003,11 +3001,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3070,11 +3072,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3139,11 +3145,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3210,11 +3220,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -3327,11 +3341,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };

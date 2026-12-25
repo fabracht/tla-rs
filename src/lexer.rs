@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::span::{Span, Spanned};
@@ -458,11 +457,11 @@ const UNICODE_OPERATORS: [(&str, &str); 35] = [
     ("‥", ".."),
 ];
 
-/// The offset just past the header line of a nested module, or just past the
-/// `====` line that closes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The name of a nested module and the offset just past its header line, or the
+/// offset just past the `====` line that closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NestedModuleBound {
-    Open(u32),
+    Open(Arc<str>, u32),
     Close(u32),
 }
 
@@ -474,7 +473,6 @@ pub struct Lexer<'a> {
     closed_modules: usize,
     module_ended: bool,
     nested_module_bounds: Vec<NestedModuleBound>,
-    nested_module_names: BTreeSet<Arc<str>>,
     after_separator: bool,
 }
 
@@ -613,7 +611,6 @@ impl<'a> Lexer<'a> {
             closed_modules: 0,
             module_ended: false,
             nested_module_bounds: Vec::new(),
-            nested_module_names: BTreeSet::new(),
             after_separator: false,
         }
     }
@@ -736,15 +733,13 @@ impl<'a> Lexer<'a> {
                     let declared = self.input[self.pos..line_end]
                         .split(|c: char| c == '-' || c.is_whitespace())
                         .filter(|word| !word.is_empty())
-                        .nth(1);
-                    if let Some(declared) = declared.filter(|_| self.open_modules > 1) {
-                        self.nested_module_names.insert(declared.into());
-                    }
+                        .nth(1)
+                        .unwrap_or_default();
                     self.pos = header_end(&self.input[self.pos..line_end])
                         .map_or(line_end, |end| self.pos + end);
                     if self.open_modules > 1 {
                         self.nested_module_bounds
-                            .push(NestedModuleBound::Open(self.pos as u32));
+                            .push(NestedModuleBound::Open(declared.into(), self.pos as u32));
                     }
                 }
             } else if (self.at_line_start() && self.peek_char() == Some('='))
@@ -907,11 +902,6 @@ impl<'a> Lexer<'a> {
     /// order of the text.
     pub fn nested_module_bounds(&self) -> &[NestedModuleBound] {
         &self.nested_module_bounds
-    }
-
-    /// The names of the modules nested in the outermost one.
-    pub fn nested_module_names(&self) -> &BTreeSet<Arc<str>> {
-        &self.nested_module_names
     }
 
     /// The error for an input that ended inside a module, before its `====` line,

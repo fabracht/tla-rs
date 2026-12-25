@@ -1516,6 +1516,20 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
+    fn modules_nest_up_to_a_limit() {
+        let nested = |depth: usize| {
+            let opened: String = (0..depth)
+                .map(|level| format!("---- MODULE N{level} ----\nD{level} == {level}\n"))
+                .collect();
+            let closed = "====\n".repeat(depth);
+            parse(&format!("---- MODULE Root ----\n{opened}{closed}====\n"))
+        };
+        assert!(nested(256).is_ok());
+        let error = nested(257).unwrap_err().to_string();
+        assert!(error.contains("nested in more than 256 modules"), "{error}");
+    }
+
+    #[test]
     fn a_nested_module_does_not_end_the_enclosing_one() {
         let spec = parse("---- MODULE Outer ----\nVARIABLE x\n---- MODULE Inner ----\nA == 1\n====\nInit == x = 0\n====\ntrailing\n")
             .expect("the outer module continues after the inner one");
