@@ -1059,10 +1059,12 @@ impl Parser {
         let imported = self
             .extends
             .iter()
+            .chain(&self.enclosing.extends)
             .any(|module| !crate::stdlib::is_stdlib_module(module))
             || self
                 .instances
                 .iter()
+                .chain(&self.enclosing.instances)
                 .any(|instance| instance.alias.is_none());
         if self.recursive_names.contains(name) || (!declared && imported) {
             return Ok(None);

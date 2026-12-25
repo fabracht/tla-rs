@@ -711,6 +711,8 @@ pub struct InstanceDecl {
     pub module_name: Arc<str>,
     pub substitutions: Vec<(Arc<str>, Expr)>,
     pub local: bool,
+    /// The line and column of the module's name in the `INSTANCE`.
+    pub site: (usize, usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -742,9 +744,36 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
         .is_some_and(|last| last.contains('@'))
 }
 
+const USED_SUFFIX: &str = "$used";
+
+/// The alias by which the definitions of a module reach its named instance
+/// `alias` when a direct `L!J!Op` through a `LET L == INSTANCE` reaches it by
+/// `alias` ([`shows_written_definitions`]).
+pub fn used_alias(alias: &str) -> Arc<str> {
+    format!("{alias}{USED_SUFFIX}").into()
+}
+
+/// Whether `alias` is an instance that [`used_alias`] adds for the uses in a
+/// module.
+pub fn is_used_alias(alias: &str) -> bool {
+    alias.split('!').any(|part| part.ends_with(USED_SUFFIX))
+}
+
+/// Whether `alias` is the path of a `LET L == INSTANCE M` or of a named instance
+/// reached directly through one, `L!J`. TLC makes the definitions such a path
+/// names when it evaluates the `LET`, after it has replaced those of the modules
+/// as the cfg says, so it shows them as written, while the uses inside `M` were
+/// replaced.
+pub fn shows_written_definitions(alias: &str) -> bool {
+    let mut after_let = alias.rsplit('!').skip_while(|part| !part.contains('@'));
+    let depth = alias.split('!').count() - after_let.clone().count();
+    after_let.next().is_some() && !alias.rsplit('!').take(depth).any(|part| part.contains('$'))
+}
+
 pub fn instance_display(alias: &str) -> String {
     alias
         .split('!')
+        .map(|part| part.strip_suffix(USED_SUFFIX).unwrap_or(part))
         .map(|part| part.split(['@', '#']).next().unwrap_or(part))
         .map(crate::substitution::InstanceAbstraction::written_key)
         .collect::<Vec<_>>()
@@ -785,7 +814,6 @@ pub struct LivenessProperty {
     pub name: Arc<str>,
     pub formula: Expr,
     pub from_specification: bool,
-    pub unsupported: Option<String>,
 }
 
 /// The non-liveness parts of a cfg `PROPERTY`, checked during the safety search as
@@ -812,7 +840,24 @@ impl SafetyProperty {
     }
 }
 
-#[derive(Clone)]
+/// Where a nested module is written, and what it sees there.
+#[derive(Debug, Clone)]
+pub struct NestedScope {
+    /// The path of the module, `M!N` for a module `N` nested in `M`: the name an
+    /// [`InstanceDecl`] or [`Spec::extends`] refers to it by.
+    pub path: Arc<str>,
+    /// The modules that those around it extend.
+    pub extends: Vec<Arc<str>>,
+    /// The instances that those around it declare before it.
+    pub instances: Vec<InstanceDecl>,
+    /// The names among the module's `vars` and `constants` that it does not
+    /// declare but sees of the modules around it. A module that imports it gets
+    /// none of them from it. An infix operator it sees whose name it declares for
+    /// itself, `\oplus` beside a constant `oplus`, is here by its [`infix_key`].
+    pub captured: BTreeSet<Arc<str>>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Spec {
     pub vars: Vec<Arc<str>>,
     pub constants: Vec<Arc<str>>,
@@ -854,6 +899,9 @@ pub struct Spec {
     /// The infix symbols the module defines `LOCAL`: the modules extending it do
     /// not see those definitions.
     pub local_infix_symbols: BTreeSet<Arc<str>>,
+    /// The other names the module defines `LOCAL`, which the modules importing it
+    /// do not see either.
+    pub local_definitions: BTreeSet<Arc<str>>,
     /// The infix operators the module's own definitions are written as
     /// (`a \o b == ...`), without the symbols it was parsed as inheriting: an
     /// identifier of the same name (`o == 7`) does not define the operator.
@@ -887,6 +935,15 @@ pub struct Spec {
     /// definition [`Selection::name`], which the module defining the base adds
     /// when it is parsed with the selection requested.
     pub selections: BTreeMap<Selection, (usize, usize)>,
+    /// The line and column where the module writes each of its definitions.
+    pub definition_sites: BTreeMap<Arc<str>, (usize, usize)>,
+    /// Where the module is nested, when it is. Its `vars` and `constants` then
+    /// include the names it sees of the modules around it, definitions and named
+    /// instances among them: an instance of the module takes those from where it
+    /// is declared, by the implicit substitution.
+    pub nested: Option<Box<NestedScope>>,
+    /// The modules written inside this one, by name.
+    pub nested_modules: BTreeMap<Arc<str>, Arc<Spec>>,
 }
 
 /// One step of a subexpression name after `Op`, as SANY reads it.
@@ -999,6 +1056,25 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// The definitions that the unnamed instances without substitutions of modules
+    /// nested in this one bring in, for a spec checked from its text alone, where
+    /// no module is loaded from a file.
+    pub fn nested_imports(&self) -> DefinitionMap {
+        self.instances
+            .iter()
+            .filter(|inst| inst.alias.is_none() && inst.substitutions.is_empty())
+            .filter_map(|inst| {
+                let (_, name) = inst.module_name.rsplit_once('!')?;
+                self.nested_modules.get(name)
+            })
+            .flat_map(|module| {
+                let mut definitions = module.nested_imports();
+                definitions.extend(module.definitions.clone());
+                definitions
+            })
+            .collect()
+    }
+
     /// Forgets the `Init` and `Next` found by their names when the spec declares
     /// no variable, even through what it extends: such a module has no behavior,
     /// as in TLC, which checks it by its assumptions.
@@ -1531,7 +1607,6 @@ pub enum PropertyPart {
     /// Everything else: in the form `liveness::find_violation` checks, or as written
     /// for the tableau checker.
     Liveness(Expr),
-    UnsupportedLiveness(Expr, String),
 }
 
 /// Split a cfg `PROPERTY` into what is checked and how. Every conjunct is an
@@ -1565,18 +1640,7 @@ pub fn classify_property(
     let mut parts = Vec::new();
     let mut levels = crate::level::LevelAnalysis::new(vars, defs);
     classify_into(&normalized, mode, &mut levels, &mut parts)?;
-    Ok(match normalizer.unsupported_liveness.take() {
-        Some(message) => parts
-            .into_iter()
-            .map(|part| match part {
-                PropertyPart::Liveness(formula) => {
-                    PropertyPart::UnsupportedLiveness(formula, message.clone())
-                }
-                other => other,
-            })
-            .collect(),
-        None => parts,
-    })
+    Ok(parts)
 }
 
 /// `expr` with the operators, those of `instances` included, and the `LET`
@@ -1617,7 +1681,6 @@ pub(crate) fn expand_temporal_recursion(
 pub struct InstanceDefinitions {
     pub resolved: BTreeMap<Arc<str>, DefinitionMap>,
     pub parameterized: crate::eval::ParameterizedInstances,
-    pub renaming_variables: BTreeSet<Arc<str>>,
     pub resolution_error: Option<String>,
     pub unresolved: BTreeMap<Arc<str>, String>,
 }
@@ -1673,7 +1736,6 @@ struct Normalizer<'a> {
     /// The answers of [`Normalizer::is_free_in_a_definition`].
     free_names: std::cell::RefCell<BTreeMap<Arc<str>, bool>>,
     unsupported: std::cell::RefCell<Option<String>>,
-    unsupported_liveness: std::cell::RefCell<Option<String>>,
 }
 
 impl<'a> Normalizer<'a> {
@@ -1693,7 +1755,6 @@ impl<'a> Normalizer<'a> {
             expanded_nodes: std::cell::Cell::new(0),
             free_names: std::cell::RefCell::new(BTreeMap::new()),
             unsupported: std::cell::RefCell::new(None),
-            unsupported_liveness: std::cell::RefCell::new(None),
         }
     }
 }
@@ -1725,8 +1786,7 @@ impl Normalizer<'_> {
 
     fn inlined(&self, expr: &Expr) -> Result<Expr, String> {
         let inlined = self.expanded(expr, 0);
-        let unsupported = self.unsupported.take();
-        match unsupported.or(self.unsupported_liveness.take()) {
+        match self.unsupported.take() {
             Some(message) => Err(message),
             None => Ok(inlined),
         }
@@ -2050,33 +2110,6 @@ impl Normalizer<'_> {
         let merged = crate::eval::with_instance_definitions(scope, &alias, &instance_defs);
         if !crate::eval::reaches_temporal(body, &merged) || self.defers(&key, body, &merged) {
             return call.clone();
-        }
-        if !self.instances.renaming_variables.contains(&alias) {
-            let name = instance_display(&alias);
-            let message = || {
-                format!(
-                    "`{name}!{op}` has a fairness condition or ENABLED over the variables of an \
-                     instance that maps them to expressions rather than to distinct variables, \
-                     through an instance a LET declares, which tla-rs does not support yet"
-                )
-            };
-            let refers = |pred: &dyn Fn(&Expr) -> bool| {
-                crate::eval::refers_through_definitions(body, &merged, pred)
-            };
-            let through_let_instance =
-                |action: &Expr| crate::eval::refers_to_let_instance(action, &merged);
-            if refers(&|e| matches!(e, Expr::EnabledOp(action) if through_let_instance(action))) {
-                self.unsupported.borrow_mut().get_or_insert_with(message);
-                return call.clone();
-            }
-            if refers(&|e| {
-                matches!(e, Expr::WeakFairness(_, action) | Expr::StrongFairness(_, action)
-                    if through_let_instance(action))
-            }) {
-                self.unsupported_liveness
-                    .borrow_mut()
-                    .get_or_insert_with(message);
-            }
         }
         let prefix = instance_key(&alias, "");
         let qualified: Vec<(Arc<str>, Expr)> = instance_defs
@@ -2494,9 +2527,7 @@ fn classify_into(
                         };
                         parts.push(PropertyPart::Liveness(bind(temporal)));
                     }
-                    PropertyPart::Liveness(_) | PropertyPart::UnsupportedLiveness(_, _) => {
-                        has_liveness = true
-                    }
+                    PropertyPart::Liveness(_) => has_liveness = true,
                 }
             }
             if has_liveness {

@@ -1,0 +1,3 @@
+---- MODULE NestedInstancedNamesBase ----
+VARIABLE w
+====
