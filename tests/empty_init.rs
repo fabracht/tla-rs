@@ -87,7 +87,8 @@ fn an_init_that_may_have_states_is_an_error() {
 #[test]
 fn a_false_constant_conjunct_of_the_specification_is_an_error() {
     for engine in ["walker", "inference"] {
-        let run = check_cfg(engine, engine, "SPECIFICATION Trivial", &[]);
+        let name = format!("trivial_{engine}");
+        let run = check_cfg(&name, engine, "SPECIFICATION Trivial", &[]);
         assert_eq!(run.status, Some(151), "{}", run.stdout);
         assert!(
             run.stderr
