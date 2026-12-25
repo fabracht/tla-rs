@@ -107,6 +107,7 @@ fn a_false_constant_conjunct_of_the_specification_is_an_error() {
         ("LiteralInside", "FALSE"),
         ("BesideLabel", "ConstantFalse"),
         ("BesideInequality", "ConstantFalse"),
+        ("BesideInfix", "ConstantFalse"),
     ] {
         for engine in ["walker", "inference"] {
             let name = format!("{spec}_{engine}");

@@ -51,6 +51,9 @@ BesideLabel == NoMember /\ ConstantFalse /\ [][Next]_x /\ both :: /\ Holds
                                                                /\ Holds
 BesideInequality == NoMember /\ ConstantFalse /\ [][Next]_x /\ TRUE # /\ Holds
                                                                       /\ ConstantFalse
+a ## b == a = b
+BesideInfix == NoMember /\ ConstantFalse /\ [][Next]_x /\ TRUE ## /\ Holds
+                                                                  /\ ConstantFalse
 OneDisjunct == NoMember /\ (\/ FALSE) /\ [][Next]_x
 WithDisjuncts == x = 0 /\ TRUE /\ [][Next]_x
                  /\ \/ WF_x(Next)

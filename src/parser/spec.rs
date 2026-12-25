@@ -874,6 +874,7 @@ impl Parser {
                         | Token::Neq
                         | Token::In
                         | Token::NotIn
+                        | Token::CustomOp(_)
                         | Token::Not
                         | Token::Always
                         | Token::Eventually
