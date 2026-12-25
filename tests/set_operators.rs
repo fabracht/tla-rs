@@ -18,9 +18,9 @@ fn an_element_that_cannot_be_compared_is_an_error() {
         .spec
         .definitions
         .into_keys()
-        .filter(|name| !["Init", "Next", "Within", "Pairs"].contains(&name.as_ref()))
+        .filter(|name| !["Init", "Next", "Within", "Pairs", "Rows"].contains(&name.as_ref()))
         .collect();
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 25);
     for name in names {
         for use_inference_engine in ENGINES {
             let mut prepared = prepare_from_path(path, None, &[]).expect("fixture prepares");

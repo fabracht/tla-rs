@@ -35,7 +35,7 @@ use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
 use super::set_facts::{
     FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_differ,
-    all_differ_once_asked,
+    all_differ_once_asked, was_asked,
 };
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
@@ -247,6 +247,10 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
 /// worth finding out which of them may not be comparable, which reads both sets whole.
 const MANY_COMPARISONS: usize = 64;
 
+/// How many times larger than the other a set is when what is known about it is worth
+/// more than reading it again.
+const MUCH_LARGER: usize = 8;
+
 /// TLC's error when one of `missed`, the elements of `whole` that are not in `set`,
 /// cannot be compared with a member of `set`, as for `value \in set`.
 pub(crate) fn misses_are_comparable<'a>(
@@ -259,9 +263,18 @@ pub(crate) fn misses_are_comparable<'a>(
         return Ok(());
     }
     let pairs = misses * set.len();
-    let is_shorter =
-        pairs > ORDERED_MEMBERS && (set.len() <= FEW_MEMBERS || pairs > whole.len() + set.len());
-    if is_shorter && set.iter().all(|member| all_comparable(whole, member)) {
+    let is_comparable = pairs > ORDERED_MEMBERS
+        && if set.len() <= FEW_MEMBERS || set.len() < whole.len() / MUCH_LARGER && was_asked(whole)
+        {
+            set.iter().all(|member| all_comparable(whole, member))
+        } else if whole.len() < set.len() / MUCH_LARGER && was_asked(set) {
+            whole.iter().all(|value| all_comparable(set, value))
+        } else {
+            have_one_shape(whole, set)
+                || pairs > whole.len() + set.len()
+                    && set.iter().all(|member| all_comparable(whole, member))
+        };
+    if is_comparable {
         return Ok(());
     }
     let message = if pairs > MANY_COMPARISONS * (whole.len() + set.len()) {
@@ -280,6 +293,46 @@ pub(crate) fn misses_are_comparable<'a>(
     match message {
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(()),
+    }
+}
+
+/// Whether every member of both sets has the shape of the first one of `right`, so that
+/// any two of them can be compared.
+fn have_one_shape(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
+    right.first().is_some_and(|first| {
+        let mut members = right.iter().chain(left);
+        members.all(|member| has_shape_of(member, first))
+    })
+}
+
+/// Whether `value` is built as `shape` is, down to atoms of the same kinds. The members of
+/// a set all have the shape of its first one, which an empty set does not have.
+fn has_shape_of(value: &Value, shape: &Value) -> bool {
+    match (value, shape) {
+        (Value::Int(_), Value::Int(_))
+        | (Value::Str(_), Value::Str(_))
+        | (Value::Bool(_), Value::Bool(_))
+        | (Value::Model(_), Value::Model(_)) => true,
+        (Value::Tuple(parts), Value::Tuple(shapes)) => {
+            parts.len() == shapes.len()
+                && parts
+                    .iter()
+                    .zip(shapes.iter())
+                    .all(|(part, shape)| has_shape_of(part, shape))
+        }
+        (Value::Record(fields), Value::Record(shapes)) => {
+            fields.len() == shapes.len()
+                && fields
+                    .iter()
+                    .zip(shapes.iter())
+                    .all(|((name, part), (shape_name, shape))| {
+                        name == shape_name && has_shape_of(part, shape)
+                    })
+        }
+        (Value::Set(members), Value::Set(shapes)) => shapes
+            .first()
+            .is_some_and(|shape| members.iter().all(|member| has_shape_of(member, shape))),
+        _ => false,
     }
 }
 
@@ -322,8 +375,10 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
         (Value::Set(elements), _) => set_contains(elements, value),
         (Value::IntSet(domain), _) => infinite_set_contains(*domain, value),
         (Value::InfiniteSet(set), Value::Int(n)) if set.contains_integer(*n) => Ok(true),
-        (Value::InfiniteSet(set), _) if !set.others().is_empty() => {
-            set_contains(set.others(), value)
+        (Value::InfiniteSet(set), _)
+            if !set.others().is_empty() && set_contains(set.others(), value)? =>
+        {
+            Ok(true)
         }
         (Value::InfiniteSet(_), Value::Int(_) | Value::Model(_)) => Ok(false),
         (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),

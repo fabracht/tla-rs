@@ -24,6 +24,11 @@ OutsideNat == Within("b", (Nat \cup {"b"}) \ Nat)
 MinusWithNat == {x - 1} \ (Nat \cup {"a"}) = {0 - 1}
 CapWithNat == ((x - 3)..3) \cap (Nat \cup {"a"}) = 0..3
 BelowNat == Within(x - 1, Int \ (Nat \cup {"a"}))
+TextWithNat == {x, "b"} \cap (Nat \cup {"c"}) = {0}
+TextMinusNat == {x, "b"} \ (Nat \cup {"c"}) = {"b"}
+TextInNat == ~Within("b", Nat \cup {"c"})
+Rows(odd) == {<<i, IF i = odd THEN "a" ELSE i>> : i \in 1..100}
+RowsMinusRows == Rows(0) \ Rows(x + 7) # {}
 Pairs(odd) == {<<{i}, IF i = odd THEN "a" ELSE i>> : i \in 1..200}
 ManySets == Pairs(0) \ Pairs(x + 7) = {<<{7}, 7>>}
 ====

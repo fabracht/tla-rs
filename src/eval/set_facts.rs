@@ -645,7 +645,7 @@ pub(crate) fn all_comparable(set: &Arc<Members>, value: &Value) -> bool {
 }
 
 /// Whether `set` was asked about before, which it is from now on.
-fn was_asked(set: &Arc<Members>) -> bool {
+pub(crate) fn was_asked(set: &Arc<Members>) -> bool {
     let facts = known(set).unwrap_or_default();
     let before = facts.asked || facts.summary.is_some();
     if !before {
