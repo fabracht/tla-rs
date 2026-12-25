@@ -1577,7 +1577,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
 /// instance operator `M!Op`, or the name of an operator with parameters. Only
 /// these are substituted into a called operator's body, since a value argument is
 /// already walked where it is passed.
-fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
+pub(super) fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
     match arg {
         Expr::Lambda(..) => true,
         Expr::QualifiedCall(_, _, args) => args.is_empty(),
@@ -1806,6 +1806,36 @@ fn refers_through_defs(
             refers_through_defs(&infix_call(name, l, r), defs, visited, leaf, scope)
         }
         Expr::FnCall(name, args) if scope.skips_enabled => match defs.get(name) {
+            Some((params, body))
+                if params.len() == args.len()
+                    && !visited.contains(name)
+                    && !params.iter().any(|param| defs.contains_key(param))
+                    && !args.iter().any(|arg| is_operator_argument(arg, defs)) =>
+            {
+                let referring: Vec<(Arc<str>, Expr)> = params
+                    .iter()
+                    .zip(args)
+                    .filter(|(_, arg)| refers_through_defs(arg, defs, visited, leaf, scope))
+                    .map(|(param, _)| (param.clone(), primed_and_temporal()))
+                    .collect();
+                let names: Vec<&Arc<str>> = referring.iter().map(|(param, _)| param).collect();
+                let key: Arc<str> = format!("{name}{names:?}").into();
+                if visited.explored(defs, &key) {
+                    return false;
+                }
+                visited.insert(name.clone());
+                let result = if referring.is_empty() {
+                    refers_through_defs(body, defs, visited, leaf, scope)
+                } else {
+                    let body = crate::substitution::substitute_expr(body, &referring);
+                    refers_through_defs(&body, defs, visited, leaf, scope)
+                };
+                visited.remove(name);
+                if !result {
+                    visited.mark_explored(defs, key);
+                }
+                result
+            }
             Some((params, body)) if params.len() == args.len() && !visited.contains(name) => {
                 visited.insert(name.clone());
                 let subs: Vec<(Arc<str>, Expr)> =
@@ -1978,6 +2008,12 @@ fn refers_through_call<'a>(
     }
 }
 
+/// Stands for an argument that refers to a primed variable or a temporal operator where
+/// a walk only asks whether the operator uses that argument.
+fn primed_and_temporal() -> Expr {
+    Expr::Always(Box::new(Expr::Prime("x".into())))
+}
+
 /// The application of a user-defined infix operator as the call it is.
 pub(crate) fn infix_call(name: &Arc<str>, left: &Expr, right: &Expr) -> Expr {
     Expr::FnCall(name.clone(), vec![left.clone(), right.clone()])
@@ -2095,9 +2131,13 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         | Expr::BagOfAll(l, r)
         | Expr::CopiesIn(l, r)
         | Expr::SqSubseteq(l, r)
-        | Expr::LeadsTo(l, r)
-        | Expr::CustomOp(_, l, r) => {
+        | Expr::LeadsTo(l, r) => {
             refers_to_name(l, name, counts_calls) || refers_to_name(r, name, counts_calls)
+        }
+        Expr::CustomOp(operator, l, r) => {
+            (counts_calls && operator == name)
+                || refers_to_name(l, name, counts_calls)
+                || refers_to_name(r, name, counts_calls)
         }
         Expr::If(c, t, e) | Expr::SubSeq(c, t, e) => {
             refers_to_name(c, name, counts_calls)

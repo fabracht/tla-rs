@@ -11069,7 +11069,9 @@ fn test_should_error_trailing_module_commented_out() {
 /// an instance or a recursive operator, and its fairness. TLC finds these numbers of
 /// distinct states. `InfixInitArgument` passes the conjuncts of `Init` as arguments, to
 /// named operators too. `InfixLetChain` has 24 operators in a `LET`, each using the one
-/// before twice, whose bodies must not be read again at every use. The inference engine
+/// before twice, whose bodies must not be read again at every use, and `InfixLiveChain`
+/// 23 such definitions in a temporal property. The parameters in `InfixInitGuard` stand
+/// for guards, so nothing is collected from its large `\\E`. The inference engine
 /// overflows its stack on mutually recursive actions, with named operators too, so
 /// `InfixMutual` runs on the default engine only.
 #[test]
@@ -11081,7 +11083,10 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixInLet", 3),
         ("InfixInit", 2),
         ("InfixInitArgument", 4),
+        ("InfixInitGuard", 1),
         ("InfixLetChain", 2),
+        ("InfixLetNested", 3),
+        ("InfixLiveChain", 3),
         ("InfixInstanced", 3),
         ("InfixMutual", 3),
         ("InfixPrimed", 3),
@@ -11094,6 +11099,7 @@ fn test_should_pass_infix_operator_steps() {
             let config = CheckerConfig {
                 use_inference_engine,
                 allow_deadlock: true,
+                check_liveness: name == "InfixLiveChain",
                 ..Default::default()
             };
             let result = check_loaded(Path::new(&path), config);

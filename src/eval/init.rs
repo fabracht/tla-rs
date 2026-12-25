@@ -583,7 +583,15 @@ fn grows_when_substituted(args: &[Expr], env: &mut Env, defs: &Definitions) -> b
 /// An operator being looked through by `may_assign`: its name, its definition
 /// (the body's address, so that `LET` operators of one name in different scopes
 /// differ) and the names its body reads as the variable.
-type Visit = (Arc<str>, usize, Vec<Arc<str>>);
+type Visit = (Arc<str>, usize, Vec<Alias>);
+
+/// A name bound to an expression that mentions the variable, and whether that
+/// expression can assign it: `x = 1` can, `x < 1` cannot.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Alias {
+    name: Arc<str>,
+    assigns: bool,
+}
 
 /// Whether collecting `expr` can add a candidate for `var`: an `=` or `\in` with
 /// `var`, or a name bound to an expression that mentions it (`aliases`), on a
@@ -592,39 +600,42 @@ type Visit = (Arc<str>, usize, Vec<Arc<str>>);
 /// caller's aliases other than its parameters, since it reads the names around
 /// it; any other operator reads only its parameters. A binding, `LET` or
 /// parameter, of an alias's name to an expression that does not mention `var`
-/// hides it. A name bound to such an expression, or a call of one, can be the whole
-/// conjunct that assigns (`a /\ b` with `x = 1` passed for `a`). An instance call is
-/// taken to be able to.
+/// hides it. A name bound to an expression that can assign the variable can be the
+/// whole conjunct that does (`a /\ b` with `x = 1` passed for `a`). An instance call
+/// is taken to be able to.
 fn may_assign(
     expr: &Expr,
     var: &Arc<str>,
-    aliases: &[Arc<str>],
+    aliases: &[Alias],
     let_ops: &[usize],
     defs: &Definitions,
     visiting: &mut Vec<Visit>,
 ) -> bool {
-    let is_target =
-        |e: &Expr| matches!(e, Expr::Var(name) if name == var || aliases.contains(name));
+    let is_target = |e: &Expr| matches!(e, Expr::Var(name) if name == var || aliases.iter().any(|alias| alias.name == *name));
     let mentions_target = |e: &Expr| {
-        let mut names = aliases.to_vec();
+        let mut names: Vec<Arc<str>> = aliases.iter().map(|alias| alias.name.clone()).collect();
         names.push(var.clone());
         super::ast_utils::references_state(e, &names, defs)
     };
     let recurse =
         |e: &Expr, visiting: &mut Vec<Visit>| may_assign(e, var, aliases, let_ops, defs, visiting);
-    let mut enter = |name: &Arc<str>, body: &Arc<Expr>, names: Vec<Arc<str>>| {
-        let address = Arc::as_ptr(body) as usize;
-        let key = (name.clone(), address, names);
-        if visiting.contains(&key) {
-            return false;
-        }
-        let names = key.2.clone();
-        visiting.push(key);
-        let body = body.clone();
-        let assigns = may_assign(&body, var, &names, let_ops, defs, visiting);
-        visiting.pop();
-        assigns
+    let can_assign = |e: &Expr, visiting: &mut Vec<Visit>| {
+        super::ast_utils::is_operator_argument(e, defs) || recurse(e, visiting)
     };
+    let enter =
+        |name: &Arc<str>, body: &Arc<Expr>, names: Vec<Alias>, visiting: &mut Vec<Visit>| {
+            let address = Arc::as_ptr(body) as usize;
+            let key = (name.clone(), address, names);
+            if visiting.contains(&key) {
+                return false;
+            }
+            let names = key.2.clone();
+            visiting.push(key);
+            let body = body.clone();
+            let assigns = may_assign(&body, var, &names, let_ops, defs, visiting);
+            visiting.pop();
+            assigns
+        };
     match expr {
         Expr::Eq(l, r) => is_target(l) || is_target(r),
         Expr::In(elem, _) => is_target(elem),
@@ -645,18 +656,27 @@ fn may_assign(
                 may_assign(body, var, aliases, &scoped_ops, &local_defs, visiting)
             }
             None => {
-                let mut scoped: Vec<Arc<str>> = aliases
+                let mut scoped: Vec<Alias> = aliases
                     .iter()
-                    .filter(|name| *name != bound)
+                    .filter(|alias| alias.name != *bound)
                     .cloned()
                     .collect();
                 if mentions_target(binding) {
-                    scoped.push(bound.clone());
+                    scoped.push(Alias {
+                        name: bound.clone(),
+                        assigns: can_assign(binding, visiting),
+                    });
                 }
                 may_assign(body, var, &scoped, let_ops, defs, visiting)
             }
         },
-        Expr::Var(name) | Expr::FnCall(name, _) if aliases.contains(name) => true,
+        Expr::Var(name) | Expr::FnCall(name, _)
+            if aliases
+                .iter()
+                .any(|alias| alias.assigns && alias.name == *name) =>
+        {
+            true
+        }
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() => {
                 let inherited = if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
@@ -664,32 +684,34 @@ fn may_assign(
                 } else {
                     Vec::new()
                 };
-                enter(name, body, inherited)
+                enter(name, body, inherited, visiting)
             }
             _ => false,
         },
         Expr::FnCall(name, args) => match defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
-                let mut forwarded: Vec<Arc<str>> =
-                    if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
-                        aliases
-                            .iter()
-                            .filter(|alias| !params.contains(alias))
-                            .cloned()
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                let mut forwarded: Vec<Alias> = if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
+                    aliases
+                        .iter()
+                        .filter(|alias| !params.contains(&alias.name))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 forwarded.extend(
                     params
                         .iter()
                         .zip(args.iter())
                         .filter(|(_, arg)| mentions_target(arg))
-                        .map(|(param, _)| param.clone()),
+                        .map(|(param, arg)| Alias {
+                            name: param.clone(),
+                            assigns: can_assign(arg, visiting),
+                        }),
                 );
                 forwarded.sort();
                 forwarded.dedup();
-                enter(name, body, forwarded)
+                enter(name, body, forwarded, visiting)
             }
             _ => false,
         },
