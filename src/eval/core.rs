@@ -1335,9 +1335,6 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
             )?)),
         };
     }
-    if ls.is_empty() {
-        return Ok(Value::Bool(true));
-    }
     let set = TestedSet::new(r, env, defs)?;
     for elem in ls.iter() {
         if !set.contains(elem, env, defs)? {

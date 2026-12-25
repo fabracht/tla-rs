@@ -397,6 +397,26 @@ pub(super) fn constant_value(
     }
 }
 
+/// Whether `element` is in the set `filter`, when what is kept of it tells.
+pub(super) fn known_in_filter(
+    filter: &Expr,
+    element: &Value,
+    env: &Env,
+    defs: &Definitions,
+) -> Option<Result<bool>> {
+    if mismatch_is_false() {
+        return None;
+    }
+    match lookup(filter, env, defs) {
+        Lookup::Known(Known::Value(set)) => Some(value_contains(&set, element)),
+        Lookup::Known(Known::Function(answers)) => match answers.known_at(element) {
+            Some(Value::Bool(answer)) => Some(Ok(answer)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `element` is in the set `filter`, of which `holds` tests that one element.
 /// The answers for a constant filter are kept as the values of a function are, so that
 /// its predicate is evaluated once for each element it is asked for, and at no other.

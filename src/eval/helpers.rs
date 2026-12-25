@@ -4,7 +4,7 @@ use super::compare::{
     MembersKind, every_part_contained, not_a_member_kind, not_in_interval, operand, set_contains,
     set_values_equal, value_contains,
 };
-use super::constant_expressions::{constant_value, in_constant_filter};
+use super::constant_expressions::{constant_value, in_constant_filter, known_in_filter};
 use super::core::{eval, with_written_domain, written_domain};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{
@@ -105,9 +105,6 @@ pub(crate) fn value_in_function_set(
             let val_domain = entries.keys().cloned().collect();
             if !is_function_domain(&val_domain, domain_expr, env, defs)? {
                 return Ok(false);
-            }
-            if entries.is_empty() {
-                return Ok(true);
             }
             let codomain = operand(TestedSet::new(codomain_expr, env, defs))?;
             every_part_contained(entries.values().map(|v| codomain.contains(v, env, defs)))
@@ -467,7 +464,21 @@ struct Within<'b> {
     outer: Option<&'b Within<'b>>,
 }
 
-impl Within<'_> {
+impl<'b> Within<'b> {
+    /// `within` with the definition `name`, which has no value when it is reached from
+    /// itself: nothing it is evaluated in changes on the way.
+    fn entered(within: Option<&'b Within<'b>>, name: &'b Arc<str>) -> Result<Within<'b>> {
+        if Within::holds(within, name) {
+            return Err(EvalError::domain_error(format!(
+                "the set `{name}` depends on itself"
+            )));
+        }
+        Ok(Within {
+            definition: name,
+            outer: within,
+        })
+    }
+
     fn holds(within: Option<&Self>, name: &Arc<str>) -> bool {
         within.is_some_and(|within| within.definition == name || Within::holds(within.outer, name))
     }
@@ -478,8 +489,7 @@ impl<'a> ReducedSet<'a> {
         Self::reduce_within(set, None, env, defs)
     }
 
-    /// [`Self::reduce`] of a set that the definitions of `within` lead to. A definition
-    /// that leads to itself has no value: nothing it is evaluated in changes on the way.
+    /// [`Self::reduce`] of a set that the definitions of `within` lead to.
     fn reduce_within(
         set: &'a Expr,
         within: Option<&Within>,
@@ -534,15 +544,7 @@ impl<'a> ReducedSet<'a> {
             .unwrap_or_else(|| Ok(whole(true))),
             Expr::Var(name) => match defs.get(name) {
                 Some((params, written)) if params.is_empty() && !env.contains_key(name) => {
-                    if Within::holds(within, name) {
-                        return Err(EvalError::domain_error(format!(
-                            "the set `{name}` depends on itself"
-                        )));
-                    }
-                    let within = Within {
-                        definition: name,
-                        outer: within,
-                    };
+                    let within = Within::entered(within, name)?;
                     Self::reduce_within(written, Some(&within), env, defs)
                 }
                 _ => Ok(whole(!is_symbolic_set_expr(set, env, defs))),
@@ -680,16 +682,26 @@ pub(crate) enum TestedSet<'a> {
 
 impl<'a> TestedSet<'a> {
     pub(crate) fn new(set: &'a Expr, env: &mut Env, defs: &'a Definitions) -> Result<Self> {
+        Self::new_within(set, None, env, defs)
+    }
+
+    fn new_within(
+        set: &'a Expr,
+        within: Option<&Within>,
+        env: &mut Env,
+        defs: &'a Definitions,
+    ) -> Result<Self> {
         match set {
             Expr::If(cond, then, otherwise) => {
                 let taken = branch_taken(cond, then, otherwise, env, defs)?;
-                Self::new(taken, env, defs)
+                Self::new_within(taken, within, env, defs)
             }
             Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
                 Some((params, body))
                     if params.is_empty() && is_symbolic_set_expr(body, env, defs) =>
                 {
-                    Self::new(body, env, defs)
+                    let within = Within::entered(within, name)?;
+                    Self::new_within(body, Some(&within), env, defs)
                 }
                 _ => Ok(Self::Written(set)),
             },
@@ -878,6 +890,9 @@ pub(crate) fn in_set_symbolic(
             _ => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::SetFilter(var, domain, predicate) => {
+            if let Some(known) = known_in_filter(set_expr, val, env, defs) {
+                return known;
+            }
             let reduced = ReducedSet::reduce(domain, env, defs)?;
             if reduced.is_listed {
                 let built = constant_value(set_expr, env, defs, |env| {

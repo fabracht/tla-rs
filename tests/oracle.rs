@@ -10916,7 +10916,8 @@ fn test_should_pass_domain_without_values() {
 /// predicate at every element of an interval, of the listed branch of an `IF`, also
 /// inside another filter, and of an intersection with one listed side, a failing listed
 /// domain is an error also when no element is tested against it, and so is a domain or a
-/// set that depends on itself. TLC reports each.
+/// set that depends on itself, and a failing set that an empty set or function is tested against.
+/// TLC reports each.
 #[test]
 fn test_should_error_domain_without_values() {
     for (name, expected) in [
@@ -10926,6 +10927,10 @@ fn test_should_error_domain_without_values() {
         ("FilterOverFilteredBranch", "division by zero"),
         ("FilterOverIntersection", "division by zero"),
         ("FilterOverItself", "the set `S` depends on itself"),
+        ("EmptySubsetOfFilter", "division by zero"),
+        ("EmptyFunctionToFilter", "division by zero"),
+        ("SubsetOfItself", "the set `S` depends on itself"),
+        ("SequenceOverItself", "the set `S` depends on itself"),
         ("FailingDomain", "division by zero"),
         (
             "DomainOfItself",
