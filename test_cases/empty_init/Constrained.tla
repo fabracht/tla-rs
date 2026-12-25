@@ -34,6 +34,10 @@ Up(n) == Up(n + 1)
 Endless == Up(0)
 EndlessByName == SelectSeq(<<1>>, Up) = <<>>
 Range == Cardinality((1..100000000) \ {5}) = 3
+CONSTANT Unending
+EveryUp == {n \in Nat : Up(n)}
+InUnending == N \in Unending
+Labeled == large :: N > 5
 Negative == x < 0
 CONSTANT Shown
 Announced == IF PrintT("announced") THEN 3 ELSE 4

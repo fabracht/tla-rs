@@ -1,6 +1,6 @@
-use super::Definitions;
 use super::ast_utils::{names_of, parameterized_let_op, visit_subexpressions};
-use crate::ast::Expr;
+use super::{Definitions, Env};
+use crate::ast::{Expr, Value};
 use crate::lazy_value::without_noting;
 use crate::scopes::outline_of_call;
 use std::cell::{Cell, RefCell};
@@ -89,28 +89,42 @@ const MAX_SIMPLE_PARTS: usize = 1000;
 
 /// Whether evaluating `expr` takes little time whatever its values are: it is a small
 /// combination of literals, names and definitions without parameters by the operators of
-/// logic and arithmetic, comparisons, `IF` and listed sets, tuples and records. Whatever
-/// else it has, such as a call or a bound name, counts as not simple.
-pub(crate) fn is_simple(expr: &Expr, defs: &Definitions) -> bool {
-    has_simple_parts(expr, defs, &mut { MAX_SIMPLE_PARTS })
+/// logic and arithmetic, comparisons, `IF` and listed sets, tuples and records, and the
+/// constants it names have small listed values in `constants`. Whatever else it has, such
+/// as a call or a bound name, counts as not simple.
+pub(crate) fn is_simple(expr: &Expr, constants: &Env, defs: &Definitions) -> bool {
+    has_simple_parts(expr, constants, defs, &mut { MAX_SIMPLE_PARTS })
 }
 
-fn has_simple_parts(expr: &Expr, defs: &Definitions, left: &mut usize) -> bool {
-    let Some(fewer) = left.checked_sub(1) else {
+/// Counts one more part, when `left` allows it.
+fn takes_part(left: &mut usize) -> bool {
+    let fewer = left.checked_sub(1);
+    *left = fewer.unwrap_or(0);
+    fewer.is_some()
+}
+
+fn has_simple_parts(expr: &Expr, constants: &Env, defs: &Definitions, left: &mut usize) -> bool {
+    if !takes_part(left) {
         return false;
+    }
+    let mut are_simple = |parts: &[&Expr]| {
+        parts
+            .iter()
+            .all(|part| has_simple_parts(part, constants, defs, left))
     };
-    *left = fewer;
-    let mut are_simple =
-        |parts: &[&Expr]| parts.iter().all(|part| has_simple_parts(part, defs, left));
     match expr {
         Expr::Lit(_) => true,
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) => params.is_empty() && are_simple(&[body]),
-            None => true,
+            None => constants
+                .get(name)
+                .is_none_or(|value| is_small_and_listed(value, left)),
         },
-        Expr::Not(a) | Expr::Neg(a) | Expr::RecordAccess(a, _) | Expr::TupleAccess(a, _) => {
-            are_simple(&[a])
-        }
+        Expr::Not(a)
+        | Expr::Neg(a)
+        | Expr::LabeledAction(_, a)
+        | Expr::RecordAccess(a, _)
+        | Expr::TupleAccess(a, _) => are_simple(&[a]),
         Expr::And(a, b)
         | Expr::Or(a, b)
         | Expr::Implies(a, b)
@@ -137,6 +151,24 @@ fn has_simple_parts(expr: &Expr, defs: &Definitions, left: &mut usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `value` has at most `left` parts, all listed, so that comparing it takes little
+/// time: a set or function over `Nat` may take any time at each element.
+fn is_small_and_listed(value: &Value, left: &mut usize) -> bool {
+    takes_part(left)
+        && match value {
+            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => {
+                true
+            }
+            Value::Set(members) => members.iter().all(|part| is_small_and_listed(part, left)),
+            Value::Tuple(items) => items.iter().all(|part| is_small_and_listed(part, left)),
+            Value::Record(fields) => fields.values().all(|part| is_small_and_listed(part, left)),
+            Value::Fn(entries) => entries.iter().all(|(argument, result)| {
+                is_small_and_listed(argument, left) && is_small_and_listed(result, left)
+            }),
+            Value::InfiniteSet(_) | Value::LazySet(_) | Value::LazyFn(_) => false,
+        }
 }
 
 fn is_costly_inside(expr: &Expr, defs: &Definitions, inside: &RefCell<Vec<Arc<str>>>) -> bool {

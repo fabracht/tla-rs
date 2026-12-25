@@ -8,7 +8,7 @@ fn check(directive: &str, engine: &str) -> (Option<i32>, String) {
 
 /// `check` with the initial predicate `init`.
 fn check_from(init: &str, directive: &str, engine: &str) -> (Option<i32>, String) {
-    let constants = "CONSTANT N = 3\nCONSTANT Level <- Current\nCONSTANT Shown <- Announced";
+    let constants = "CONSTANT N = 3\nCONSTANT Level <- Current\nCONSTANT Shown <- Announced\nCONSTANT Unending <- EveryUp";
     let directives = format!("INIT {init}\nNEXT Next\n{constants}\nCHECK_DEADLOCK FALSE");
     let name = format!("{init}_{directive}_{engine}");
     run(
@@ -61,6 +61,12 @@ fn a_constraint_that_is_the_constant_false_is_an_error() {
 }
 
 #[test]
+fn a_small_constraint_with_a_label_is_judged_before_the_search() {
+    let (status, text) = check_from("OneState", "ACTION_CONSTRAINT Labeled", "walker");
+    assert_eq!(status, Some(151), "{text}");
+}
+
+#[test]
 fn a_constraint_that_is_true_or_no_constant_is_left_to_the_search() {
     for (directive, states) in [
         ("CONSTRAINT True", 3),
@@ -97,6 +103,7 @@ fn a_constraint_the_search_does_not_reach_is_not_evaluated() {
         ("OneState", "ACTION_CONSTRAINT Endless", "walker", 1),
         ("OneState", "ACTION_CONSTRAINT EndlessByName", "walker", 1),
         ("OneState", "ACTION_CONSTRAINT Range", "walker", 1),
+        ("OneState", "ACTION_CONSTRAINT InUnending", "walker", 1),
         ("OneState", "ACTION_CONSTRAINT Endless", "inference", 1),
         ("NoState", "CONSTRAINT Endless", "walker", 0),
         ("NoState", "CONSTRAINT OverNat", "walker", 0),
