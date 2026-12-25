@@ -96,6 +96,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         Expr::In(l, r) => infix(l, "\\in", r),
         Expr::NotIn(l, r) => infix(l, "\\notin", r),
         Expr::Subset(l, r) => infix(l, "\\subseteq", r),
+        Expr::And(l, r) if matches!(**l, Expr::MatchesTuple(..)) => format_expr_brief(r),
         Expr::And(l, r) => infix(l, "/\\", r),
         Expr::Or(l, r) => infix(l, "\\/", r),
         Expr::Implies(l, r) => infix(l, "=>", r),
@@ -144,6 +145,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format_expr_brief(domain),
             format_expr_brief(codomain)
         ),
+        Expr::SetFilter(_, d, p) if matches!(**p, Expr::MatchesTuple(..)) => format_expr_brief(d),
         Expr::SetFilter(v, d, p) => format!(
             "{{{} \\in {} : {}}}",
             written(v),
@@ -1686,6 +1688,12 @@ fn refers_through_defs(
         Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => {
             refers_through_defs(r, defs, visited, leaf, scope)
         }
+        Expr::MatchesTuple(value, _, _, later) => {
+            refers_through_defs(value, defs, visited, leaf, scope)
+                || later
+                    .iter()
+                    .any(|e| refers_through_defs(e, defs, visited, leaf, scope))
+        }
         Expr::Except(b, u) => {
             refers_through_defs(b, defs, visited, leaf, scope)
                 || u.iter().any(|(path, val)| {
@@ -1980,6 +1988,10 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
             .iter()
             .any(|(_, e)| refers_to_name(e, name, counts_calls)),
         Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => refers_to_name(r, name, counts_calls),
+        Expr::MatchesTuple(value, _, _, later) => {
+            refers_to_name(value, name, counts_calls)
+                || later.iter().any(|e| refers_to_name(e, name, counts_calls))
+        }
         Expr::Except(b, u) => {
             refers_to_name(b, name, counts_calls)
                 || u.iter().any(|(path, val)| {
@@ -2126,6 +2138,9 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
             fields.iter().any(|(_, e)| expr_contains(e, needle))
         }
         Expr::RecordAccess(r, _) | Expr::TupleAccess(r, _) => expr_contains(r, needle),
+        Expr::MatchesTuple(value, _, _, later) => {
+            expr_contains(value, needle) || later.iter().any(|e| expr_contains(e, needle))
+        }
         Expr::Except(b, u) => {
             expr_contains(b, needle)
                 || u.iter().any(|(path, val)| {

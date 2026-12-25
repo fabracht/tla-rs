@@ -9093,7 +9093,7 @@ fn test_should_error_comparing_values_of_different_kinds() {
         ),
         (
             "equality_record_with_tuple",
-            "Attempted to check equality of record: [a |-> 1] with non-record <<1>>",
+            "Attempted to check equality of string \"a\" with non-string: 1",
         ),
         (
             "equality_nested_kinds",
@@ -10875,7 +10875,8 @@ fn test_should_error_fairness_reached_let() {
 /// `DOMAIN` of a function constructor or a function definition is the set after its
 /// `\in`, also when every value fails (#660): over a finite set, over `Nat` or a filter
 /// of it reached in several ways, over a `SUBSET`, of a recursive definition, and when
-/// the failure is a deferred `LET` definition only the values read. TLC reports the
+/// the failure is a deferred `LET` definition only the values read, or a member that a
+/// tuple of bound names does not match (`DomainOfTuplePattern`). TLC reports the
 /// error of a value where it builds the function, and agrees on the others. A filter
 /// over the product that a function of two arguments has as its `DOMAIN` tests only the
 /// element asked for (`FilterOverProduct`), as over a product written directly.
@@ -10892,6 +10893,7 @@ fn test_should_pass_domain_without_values() {
         "DomainOfDeferred",
         "DomainOfLetPerBinding",
         "DomainOfRecursive",
+        "DomainOfTuplePattern",
         "DomainOverFilter",
         "DomainOverNat",
         "DomainOverReachedNat",

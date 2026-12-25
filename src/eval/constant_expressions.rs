@@ -758,6 +758,7 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
         | Expr::RecordAccess(..)
         | Expr::TupleLit(_)
         | Expr::TupleAccess(..)
+        | Expr::MatchesTuple(..)
         | Expr::Len(_)
         | Expr::Head(_)
         | Expr::Tail(_)
@@ -793,6 +794,7 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::{TuplePattern, Unmatched};
     use crate::eval::compare::{OnMismatch, with_on_mismatch};
     use crate::eval::error::EvalError;
     use crate::eval::global_state::with_state_vars;
@@ -986,6 +988,31 @@ mod tests {
             assert_eq!(evaluate(), Value::Int(4));
             assert_eq!(evaluate(), Value::Int(4));
         });
+    }
+
+    #[test]
+    fn a_test_against_a_tuple_of_names_reads_its_value_and_is_told_apart_by_its_pattern() {
+        let tuple = |length| TuplePattern::Tuple(vec![TuplePattern::Name; length]);
+        let test = |pattern, unmatched| {
+            powerset(Expr::MatchesTuple(
+                Box::new(var("n")),
+                Box::new(pattern),
+                unmatched,
+                Vec::new(),
+            ))
+        };
+        let pair = test(tuple(2), Unmatched::Skipped);
+        for other in [
+            test(tuple(3), Unmatched::Skipped),
+            test(tuple(2), Unmatched::Unspecified),
+        ] {
+            assert_ne!(fingerprint(&pair), fingerprint(&other), "{other:?}");
+        }
+        let states = [("n", 1), ("n", 1), ("n", 1), ("n", 2)];
+        assert_eq!(
+            evaluations(&pair, &Definitions::new(), &states),
+            ints(&[1, 2, 2, 3])
+        );
     }
 
     #[test]

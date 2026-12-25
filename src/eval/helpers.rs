@@ -102,7 +102,7 @@ pub(crate) fn value_in_function_set(
 ) -> Result<bool> {
     match val.as_function() {
         AsFunction::Listed(entries) => {
-            let val_domain = entries.keys().cloned().collect();
+            let val_domain = Arc::new(entries.keys().cloned().collect());
             if !is_function_domain(&val_domain, domain_expr, env, defs)? {
                 return Ok(false);
             }
@@ -123,14 +123,14 @@ pub(crate) fn value_in_function_set(
 
 /// Whether the domain `val_domain` of a function value is the set `expr`.
 fn is_function_domain(
-    val_domain: &BTreeSet<Value>,
+    val_domain: &Arc<BTreeSet<Value>>,
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
     match operand(eval(expr, env, defs))? {
         Value::Set(domain) => set_values_equal(val_domain, &domain),
-        domain => sets_equal(&Value::set(val_domain.clone()), &domain),
+        domain => sets_equal(&Value::Set(val_domain.clone()), &domain),
     }
 }
 
@@ -334,8 +334,8 @@ pub(crate) fn is_membership_error(error: &EvalError) -> bool {
 }
 
 /// The memberships of a value in both operands combined as the operator `of` does.
-/// A value TLC cannot compare with the elements of one operand counts as absent
-/// when the other decides, and one whose membership is undecided does not.
+/// When the other operand does not decide, a value TLC cannot compare with the
+/// elements of one operand, or whose membership in it is undecided, is an error.
 pub(crate) fn combine(of: MembershipOf, left: Result<bool>, right: Result<bool>) -> Result<bool> {
     match (of, (left, right)) {
         (MembershipOf::Union, (Ok(true), _) | (_, Ok(true))) => Ok(true),
@@ -343,7 +343,7 @@ pub(crate) fn combine(of: MembershipOf, left: Result<bool>, right: Result<bool>)
         (MembershipOf::SetMinus, (Ok(false), _) | (_, Ok(true))) => Ok(false),
         (_, (Err(undecided @ EvalError::Undecided { .. }), _))
         | (_, (_, Err(undecided @ EvalError::Undecided { .. }))) => Err(undecided),
-        (MembershipOf::Union, (Ok(false), _) | (_, Ok(false))) => Ok(false),
+        (MembershipOf::Union, (Ok(false), Ok(false))) => Ok(false),
         (MembershipOf::Intersect, (Ok(true), Ok(true))) => Ok(true),
         (MembershipOf::SetMinus, (Ok(true), Ok(false))) => Ok(true),
         (_, (Err(incomparable), _) | (_, Err(incomparable))) => Err(incomparable),
