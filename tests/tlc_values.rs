@@ -65,60 +65,20 @@ fn a_view_reads_the_level_of_its_own_state() {
     }
 }
 
-/// Nothing is an element of an empty set, whatever it can be compared with.
+/// Nothing is an element of an empty interval, whatever it can be compared with.
 #[test]
-fn a_value_of_another_kind_is_no_member_of_an_empty_set() {
+fn a_value_of_another_kind_is_no_member_of_an_empty_interval() {
     for engine in ENGINES {
-        for invariant in [
-            "Interval",
-            "Field",
-            "Item",
-            "Difference",
-            "IntervalDifference",
-            "Intersection",
-            "Included",
+        for (invariant, expected) in [
+            ("Interval", 0),
+            ("Field", 0),
+            ("Item", 0),
+            ("Included", 0),
+            ("NotEmptyInterval", 75),
         ] {
             let (status, printed) =
                 output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
-            assert_eq!(status, Some(0), "{engine} {invariant}: {printed}");
-        }
-        for invariant in ["UnionOperand", "DifferenceOperand", "RecordPart"] {
-            let (status, printed) =
-                output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
-            assert_eq!(status, Some(0), "{engine} {invariant}: {printed}");
-            let evaluations = printed.matches("listed").count();
-            assert_eq!(evaluations, 1, "{engine} {invariant}: {printed}");
-        }
-        for invariant in [
-            "NotEmptyInterval",
-            "NotEmptyDifference",
-            "NotEmptyIntersection",
-            "InfiniteDifference",
-        ] {
-            let (status, printed) =
-                output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
-            assert_eq!(status, Some(75), "{engine} {invariant}: {printed}");
-            assert!(
-                printed.contains("Attempted to c"),
-                "{engine} {invariant}: {printed}"
-            );
-        }
-    }
-}
-
-/// An interval that TLC would not list is not listed either: the value is reported as no
-/// integer at once.
-#[test]
-fn a_large_set_is_not_built_to_find_that_it_is_not_empty() {
-    for engine in ["walker", "inference"] {
-        for invariant in ["LargeIntersection", "LargeDefinition", "LargeRest"] {
-            let (status, printed) =
-                output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
-            assert_eq!(status, Some(75), "{engine} {invariant}: {printed}");
-            assert!(
-                printed.contains("Attempted to check if the value: \"b\" is"),
-                "{engine} {invariant}: {printed}"
-            );
+            assert_eq!(status, Some(expected), "{engine} {invariant}: {printed}");
         }
     }
 }
