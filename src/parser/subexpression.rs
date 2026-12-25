@@ -686,7 +686,7 @@ impl Parser {
     /// Where the junction list whose first bullet is at `bullet` ends: at the
     /// first token outside brackets at or left of the bullet's column that is not
     /// a bullet of the list.
-    fn list_end(&self, bullet: usize, end: usize) -> usize {
+    pub(super) fn list_end(&self, bullet: usize, end: usize) -> usize {
         let column = self.column_at(bullet);
         let kind = self.token(bullet).clone();
         let mut depth = 0usize;

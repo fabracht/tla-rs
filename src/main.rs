@@ -14,7 +14,8 @@ use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE,
     PostconditionFailure, PrepareSpecError, PropertyViolationKind, check, check_result_to_json,
     eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
-    format_trace_with_diffs, prepare_spec, unchecked_predicate_warning, write_trace_json,
+    format_trace_with_diffs, no_behavior_warning, prepare_spec, unchecked_predicate_warning,
+    write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, legacy_temporal_warning, override_operators, parse_cfg,
@@ -239,7 +240,10 @@ fn run_sweep(
 
         println!("  {}={} ...", sweep_name, label);
         let result = check(spec, &domains, config);
-        for message in tla_checker::eval::bounded_integer_warnings() {
+        for message in tla_checker::eval::bounded_integer_warnings()
+            .into_iter()
+            .chain(no_behavior_warning(spec, &result))
+        {
             eprintln!("    Warning: {message}");
         }
 
@@ -1270,7 +1274,10 @@ fn main() -> ExitCode {
 
     let result = check(&spec, &domains, &config);
     drop(module_parses);
-    for message in tla_checker::eval::bounded_integer_warnings() {
+    for message in tla_checker::eval::bounded_integer_warnings()
+        .into_iter()
+        .chain(no_behavior_warning(&spec, &result))
+    {
         eprintln!("Warning: {message}");
     }
 
