@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
-    Selection, Spec, TlcExtOperator, UnparsedDefinition,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct,
 };
 use crate::lexer::{NestedModuleBound, Token};
 use crate::span::{Span, Spanned};
@@ -708,7 +708,7 @@ impl Parser {
             let arguments = self.written_argument_count(start, self.pos, &body);
             self.operator_arities.insert(name.clone(), arguments);
             match self.written_conjunct_names(start, self.pos) {
-                Some(names) if names.iter().any(Option::is_some) => {
+                Some(names) if names.iter().any(|name| *name != WrittenConjunct::Other) => {
                     self.written_conjuncts.insert(name.clone(), names)
                 }
                 _ => self.written_conjuncts.remove(name),
@@ -744,17 +744,17 @@ impl Parser {
         }
     }
 
-    /// The names the top-level conjuncts of the definition body held by the
-    /// tokens from `start` to `end` are written as, in order: a conjunct written
-    /// as a name (of a definition or a constant), possibly in parentheses, or as
-    /// `TRUE` or `FALSE`, has it, any other `None`. TLC names a conjunct of a
+    /// How the conjuncts of the definition body held by the tokens from `start` to
+    /// `end` are written, in order: as a name (of a definition, a constant or an
+    /// instance's operator), possibly in parentheses, as `TRUE` or `FALSE`, or as a
+    /// conjunction with such a name in it. TLC names a conjunct of a
     /// `SPECIFICATION` so, and the parser inlines the definitions those names
     /// stand for. A body that is no conjunction is its one conjunct. `None` when
     /// the conjuncts cannot be told from the tokens: a bulleted list with a token
     /// left of its bullets, or continued by `\land` at their column and then `/\`
     /// right of it, or `/\` outside brackets next to a looser operator,
     /// a binder or a keyword expression.
-    fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<Option<Arc<str>>>> {
+    fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<WrittenConjunct>> {
         let (start, end) = self.without_enclosing_parens(start, end);
         let column = |index: usize| self.column_of(self.tokens[index].span.start);
         let bullet = (self.tokens.get(start)?.value == Token::And).then(|| column(start));
@@ -819,15 +819,41 @@ impl Parser {
             .zip(item_ends)
             .map(|(from, to)| {
                 let (from, to) = self.without_enclosing_parens(from, to);
-                match (to.checked_sub(from)?, &self.tokens[from].value) {
-                    (1, Token::Ident(name)) => Some(Some(name.clone())),
-                    (1, Token::True) => Some(Some(Arc::from("TRUE"))),
-                    (1, Token::False) => Some(Some(Arc::from("FALSE"))),
-                    (0, _) => None,
-                    _ => Some(None),
+                let written: Vec<&Token> = self
+                    .tokens
+                    .get(from..to)?
+                    .iter()
+                    .map(|token| &token.value)
+                    .collect();
+                match written.as_slice() {
+                    [] => None,
+                    [Token::Ident(name)] => Some(WrittenConjunct::Name(name.clone())),
+                    [Token::True] => Some(WrittenConjunct::Name(Arc::from("TRUE"))),
+                    [Token::False] => Some(WrittenConjunct::Name(Arc::from("FALSE"))),
+                    [Token::Ident(instance), Token::Bang, Token::Ident(name)] => {
+                        Some(WrittenConjunct::Name(format!("{instance}!{name}").into()))
+                    }
+                    _ => Some(self.written_conjunction(from, to)),
                 }
             })
             .collect()
+    }
+
+    /// The conjunct held by the tokens from `start` to `end`, which is no name.
+    fn written_conjunction(&self, start: usize, end: usize) -> WrittenConjunct {
+        let is_bulleted = self.tokens[start].value == Token::And;
+        let is_joined = self
+            .top_level_tokens(start, end)
+            .any(|token| matches!(token, Token::And | Token::Land));
+        if !is_bulleted && !is_joined {
+            return WrittenConjunct::Other;
+        }
+        match self.written_conjunct_names(start, end) {
+            Some(names) if names.iter().any(|name| *name != WrittenConjunct::Other) => {
+                WrittenConjunct::Conjunction(names)
+            }
+            _ => WrittenConjunct::Other,
+        }
     }
 
     fn without_enclosing_parens(&self, start: usize, end: usize) -> (usize, usize) {

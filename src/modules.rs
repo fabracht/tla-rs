@@ -1919,7 +1919,7 @@ struct Declarations {
     constant_operators: BTreeMap<Arc<str>, usize>,
     definitions: DefinitionMap,
     operator_arities: BTreeMap<Arc<str>, Option<usize>>,
-    written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    written_conjuncts: BTreeMap<Arc<str>, Vec<crate::ast::WrittenConjunct>>,
     instances: Vec<InstanceDecl>,
     theorem_names: std::collections::BTreeSet<Arc<str>>,
     assumes: Vec<Expr>,
@@ -1956,7 +1956,7 @@ impl Declarations {
         constant_operators: &BTreeMap<Arc<str>, usize>,
         definitions: &DefinitionMap,
         operator_arities: &BTreeMap<Arc<str>, Option<usize>>,
-        written_conjuncts: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+        written_conjuncts: &BTreeMap<Arc<str>, Vec<crate::ast::WrittenConjunct>>,
     ) {
         for (name, definition) in definitions {
             self.theorem_names.remove(name);
