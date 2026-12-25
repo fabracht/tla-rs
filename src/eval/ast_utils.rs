@@ -221,7 +221,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!(
                 "{} {} {}",
                 grouped(l, Binding::Operator),
-                crate::ast::infix_display(crate::ast::definition_display(symbol)),
+                crate::ast::infix_display(&crate::ast::definition_display(symbol)),
                 grouped(r, Binding::Operator)
             )
         }
@@ -1178,6 +1178,34 @@ pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions
     refers_to_state(expr, vars, defs, false)
 }
 
+/// [`reads_variables`], where a call to an unknown operator, such as one of an instance
+/// with parameters, is not counted.
+pub(crate) fn is_seen_to_read_variables(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> bool {
+    refers_through_defs(
+        expr,
+        defs,
+        &mut Visits::default(),
+        &|e| reads_state_itself(e, vars, false),
+        KNOWN_CALLS,
+    )
+}
+
+/// The parts of an expression and of the definitions it uses, as far as they are known.
+const KNOWN_CALLS: Walk = Walk {
+    substitutes_operators: true,
+    lets: LetScope::Resolved,
+    unknown_calls_match: false,
+    operator_parameters_match: false,
+    skips_enabled: false,
+    skips_deferred: false,
+    follows_definitions: true,
+    asks_primes: false,
+};
+
 /// Whether `expr`, a definition it uses or a parameterized instance of the run has an
 /// `ENABLED`, which has next states of its own, or a built-in whose evaluation
 /// [`evaluation_is_observable`].
@@ -1215,16 +1243,7 @@ pub(crate) fn references_state_through(
         defs,
         &mut Visits::default(),
         &|e| reads_state_itself(e, vars, true) || call(e),
-        Walk {
-            substitutes_operators: true,
-            lets: LetScope::Resolved,
-            unknown_calls_match: false,
-            operator_parameters_match: false,
-            skips_enabled: false,
-            skips_deferred: false,
-            follows_definitions: true,
-            asks_primes: false,
-        },
+        KNOWN_CALLS,
     )
 }
 

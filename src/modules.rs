@@ -1997,11 +1997,6 @@ fn scope_around(scopes: &Scopes, module: &str) -> Vec<(Arc<str>, Expr)> {
     around
 }
 
-/// Whether `module` is the path of a module nested in another.
-fn is_nested_path(module: &str) -> bool {
-    module.contains('!')
-}
-
 impl Declarations {
     fn add(
         &mut self,
@@ -2262,16 +2257,12 @@ fn collect_declarations(
         }
     };
     let scope_vars: Vec<Arc<str>> = vars.iter().chain(&declarations.vars).cloned().collect();
-    let is_declared = |name: &Arc<str>| {
-        constants.contains(name)
-            || scope_vars.contains(name)
-            || declarations.constants.contains(name)
-    };
+    let declared = resolver.declared_with_extends(name, declared_names, &mut Vec::new());
     let own: Vec<(Arc<str>, Expr)> = local_names
         .definitions
         .iter()
         .flat_map(Link::renamings)
-        .filter(|(name, _)| !is_declared(name))
+        .filter(|(name, _)| !declared.contains(name))
         .chain(resolver.link_paths(local_names.instances.iter(), &instances, |key| key.clone()))
         .collect();
     let importer = Importer {
@@ -2552,8 +2543,8 @@ struct Importer<'a> {
     captured: &'a BTreeSet<Arc<str>>,
     /// The scopes of the modules it extends.
     scopes: &'a Scopes,
-    /// What replaces its own names that the modules nested in it see and the root
-    /// does not see under the same name.
+    /// What replaces its own names that the modules it instances see, nested in it or
+    /// by an implicit substitution, and the root does not see under the same name.
     own: &'a [(Arc<str>, Expr)],
     /// Whether its definitions are merged into those of the root, under their
     /// names, and not copied under keys.
@@ -2614,17 +2605,16 @@ impl InstanceResolver {
                 self.defer(&inst.module_name);
                 continue;
             }
-            let to_nested = importer.merged && is_nested_path(&inst.module_name);
             let earlier: Vec<(Arc<str>, Expr)> = scope_around(importer.scopes, &inst.module_name)
                 .into_iter()
-                .chain(importer.own.iter().filter(|_| to_nested).cloned())
+                .chain(importer.own.iter().cloned())
                 .chain(
                     imports
                         .links
                         .iter()
-                        .filter(|link| to_nested && link.local)
+                        .filter(|link| importer.merged && link.local)
                         .filter(|link| imports.scoped.contains_key(&link.key))
-                        .map(|link| (link.name.clone(), Expr::Var(link.key.clone()))),
+                        .flat_map(Link::renamings),
                 )
                 .collect();
             let substitutions: Vec<(Arc<str>, Expr)> = inst
@@ -2791,8 +2781,9 @@ impl InstanceResolver {
 
     /// The named instance `inst` of a module whose definitions are merged into
     /// those of the root, with its `WITH` expressions referring to what the module
-    /// imports by the keys in `imported`, and, for a nested module, its implicit
-    /// substitutions to what the module sees `LOCAL` by those in `local`.
+    /// imports by the keys in `imported`, and its implicit substitutions to what the
+    /// module sees `LOCAL` by those in `local`, which the root does not see under the
+    /// names the implicit substitution looks up.
     fn in_scope(
         &mut self,
         inst: &InstanceDecl,
@@ -2801,10 +2792,7 @@ impl InstanceResolver {
         scopes: &Scopes,
     ) -> InstanceDecl {
         let around = scope_around(scopes, &inst.module_name);
-        let implicit = match is_nested_path(&inst.module_name) {
-            true => self.implicit_imports(inst, &[&around, local].concat()),
-            false => Vec::new(),
-        };
+        let implicit = self.implicit_imports(inst, &[&around, local].concat());
         InstanceDecl {
             substitutions: rename_substitutions(inst, imported)
                 .into_iter()

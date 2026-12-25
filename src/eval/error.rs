@@ -125,7 +125,7 @@ impl EvalError {
             return held;
         }
         let written = crate::ast::written_name(&name);
-        let candidates: Vec<&str> = env
+        let candidates: Vec<std::borrow::Cow<str>> = env
             .keys()
             .chain(defs.keys())
             .filter(|candidate| {
@@ -135,7 +135,7 @@ impl EvalError {
             .map(|candidate| crate::ast::written_name(candidate))
             .filter(|candidate| *candidate != written)
             .collect();
-        let suggestion = find_similar(written, candidates.into_iter(), 2)
+        let suggestion = find_similar(&written, candidates.iter().map(AsRef::as_ref), 2)
             .map(|found| crate::substitution::InstanceAbstraction::written_variable(found).into());
         Self::UndefinedVar {
             name,
