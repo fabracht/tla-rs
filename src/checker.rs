@@ -538,6 +538,48 @@ fn init_without_constants(
         .reduce(|left, right| Expr::And(Box::new(left), Box::new(right))))
 }
 
+/// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
+/// equal to FALSE, which leaves nothing to check. One that is no Boolean or fails to
+/// evaluate is kept for the search.
+fn refuse_false_constraints(
+    spec: &Spec,
+    config: &CheckerConfig,
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<(), PrepareSpecError> {
+    let constraints = config
+        .state_constraints
+        .iter()
+        .enumerate()
+        .map(|(index, expr)| ConstantCondition {
+            kind: "constraint",
+            name: condition_name(&config.state_constraint_names, index),
+            expr,
+        })
+        .chain(
+            config
+                .action_constraints
+                .iter()
+                .enumerate()
+                .map(|(index, expr)| ConstantCondition {
+                    kind: "action constraint",
+                    name: condition_name(&config.action_constraint_names, index),
+                    expr,
+                }),
+        );
+    for constraint in constraints {
+        let is_constant = !reads_variables(constraint.expr, &spec.vars, defs)
+            && !crate::eval::uses_search_data(constraint.expr, defs);
+        if is_constant
+            && let Ok(value @ Value::Bool(false)) =
+                eval(constraint.expr, &mut domains.clone(), defs)
+        {
+            return Err(constraint.equal_to(&value));
+        }
+    }
+    Ok(())
+}
+
 /// Checks the conditions of `spec`, a module without variables, as TLC does
 /// once its ASSUMEs hold, and returns the initial predicate left to search
 /// ([`init_without_constants`]). TLC evaluates each condition that is a constant
@@ -620,31 +662,7 @@ fn check_constant_module(
     {
         needs_init = true;
     }
-    let constraints = config
-        .state_constraints
-        .iter()
-        .enumerate()
-        .map(|(index, expr)| ConstantCondition {
-            kind: "constraint",
-            name: condition_name(&config.state_constraint_names, index),
-            expr,
-        })
-        .chain(
-            config
-                .action_constraints
-                .iter()
-                .enumerate()
-                .map(|(index, expr)| ConstantCondition {
-                    kind: "action constraint",
-                    name: condition_name(&config.action_constraint_names, index),
-                    expr,
-                }),
-        );
-    for constraint in constraints {
-        if let Some(value @ Value::Bool(false)) = evaluate(constraint.expr) {
-            return Err(constraint.equal_to(&value));
-        }
-    }
+    refuse_false_constraints(spec, config, domains, defs)?;
     match (init, needs_init) {
         (None, true) => Err(PrepareSpecError::MissingInit),
         (init, _) => Ok(init),
@@ -1390,8 +1408,12 @@ fn check_prepared(
             Ok(init) => Some(init),
             Err(error) => return CheckResult::PrepareError(error),
         },
-        false => None,
+        false => match refuse_false_constraints(spec, config, &domains, &defs) {
+            Ok(()) => None,
+            Err(error) => return CheckResult::PrepareError(error),
+        },
     };
+
     let no_state = Expr::Lit(Value::Bool(false));
     let init_expr = match (&constant_init, spec.init.as_ref()) {
         (Some(Some(init)), _) => init,

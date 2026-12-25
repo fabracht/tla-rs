@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- A cfg `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant equal to FALSE left no state or no step to check, and the check passed (#346). It is now an error that names it, "the constraint Cons is equal to FALSE" (exit 151), as in TLC.
 - The table of `--sweep` showed `ERROR` for a value whose run failed, such as one that makes an `ASSUME` FALSE, and never the error (#634), and with `--continue` it did not say that a run found violations (#337). Both are now printed below the row of the value.
 - A spec whose `Init` no state satisfies, such as `Init == x \in {}`, failed with "no initial states found" (exit 255), where TLC completes with 0 states (#424). It has no behavior, so every property holds: the check now passes, warns that no state satisfies `Init` (the CLI on stderr, the MCP server and the WebAssembly binding in `warnings`), and evaluates the `POSTCONDITION`. It is still an error with `TLA_ENGINE=inference`, which can miss initial states, when `Nat` or `Int` was enumerated up to a bound, and when `Init` reads no variable, which TLC refuses. A `SPECIFICATION` with a named constant conjunct that is FALSE is the error TLC gives: "the spec is trivially false because Sane is false".
 - A cfg value for a variable, such as `CONSTANT x = 99`, was given to the variable, so `Init` found no state. It is now ignored, as in TLC, with a warning (#552).
