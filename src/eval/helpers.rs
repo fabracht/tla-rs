@@ -5,7 +5,7 @@ use super::compare::{
     set_values_equal, value_contains,
 };
 use super::constant_expressions::constant_value;
-use super::core::{eval, written_domain};
+use super::core::{eval, with_written_domain, written_domain};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{
     apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
@@ -183,7 +183,21 @@ fn is_symbolic_through(
         },
         Expr::Lit(value) => is_infinite(value),
         Expr::SetFilter(_, domain, _) => is_lazy_filter_domain(domain, env, defs, entered),
-        Expr::Domain(function) => written_domain(function, env, defs).is_some(),
+        Expr::Domain(function) => {
+            let Some((name, domain)) = written_domain(function, env, defs) else {
+                return false;
+            };
+            let Some(entry) = name.map(|name| Arc::from(format!("DOMAIN {name}"))) else {
+                return is_symbolic_through(domain, env, defs, entered);
+            };
+            if let Some(symbolic) = entered.get(&entry) {
+                return *symbolic;
+            }
+            entered.insert(entry.clone(), false);
+            let symbolic = is_symbolic_through(domain, env, defs, entered);
+            entered.insert(entry, symbolic);
+            symbolic
+        }
         _ => false,
     }
 }
@@ -592,10 +606,10 @@ pub(crate) fn in_set_symbolic(
             };
             in_set_symbolic(val, taken, env, defs)
         }
-        Expr::Domain(function) => match written_domain(function, env, defs) {
-            Some(domain) => in_set_symbolic(val, domain, env, defs),
-            None => in_evaluated_set(val, set_expr, env, defs),
-        },
+        Expr::Domain(function) => with_written_domain(function, env, defs, |domain, env| {
+            in_set_symbolic(val, domain, env, defs)
+        })
+        .unwrap_or_else(|| in_evaluated_set(val, set_expr, env, defs)),
         Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() && is_symbolic_set_expr(body, env, defs) => {
                 in_set_symbolic(val, body, env, defs)

@@ -99,7 +99,7 @@ The infix operators that bind tighter than the relations (`@@` through `^`), bui
 | `f[x \in S] == e`, `f[x \in S, y \in T] == e` | | Function definition at the top level or in a `LET`, recursion included; applying it evaluates only the points it needs, so `f[n \in Nat]` works |
 | `f[x]` | | Function application |
 | `f[a, b]` | | Application to several arguments, `f[<<a, b>>]`; `[f EXCEPT ![a, b] = e]` likewise |
-| `DOMAIN f` | | Function domain. `DOMAIN` of a function constructor or definition is the set after its `\in`, and the values are not evaluated, so an error in one of them is not raised (`DOMAIN [y \in {0} \|-> <<1>>[5]]` is `{0}`), where TLC raises it over most finite sets (#660). Of any other expression, such as an `IF`, an `EXCEPT` or an operator applied to arguments, the function is built first, and its errors are raised |
+| `DOMAIN f` | | Function domain. `DOMAIN` of a function constructor or definition is the set after its `\in`, and the values are not evaluated, so an error in one of them is not raised (`DOMAIN [y \in {0} \|-> <<1>>[5]]` is `{0}`), where TLC raises it over most finite sets (#660). Of any other expression, such as an `IF`, an `EXCEPT`, an operator applied to arguments or a definition of a named instance (`DOMAIN I!f`), the function is built first, and its errors are raised |
 | `[f EXCEPT ![a] = b]` | | Function update |
 | `@` | | Self-reference in EXCEPT |
 | `[S -> T]` | | Function set |

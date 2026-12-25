@@ -10572,6 +10572,36 @@ fn test_should_pass_domain_without_values() {
     }
 }
 
+/// The domain itself is evaluated in full: a filter over `DOMAIN f` raises the error of
+/// its predicate at every element, a failing domain is an error also when no element is
+/// tested against it, and a domain that depends on itself is an error. TLC reports each.
+#[test]
+fn test_should_error_domain_without_values() {
+    for (name, expected) in [
+        ("FilterOverDomain", "division by zero"),
+        ("FailingDomain", "division by zero"),
+        (
+            "DomainOfItself",
+            "used as a whole value in its own definition",
+        ),
+        (
+            "DomainOfEachOther",
+            "used as a whole value in its own definition",
+        ),
+    ] {
+        let path = format!("test_cases/should_error/domain_without_values/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            match result {
+                CheckResult::InvariantError(e, ..) => assert!(
+                    e.to_string().contains(expected),
+                    "{name} inference={inference}: expected `{expected}`, got: {e}"
+                ),
+                other => panic!("{name} inference={inference}: expected an error, got: {other:?}"),
+            }
+        }
+    }
+}
+
 /// A deferred `LET` definition read inside a function constructor raises its own
 /// error, as TLC does, not an undefined name (#521).
 #[test]

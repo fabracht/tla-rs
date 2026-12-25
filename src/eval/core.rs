@@ -28,6 +28,7 @@ use crate::ast::{
 use crate::checker::format_value;
 use crate::lazy_value::{LazySet, noted_by};
 use crate::substitution::{angle_action_step, substitute_expr};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1742,23 +1743,65 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
 /// `DOMAIN f`: of a function constructor or definition, the set after its `\in`,
 /// without evaluating the values, whose errors do not change the domain.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    match written_domain(f, env, defs) {
-        Some(domain) => eval(domain, env, defs),
-        None => domain_of_value(eval(f, env, defs)?),
+    with_written_domain(f, env, defs, |domain, env| eval(domain, env, defs))
+        .unwrap_or_else(|| domain_of_value(eval(f, env, defs)?))
+}
+
+thread_local! {
+    /// The domains of function definitions that [`with_written_domain`] is using.
+    static DOMAINS_IN_USE: RefCell<Vec<*const Expr>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Ends the use of the last domain in [`DOMAINS_IN_USE`] when dropped.
+struct DomainInUse;
+
+impl Drop for DomainInUse {
+    fn drop(&mut self) {
+        DOMAINS_IN_USE.with(|domains| domains.borrow_mut().pop());
     }
 }
 
+/// `apply` to the [`written_domain`] of `f`; `None` when `f` has none, or when that
+/// domain is in use already. The function is then to be built, which ends in an
+/// error when its domain depends on itself, as in `f == [n \in DOMAIN f |-> 0]`.
+pub(crate) fn with_written_domain<T>(
+    f: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    apply: impl FnOnce(&Expr, &mut Env) -> Result<T>,
+) -> Option<Result<T>> {
+    let (name, domain) = written_domain(f, env, defs)?;
+    if name.is_none() {
+        return Some(apply(domain, env));
+    }
+    let entered = DOMAINS_IN_USE.with(|domains| {
+        let mut domains = domains.borrow_mut();
+        let is_new = !domains.contains(&std::ptr::from_ref(domain));
+        if is_new {
+            domains.push(domain);
+        }
+        is_new
+    });
+    if !entered {
+        return None;
+    }
+    let in_use = DomainInUse;
+    let result = apply(domain, env);
+    drop(in_use);
+    Some(result)
+}
+
 /// The domain of `f` as it is written, when `f` is a function constructor or the name
-/// of a function definition.
+/// of a function definition, with that name.
 pub(crate) fn written_domain<'a>(
     f: &'a Expr,
     env: &Env,
     defs: &'a Definitions,
-) -> Option<&'a Expr> {
+) -> Option<(Option<&'a Arc<str>>, &'a Expr)> {
     match f {
-        Expr::FnDef(_, domain, _) => Some(domain),
+        Expr::FnDef(_, domain, _) => Some((None, domain)),
         Expr::Var(name) if !env.contains_key(name) => {
-            function_definition(name, defs).map(|definition| definition.domain)
+            function_definition(name, defs).map(|definition| (Some(name), definition.domain))
         }
         _ => None,
     }

@@ -231,12 +231,12 @@ Four kept differences have no corpus case:
   in any order (#491).
 - `DOMAIN [n \in S |-> e]` and `DOMAIN f` of a function definition are `S`, also when `e`
   fails for some `n`: that is the definition of the function constructor, whatever `e` is.
-  TLC builds the function first and reports the error of the value, but not over a
-  `SUBSET` or a set it cannot enumerate, so which sets raise it is a matter of how TLC
-  stores them. Read literally, case 1 above would follow TLC's error; the maintainer
+  TLC builds the function first and reports the error of the value, but not for a
+  recursive function definition, nor over a `SUBSET` or a set it cannot enumerate, so
+  which functions raise it is a matter of how TLC stores them. Read literally, case 1 above would follow TLC's error; the maintainer
   decided otherwise, because `DOMAIN` does not need the values (#660). Where the function
-  comes from another expression, such as an `IF` or an `EXCEPT`, tla-rs builds it and
-  reports the error too. Fixtures: `test_cases/should_pass/domain_without_values`.
+  comes from another expression, such as an `IF`, an `EXCEPT` or a definition reached
+  through a named instance (`DOMAIN I!f`), tla-rs builds it and reports the error too. Fixtures: `test_cases/should_pass/domain_without_values`.
 
 ## Adding a corpus
 
