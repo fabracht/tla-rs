@@ -209,8 +209,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
 - "property of a specification without behaviors": when no state satisfies `Init`, every
   property holds (section 8.1). TLC evaluates some constants before it looks for initial
   states, and reports an invariant or property that is `FALSE`, a constant it cannot
-  evaluate under `<>`, a next-state relation that is a constant and a `CONSTRAINT` or
-  `ACTION_CONSTRAINT` that is `FALSE`. tla-rs warns that no state satisfies `Init`.
+  evaluate under `<>` and a next-state relation that is a constant. tla-rs warns that no state satisfies `Init`.
 
 Six kept differences have no corpus case:
 

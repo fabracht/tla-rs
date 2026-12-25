@@ -165,14 +165,6 @@
   "reason": "evaluation error where TLC reports a violation: assume_error: CHOOSE found no satisfying value (domain may be empty or no element satisfies the predicate)"
  },
  {
-  "id": "FzConstConstrFalse",
-  "tlc": "error",
-  "observed": "pass 0",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 346
- },
- {
   "id": "FzConstInvFalse",
   "tlc": "error",
   "observed": "violation property",
