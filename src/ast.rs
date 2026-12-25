@@ -442,6 +442,42 @@ impl CommunityOperator {
     }
 }
 
+/// The shape of a bound tuple of names: `<<x, y>>`, or `<<x, <<y, z>>>>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TuplePattern {
+    Name,
+    Tuple(Vec<TuplePattern>),
+}
+
+impl std::fmt::Display for TuplePattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let TuplePattern::Tuple(parts) = self else {
+            return f.write_str("_");
+        };
+        f.write_str("<<")?;
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{part}")?;
+        }
+        f.write_str(">>")
+    }
+}
+
+/// What a value that is not a tuple of the pattern's shape is to the expression
+/// that binds the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unmatched {
+    /// Not one of the values bound, as in a quantifier, `CHOOSE` or
+    /// `{<<x, y>> \in S : P}`, whose definitions range over the tuples in `S`.
+    Skipped,
+    /// A value that leaves the names without a specified value, as in
+    /// `{e : <<x, y>> \in S}` and `[<<x, y>> \in S |-> e]`, whose definitions
+    /// range over all of `S`.
+    Unspecified,
+}
+
 /// The name `@` has in the environment: [`Expr::OldValue`] reads the value it is
 /// bound to, that of the innermost `EXCEPT` update around it.
 pub(crate) const OLD_VALUE: &str = "@";
@@ -517,6 +553,11 @@ pub enum Expr {
 
     TupleLit(Vec<Expr>),
     TupleAccess(Box<Expr>, usize),
+    /// Whether a value is a tuple of the pattern's shape. The sets are what the
+    /// expression that binds the pattern binds its later names over: when one of
+    /// them is empty it binds nothing, whatever this value is, and a test that would
+    /// be an error is FALSE.
+    MatchesTuple(Box<Expr>, Box<TuplePattern>, Unmatched, Vec<Arc<Expr>>),
 
     Len(Box<Expr>),
     Head(Box<Expr>),
@@ -2699,4 +2740,16 @@ pub struct InvariantViolationInfo {
     pub name: String,
     pub failing_bindings: Vec<(String, Value)>,
     pub subexpression_evals: Vec<SubExprEval>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Expr;
+
+    /// The parser inlines definitions, so the expressions of a spec can be a large
+    /// part of the memory of a run.
+    #[test]
+    fn an_expression_node_takes_at_most_64_bytes() {
+        assert!(size_of::<Expr>() <= 64, "{}", size_of::<Expr>());
+    }
 }

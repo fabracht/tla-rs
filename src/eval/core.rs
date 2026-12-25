@@ -2,18 +2,20 @@ use super::Definitions;
 use super::combinatorics::{
     allowed_sizes, at_most_the_empty_subset, enumerate_subbags, permutations, subsets_of_sizes,
 };
-use super::compare::{lenient_membership, operands_equal, value_contains};
-use super::constant_expressions::{build_and_note, constant_value, is_costly, was_built};
+use super::compare::{
+    every_part_contained, lenient_membership, matches_tuple, operands_equal, value_contains,
+};
+use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
     CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, current_trace,
     effects_silenced, is_named_register, note_effect, note_register_read, note_stats_read,
-    tlc_config_record, tlc_get_or_default,
+    tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
-    Sequence, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
+    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
     eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
@@ -22,12 +24,15 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
+use super::set_facts;
 use crate::ast::{
-    AsFunction, CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, Value,
+    AsFunction, CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, TuplePattern,
+    Unmatched, Value,
 };
 use crate::checker::format_value;
-use crate::lazy_value::{LazySet, noted_by};
+use crate::lazy_value::LazySet;
 use crate::substitution::{angle_action_step, substitute_expr};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -763,6 +768,17 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 
         Expr::TupleAccess(tup, idx) => tuple_access_value(tup, *idx, env, defs),
 
+        Expr::MatchesTuple(value, pattern, unmatched, later) => {
+            let value = eval(value, env, defs)?;
+            matches_tuple(&value, pattern, *unmatched)
+                .or_else(|error| {
+                    nothing_bound(later, env, defs)
+                        .then_some(false)
+                        .ok_or(error)
+                })
+                .map(Value::Bool)
+        }
+
         Expr::Len(seq) => Ok(Value::Int(
             Sequence::from_value(eval(seq, env, defs)?)?.len() as i64,
         )),
@@ -1313,16 +1329,43 @@ fn set_filter_value(
     }
 
     let domain = eval(domain, env, defs)?;
+    if let Expr::MatchesTuple(subject, pattern, unmatched, later) = predicate
+        && matches!(subject.as_ref(), Expr::Var(name) if name == var)
+    {
+        if is_infinite(&domain) {
+            return Ok(infinite_sets::filter(var, domain, predicate, env, defs));
+        }
+        return tuples_of_pattern(domain, pattern, *unmatched).or_else(|error| {
+            nothing_bound(later, env, defs)
+                .then(|| Value::set(BTreeSet::new()))
+                .ok_or(error)
+        });
+    }
     if is_infinite(&domain) {
         return Ok(infinite_sets::filter(var, domain, predicate, env, defs));
     }
-    let domain_vals = infinite_sets::listed(domain)?;
+    let predicate = match (&domain, predicate) {
+        (Value::Set(elements), Expr::And(test, condition)) => match test.as_ref() {
+            Expr::MatchesTuple(subject, pattern, ..)
+                if matches!(subject.as_ref(), Expr::Var(name) if name == var)
+                    && set_facts::all_match(elements, pattern) =>
+            {
+                condition
+            }
+            _ => predicate,
+        },
+        _ => predicate,
+    };
+    let whole = match domain {
+        Value::Set(elements) => elements,
+        other => return Err(EvalError::type_mismatch("Set", other)),
+    };
     let mut result = BTreeSet::new();
     let prev = env.remove(var);
-    for val in domain_vals {
+    for val in whole.iter() {
         env.insert(var.clone(), val.clone());
         if eval_bool(predicate, env, defs)? {
-            result.insert(val);
+            result.insert(val.clone());
         }
     }
     match prev {
@@ -1333,7 +1376,37 @@ fn set_filter_value(
             env.remove(var);
         }
     }
-    Ok(Value::set(result))
+    Ok(set_facts::subset(&whole, result))
+}
+
+/// `domain`, the listed domain of a bound tuple of names, without its elements that
+/// are not tuples of the shape `pattern`.
+fn tuples_of_pattern(domain: Value, pattern: &TuplePattern, unmatched: Unmatched) -> Result<Value> {
+    let Value::Set(elements) = domain else {
+        return Err(EvalError::type_mismatch("Set", domain));
+    };
+    if set_facts::all_match(&elements, pattern) {
+        return Ok(Value::Set(elements));
+    }
+    let matched = elements
+        .iter()
+        .map(|element| matches_tuple(element, pattern, unmatched))
+        .collect::<Result<Vec<bool>>>()?;
+    let tuples = elements
+        .iter()
+        .zip(matched)
+        .filter(|(_, matched)| *matched)
+        .map(|(element, _)| element.clone())
+        .collect();
+    Ok(set_facts::subset(&elements, tuples))
+}
+
+/// Whether one of the sets that the names after a bound tuple of names range over is
+/// empty, so that the expression binds no names at all.
+fn nothing_bound(later: &[Arc<Expr>], env: &mut Env, defs: &Definitions) -> bool {
+    later
+        .iter()
+        .any(|set| eval(set, env, defs).is_ok_and(|set| infinite_sets::is_empty(&set)))
 }
 
 fn set_map_value(
@@ -1412,12 +1485,12 @@ fn filter_by_membership(
     defs: &Definitions,
 ) -> Result<Value> {
     let mut result = BTreeSet::new();
-    for element in Arc::unwrap_or_clone(elements) {
-        if in_set_symbolic(&element, set, env, defs)? == kept {
-            result.insert(element);
+    for element in elements.iter() {
+        if in_set_symbolic(element, set, env, defs)? == kept {
+            result.insert(element.clone());
         }
     }
-    Ok(Value::set(result))
+    Ok(set_facts::subset(&elements, result))
 }
 
 fn cartesian_value(operands: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -1433,31 +1506,23 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
         Value::Set(ls) => ls,
         left if is_infinite(&left) => {
             let right = eval(r, env, defs)?;
-            return Ok(Value::Bool(infinite_sets::is_subset(&left, &right)?));
+            return included(&left, &right);
         }
         other => return Err(EvalError::type_mismatch("Set", other)),
     };
     if !is_symbolic_set_expr(r, env, defs) {
-        return match eval(r, env, defs)? {
-            Value::Set(rs) => match noted_by(|| ls.is_subset(&rs)) {
-                (included, None) => Ok(Value::Bool(included)),
-                (_, Some(_)) => Ok(Value::Bool(infinite_sets::is_subset(
-                    &Value::Set(ls),
-                    &Value::Set(rs),
-                )?)),
-            },
-            right => Ok(Value::Bool(infinite_sets::is_subset(
-                &Value::Set(ls),
-                &right,
-            )?)),
-        };
+        return included(&Value::Set(ls), &eval(r, env, defs)?);
     }
-    for elem in ls.iter() {
-        if !in_set_symbolic(elem, r, env, defs)? {
-            return Ok(Value::Bool(false));
-        }
-    }
-    Ok(Value::Bool(true))
+    lenient_membership(|| {
+        let set = TestedSet::new(r, env, defs)?;
+        every_part_contained(ls.iter().map(|member| set.contains(member, env, defs)))
+    })
+    .map(Value::Bool)
+}
+
+/// `left \subseteq right` as the operator evaluates it in the current mode.
+fn included(left: &Value, right: &Value) -> Result<Value> {
+    lenient_membership(|| infinite_sets::is_subset(left, right)).map(Value::Bool)
 }
 
 fn powerset_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -1857,38 +1922,71 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
         .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
 }
 
-/// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
-/// taken without evaluating its values only for a recursive function definition
-/// and over a set that is not enumerated (`[n \in Nat |-> e]`, whose value holds
-/// its domain); otherwise the function is built, so an error in one of its values
-/// is raised; a definition that was built without one is not built again from the
-/// same values ([`was_built`]).
+/// `DOMAIN f`: of a function constructor or definition, the set after its `\in`,
+/// without evaluating the values, whose errors do not change the domain.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if let Some(domain) = recursive_domain(f, env, defs) {
-        return eval(domain, env, defs);
-    }
-    let named = match f {
-        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs)
-            .and_then(|definition| Some((name, &defs.get(name)?.1, definition.domain))),
-        _ => None,
-    };
-    let Some((name, written, domain)) = named else {
-        return domain_of_value(eval(f, env, defs)?);
-    };
-    if was_built(name, written, env, defs) {
-        return eval(domain, env, defs);
-    }
-    let built = build_and_note(name, written, env, defs, |env| eval(f, env, defs))?;
-    domain_of_value(built)
+    with_written_domain(f, env, defs, |domain, env| eval(domain, env, defs))
+        .unwrap_or_else(|| domain_of_value(eval(f, env, defs)?))
 }
 
-/// The domain of the recursive function definition `f` names, which `DOMAIN f` takes
-/// without building the function.
-pub(crate) fn recursive_domain<'a>(f: &Expr, env: &Env, defs: &'a Definitions) -> Option<&'a Expr> {
+thread_local! {
+    /// The domains of function definitions that [`with_written_domain`] is using.
+    static DOMAINS_IN_USE: RefCell<Vec<*const Expr>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Ends the use of the last domain in [`DOMAINS_IN_USE`] when dropped.
+struct DomainInUse;
+
+impl Drop for DomainInUse {
+    fn drop(&mut self) {
+        DOMAINS_IN_USE.with(|domains| domains.borrow_mut().pop());
+    }
+}
+
+/// `apply` to the [`written_domain`] of `f`; `None` when `f` has none, or when that
+/// domain is in use already, because it depends on itself, as in
+/// `f == [n \in DOMAIN f |-> 0]`. The function is then to be built, which ends in an
+/// error. `apply` evaluates nothing but the domain: a filter over it may read `DOMAIN f`
+/// in its predicate.
+pub(crate) fn with_written_domain<'a, T>(
+    f: &'a Expr,
+    env: &mut Env,
+    defs: &'a Definitions,
+    apply: impl FnOnce(&'a Expr, &mut Env) -> Result<T>,
+) -> Option<Result<T>> {
+    let (name, domain) = written_domain(f, env, defs)?;
+    if name.is_none() {
+        return Some(apply(domain, env));
+    }
+    let entered = DOMAINS_IN_USE.with(|domains| {
+        let mut domains = domains.borrow_mut();
+        let is_new = !domains.contains(&std::ptr::from_ref(domain));
+        if is_new {
+            domains.push(domain);
+        }
+        is_new
+    });
+    if !entered {
+        return None;
+    }
+    let in_use = DomainInUse;
+    let result = apply(domain, env);
+    drop(in_use);
+    Some(result)
+}
+
+/// The domain of `f` as it is written, when `f` is a function constructor or the name
+/// of a function definition, with that name.
+pub(crate) fn written_domain<'a>(
+    f: &'a Expr,
+    env: &Env,
+    defs: &'a Definitions,
+) -> Option<(Option<&'a Arc<str>>, &'a Expr)> {
     match f {
-        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs)
-            .filter(|definition| super::ast_utils::expr_references(definition.body, name))
-            .map(|definition| definition.domain),
+        Expr::FnDef(_, domain, _) => Some((None, domain)),
+        Expr::Var(name) if !env.contains_key(name) => {
+            function_definition(name, defs).map(|definition| (Some(name), definition.domain))
+        }
         _ => None,
     }
 }
@@ -2267,6 +2365,7 @@ fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
             note_stats_read();
             let stats = stats.borrow();
             match s.as_ref() {
+                "stats" => Ok(tlc_stats_record(&stats)),
                 "distinct" => Ok(Value::Int(stats.distinct)),
                 "level" => Ok(Value::Int(stats.level)),
                 "diameter" => Ok(Value::Int(stats.diameter)),

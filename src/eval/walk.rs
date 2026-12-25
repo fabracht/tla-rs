@@ -313,10 +313,15 @@ pub(crate) fn walk_init(
         walk(init, &Cont::Nil, env, &ctx, &mut run)?;
     }
     let generated = results.len();
-    let states: indexmap::IndexSet<crate::ast::State> =
-        results.into_iter().map(|t| t.state).collect();
+    let mut first_generated: indexmap::IndexMap<crate::ast::State, usize> =
+        indexmap::IndexMap::with_capacity(generated);
+    for (position, transition) in results.into_iter().enumerate() {
+        first_generated.entry(transition.state).or_insert(position);
+    }
+    let (states, first_generated_at) = first_generated.into_iter().unzip();
     Ok(super::init::InitialStates {
-        states: states.into_iter().collect(),
+        states,
+        first_generated_at,
         generated,
     })
 }

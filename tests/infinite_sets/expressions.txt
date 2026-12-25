@@ -1289,3 +1289,25 @@ Inv == {s \in SUBSET (1..40) : 1 \in s} = {}
 Inv == [[1..70 -> BOOLEAN] -> {}] = {} /\ {<<>>} \subseteq [[[1..70 -> BOOLEAN] -> {}] -> 1..30]
 ---- error (TLC error)
 Inv == [{n \in Nat : n > 200} -> {}] = {}
+---- error (TLC error)
+Pair == [n \in {m \in Nat : m = 1 \/ m = 2} |-> 5]
+Inv == \E <<p, q>> \in {Pair} : p = 5
+---- violated (TLC error)
+Inv == \E <<p, q>> \in {[n \in Nat |-> 5]} : p = 5
+---- holds (TLC holds)
+Pairs == Nat \X Nat
+Inv == <<x, 2000>> \in {<<p, q>> \in Pairs : p < q}
+---- holds (TLC holds)
+Pairs == Nat \X Nat
+Inv == [<<p, q>> \in Pairs |-> p + q][x, 5000] = x + 5000
+---- holds (TLC error)
+Pairs == Nat \X Nat
+Inv == 7 \in {p + q : <<p, q>> \in Pairs}
+---- violated (TLC error)
+Inv == <<1, 2, 3>> \in {<<p, q>> \in Seq(Nat) : p < q}
+---- violated (TLC error)
+Inv == {TRUE, -1} \subseteq Nat
+---- violated (TLC violated)
+Inv == {<<1, "a">>, <<-1, 1>>} \subseteq Nat \X Nat
+---- error (TLC error)
+Inv == "a" \in Nat \cup {"b"}

@@ -274,6 +274,16 @@ pub enum CheckOutcome {
         properties_checked: Vec<String>,
         stats: CheckStatsSummary,
     },
+    /// A cfg `POSTCONDITION` is FALSE after the search, or evaluating it failed with
+    /// `error`; every other check passed.
+    PostconditionViolation {
+        postcondition: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<StructuredError>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        properties_checked: Vec<String>,
+        stats: CheckStatsSummary,
+    },
     LimitReached {
         limit: LimitKind,
         stats: CheckStatsSummary,
@@ -332,6 +342,9 @@ pub struct CheckStatsSummary {
     pub violation_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<ViolationSummary>,
+    /// The cfg `POSTCONDITION` that also fails after the violation this result reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postcondition_failure: Option<String>,
 }
 
 /// Violations collected under `continue_on_violation`, counted per invariant or

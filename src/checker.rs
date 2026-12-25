@@ -18,7 +18,8 @@ use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
     generate_initial_states, generate_next_states, loads_tlcext, make_primed_names,
-    observed_next_states, reads_variables, set_checker_level, track_trace, update_checker_stats,
+    observed_next_states, reads_variables, set_checker_level, set_initial_states, track_trace,
+    update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -70,6 +71,8 @@ pub struct CheckerConfig {
     pub cfg_invariants: bool,
     /// The cfg `VIEW`: states with the same value of it are the same state.
     pub view: Option<Expr>,
+    /// The cfg `POSTCONDITION`s, in order: evaluated once the search ends.
+    pub postconditions: Vec<Postcondition>,
     pub allow_unassigned_stutter: bool,
     pub use_inference_engine: bool,
     /// Treat `Nat` and `Int` as symbolic infinite sets (membership works,
@@ -140,6 +143,7 @@ impl Default for CheckerConfig {
             action_constraint_names: Vec::new(),
             cfg_invariants: false,
             view: None,
+            postconditions: Vec::new(),
             allow_unassigned_stutter: false,
             use_inference_engine: false,
             symbolic_integers: false,
@@ -156,6 +160,35 @@ impl Default for CheckerConfig {
 impl CheckerConfig {
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+/// A cfg `POSTCONDITION`: a condition on the search as a whole, such as
+/// `TLCGet("distinct") = 4`, that reads no state.
+#[derive(Debug, Clone)]
+pub struct Postcondition {
+    pub name: Arc<str>,
+    pub expr: Expr,
+}
+
+/// The first cfg `POSTCONDITION` that does not hold: it is FALSE, or evaluating it
+/// fails with `error`.
+#[derive(Debug)]
+pub struct PostconditionFailure {
+    pub name: Arc<str>,
+    pub error: Option<EvalError>,
+}
+
+impl PostconditionFailure {
+    pub fn describe(&self) -> String {
+        match &self.error {
+            None => format!("Postcondition {} is false", self.name),
+            Some(error) => format!(
+                "Evaluating postcondition {} failed: {}",
+                self.name,
+                format_eval_error(error)
+            ),
+        }
     }
 }
 
@@ -216,6 +249,9 @@ pub struct CheckStats {
     pub states_generated: usize,
     pub distinct_states: usize,
     pub states_left_on_queue: usize,
+    /// The `POSTCONDITION` that does not hold after a search that found a violation;
+    /// when nothing else fails it is [`CheckResult::PostconditionFailure`].
+    pub postcondition_failure: Option<PostconditionFailure>,
 }
 
 #[derive(Debug)]
@@ -268,6 +304,7 @@ pub enum CheckResult {
     LivenessViolation(LivenessViolation, CheckStats),
     PropertyViolation(PropertyViolation, CheckStats),
     Deadlock(Vec<State>, Vec<Option<Arc<str>>>, CheckStats),
+    PostconditionFailure(PostconditionFailure, CheckStats),
     InitError(EvalError),
     NextError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
     /// An error evaluating a check on a successor `Next` produced; the trace ends
@@ -358,6 +395,8 @@ pub enum PrepareSpecError {
     /// A condition of a module without variables that TLC evaluates once, as a
     /// constant (an invariant, say), is not TRUE.
     FalseConstant(String),
+    /// The cfg `POSTCONDITION` of this name is a constant expression.
+    ConstantPostcondition(Arc<str>),
 }
 
 pub const MISSING_INIT_MESSAGE: &str = "missing Init definition";
@@ -393,6 +432,9 @@ impl PrepareSpecError {
             | PrepareSpecError::LivenessProperty(message)
             | PrepareSpecError::ConstantSubstitution(message)
             | PrepareSpecError::FalseConstant(message) => message.clone(),
+            PrepareSpecError::ConstantPostcondition(name) => {
+                format!("the postcondition {name} cannot be a constant")
+            }
             PrepareSpecError::MissingInit => MISSING_INIT_MESSAGE.to_string(),
         }
     }
@@ -1150,9 +1192,117 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             .chain(&config.action_constraints)
             .chain(&config.view)
             .chain(config.symmetry_definition.iter().map(|(_, expr, _)| expr))
+            .chain(config.postconditions.iter().map(|post| &post.expr))
             .any(crate::eval::mentions_enabled);
     crate::eval::with_enabled_in_run(mentions_enabled, || {
-        check_prepared(spec, domains, defs, substituted_constants, config)
+        if config.postconditions.is_empty() {
+            return check_prepared(spec, domains, defs, substituted_constants, config);
+        }
+        if let Some(constant) = constant_postcondition(spec, config, &domains, &defs) {
+            return CheckResult::PrepareError(PrepareSpecError::ConstantPostcondition(
+                constant.name.clone(),
+            ));
+        }
+        let result = check_prepared(
+            spec,
+            domains.clone(),
+            defs.clone(),
+            substituted_constants,
+            config,
+        );
+        check_postconditions(result, &config.postconditions, &domains, &defs)
+    })
+}
+
+/// The first `POSTCONDITION` that is a constant expression, which says nothing about
+/// the search: it reads no state variable, statistic or `TLCSet` register, writes no
+/// register, and is TRUE or FALSE.
+fn constant_postcondition<'a>(
+    spec: &Spec,
+    config: &'a CheckerConfig,
+    constants: &Env,
+    defs: &Definitions,
+) -> Option<&'a Postcondition> {
+    config.postconditions.iter().find(|postcondition| {
+        !crate::eval::reads_variables(&postcondition.expr, &spec.vars, defs)
+            && !crate::eval::uses_search_data(&postcondition.expr, defs)
+            && matches!(
+                eval(&postcondition.expr, &mut constants.clone(), defs),
+                Ok(Value::Bool(_))
+            )
+    })
+}
+
+/// `result` with the first of `postconditions` that does not hold. They are evaluated
+/// when the search ran to its end or found a violation, not when it stopped at an
+/// evaluation error or a limit.
+fn check_postconditions(
+    result: CheckResult,
+    postconditions: &[Postcondition],
+    constants: &Env,
+    defs: &Definitions,
+) -> CheckResult {
+    let failure = |stats: &CheckStats| {
+        update_checker_stats(EvalCheckerStats {
+            distinct: stats.distinct_states as i64,
+            level: 0,
+            diameter: stats.max_depth_reached.max(1) as i64,
+            queue: stats.states_left_on_queue as i64,
+            duration: stats.elapsed_secs as i64,
+            generated: stats.states_generated as i64,
+        });
+        first_failing_postcondition(postconditions, constants.clone(), defs)
+    };
+    let with_failure = |mut stats: CheckStats| {
+        stats.postcondition_failure = failure(&stats);
+        stats
+    };
+    match result {
+        CheckResult::Ok(stats) if stats.violation_count == 0 => match failure(&stats) {
+            Some(failure) => CheckResult::PostconditionFailure(failure, stats),
+            None => CheckResult::Ok(stats),
+        },
+        CheckResult::Ok(stats) => CheckResult::Ok(with_failure(stats)),
+        CheckResult::InvariantViolation(violation, stats) => {
+            CheckResult::InvariantViolation(violation, with_failure(stats))
+        }
+        CheckResult::RefinementViolation(violation, stats) => {
+            CheckResult::RefinementViolation(violation, with_failure(stats))
+        }
+        CheckResult::LivenessViolation(violation, stats) => {
+            CheckResult::LivenessViolation(violation, with_failure(stats))
+        }
+        CheckResult::PropertyViolation(violation, stats) => {
+            CheckResult::PropertyViolation(violation, with_failure(stats))
+        }
+        CheckResult::Deadlock(trace, actions, stats) => {
+            CheckResult::Deadlock(trace, actions, with_failure(stats))
+        }
+        unfinished => unfinished,
+    }
+}
+
+fn first_failing_postcondition(
+    postconditions: &[Postcondition],
+    mut constants: Env,
+    defs: &Definitions,
+) -> Option<PostconditionFailure> {
+    postconditions.iter().find_map(|postcondition| {
+        let error = match eval(&postcondition.expr, &mut constants, defs) {
+            Ok(Value::Bool(true)) => return None,
+            Ok(Value::Bool(false)) => None,
+            Ok(other) => Some(EvalError::TypeMismatch {
+                expected: "Bool",
+                got: other,
+                context: Some("postcondition"),
+                span: None,
+            }),
+            Err(error) => Some(error),
+        };
+        Some(PostconditionFailure {
+            name: postcondition.name.clone(),
+            error,
+        })
     })
 }
 
@@ -1239,14 +1389,8 @@ fn check_prepared(
         eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
     }
 
-    update_checker_stats(EvalCheckerStats {
-        distinct: 0,
-        level: 0,
-        diameter: 0,
-        queue: 0,
-        duration: 0,
-        generated: 0,
-    });
+    set_initial_states(0);
+    update_checker_stats(EvalCheckerStats::new());
 
     let constant_init = match spec.vars.is_empty() {
         true => match check_constant_module(spec, config, &domains, &defs) {
@@ -1285,11 +1429,12 @@ fn check_prepared(
     if !config.quiet {
         eprintln!("  Computing initial states...");
     }
-    let (initial, initial_states_generated) =
-        match generate_initial_states(init_expr, &spec.vars, &domains, &defs) {
-            Ok(initial) => (initial.states, initial.generated),
-            Err(e) => return CheckResult::InitError(e),
-        };
+    let generated = match generate_initial_states(init_expr, &spec.vars, &domains, &defs) {
+        Ok(generated) => generated,
+        Err(e) => return CheckResult::InitError(e),
+    };
+    let initial = generated.states;
+    let initial_states_generated = generated.generated;
     if !config.quiet {
         eprintln!("  Found {} initial states", initial.len());
     }
@@ -1349,6 +1494,7 @@ fn check_prepared(
         states_generated: initial_states_generated,
         distinct_states: 0,
         states_left_on_queue: 0,
+        postcondition_failure: None,
     };
 
     let base_env: Env = domains.clone();
@@ -1591,10 +1737,10 @@ fn check_prepared(
         None
     };
 
-    let mut initial_generated: usize = 0;
     let mut kept_diameter: usize = 1;
-    for state in initial {
-        initial_generated += 1;
+    for (state, first_generated_at) in initial.into_iter().zip(generated.first_generated_at) {
+        let initial_generated = first_generated_at + 1;
+        set_initial_states(initial_generated);
         update_checker_stats(EvalCheckerStats {
             distinct: states.len() as i64,
             level: 1,
@@ -1665,7 +1811,8 @@ fn check_prepared(
         if let Some(first) = violated {
             if !config.continue_on_violation {
                 stats.elapsed_secs = elapsed_secs();
-                stats.max_depth_reached = stats.max_depth_reached.max(1);
+                stats.max_depth_reached = 1;
+                stats.states_generated = initial_generated;
                 stats.dot_graph = do_export(&states, &parent, stored_idx, &all_edges);
                 return CheckResult::InvariantViolation(
                     Counterexample {
@@ -1696,6 +1843,8 @@ fn check_prepared(
                     Ok(Value::Bool(true)) => {}
                     Ok(Value::Bool(false)) => {
                         stats.elapsed_secs = elapsed_secs();
+                        stats.max_depth_reached = 1;
+                        stats.states_generated = initial_generated;
                         record_violation_breakdown(
                             &mut stats,
                             &violation_counts_by_inv,
@@ -1726,6 +1875,8 @@ fn check_prepared(
                 Ok(true) => {}
                 Ok(false) => {
                     stats.elapsed_secs = elapsed_secs();
+                    stats.max_depth_reached = 1;
+                    stats.states_generated = initial_generated;
                     record_violation_breakdown(
                         &mut stats,
                         &violation_counts_by_inv,
@@ -1746,6 +1897,8 @@ fn check_prepared(
             }
         }
     }
+
+    set_initial_states(initial_states_generated);
 
     let checks_invariants_as_generated = config.action_constraints.is_empty()
         && (evaluation_is_observable(next_expr, &defs)
@@ -2028,6 +2181,7 @@ fn check_prepared(
         if successors.transitions.is_empty() && !config.allow_deadlock {
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
+            stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
             stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
             record_violation_breakdown(
                 &mut stats,
@@ -3077,10 +3231,10 @@ impl TlcShapes {
                 Some(Value::Bool(false)) => self.form(else_branch, scope),
                 _ => TlcSet::Unknown("an IF whose condition is not constant"),
             },
-            Expr::Case(arms) => match arms
-                .iter()
-                .find(|(test, _)| matches!(condition(test), Some(Value::Bool(true))))
-            {
+            Expr::Case(arms) => match arms.iter().find(|(test, _)| {
+                matches!(test, Expr::MatchesTuple(..))
+                    || matches!(condition(test), Some(Value::Bool(true)))
+            }) {
                 Some((_, body)) => self.form(body, scope),
                 None => TlcSet::Unknown("a CASE with no constant arm that holds"),
             },
@@ -4746,7 +4900,24 @@ fn stats_json(stats: &CheckStats) -> String {
             ));
         }
     }
+    if let Some(failure) = &stats.postcondition_failure {
+        stat_parts.push(format!(
+            r#""postcondition_failure": {}"#,
+            postcondition_failure_json(failure)
+        ));
+    }
     format!("{{{}}}", stat_parts.join(", "))
+}
+
+fn postcondition_failure_json(failure: &PostconditionFailure) -> String {
+    let error = match &failure.error {
+        Some(error) => json_string(&format_eval_error(error)),
+        None => "null".to_string(),
+    };
+    format!(
+        r#"{{"name": {}, "error": {error}}}"#,
+        json_string(&failure.name)
+    )
 }
 
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
@@ -4806,6 +4977,11 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
 
             format!("{{{}}}", parts.join(", "))
         }
+        CheckResult::PostconditionFailure(failure, stats) => format!(
+            r#"{{"status": "postcondition_violation", "postcondition": {}, "stats": {}}}"#,
+            postcondition_failure_json(failure),
+            stats_json(stats)
+        ),
         CheckResult::InvariantViolation(cex, stats) => {
             let inv_name = spec
                 .invariant_names
@@ -4972,6 +5148,12 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             format!(
                 r#"{{"status": "config_error", "error": {}}}"#,
                 json_string(message)
+            )
+        }
+        CheckResult::PrepareError(error @ PrepareSpecError::ConstantPostcondition(_)) => {
+            format!(
+                r#"{{"status": "config_error", "error": {}}}"#,
+                json_string(&error.describe(spec))
             )
         }
         CheckResult::PrepareError(PrepareSpecError::MissingInit) => {

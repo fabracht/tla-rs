@@ -7,7 +7,7 @@ use crate::Source;
 use crate::ast::{Env, Spec};
 use crate::checker::{
     CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, MISSING_INIT_MESSAGE,
-    PrepareSpecError, PropertyStats, PropertyViolationKind, check,
+    PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
 use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_value};
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
@@ -532,6 +532,14 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
                 partial_stats: Some(summarize_stats(&stats)),
             }
         }
+        CheckResult::PostconditionFailure(failure, stats) => CheckOutcome::PostconditionViolation {
+            postcondition: failure.name.to_string(),
+            error: failure
+                .error
+                .map(|error| StructuredError::from_eval(&error, Some(source))),
+            properties_checked: properties_checked(&stats),
+            stats: summarize_stats(&stats),
+        },
         CheckResult::Deadlock(trace, actions, stats) => CheckOutcome::Deadlock {
             trace: trace
                 .iter()
@@ -711,6 +719,10 @@ fn prepare_error_parts(
         | PrepareSpecError::FalseConstant(message) => {
             (ErrorPhase::Config, StructuredError::config(message))
         }
+        PrepareSpecError::ConstantPostcondition(_) => (
+            ErrorPhase::Config,
+            StructuredError::config(err.describe(spec)),
+        ),
         PrepareSpecError::MissingInit => (
             ErrorPhase::Init,
             StructuredError::from_eval(
@@ -798,6 +810,10 @@ fn summarize_stats(stats: &CheckStats) -> CheckStatsSummary {
                     }),
             )
             .collect(),
+        postcondition_failure: stats
+            .postcondition_failure
+            .as_ref()
+            .map(PostconditionFailure::describe),
     }
 }
 

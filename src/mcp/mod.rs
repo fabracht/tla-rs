@@ -1,4 +1,4 @@
 pub mod runner;
 pub mod schema;
 
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";

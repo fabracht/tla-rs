@@ -186,6 +186,12 @@ impl<'a> LevelAnalysis<'a> {
             | Expr::Cartesian(items)
             | Expr::TLCExt(_, items)
             | Expr::Community(_, items) => self.all_levels(items, locals),
+            Expr::MatchesTuple(e, _, _, later) => {
+                self.levels_in(e, locals)
+                    .max(later.iter().fold(Levels::CONSTANT, |acc, e| {
+                        acc.max(self.levels_in(e, locals))
+                    }))
+            }
             Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
                 fields.iter().fold(Levels::CONSTANT, |acc, (_, e)| {
                     acc.max(self.levels_in(e, locals))

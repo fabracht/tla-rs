@@ -11,10 +11,10 @@ use std::sync::Arc;
 use tla_checker::Source;
 use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
-    CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE, PrepareSpecError,
-    PropertyViolationKind, check, check_result_to_json, eval_error_to_diagnostic,
-    format_eval_error, format_trace_with_actions, format_trace_with_diffs, prepare_spec,
-    unchecked_predicate_warning, write_trace_json,
+    CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE,
+    PostconditionFailure, PrepareSpecError, PropertyViolationKind, check, check_result_to_json,
+    eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
+    format_trace_with_diffs, prepare_spec, unchecked_predicate_warning, write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, legacy_temporal_warning, override_operators, parse_cfg,
@@ -169,11 +169,50 @@ fn extract_stats(result: &CheckResult) -> Option<&CheckStats> {
         CheckResult::InvariantViolation(_, stats) | CheckResult::LivenessViolation(_, stats) => {
             Some(stats)
         }
-        CheckResult::Deadlock(_, _, stats) | CheckResult::PropertyViolation(_, stats) => {
-            Some(stats)
-        }
+        CheckResult::Deadlock(_, _, stats)
+        | CheckResult::PropertyViolation(_, stats)
+        | CheckResult::RefinementViolation(_, stats)
+        | CheckResult::PostconditionFailure(_, stats) => Some(stats),
         _ => None,
     }
+}
+
+/// What a run of a sweep found wrong, in a line for each: its row in the table shows
+/// the statistics only.
+fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
+    let violation = match result {
+        CheckResult::InvariantViolation(counterexample, _) => {
+            let name = spec
+                .invariant_names
+                .get(counterexample.violated_invariant)
+                .and_then(|name| name.as_deref())
+                .unwrap_or("(unnamed)");
+            Some(format!("Invariant {name} is violated"))
+        }
+        CheckResult::PropertyViolation(violation, _) => {
+            Some(format!("Property {} is violated", violation.property))
+        }
+        CheckResult::LivenessViolation(violation, _) => Some(format!(
+            "Liveness property {} is violated",
+            violation.property
+        )),
+        CheckResult::RefinementViolation(violation, _) => {
+            Some(format!("The refinement of {} is violated", violation.alias))
+        }
+        CheckResult::Deadlock(..) => Some("Deadlock detected".to_string()),
+        CheckResult::LivenessError(error, _) => Some(format!(
+            "Checking liveness failed: {}",
+            format_eval_error(&error.error)
+        )),
+        CheckResult::PostconditionFailure(failure, _) => Some(failure.describe()),
+        _ => None,
+    };
+    let postcondition =
+        extract_stats(result).and_then(|stats| stats.postcondition_failure.as_ref());
+    violation
+        .into_iter()
+        .chain(postcondition.map(PostconditionFailure::describe))
+        .collect()
 }
 
 fn print_more_states_hint(limit: usize, action: &str) {
@@ -279,7 +318,11 @@ fn run_sweep(
             }
             println!();
 
-            if stats.violation_count > 0 {
+            let failures = sweep_failures(result, spec);
+            for failure in &failures {
+                println!("  {failure}");
+            }
+            if stats.violation_count > 0 || !failures.is_empty() {
                 any_error = true;
             }
         } else {
@@ -1308,7 +1351,23 @@ fn main() -> ExitCode {
         }
     }
 
+    let also_failed = extract_stats(&result)
+        .and_then(|stats| stats.postcondition_failure.as_ref())
+        .map(|failure| rendered_postcondition_failure(failure, &source, &colors));
+
     match result {
+        CheckResult::PostconditionFailure(failure, stats) => {
+            println!(
+                "{}",
+                rendered_postcondition_failure(&failure, &source, &colors)
+            );
+            println!();
+            print_tlc_statistics(&stats);
+            println!("  Reachable states: {}", stats.states_explored);
+            println!("  Transitions: {}", stats.transitions);
+            println!("  Max depth: {}", stats.max_depth_reached);
+            println!("  Time: {:.3}s", stats.elapsed_secs);
+        }
         CheckResult::Ok(stats) => {
             if stats.violation_count > 0 {
                 println!(
@@ -1684,7 +1743,27 @@ fn main() -> ExitCode {
         }
         CheckResult::PrepareError(error) => report_prepare_error(&error, &spec, &source, &colors),
     }
+    if let Some(failure) = also_failed {
+        println!();
+        println!("{failure}");
+    }
     exit_with(status)
+}
+
+fn rendered_postcondition_failure(
+    failure: &PostconditionFailure,
+    source: &Source,
+    colors: &ColorConfig,
+) -> String {
+    match &failure.error {
+        None => format!("{}.", failure.describe()),
+        Some(error) => eval_error_to_diagnostic(error)
+            .with_note(format!(
+                "error occurred while evaluating postcondition {}",
+                failure.name
+            ))
+            .render_colored(source, colors),
+    }
 }
 
 fn print_tlc_statistics(stats: &CheckStats) {
@@ -1793,6 +1872,12 @@ fn report_prepare_error(
             eprintln!(
                 "{}",
                 Diagnostic::error(message).render_colored(source, colors)
+            );
+        }
+        PrepareSpecError::ConstantPostcondition(_) => {
+            eprintln!(
+                "{}",
+                Diagnostic::error(error.describe(spec)).render_colored(source, colors)
             );
         }
         PrepareSpecError::MissingInit => {
