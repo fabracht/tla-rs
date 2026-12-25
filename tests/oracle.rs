@@ -10881,6 +10881,9 @@ fn test_should_error_fairness_reached_let() {
 /// element asked for (`FilterOverProduct`), as over a product written directly.
 /// The predicate of a filter over `DOMAIN f` may use `DOMAIN f` itself, directly or
 /// through an operator or another function (`FilterReadingDomain`).
+/// A filter over an `IF` is one over the branch taken, a product included, and evaluates
+/// the condition once, so conditions that nest such filters do not multiply
+/// (`FilterOverBranch`).
 #[test]
 fn test_should_pass_domain_without_values() {
     for name in [
@@ -10894,6 +10897,7 @@ fn test_should_pass_domain_without_values() {
         "DomainOverReachedNat",
         "DomainOverSubset",
         "DomainOverSubstitutedConstant",
+        "FilterOverBranch",
         "FilterOverProduct",
         "FilterReadingDomain",
     ] {

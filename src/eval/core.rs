@@ -1766,11 +1766,11 @@ impl Drop for DomainInUse {
 /// `f == [n \in DOMAIN f |-> 0]`. The function is then to be built, which ends in an
 /// error. `apply` evaluates nothing but the domain: a filter over it may read `DOMAIN f`
 /// in its predicate.
-pub(crate) fn with_written_domain<T>(
-    f: &Expr,
+pub(crate) fn with_written_domain<'a, T>(
+    f: &'a Expr,
     env: &mut Env,
-    defs: &Definitions,
-    apply: impl FnOnce(&Expr, &mut Env) -> Result<T>,
+    defs: &'a Definitions,
+    apply: impl FnOnce(&'a Expr, &mut Env) -> Result<T>,
 ) -> Option<Result<T>> {
     let (name, domain) = written_domain(f, env, defs)?;
     if name.is_none() {
