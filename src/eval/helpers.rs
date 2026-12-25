@@ -650,7 +650,7 @@ impl<'a> ReducedSet<'a> {
                 combine(MembershipOf::SetMinus, left, right)
             }
             SetParts::Filter { .. } if self.is_listed => {
-                value_contains(&self.value(env, defs)?, val)
+                value_contains(&operand(self.value(env, defs))?, val)
             }
             SetParts::Filter {
                 var,
@@ -660,7 +660,7 @@ impl<'a> ReducedSet<'a> {
             } => {
                 let holds = |env: &mut Env| {
                     Ok(domain.contains(val, env, defs)?
-                        && holds_at(val, var, predicate, env, defs)?)
+                        && operand(holds_at(val, var, predicate, env, defs))?)
                 };
                 if *is_symbolic {
                     holds(env)
@@ -893,15 +893,16 @@ pub(crate) fn in_set_symbolic(
             if let Some(known) = known_in_filter(set_expr, val, env, defs) {
                 return known;
             }
-            let reduced = ReducedSet::reduce(domain, env, defs)?;
+            let reduced = operand(ReducedSet::reduce(domain, env, defs))?;
             if reduced.is_listed {
-                let built = constant_value(set_expr, env, defs, |env| {
+                let built = operand(constant_value(set_expr, env, defs, |env| {
                     reduced.filtered(var, predicate, env, defs)
-                })?;
+                }))?;
                 return value_contains(&built, val);
             }
             let holds = |env: &mut Env| {
-                Ok(reduced.contains(val, env, defs)? && holds_at(val, var, predicate, env, defs)?)
+                Ok(reduced.contains(val, env, defs)?
+                    && operand(holds_at(val, var, predicate, env, defs))?)
             };
             if is_symbolic_set_expr(domain, env, defs) {
                 holds(env)
