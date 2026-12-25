@@ -1,0 +1,95 @@
+use std::path::Path;
+use std::process::Command;
+
+fn check(name: &str, expression: &str, engine: &str) -> (Option<i32>, String) {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_{engine}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let spec = folder.join("Bagged.tla");
+    let text = format!(
+        "---- MODULE Bagged ----\nEXTENDS Integers, Bags, TLC\nVARIABLE x\nInit == x = 0\n\
+         Next == UNCHANGED x\nTwo(a, b) == a\nInv == ({expression}) \\in {{}}\n====\n"
+    );
+    std::fs::write(&spec, text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .env("TLA_ENGINE", engine)
+        .arg(&spec)
+        .output()
+        .expect("tla runs");
+    let text = [output.stdout, output.stderr].concat();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+fn assert_errors(name: &str, expressions: &[&str], message: &str) {
+    for (index, expression) in expressions.iter().enumerate() {
+        for engine in ["walker", "inference"] {
+            let (status, text) = check(&format!("bags_{name}_{index}"), expression, engine);
+            assert_eq!(status, Some(75), "{expression}: {text}");
+            assert!(text.contains(message), "{expression}: {text}");
+        }
+    }
+}
+
+#[test]
+fn an_element_that_cannot_be_compared_with_those_of_a_bag_is_an_error() {
+    assert_errors(
+        "incomparable",
+        &[
+            r#"SetToBag({x, 1}) (-) SetToBag({"a"})"#,
+            r#"SetToBag({"a"}) (-) SetToBag({x, 1})"#,
+            r#"SetToBag({x, 1}) (+) SetToBag({"a"})"#,
+            r#"SetToBag({x, 1}) \sqsubseteq SetToBag({"a"})"#,
+            r#"BagIn(x, SetToBag({"a"}))"#,
+            r#"CopiesIn("a", SetToBag({x, 1}))"#,
+            r#"CopiesIn("a", <<4, 2>>)"#,
+            r#"CopiesIn(<<x, "a">>, SetToBag({<<x, 1>>}))"#,
+            r#"BagUnion({SetToBag({x, 1}), SetToBag({"a"})})"#,
+            r#"BagOfAll(LAMBDA v : IF v = "a" THEN 1 ELSE "q", SetToBag({"a", "b"}))"#,
+            r#"SetToBag({<<i, 1>> : i \in 1..9}) (+) SetToBag({<<i, "a">> : i \in 1..9})"#,
+        ],
+        "Attempted to c",
+    );
+}
+
+#[test]
+fn a_count_that_is_no_integer_cannot_be_added_or_compared() {
+    assert_errors(
+        "no_integer",
+        &[
+            r#"[a |-> "b"] (+) [a |-> 1]"#,
+            r#"[a |-> 1] (+) [b |-> "b"]"#,
+            r#"[a |-> "b"] (-) [b |-> 1]"#,
+            r#"[a |-> 3] (-) [a |-> "b"]"#,
+            r#"[a |-> "b"] \sqsubseteq [a |-> 1]"#,
+            r#"BagUnion({[a |-> "b"], [a |-> 1]})"#,
+            r#"BagOfAll(LAMBDA v : 0, [a |-> "b", b |-> 1])"#,
+            r#"BagCardinality([a |-> "b"])"#,
+            r#"SubBag([a |-> "b"])"#,
+        ],
+        "the count of an element of a bag",
+    );
+}
+
+#[test]
+fn counts_do_not_wrap_around() {
+    assert_errors(
+        "overflow",
+        &[
+            "[a |-> 9223372036854775807] (+) [a |-> 1]",
+            "BagUnion({[a |-> 9223372036854775807], [a |-> 1]})",
+            "BagOfAll(LAMBDA v : 0, [a |-> 9223372036854775807, b |-> 1])",
+            "BagCardinality([a |-> 9223372036854775807, b |-> 1])",
+            "[a |-> 9223372036854775807] (-) [a |-> -1]",
+        ],
+        "integer overflow",
+    );
+}
+
+#[test]
+fn an_argument_that_is_no_bag_or_operator_is_an_error() {
+    assert_errors("zero", &["SubBag([a |-> 0, b |-> 1])"], "is not a bag");
+    assert_errors("no_function", &["BagIn(x, 5)", "5 (+) EmptyBag"], "Fn");
+    assert_errors("arity", &["BagOfAll(Two, SetToBag({1}))"], "Two");
+}

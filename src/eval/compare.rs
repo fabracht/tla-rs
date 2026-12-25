@@ -243,6 +243,68 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     }
 }
 
+/// The value of the function `entries` at `key`, `None` when `key` is not in its domain,
+/// which is tested as `set_contains` tests it.
+pub(crate) fn entry_at<'a>(
+    entries: &'a BTreeMap<Value, Value>,
+    key: &Value,
+) -> Result<Option<&'a Value>> {
+    let (found, undecided) = noted_by(|| entries.get(key));
+    if undecided.is_some() {
+        let keys = entries.keys().cloned().collect();
+        return Ok(match lenient(equals_a_member(&keys, key))? {
+            true => entries
+                .iter()
+                .find(|(other, _)| matches!(values_equal(other, key), Ok(true)))
+                .map(|(_, value)| value),
+            false => None,
+        });
+    }
+    if found.is_some() || mismatch_is_false() {
+        return Ok(found);
+    }
+    let atom = match (entries.first_key_value(), entries.last_key_value()) {
+        (Some((first, _)), Some((last, _))) => atom_kind_between(first, last),
+        _ => return Ok(None),
+    };
+    if atom.is_some_and(|atom| kinds_incomparable(kind(key), atom) == Some(false)) {
+        return Ok(None);
+    }
+    let incomparable = entries
+        .keys()
+        .find(|other| cannot_compare(other, key))
+        .and_then(|other| mismatch(other, key, true));
+    match incomparable {
+        Some(message) => Err(EvalError::incomparable(message)),
+        None => Ok(None),
+    }
+}
+
+/// `entry_at` for every key of `keys`.
+pub(crate) fn entries_at<'a>(
+    entries: &'a BTreeMap<Value, Value>,
+    keys: &BTreeMap<Value, Value>,
+) -> Result<Vec<Option<&'a Value>>> {
+    let (found, undecided) = noted_by(|| {
+        keys.keys()
+            .map(|key| entries.get(key))
+            .collect::<Vec<Option<&Value>>>()
+    });
+    let misses = found.iter().filter(|value| value.is_none()).count();
+    if undecided.is_some() || misses <= FEW_MEMBERS {
+        return keys.keys().map(|key| entry_at(entries, key)).collect();
+    }
+    let domain = |function: &BTreeMap<Value, Value>| Arc::new(function.keys().cloned().collect());
+    let missed = keys.keys().zip(&found).filter(|(_, value)| value.is_none());
+    misses_are_comparable(
+        &domain(keys),
+        &domain(entries),
+        missed.map(|(key, _)| key),
+        misses,
+    )?;
+    Ok(found)
+}
+
 /// How many members each member of two sets is compared with on average before it is
 /// worth finding out which of them may not be comparable, which reads both sets whole.
 const MANY_COMPARISONS: usize = 64;
@@ -595,7 +657,12 @@ fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
 /// The kind of every member of `set`, when they are all booleans, integers,
 /// strings or model values, which `Value`'s order groups by kind.
 fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
-    let (first, last) = (kind(set.first()?), kind(set.last()?));
+    atom_kind_between(set.first()?, set.last()?)
+}
+
+/// `atom_kind` of a set with these two as its first and its last member.
+fn atom_kind_between(first: &Value, last: &Value) -> Option<Kind> {
+    let (first, last) = (kind(first), kind(last));
     let atom = matches!(first, Kind::Bool | Kind::Int | Kind::Str | Kind::Model);
     (atom && first == last).then_some(first)
 }

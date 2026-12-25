@@ -725,14 +725,6 @@
   "issue": 563
  },
  {
-  "id": "SN12",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: Attempted to check equality of integer 0 with non-integer: \"b\"",
-  "issue": 440
- },
- {
   "id": "SN13",
   "tlc": "error",
   "observed": "pass 4",

@@ -1,4 +1,5 @@
 mod ast_utils;
+mod bags;
 mod bounded_integers;
 mod candidates;
 mod combinatorics;
