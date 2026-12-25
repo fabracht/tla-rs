@@ -1,0 +1,18 @@
+---- MODULE Empty ----
+EXTENDS Integers, TLC
+CONSTANT N
+VARIABLE x
+NoMember == x \in {}
+Contradiction == x = 0 /\ x > 1
+FalseGuard == N > 5 /\ x = 0
+ConstantFalse == N > 5
+PastTheBound == x \in Nat /\ x > 1000
+Next == x < 2 /\ x' = x + 1
+Within == x > 5
+Reached == <>(x = 2)
+StartsAtFive == x = 5
+Spec == NoMember /\ [][Next]_x
+Trivial == NoMember /\ ConstantFalse /\ [][Next]_x
+OneState == TLCGet("distinct") = 1
+NoState == TLCGet("distinct") = 0
+====

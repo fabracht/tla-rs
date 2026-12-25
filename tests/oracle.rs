@@ -2624,13 +2624,12 @@ fn test_official_queens() {
 }
 
 #[test]
-fn test_should_error_no_initial_states() {
-    let path = Path::new("test_cases/should_error/no_initial_states.tla");
+fn test_should_pass_no_initial_states() {
+    let path = Path::new("test_cases/should_pass/no_initial_states.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(result, CheckResult::NoInitialStates),
-        "no_initial_states.tla should produce NoInitialStates, got: {:?}",
-        result
+        matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 0),
+        "no_initial_states.tla has no behavior, so it should pass with 0 states, got: {result:?}",
     );
 }
 

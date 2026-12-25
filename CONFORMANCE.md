@@ -205,6 +205,10 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
 - "constant invariant equal to FALSE": the invariant is violated in the first initial state.
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
+- "property of a specification without behaviors": when no state satisfies `Init`, every
+  property holds (section 8.1), also one that is `FALSE` or cannot be evaluated. TLC
+  evaluates the constants among the invariants and properties before it looks for initial
+  states, and reports those. tla-rs warns that no state satisfies `Init`.
 
 Six kept differences have no corpus case:
 

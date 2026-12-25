@@ -1581,6 +1581,12 @@ fn apply_parsed_config(
         if cli_constants.iter().any(|(n, _)| n == name) {
             continue;
         }
+        if spec.vars.contains(name) {
+            warnings.push(format!(
+                "the cfg gives a value to '{name}', which is a variable, so it is ignored"
+            ));
+            continue;
+        }
         domains.insert(name.clone(), val.clone());
     }
 
@@ -2305,14 +2311,12 @@ fn resolve_specification(
             Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
-        spec.specification_init = spec.vars.is_empty().then(|| {
-            named_init_conjuncts(
-                written_name,
-                &inlined,
-                &spec.written_conjuncts,
-                &spec.definitions,
-            )
-        });
+        spec.specification_init = Some(named_init_conjuncts(
+            written_name,
+            &inlined,
+            &spec.written_conjuncts,
+            &spec.definitions,
+        ));
         spec.next = Some(next_expr);
         spec.fairness = conjuncts.fairness;
         spec.quantified_fairness = conjuncts.quantified_fairness;

@@ -963,9 +963,9 @@ pub struct Spec {
     /// as long as no cfg defines the behavior: one of them is then the behavior, which
     /// [`crate::config::read_module_specifications`] chooses.
     pub specification_names: Vec<Arc<str>>,
-    /// For a module without variables, the conjuncts of the initial predicate of
-    /// its cfg `SPECIFICATION`, each with the name it is written as, if any: TLC
-    /// evaluates a named one as a constant. `None` without a `SPECIFICATION`.
+    /// The conjuncts of the initial predicate of the cfg's `SPECIFICATION`, each
+    /// with the name it is written as, if any: TLC evaluates a named one that is a
+    /// constant before the search. `None` without a `SPECIFICATION`.
     pub specification_init: Option<Vec<(Option<Arc<str>>, Expr)>>,
     /// How the module uses and defines `/`, which decides across the modules of
     /// a spec whether a `/` without a definition is integer division or an error.
