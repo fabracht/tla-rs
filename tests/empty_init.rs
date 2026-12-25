@@ -16,11 +16,15 @@ fn check(name: &str, engine: &str, directives: &str, arguments: &[&str]) -> Run 
 fn check_cfg(name: &str, engine: &str, directives: &str, arguments: &[&str]) -> Run {
     let cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("empty_init_{name}.cfg"));
     std::fs::write(&cfg, format!("CONSTANT N = 3\n{directives}\n")).unwrap();
+    run("test_cases/empty_init/Empty.tla", &cfg, engine, arguments)
+}
+
+fn run(spec: &str, cfg: &Path, engine: &str, arguments: &[&str]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
         .env("TLA_ENGINE", engine)
-        .arg("test_cases/empty_init/Empty.tla")
+        .arg(spec)
         .arg("--config")
-        .arg(&cfg)
+        .arg(cfg)
         .args(arguments)
         .output()
         .expect("tla runs");
@@ -94,6 +98,7 @@ fn a_false_constant_conjunct_of_the_specification_is_an_error() {
         ("NestedRight", "ConstantFalse"),
         ("Listed", "ConstantFalse"),
         ("OfInstance", "OtherModule!Exceeded"),
+        ("BeforeFairness", "ConstantFalse"),
     ] {
         for engine in ["walker", "inference"] {
             let name = format!("{spec}_{engine}");
@@ -103,10 +108,53 @@ fn a_false_constant_conjunct_of_the_specification_is_an_error() {
             assert!(run.stderr.contains(&error), "{name}: {}", run.stderr);
         }
     }
-    for spec in ["Spec", "Running"] {
+    for spec in ["Spec", "Running", "FalseInsideInit"] {
         let run = check_cfg(spec, "walker", &format!("SPECIFICATION {spec}"), &[]);
         assert_eq!(run.status, Some(0), "{spec}: {}", run.stderr);
         assert!(run.stderr.contains(WARNING), "{spec}: {}", run.stderr);
+    }
+}
+
+/// TLC names what a replaced conjunct is written as, and leaves an expression for the
+/// search.
+#[test]
+fn a_conjunct_the_cfg_replaces_is_reported_when_it_is_a_name_or_a_value() {
+    for (replacement, reported) in [
+        ("Holds = FALSE", Some("Holds")),
+        ("Holds <- AlsoFalse", Some("FALSE")),
+        ("Holds <- ConstantFalse", None),
+        ("Holds = TRUE", None),
+    ] {
+        let name = format!("replaced_{}", replacement.replace(' ', "_"));
+        let directives = format!("SPECIFICATION Replaced\nCONSTANT {replacement}");
+        let run = check_cfg(&name, "walker", &directives, &[]);
+        match reported {
+            Some(conjunct) => {
+                assert_eq!(run.status, Some(151), "{name}: {}", run.stdout);
+                let error = format!("the spec is trivially false because {conjunct} is false");
+                assert!(run.stderr.contains(&error), "{name}: {}", run.stderr);
+            }
+            None => {
+                assert_eq!(run.status, Some(0), "{name}: {}", run.stderr);
+                assert!(run.stderr.contains(WARNING), "{name}: {}", run.stderr);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_replaced_constant_is_reported_in_a_module_without_variables() {
+    for (replacement, status) in [
+        ("False", Some(151)),
+        ("NamesFalse", Some(151)),
+        ("Exceeds", Some(0)),
+    ] {
+        let name = format!("empty_init_constant_{replacement}.cfg");
+        let cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let directives = format!("SPECIFICATION Spec\nCONSTANT C <- {replacement}\n");
+        std::fs::write(&cfg, directives).unwrap();
+        let run = run("test_cases/empty_init/Constants.tla", &cfg, "walker", &[]);
+        assert_eq!(run.status, status, "{replacement}: {}", run.stderr);
     }
 }
 
