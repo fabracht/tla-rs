@@ -773,6 +773,27 @@ pub fn is_declared_definition(name: &str) -> bool {
         && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }
 
+/// TLC's error for a name that the cfg both replaces and puts in the place of another, as
+/// `B` in `A <- B` with `B <- C`: whether `A` is `B` as the module defines it or `C` would
+/// depend on which is done first. A constant the caller gives a value is not replaced.
+fn refuse_chained_substitutions(
+    cfg: &TlcConfig,
+    cli_constants: &[(Arc<str>, Value)],
+) -> Result<(), String> {
+    let applied = || {
+        cfg.substitutions
+            .iter()
+            .filter(|(name, _)| !cli_constants.iter().any(|(given, _)| given == name))
+    };
+    let chained = applied().find(|(_, target)| applied().any(|(replaced, _)| replaced == target));
+    match chained {
+        Some((name, target)) => Err(format!(
+            "substitution '{name} <- {target}': '{target}' is itself replaced by a substitution of the cfg"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
@@ -794,6 +815,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
+    refuse_chained_substitutions(cfg, cli_constants)?;
     let root = crate::parser::parse_declarations(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -819,10 +841,17 @@ pub fn override_operators(
         })
         .cloned()
         .collect();
+    let is_last = |index: usize, name: &Arc<str>| {
+        cfg.substitutions[index + 1..]
+            .iter()
+            .all(|(later, _)| later != name)
+    };
     let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
         .substitutions
         .iter()
-        .filter(|(name, _)| !spec.constants.contains(name))
+        .enumerate()
+        .filter(|(index, (name, _))| !spec.constants.contains(name) && is_last(*index, name))
+        .map(|(_, substitution)| substitution)
         .cloned()
         .chain(
             valued
