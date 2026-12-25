@@ -19,6 +19,24 @@ Listed == /\ NoMember /\ (TRUE /\ ConstantFalse)
           /\ [][Next]_x
 OtherModule == INSTANCE Conjunct WITH Limit <- N
 OfInstance == NoMember /\ OtherModule!Exceeded /\ [][Next]_x
+BeforeFairness == NoMember /\ ConstantFalse /\ [][Next]_x /\ \A i \in 1..N : WF_x(Next)
+InsideInit == x = 0 /\ 1 > N /\ ConstantFalse
+FalseInsideInit == InsideInit /\ [][Next]_x /\ \A i \in 1..N : WF_x(Next)
+Holds == TRUE
+AlsoFalse == FALSE
+Replaced == NoMember /\ Holds /\ [][Next]_x
+Conjoined == TRUE /\ ConstantFalse
+WithVariable == x = 0 /\ ConstantFalse
+Valued == TRUE
+UnderLabel == /\ NoMember
+              /\ ConstantFalse
+              /\ both :: Holds /\ Holds
+              /\ [][Next]_x
+ThenList == NoMember /\ ConstantFalse /\ [][Next]_x
+            /\ /\ WF_x(Next)
+               /\ SF_x(Next)
+InList == NoMember /\ [][Next]_x /\ /\ Holds
+                                  /\ ConstantFalse
 ByLevel == TLCGet("level") = 9
 Running == StartsAtFive /\ ByLevel /\ [][Next]_x
 OneState == TLCGet("distinct") = 1

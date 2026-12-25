@@ -477,7 +477,7 @@ fn constant_text(value: &Value) -> String {
 /// The conjuncts of `init`, an initial predicate whose written conjuncts are
 /// not known, each with its name when it is a constant (`Expr::Var`) or `TRUE`
 /// or `FALSE`.
-fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
+pub(crate) fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
     match init {
         Expr::Lit(value @ Value::Bool(_)) => vec![(Some(Arc::from(constant_text(value))), init)],
         Expr::Var(name) => vec![(Some(name.clone()), init)],
@@ -489,14 +489,13 @@ fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
     }
 }
 
-/// The initial predicate of `spec` once TLC has read its `SPECIFICATION`: a
-/// conjunct that reads no variable, written as a name (of a definition or
-/// a constant) or as `TRUE` or `FALSE` (`Spec::specification_init`) is
-/// evaluated as a constant and dropped when TRUE (FALSE makes the spec
-/// trivially false, another value is not a spec); a conjunct that fails to
-/// evaluate, one that reads what the search leaves behind (`TLCGet`), a constant the
-/// cfg replaces by a definition, and every other one is kept for the search. `None`
-/// when no conjunct is kept: the run then has no initial state.
+/// The initial predicate of `spec` once TLC has read its `SPECIFICATION`: a conjunct
+/// that reads no variable and is written as a name (of a definition or a constant) or as
+/// `TRUE` or `FALSE` (`Spec::specification_init`) is evaluated as a constant and dropped
+/// when TRUE (FALSE makes the spec trivially false, another value is not a spec). A
+/// conjunct that fails to evaluate, one that reads what the search leaves behind
+/// (`TLCGet`) and every other one is kept for the search. `None` when no conjunct is
+/// kept: the run then has no initial state.
 fn init_without_constants(
     spec: &Spec,
     domains: &Env,
@@ -506,23 +505,14 @@ fn init_without_constants(
     let conjuncts: Vec<(Option<Arc<str>>, &Expr)> = match &spec.specification_init {
         Some(written) => written
             .iter()
-            .flat_map(|(name, conjunct)| match name {
-                Some(_) => vec![(name.clone(), conjunct)],
-                None => init_conjuncts(conjunct),
-            })
+            .map(|(name, conjunct)| (name.clone(), conjunct))
             .collect(),
         None => spec.init.iter().flat_map(init_conjuncts).collect(),
     };
     for (name, conjunct) in conjuncts {
-        let is_constant = |name: &Arc<str>| {
-            !reads_variables(conjunct, &spec.vars, defs)
-                && !crate::eval::uses_search_data(conjunct, defs)
-                && !spec
-                    .constant_substitutions
-                    .iter()
-                    .any(|(replaced, _)| replaced == name)
-        };
-        let Some(name) = name.filter(is_constant) else {
+        let is_constant = !reads_variables(conjunct, &spec.vars, defs)
+            && !crate::eval::uses_search_data(conjunct, defs);
+        let Some(name) = name.filter(|_| is_constant) else {
             kept.push(conjunct.clone());
             continue;
         };
