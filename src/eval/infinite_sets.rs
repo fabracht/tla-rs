@@ -20,8 +20,8 @@ use super::ast_utils::{expr_references, names_read};
 use super::bounded_integers::{Listing, integers};
 use super::combinatorics::{AllowedSizes, allowed_sizes, subset_count, subsets_of_sizes};
 use super::compare::{
-    MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
-    values_equal,
+    MembersKind, every_part_contained, misses_are_comparable, not_a_member_kind, set_contains,
+    value_contains, values_equal,
 };
 use super::core::eval;
 use super::error::{EvalError, Result};
@@ -265,12 +265,20 @@ pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
     }
 }
 
-/// `left \cap right`, listed when one of the sets is.
+/// `left \cap right`, listed when one of the sets is: the elements of `left` that are in
+/// `right`, each tested as `\in` tests it.
 pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
         (Value::Set(left), Value::Set(right)) => {
-            let part = left.as_ref() & right.as_ref();
+            let (part, undecided) = noted_by(|| left.as_ref() & right.as_ref());
+            if undecided.is_some() {
+                return members_that_are(left, &Value::Set(right), true);
+            }
+            if part.len() < left.len() {
+                let missed = left.iter().filter(|value| !part.contains(value));
+                misses_are_comparable(&left, &right, missed, left.len() - part.len())?;
+            }
             let smaller = if left.len() < right.len() {
                 &left
             } else {
@@ -288,12 +296,16 @@ pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
     }
 }
 
-/// `left \ right`, listed when `left` is.
+/// `left \ right`, listed when `left` is, its elements tested in the same way.
 pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
         (Value::Set(left), Value::Set(right)) => {
-            let part = left.as_ref() - right.as_ref();
+            let (part, undecided) = noted_by(|| left.as_ref() - right.as_ref());
+            if undecided.is_some() {
+                return members_that_are(left, &Value::Set(right), false);
+            }
+            misses_are_comparable(&left, &right, &part, part.len())?;
             Ok(set_facts::subset(&left, part))
         }
         (Value::Set(listed), other) => members_that_are(listed, &other, false),

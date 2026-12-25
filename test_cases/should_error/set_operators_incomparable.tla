@@ -1,0 +1,19 @@
+---- MODULE set_operators_incomparable ----
+EXTENDS Integers
+VARIABLE x
+Init == x = 0
+Next == UNCHANGED x
+CapMixed == {x, "a"} \cap {0} = {0}
+CapOther == {x, 1} \cap {"a"} = {}
+MinusMixed == {x, "a"} \ {0} = {"a"}
+MinusOther == {x, 1, 2} \ {"a"} = 0..2
+MinusRange == (x..3) \ {"a"} = 0..3
+CapTuples == {<<x, "a">>} \cap {<<0, 3>>} = {}
+MinusRecords == {[a |-> x]} \ {[a |-> "a"]} = {[a |-> 0]}
+MinusSets == {{x}} \ {{"a"}} = {{0}}
+MinusPowerSet == (SUBSET {x, 1}) \ {{"a"}} = SUBSET {0, 1}
+Many == {<<i, x>> : i \in 1..40} \ {<<i, IF i = 7 THEN "a" ELSE 1>> : i \in 1..40} # {}
+InIntersection == 0 \in {y \in {"a", 0} \cap {0} : x = 0}
+FilterSubtracted == (0 - 1) \in Nat \ {u \in {1, 2} : u = "a" /\ x = 0}
+FilterSubtractedInFilter == (0 - 1) \in {s \in Nat \ {u \in {1, 2} : u = "a"} : x = 0}
+====

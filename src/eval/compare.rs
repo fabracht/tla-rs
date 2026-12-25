@@ -242,6 +242,40 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     }
 }
 
+/// TLC's error when one of `missed`, the elements of `whole` that are not in `set`,
+/// cannot be compared with a member of `set`, as for `value \in set`.
+pub(crate) fn misses_are_comparable<'a>(
+    whole: &Arc<BTreeSet<Value>>,
+    set: &Arc<BTreeSet<Value>>,
+    missed: impl IntoIterator<Item = &'a Value>,
+    misses: usize,
+) -> Result<()> {
+    if mismatch_is_false() || set.is_empty() || kinds_are_comparable(whole, set) {
+        return Ok(());
+    }
+    let pairs = misses * set.len();
+    let is_shorter =
+        pairs > ORDERED_MEMBERS && (set.len() <= FEW_MEMBERS || pairs > whole.len() + set.len());
+    if is_shorter && set.iter().all(|member| all_comparable(whole, member)) {
+        return Ok(());
+    }
+    let message = missed.into_iter().find_map(|value| {
+        incomparable_member(value, set).and_then(|member| mismatch(member, value, true))
+    });
+    match message {
+        Some(message) => Err(EvalError::incomparable(message)),
+        None => Ok(()),
+    }
+}
+
+/// Whether all members of both sets are atoms of kinds that can be compared.
+fn kinds_are_comparable(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
+    match (atom_kind(left), atom_kind(right)) {
+        (Some(left), Some(right)) => kinds_incomparable(left, right) == Some(false),
+        _ => false,
+    }
+}
+
 /// `value \in set` when the order of the values does not find a value held by its
 /// parts, or among such members: `value` is compared with each member. Of the
 /// comparisons that decide nothing, an undecided one is reported before one TLC
@@ -648,10 +682,9 @@ fn incomparable_in_order<'a>(
             Value::Str(_) | Value::Model(_) => Some(Value::set(BTreeSet::new())),
             _ => None,
         };
+        let (_, first) = agreeing(least.clone()).next()?;
         let same_kind = after_kind.is_some_and(|after| {
-            let first = agreeing(least.clone()).next();
-            first
-                .is_none_or(|(_, other)| kinds_incomparable(kind(part), kind(other)) == Some(false))
+            kinds_incomparable(kind(part), kind(first)) == Some(false)
                 && agreeing(after).next().is_none()
         });
         if !same_kind {
@@ -1234,18 +1267,20 @@ mod tests {
                 let drop = 2 + below(9);
                 let kept = Value::set(set.iter().skip(drop % 3).step_by(drop).cloned().collect());
                 let whole = Value::Set(set.clone());
-                let mut made = |result: Result<Value>| match result {
-                    Ok(Value::Set(set)) => {
-                        agrees(&set);
-                        Value::Set(set)
+                let mut made = |operator: fn(Value, Value) -> Result<Value>, left, right| {
+                    match with_on_mismatch(OnMismatch::False, || operator(left, right)) {
+                        Ok(Value::Set(set)) => {
+                            agrees(&set);
+                            Value::Set(set)
+                        }
+                        other => panic!("not a set: {other:?}"),
                     }
-                    other => panic!("not a set: {other:?}"),
                 };
-                let fewer = made(difference(whole.clone(), kept));
-                let grown = made(union(fewer.clone(), Value::Set(added.clone())));
-                let common = made(intersection(grown.clone(), whole));
-                made(difference(grown, Value::Set(added)));
-                made(union(common, fewer));
+                let fewer = made(difference, whole.clone(), kept);
+                let grown = made(union, fewer.clone(), Value::Set(added.clone()));
+                let common = made(intersection, grown.clone(), whole);
+                made(difference, grown, Value::Set(added));
+                made(union, common, fewer);
             }
         }
         assert!(errors > 1000 && answers > 1000, "{errors} {answers}");
