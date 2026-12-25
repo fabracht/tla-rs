@@ -75,11 +75,12 @@ pub use self::state::{
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
-    binder_names, calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref,
-    defines_temporal, evaluation_is_observable, expr_contains, expr_references, format_expr_brief,
-    hides_temporal_operator, highest_level_inside, instance_reads, is_seen_to_read_variables,
-    let_definition, let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
-    parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
+    binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
+    contains_prime_ref, defines_temporal, evaluation_is_observable, expr_contains, expr_references,
+    for_each_part, format_expr_brief, hides_temporal_operator, highest_level_inside,
+    instance_reads, is_seen_to_read_variables, let_definition, let_instance_reads, mentions,
+    mentions_enabled, names_in, names_let_instance, names_of, parameterized_let_op,
+    primes_parameter, reaches_temporal, reads_variables, references_state,
     references_state_through, refers_through_definitions, uses_run_dependent_builtin,
     uses_search_data, visit_names, visit_subexpressions,
 };
@@ -99,6 +100,7 @@ pub(crate) use self::global_state::{
 };
 pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
 pub(crate) use self::infinite_sets::state_value;
+pub(crate) use self::operator_calls::is_cheap;
 pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 

@@ -6,14 +6,14 @@ Init == x = 0
 Next == x < 2 /\ x' = x + 1
 False == N > 5
 True == N < 5
-AtStart == TLCGet("level") < 1
+Started == TLCGet("level") > 0
 Number == N
 Reading == x > 5
 M(K) == INSTANCE ConstrainedBy WITH Limit <- K
 Instanced == M(5)!Above
 InstancedTrue == M(1)!Above
 InstancedReading == M(x)!Above
-InstancedLevel == M(5)!Early
+InstancedLevel == M(5)!Started
 CONSTANT Level
 Current == TLCGet("level")
 AtLevel == Level >= 1 /\ Level < 3
@@ -26,4 +26,14 @@ Selecting == S!Some(Reached)
 Large(n) == n > 5
 Printing == ~PrintT("printed")
 InstancedOperator == M(5)!Holds(Large)
+NoState == x = 0 /\ x > 0
+OneState == x = 5
+Subsets == \E s \in SUBSET {1, 2} : N \in s
+RECURSIVE Up(_)
+Up(n) == Up(n + 1)
+Endless == Up(0)
+Negative == x < 0
+CONSTANT Shown
+Announced == IF PrintT("announced") THEN 3 ELSE 4
+Fewer == Shown > 5
 ====

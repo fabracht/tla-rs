@@ -577,52 +577,111 @@ fn constants_of_run(spec: &Spec, domains: &Env, defs: &Definitions) -> Env {
     }
 }
 
-/// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
-/// equal to FALSE, which leaves nothing to check. One that is no Boolean, has no
-/// [`value_in_run`], prints or takes a random element, or is FALSE only for `Nat` or `Int`
-/// enumerated up to a bound is kept for the search.
-fn refuse_false_constraints(
-    spec: &Spec,
-    config: &CheckerConfig,
-    domains: &Env,
-    defs: &Definitions,
-) -> Result<(), PrepareSpecError> {
-    let constraints = config
-        .state_constraints
-        .iter()
-        .enumerate()
+/// The conditions of `config`'s `CONSTRAINT`s, followed by those of its
+/// `ACTION_CONSTRAINT`s.
+fn constraints_of(config: &CheckerConfig) -> impl Iterator<Item = ConstantCondition<'_>> {
+    let states = config.state_constraints.iter().enumerate();
+    let steps = config.action_constraints.iter().enumerate();
+    states
         .map(|(index, expr)| ConstantCondition {
             kind: "constraint",
             name: condition_name(&config.state_constraint_names, index),
             expr,
         })
-        .chain(
-            config
-                .action_constraints
-                .iter()
-                .enumerate()
-                .map(|(index, expr)| ConstantCondition {
-                    kind: "action constraint",
-                    name: condition_name(&config.action_constraint_names, index),
-                    expr,
-                }),
-        );
-    let is_false = |expr: &Expr, constants: &Env| {
+        .chain(steps.map(|(index, expr)| ConstantCondition {
+            kind: "action constraint",
+            name: condition_name(&config.action_constraint_names, index),
+            expr,
+        }))
+}
+
+/// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
+/// equal to FALSE, which leaves nothing to check. One that is no Boolean, has no
+/// [`value_in_run`], prints or takes a random element, or is FALSE only for `Nat` or `Int`
+/// enumerated up to a bound is kept for the search.
+fn refuse_false_constraint(
+    constraint: &ConstantCondition<'_>,
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<(), PrepareSpecError> {
+    if !is_seen_as_constant(constraint.expr, spec, defs) {
+        return Ok(());
+    }
+    let is_false = |constants: &Env| {
         let enumerations = crate::eval::enumerations_ever();
-        let (value, seen) = crate::eval::without_effects(|| value_in_run(expr, constants, defs));
+        let (value, seen) =
+            crate::eval::without_effects(|| value_in_run(constraint.expr, constants, defs));
         value == Some(Value::Bool(false))
             && !seen.effect_run
             && crate::eval::enumerations_ever() == enumerations
     };
-    for constraint in constraints {
-        if is_seen_as_constant(constraint.expr, spec, defs)
-            && is_false(constraint.expr, domains)
-            && is_false(constraint.expr, &constants_of_run(spec, domains, defs))
-        {
-            return Err(constraint.equal_to(&Value::Bool(false)));
+    if !is_false(domains) {
+        return Ok(());
+    }
+    let (constants, _) = crate::eval::without_effects(|| constants_of_run(spec, domains, defs));
+    match is_false(&constants) {
+        true => Err(constraint.equal_to(&Value::Bool(false))),
+        false => Ok(()),
+    }
+}
+
+/// The constraints that [`refuse_false_constraint`] is asked about where the search first
+/// finds them FALSE, because their evaluation could take long, or not end, and the search
+/// may never need it.
+struct UnjudgedConstraints<'a> {
+    constraints: Vec<ConstantCondition<'a>>,
+    waiting: Vec<Cell<bool>>,
+    found_false: Cell<Option<usize>>,
+}
+
+impl<'a> UnjudgedConstraints<'a> {
+    /// The constraints of `config` that are left once the others are judged.
+    fn after_judging_others(
+        spec: &Spec,
+        config: &'a CheckerConfig,
+        domains: &Env,
+        defs: &Definitions,
+    ) -> Result<Self, PrepareSpecError> {
+        let constraints: Vec<_> = constraints_of(config).collect();
+        let mut waiting = Vec::with_capacity(constraints.len());
+        for constraint in &constraints {
+            let waits = !crate::eval::is_cheap(constraint.expr, defs);
+            if !waits {
+                refuse_false_constraint(constraint, spec, domains, defs)?;
+            }
+            waiting.push(Cell::new(waits));
+        }
+        Ok(UnjudgedConstraints {
+            constraints,
+            waiting,
+            found_false: Cell::new(None),
+        })
+    }
+
+    /// Notes that the search found the constraint at `index` FALSE.
+    fn note_false(&self, index: usize) {
+        if self.waiting.get(index).is_some_and(Cell::take) {
+            self.found_false.set(Some(index));
         }
     }
-    Ok(())
+
+    /// Judges the constraint found FALSE since the last call.
+    fn judge(
+        &self,
+        spec: &Spec,
+        domains: &Env,
+        defs: &Definitions,
+    ) -> Result<(), PrepareSpecError> {
+        match self
+            .found_false
+            .take()
+            .and_then(|index| self.constraints.get(index))
+        {
+            Some(constraint) => refuse_false_constraint(constraint, spec, domains, defs),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Checks the conditions of `spec`, a module without variables, as TLC does
@@ -707,7 +766,9 @@ fn check_constant_module(
     {
         needs_init = true;
     }
-    refuse_false_constraints(spec, config, domains, defs)?;
+    for constraint in constraints_of(config) {
+        refuse_false_constraint(&constraint, spec, domains, defs)?;
+    }
     match (init, needs_init) {
         (None, true) => Err(PrepareSpecError::MissingInit),
         (init, _) => Ok(init),
@@ -1470,10 +1531,11 @@ fn check_prepared(
             Ok(init) => Some(init),
             Err(error) => return CheckResult::PrepareError(error),
         },
-        false => match refuse_false_constraints(spec, config, &domains, &defs) {
-            Ok(()) => None,
-            Err(error) => return CheckResult::PrepareError(error),
-        },
+        false => None,
+    };
+    let unjudged = match UnjudgedConstraints::after_judging_others(spec, config, &domains, &defs) {
+        Ok(unjudged) => unjudged,
+        Err(error) => return CheckResult::PrepareError(error),
     };
     let no_state = Expr::Lit(Value::Bool(false));
     let init_expr = match (&constant_init, spec.init.as_ref()) {
@@ -1720,10 +1782,13 @@ fn check_prepared(
                     reusable_env.insert(var.clone(), val.clone());
                 }
             }
-            for constraint in &config.state_constraints {
+            for (index, constraint) in config.state_constraints.iter().enumerate() {
                 match eval(constraint, reusable_env, &defs) {
                     Ok(Value::Bool(true)) => continue,
-                    Ok(Value::Bool(false)) => return Ok(false),
+                    Ok(Value::Bool(false)) => {
+                        unjudged.note_false(index);
+                        return Ok(false);
+                    }
                     Ok(other) => {
                         return Err(EvalError::type_mismatch_ctx("Bool", other, "CONSTRAINT"));
                     }
@@ -1836,6 +1901,9 @@ fn check_prepared(
             Ok(passes) => passes,
             Err(e) => return CheckResult::InitError(e),
         };
+        if let Err(error) = unjudged.judge(spec, &domains, &defs) {
+            return CheckResult::PrepareError(error);
+        }
         let (stored_idx, is_new) = if within_constraints {
             let canonical = symmetry.canonicalize(&state).into_owned();
             let (idx, is_new) = match insert_state(
@@ -2355,6 +2423,7 @@ fn check_prepared(
                             }
                             let passes = passes_action_constraints(
                                 &config.action_constraints,
+                                &unjudged,
                                 &mut env,
                                 &primed_vars,
                                 &transition.state,
@@ -2379,6 +2448,9 @@ fn check_prepared(
                     return CheckResult::SuccessorError(check, e, trace, actions, dot);
                 }
             };
+            if let Err(error) = unjudged.judge(spec, &domains, &defs) {
+                return CheckResult::PrepareError(error);
+            }
             let inserted = if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
@@ -2960,6 +3032,7 @@ fn violated_action_property<'a>(
 /// `env` holds the current state and gets the successor bound to the primed names.
 fn passes_action_constraints(
     constraints: &[Expr],
+    unjudged: &UnjudgedConstraints<'_>,
     env: &mut Env,
     primed_vars: &[Arc<str>],
     successor: &State,
@@ -2970,10 +3043,14 @@ fn passes_action_constraints(
         return Ok(true);
     }
     bind_state(env, primed_vars, successor);
-    for constraint in constraints {
+    let first_index = unjudged.constraints.len().saturating_sub(constraints.len());
+    for (index, constraint) in constraints.iter().enumerate() {
         match eval_with_context(constraint, env, defs, ctx)? {
             Value::Bool(true) => {}
-            Value::Bool(false) => return Ok(false),
+            Value::Bool(false) => {
+                unjudged.note_false(first_index + index);
+                return Ok(false);
+            }
             other => {
                 return Err(EvalError::type_mismatch_ctx(
                     "Bool",

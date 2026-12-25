@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use super::Definitions;
@@ -52,6 +53,7 @@ fn binding(expr: &Expr) -> Binding {
         | Expr::Powerset(_)
         | Expr::BigUnion(_)
         | Expr::Domain(_)
+        | Expr::CustomOp(..)
         | Expr::Concat(..) => Binding::Operator,
         _ => Binding::Closed,
     }
@@ -214,6 +216,15 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!("CASE {}", branches.join(" [] "))
         }
         Expr::TLCGet(e) => format!("TLCGet({})", format_expr_brief(e)),
+        Expr::CustomOp(name, l, r) => {
+            let symbol = name.strip_prefix('\\').unwrap_or(name);
+            format!(
+                "{} {} {}",
+                grouped(l, Binding::Operator),
+                crate::ast::infix_display(crate::ast::definition_display(symbol)),
+                grouped(r, Binding::Operator)
+            )
+        }
         _ => "(complex)".to_string(),
     }
 }
@@ -320,19 +331,51 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
     }
 }
 
-pub(crate) fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+    let called = called_operator(expr, |arities, _, body| {
+        defs.iter()
+            .find(|(_, (params, written))| {
+                arities.contains(&params.len()) && written.as_ref() == body
+            })
+            .map(|(name, _)| name.clone())
+    });
+    called.or_else(|| infer_action_name(let_chain(expr).last()?, defs))
+}
+
+/// `expr` and the body of each `LET` that it starts with, the outermost first.
+fn let_chain(expr: &Expr) -> Vec<&Expr> {
+    let mut bodies = vec![expr];
     let mut inner = expr;
-    let mut depth = 0usize;
     while let Expr::Let(_, _, body) = inner {
+        bodies.push(body);
         inner = body;
-        depth += 1;
     }
-    for (name, (params, body)) in defs {
-        if params.len() == depth && body.as_ref() == inner {
-            return Some(name.clone());
-        }
+    bodies
+}
+
+/// The operator that the action `expr` is a call of. The parser writes a call as one `LET`
+/// for each parameter around the operator's body, which can start with `LET`s of its own.
+/// `defined_as` gives an operator with a number of parameters in the range and the body
+/// that is inside so many of these `LET`s. The outermost call with arguments counts, or
+/// else the innermost definition. A disjunction or `\\E` that is not the whole body of an
+/// operator called has none: its parts have names of their own.
+pub(crate) fn called_operator(
+    expr: &Expr,
+    defined_as: impl Fn(RangeInclusive<usize>, usize, &Expr) -> Option<Arc<str>>,
+) -> Option<Arc<str>> {
+    let bodies = let_chain(expr);
+    let last = bodies.len() - 1;
+    if matches!(bodies[last], Expr::Or(..) | Expr::Exists(..)) {
+        return defined_as(1..=last, last, bodies[last]);
     }
-    infer_action_name(inner, defs)
+    let inside = || bodies.iter().enumerate();
+    inside()
+        .find_map(|(depth, body)| defined_as(1..=depth, depth, body))
+        .or_else(|| {
+            inside()
+                .rev()
+                .find_map(|(depth, body)| defined_as(0..=0, depth, body))
+        })
 }
 
 /// `\\E x \\in S : A \\/ B` is `(\\E x \\in S : A) \\/ (\\E x \\in S : B)`. Splitting it
@@ -461,6 +504,8 @@ struct Walk {
     substitutes_operators: bool,
     skips_deferred: bool,
     follows_definitions: bool,
+    /// Whether `leaf` answers for the body of a top-level infix operator itself.
+    asks_primes: bool,
 }
 
 /// The definitions [`refers_through_defs`] is inside on the current path, and the
@@ -468,11 +513,14 @@ struct Walk {
 /// operators passed to it, and the definitions it is resolved in, since a `LET`
 /// scope adds its own operators: two `LET` operators named alike are different
 /// keys. A call walked in full without a match is not walked again while the
-/// definitions it was resolved in are in scope.
+/// definitions it was resolved in are in scope. The body of an infix operator bound by a
+/// `LET` (its address in `bound_infix`) is walked once when the question is whether it
+/// primes, as its operands are never operators.
 #[derive(Default)]
 struct Visits {
     path: BTreeSet<Arc<str>>,
     explored: std::collections::BTreeMap<*const Definitions, BTreeSet<Arc<str>>>,
+    bound_infix: BTreeSet<usize>,
 }
 
 impl Visits {
@@ -539,6 +587,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: true,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -698,6 +747,7 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -721,13 +771,20 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
 
+/// Whether `expr`, or a definition it uses, primes a variable. What is found for the
+/// body of a top-level infix operator is remembered ([`infix_primes`]).
 pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = Visits::default();
-    let is_prime = |e: &Expr| matches!(e, Expr::Prime(_) | Expr::Unchanged(_));
+    let is_prime = |e: &Expr| match e {
+        Expr::Prime(_) | Expr::Unchanged(_) => true,
+        Expr::CustomOp(name, ..) if !is_bound_infix(name) => infix_primes(name, defs),
+        _ => false,
+    };
     refers_through_defs(
         expr,
         defs,
@@ -741,8 +798,68 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: true,
         },
     )
+}
+
+#[derive(Default)]
+struct PrimingInfix {
+    known: HashMap<usize, (Arc<Expr>, bool)>,
+    walking: Vec<usize>,
+    met_walking: bool,
+}
+
+thread_local! {
+    static PRIMING_INFIX: RefCell<PrimingInfix> = RefCell::new(PrimingInfix::default());
+}
+
+/// Whether `name` is that of an infix operator bound by a `LET` or a parameter, whose
+/// body does not last.
+fn is_bound_infix(name: &str) -> bool {
+    name.starts_with('\\')
+}
+
+/// Whether the top-level infix operator `name` primes a variable in its body. Remembered
+/// per body, as in [`operator_primes_parameter`]. An operator that reaches itself through a recursive one adds
+/// nothing where it is met again, and a negative answer that relied on this for an
+/// operator still being walked is not remembered.
+fn infix_primes(name: &Arc<str>, defs: &Definitions) -> bool {
+    let Some(definition) = definition(defs, name) else {
+        return true;
+    };
+    let body = &definition.1;
+    let key = Arc::as_ptr(body) as usize;
+    let known = PRIMING_INFIX.with(|state| {
+        let mut state = state.borrow_mut();
+        if let Some((_, primes)) = state.known.get(&key) {
+            return Some(*primes);
+        }
+        if state.walking.contains(&key) {
+            state.met_walking = true;
+            return Some(false);
+        }
+        state.walking.push(key);
+        None
+    });
+    if let Some(primes) = known {
+        return primes;
+    }
+    let primes = contains_prime_ref(body, defs);
+    PRIMING_INFIX.with(|state| {
+        let mut state = state.borrow_mut();
+        state.walking.pop();
+        if state.walking.is_empty() {
+            state.met_walking = false;
+        }
+        if primes || !state.met_walking {
+            if state.known.len() >= PRIMED_PARAMETERS_CAPACITY {
+                state.known.clear();
+            }
+            state.known.insert(key, (body.clone(), primes));
+        }
+    });
+    primes
 }
 
 /// Whether the text of `expr` or of a definition it uses primes something, where
@@ -761,6 +878,7 @@ pub(crate) fn holds_prime(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -868,7 +986,7 @@ fn primes_any(
     let mentions = |e: &Expr| {
         visit_subexpressions(
             e,
-            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
+            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) | Expr::FnCall(n, _) if is_param(n)),
         )
     };
     let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
@@ -892,6 +1010,24 @@ fn primes_any(
                     )
             })
         };
+    let primes_through_operator = |name: &Arc<str>, let_body: &Expr, operator: Definition| {
+        let place = std::ptr::from_ref(let_body) as usize;
+        params.iter().any(|param| {
+            followed
+                .borrow_mut()
+                .insert(Followed::LetName(place, param.clone()))
+        }) && {
+            let mut with_operator = defs.clone();
+            with_operator.insert(name.clone(), operator);
+            primes_any(
+                let_body,
+                params,
+                &with_operator,
+                through_instances,
+                followed,
+            )
+        }
+    };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
         Expr::Unchanged(names) => names.iter().any(is_param),
@@ -903,6 +1039,31 @@ fn primes_any(
             }
             _ => false,
         },
+        Expr::CustomOp(callee, l, r) => match definition(defs, callee).as_deref() {
+            Some((callee_params, callee_body)) if callee_params.len() == 2 => {
+                let args = [(**l).clone(), (**r).clone()];
+                passes_to_reaching(callee, callee_params, callee_body, &args)
+            }
+            _ => false,
+        },
+        Expr::Let(name, binding, let_body)
+            if through_instances && parameterized_let_op(binding).is_some() =>
+        {
+            let is_used = || {
+                follow(
+                    Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
+                    name,
+                    let_body,
+                )
+            };
+            parameterized_let_op(binding).is_some_and(|(op_params, op_body)| {
+                if mentions(op_body) && is_used() {
+                    return true;
+                }
+                let operator = (op_params, Arc::new(op_body.clone()));
+                primes_through_operator(name, let_body, operator)
+            })
+        }
         Expr::Let(name, binding, let_body) if through_instances => {
             mentions(binding)
                 && follow(
@@ -1042,7 +1203,32 @@ const KNOWN_CALLS: Walk = Walk {
     skips_enabled: false,
     skips_deferred: false,
     follows_definitions: true,
+    asks_primes: false,
 };
+
+/// Whether `expr`, a definition it uses or a parameterized instance of the run has an
+/// `ENABLED`, which has next states of its own, or a built-in whose evaluation
+/// [`evaluation_is_observable`].
+pub(super) fn needs_written_arguments(expr: &Expr, defs: &Definitions) -> bool {
+    let is_sensitive = |part: &Expr| {
+        matches!(
+            part,
+            Expr::EnabledOp(_)
+                | Expr::InstanceEnabled(..)
+                | Expr::TLCSet(..)
+                | Expr::Print(..)
+                | Expr::PrintT(_)
+                | Expr::Assert(..)
+                | Expr::TLCGet(_)
+                | Expr::TLCExt(..)
+                | Expr::RandomElement(_)
+                | Expr::JavaTime
+                | Expr::SystemTime
+        )
+    };
+    super::operator_calls::parameterized_instances_have(&is_sensitive)
+        || refers_through_definitions(expr, defs, &is_sensitive)
+}
 
 /// [`references_state`], with `call` deciding for a call of an instance's operator, and
 /// a call to an unknown operator not counted.
@@ -1186,6 +1372,7 @@ const WRITTEN_ALONE: Walk = Walk {
     skips_enabled: false,
     skips_deferred: false,
     follows_definitions: true,
+    asks_primes: false,
 };
 
 /// The names `collect` adds for each part of `expr`.
@@ -1245,6 +1432,7 @@ fn refers_to_state(
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1294,6 +1482,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1318,6 +1507,7 @@ pub(crate) fn needs_effects_in_order(
                     skips_enabled: false,
                     skips_deferred: false,
                     follows_definitions: true,
+                    asks_primes: false,
                 },
             ))
 }
@@ -1350,6 +1540,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1374,6 +1565,7 @@ pub(crate) fn refers_through_definitions(
             substitutes_operators: true,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1494,6 +1686,12 @@ fn read_or_passed(body: &Expr, name: &Arc<str>, defs: &Definitions) -> (bool, Ve
             }
             _ => false,
         },
+        Expr::CustomOp(callee, l, r) => match definition(defs, callee).as_deref() {
+            Some((callee_params, callee_body)) if callee_params.len() == 2 => {
+                pass(callee_params, callee_body, &[(**l).clone(), (**r).clone()])
+            }
+            _ => false,
+        },
         Expr::QualifiedCall(instance, op, args) => match instance_operator(instance, op) {
             Some((_, (op_params, op_body))) if op_params.len() == args.len() => {
                 pass(&op_params, &op_body, args)
@@ -1584,6 +1782,7 @@ pub(crate) fn hides_temporal_operator(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: true,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1607,6 +1806,7 @@ fn refers_through_named_definitions(
             substitutes_operators: false,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1643,8 +1843,169 @@ pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
+}
+
+/// Calls `visit` on each of the expressions `expr` is made of, in the order they are
+/// written, and not on what those are made of in turn.
+pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr)) {
+    match expr {
+        Expr::Lit(_)
+        | Expr::Var(_)
+        | Expr::Prime(_)
+        | Expr::Unchanged(_)
+        | Expr::OldValue
+        | Expr::Unbounded(..)
+        | Expr::Unparsed(_)
+        | Expr::Any
+        | Expr::EmptyBag
+        | Expr::JavaTime
+        | Expr::SystemTime => {}
+        Expr::Not(e)
+        | Expr::Neg(e)
+        | Expr::Cardinality(e)
+        | Expr::IsFiniteSet(e)
+        | Expr::Powerset(e)
+        | Expr::BigUnion(e)
+        | Expr::Domain(e)
+        | Expr::Len(e)
+        | Expr::Head(e)
+        | Expr::Tail(e)
+        | Expr::TransitiveClosure(e)
+        | Expr::ReflexiveTransitiveClosure(e)
+        | Expr::SeqSet(e)
+        | Expr::PrintT(e)
+        | Expr::Permutations(e)
+        | Expr::TLCToString(e)
+        | Expr::RandomElement(e)
+        | Expr::TLCGet(e)
+        | Expr::TLCEval(e)
+        | Expr::IsABag(e)
+        | Expr::BagToSet(e)
+        | Expr::SetToBag(e)
+        | Expr::BagUnion(e)
+        | Expr::SubBag(e)
+        | Expr::BagCardinality(e)
+        | Expr::Always(e)
+        | Expr::Eventually(e)
+        | Expr::EnabledOp(e)
+        | Expr::RecordAccess(e, _)
+        | Expr::TupleAccess(e, _)
+        | Expr::ChooseUnbounded(_, e)
+        | Expr::Lambda(_, e)
+        | Expr::LabeledAction(_, e) => visit(e),
+        Expr::And(l, r)
+        | Expr::Or(l, r)
+        | Expr::Implies(l, r)
+        | Expr::Equiv(l, r)
+        | Expr::Eq(l, r)
+        | Expr::Neq(l, r)
+        | Expr::Lt(l, r)
+        | Expr::Le(l, r)
+        | Expr::Gt(l, r)
+        | Expr::Ge(l, r)
+        | Expr::Add(l, r)
+        | Expr::Sub(l, r)
+        | Expr::Mul(l, r)
+        | Expr::Div(l, r)
+        | Expr::Mod(l, r)
+        | Expr::Exp(l, r)
+        | Expr::BitwiseAnd(l, r)
+        | Expr::ActionCompose(l, r)
+        | Expr::In(l, r)
+        | Expr::NotIn(l, r)
+        | Expr::Union(l, r)
+        | Expr::Intersect(l, r)
+        | Expr::SetMinus(l, r)
+        | Expr::Subset(l, r)
+        | Expr::Concat(l, r)
+        | Expr::Append(l, r)
+        | Expr::SetRange(l, r)
+        | Expr::FnApp(l, r)
+        | Expr::FnMerge(l, r)
+        | Expr::SingleFn(l, r)
+        | Expr::FunctionSet(l, r)
+        | Expr::Print(l, r)
+        | Expr::Assert(l, r)
+        | Expr::TLCSet(l, r)
+        | Expr::SortSeq(l, r)
+        | Expr::SelectSeq(l, r)
+        | Expr::BagIn(l, r)
+        | Expr::BagAdd(l, r)
+        | Expr::BagSub(l, r)
+        | Expr::BagOfAll(l, r)
+        | Expr::CopiesIn(l, r)
+        | Expr::SqSubseteq(l, r)
+        | Expr::LeadsTo(l, r)
+        | Expr::CustomOp(_, l, r)
+        | Expr::WeakFairness(l, r)
+        | Expr::StrongFairness(l, r)
+        | Expr::BoxAction(l, r)
+        | Expr::DiamondAction(l, r)
+        | Expr::Let(_, l, r)
+        | Expr::Forall(_, l, r)
+        | Expr::Exists(_, l, r)
+        | Expr::Choose(_, l, r)
+        | Expr::FnDef(_, l, r)
+        | Expr::SetFilter(_, l, r)
+        | Expr::SetMap(_, l, r) => {
+            visit(l);
+            visit(r);
+        }
+        Expr::If(a, b, c) | Expr::SubSeq(a, b, c) => {
+            visit(a);
+            visit(b);
+            visit(c);
+        }
+        Expr::SetEnum(elems)
+        | Expr::TupleLit(elems)
+        | Expr::Cartesian(elems)
+        | Expr::FnCall(_, elems)
+        | Expr::TLCExt(_, elems)
+        | Expr::Community(_, elems) => elems.iter().for_each(visit),
+        Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
+            fields.iter().for_each(|(_, field)| visit(field));
+        }
+        Expr::MatchesTuple(value, _, _, later) => {
+            visit(value);
+            later.iter().for_each(|set| visit(set));
+        }
+        Expr::Except(base, updates) => {
+            visit(base);
+            for (path, value) in updates {
+                path.iter().for_each(&mut *visit);
+                visit(value);
+            }
+        }
+        Expr::QualifiedCall(instance, _, args) => {
+            visit(instance);
+            args.iter().for_each(visit);
+        }
+        Expr::Case(branches) => {
+            for (condition, value) in branches {
+                visit(condition);
+                visit(value);
+            }
+        }
+        Expr::InstanceEnabled(bindings, action) => {
+            bindings.iter().for_each(|(_, value)| visit(value));
+            visit(action);
+        }
+    }
+}
+
+/// The names `expr` itself refers to, as a value or as the operator of a call, without
+/// those in the expressions it is made of.
+pub(crate) fn names_of(expr: &Expr) -> &[Arc<str>] {
+    match expr {
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+            std::slice::from_ref(name)
+        }
+        Expr::Unchanged(names) => names,
+        _ => &[],
+    }
 }
 
 /// Whether `visit` holds for some subexpression of `expr` as written, without
@@ -1663,6 +2024,7 @@ pub(crate) fn visit_subexpressions(expr: &Expr, visit: &dyn Fn(&Expr) -> bool) -
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: false,
+            asks_primes: false,
         },
     )
 }
@@ -1684,6 +2046,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1692,7 +2055,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
 /// instance operator `M!Op`, or the name of an operator with parameters. Only
 /// these are substituted into a called operator's body, since a value argument is
 /// already walked where it is passed.
-fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
+pub(super) fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
     match arg {
         Expr::Lambda(..) => true,
         Expr::QualifiedCall(_, _, args) => args.is_empty(),
@@ -1895,8 +2258,7 @@ fn refers_through_defs(
         | Expr::Choose(_, d, b)
         | Expr::FnDef(_, d, b)
         | Expr::SetFilter(_, d, b)
-        | Expr::SetMap(_, d, b)
-        | Expr::CustomOp(_, d, b) => {
+        | Expr::SetMap(_, d, b) => {
             refers_through_defs(d, defs, visited, leaf, scope)
                 || refers_through_defs(b, defs, visited, leaf, scope)
         }
@@ -1924,7 +2286,40 @@ fn refers_through_defs(
                         || refers_through_defs(val, defs, visited, leaf, scope)
                 })
         }
+        Expr::CustomOp(name, l, r) if scope.skips_enabled => {
+            refers_through_defs(&infix_call(name, l, r), defs, visited, leaf, scope)
+        }
         Expr::FnCall(name, args) if scope.skips_enabled => match defs.get(name) {
+            Some((params, body))
+                if params.len() == args.len()
+                    && !visited.contains(name)
+                    && !params.iter().any(|param| defs.contains_key(param))
+                    && !args.iter().any(|arg| is_operator_argument(arg, defs)) =>
+            {
+                let referring: Vec<(Arc<str>, Expr)> = params
+                    .iter()
+                    .zip(args)
+                    .filter(|(_, arg)| refers_through_defs(arg, defs, visited, leaf, scope))
+                    .map(|(param, _)| (param.clone(), primed_and_temporal()))
+                    .collect();
+                let names: Vec<&Arc<str>> = referring.iter().map(|(param, _)| param).collect();
+                let key: Arc<str> = format!("{name}{names:?}").into();
+                if visited.explored(defs, &key) {
+                    return false;
+                }
+                visited.insert(name.clone());
+                let result = if referring.is_empty() {
+                    refers_through_defs(body, defs, visited, leaf, scope)
+                } else {
+                    let body = crate::substitution::substitute_expr(body, &referring);
+                    refers_through_defs(&body, defs, visited, leaf, scope)
+                };
+                visited.remove(name);
+                if !result {
+                    visited.mark_explored(defs, key);
+                }
+                result
+            }
             Some((params, body)) if params.len() == args.len() && !visited.contains(name) => {
                 visited.insert(name.clone());
                 let subs: Vec<(Arc<str>, Expr)> =
@@ -1944,62 +2339,20 @@ fn refers_through_defs(
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope)),
         },
         Expr::FnCall(name, args) => {
-            if args
-                .iter()
-                .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
-            {
-                return true;
-            }
-            if !scope.follows_definitions {
-                return false;
-            }
-            match definition(defs, name).as_deref() {
-                Some((params, body)) => {
-                    let operators: Vec<(Arc<str>, Expr)> =
-                        if scope.substitutes_operators && params.len() == args.len() {
-                            params
-                                .iter()
-                                .zip(args)
-                                .filter(|(_, arg)| is_operator_argument(arg, defs))
-                                .map(|(param, arg)| (param.clone(), arg.clone()))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                    let key: Arc<str> =
-                        format!("{name}@{:p}{operators:?}", std::ptr::from_ref(defs)).into();
-                    if visited.contains(&key) || visited.explored(defs, &key) {
-                        return false;
-                    }
-                    if visited.contains(name) && calls_itself(name, body, defs) {
-                        return operators.iter().any(|(_, operator)| {
-                            refers_through_operator(operator, defs, visited, leaf, scope)
-                        });
-                    }
-                    let entered = visited.insert(name.clone());
-                    visited.insert(key.clone());
-                    let result = if operators.is_empty() {
-                        refers_through_defs(body, defs, visited, leaf, scope)
-                    } else {
-                        refers_through_defs(
-                            &crate::substitution::substitute_expr(body, &operators),
-                            defs,
-                            visited,
-                            leaf,
-                            scope,
-                        )
-                    };
-                    visited.remove(&key);
-                    if entered {
-                        visited.remove(name);
-                    }
-                    if !result {
-                        visited.mark_explored(defs, key);
-                    }
-                    result
-                }
-                None => scope.unknown_calls_match,
-            }
+            refers_through_call(name, args.iter(), defs, visited, leaf, scope)
+        }
+        Expr::CustomOp(name, l, r) if scope.asks_primes => {
+            refers_through_defs(l, defs, visited, leaf, scope)
+                || refers_through_defs(r, defs, visited, leaf, scope)
+                || is_bound_infix(name)
+                    && defs.get(name).is_none_or(|(_, body)| {
+                        visited.bound_infix.insert(Arc::as_ptr(body) as usize)
+                            && refers_through_defs(body, defs, visited, leaf, scope)
+                    })
+        }
+        Expr::CustomOp(name, l, r) => {
+            let args = [l.as_ref(), r.as_ref()];
+            refers_through_call(name, args.into_iter(), defs, visited, leaf, scope)
         }
         Expr::QualifiedCall(instance_expr, op, args) => {
             if args
@@ -2064,6 +2417,84 @@ fn refers_through_defs(
                 || refers_through_defs(b, defs, visited, leaf, scope)
         }
     }
+}
+
+/// [`refers_through_defs`] for the call of `name` with `args`.
+fn refers_through_call<'a>(
+    name: &Arc<str>,
+    args: impl ExactSizeIterator<Item = &'a Expr> + Clone,
+    defs: &Definitions,
+    visited: &mut Visits,
+    leaf: &dyn Fn(&Expr) -> bool,
+    scope: Walk,
+) -> bool {
+    if args
+        .clone()
+        .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
+    {
+        return true;
+    }
+    if !scope.follows_definitions {
+        return false;
+    }
+    match definition(defs, name).as_deref() {
+        Some((params, body)) => {
+            let operators: Vec<(Arc<str>, Expr)> =
+                if scope.substitutes_operators && params.len() == args.len() {
+                    params
+                        .iter()
+                        .zip(args)
+                        .filter(|(_, arg)| is_operator_argument(arg, defs))
+                        .map(|(param, arg)| (param.clone(), arg.clone()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let key: Arc<str> =
+                format!("{name}@{:p}{operators:?}", std::ptr::from_ref(defs)).into();
+            if visited.contains(&key) || visited.explored(defs, &key) {
+                return false;
+            }
+            if visited.contains(name) && calls_itself(name, body, defs) {
+                return operators.iter().any(|(_, operator)| {
+                    refers_through_operator(operator, defs, visited, leaf, scope)
+                });
+            }
+            let entered = visited.insert(name.clone());
+            visited.insert(key.clone());
+            let result = if operators.is_empty() {
+                refers_through_defs(body, defs, visited, leaf, scope)
+            } else {
+                refers_through_defs(
+                    &crate::substitution::substitute_expr(body, &operators),
+                    defs,
+                    visited,
+                    leaf,
+                    scope,
+                )
+            };
+            visited.remove(&key);
+            if entered {
+                visited.remove(name);
+            }
+            if !result {
+                visited.mark_explored(defs, key);
+            }
+            result
+        }
+        None => scope.unknown_calls_match,
+    }
+}
+
+/// Stands for an argument that refers to a primed variable or a temporal operator where
+/// a walk only asks whether the operator uses that argument.
+fn primed_and_temporal() -> Expr {
+    Expr::Always(Box::new(Expr::Prime("x".into())))
+}
+
+/// The application of a user-defined infix operator as the call it is.
+pub(crate) fn infix_call(name: &Arc<str>, left: &Expr, right: &Expr) -> Expr {
+    Expr::FnCall(name.clone(), vec![left.clone(), right.clone()])
 }
 
 pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {

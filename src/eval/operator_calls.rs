@@ -1,7 +1,11 @@
+use super::Definitions;
+use super::ast_utils::{
+    names_of, parameterized_let_op, refers_through_definitions, visit_subexpressions,
+};
 use crate::ast::Expr;
 use crate::lazy_value::without_noting;
 use crate::scopes::outline_of_call;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,8 +20,175 @@ struct Call {
     applied: Rc<Expr>,
 }
 
+/// The most uses of a parameter that its argument is written out for.
+const MAX_WRITTEN_USES: usize = 8;
+
+/// The body of an operator, and which of its parameters it uses more often than
+/// [`MAX_WRITTEN_USES`].
+type Repeated = (Arc<Expr>, Rc<[bool]>);
+
+/// The body of a definition, and whether it [`may_be_costly`].
+type Costly = (Arc<Expr>, bool);
+
 thread_local! {
     static CALLS: RefCell<HashMap<u64, Call>> = RefCell::new(HashMap::new());
+    static IN_INSTANCES: Cell<Option<bool>> = const { Cell::new(None) };
+    static COSTLY_INSTANCES: Cell<Option<bool>> = const { Cell::new(None) };
+    static REPEATED: RefCell<HashMap<usize, Repeated>> = RefCell::new(HashMap::new());
+    static COSTLY: RefCell<HashMap<usize, Costly>> = RefCell::new(HashMap::new());
+}
+
+/// Whether a parameterized instance has a part that `is_sensitive`, looked for once in a run.
+pub(super) fn parameterized_instances_have(is_sensitive: &dyn Fn(&Expr) -> bool) -> bool {
+    IN_INSTANCES.get().unwrap_or_else(|| {
+        let found = super::global_state::any_in_parameterized_instances(&|text| {
+            visit_subexpressions(text, is_sensitive)
+        });
+        IN_INSTANCES.set(Some(found));
+        found
+    })
+}
+
+/// Which of `params` the operator `body` uses so often that an argument written out for one
+/// would multiply with every operator it goes through, looked up by the address of `body`,
+/// which the table holds.
+pub(super) fn repeated_parameters(body: &Arc<Expr>, params: &[Arc<str>]) -> Rc<[bool]> {
+    let key = Arc::as_ptr(body) as usize;
+    let known = REPEATED.with(|repeated| repeated.borrow().get(&key).map(|(_, r)| r.clone()));
+    known.unwrap_or_else(|| {
+        let uses = RefCell::new(vec![0usize; params.len()]);
+        visit_subexpressions(body, &|part| {
+            if let Expr::Var(name) | Expr::Prime(name) = part
+                && let Some(place) = params.iter().position(|param| param == name)
+            {
+                uses.borrow_mut()[place] += 1;
+            }
+            false
+        });
+        let is_repeated = |uses| uses > MAX_WRITTEN_USES;
+        let found: Rc<[bool]> = uses.into_inner().into_iter().map(is_repeated).collect();
+        REPEATED.with(|repeated| {
+            let mut repeated = repeated.borrow_mut();
+            if repeated.len() == KEPT_CALLS {
+                repeated.clear();
+            }
+            repeated.insert(key, (body.clone(), found.clone()));
+        });
+        found
+    })
+}
+
+/// Whether evaluating `expr` where its operator might not have needed it could take without
+/// end or very long: it reaches an operator or function that uses itself, or a set that grows
+/// exponentially, or an operator of an instance where one of them does.
+pub(super) fn may_be_costly(expr: &Expr, defs: &Definitions) -> bool {
+    is_costly_inside(expr, defs, &RefCell::new(Vec::new()))
+}
+
+/// Whether evaluating `expr` takes little time wherever it is done: it has no binder that
+/// goes through a set, no fold and nothing that [`may_be_costly`], and neither have the
+/// definitions it uses or, if it uses one, the operators of an instance.
+pub(crate) fn is_cheap(expr: &Expr, defs: &Definitions) -> bool {
+    let goes_through_a_set = |part: &Expr| {
+        matches!(
+            part,
+            Expr::Exists(..)
+                | Expr::Forall(..)
+                | Expr::Choose(..)
+                | Expr::ChooseUnbounded(..)
+                | Expr::SetFilter(..)
+                | Expr::SetMap(..)
+                | Expr::FnDef(..)
+                | Expr::BigUnion(_)
+                | Expr::Community(..)
+        )
+    };
+    let uses = |is_found: &dyn Fn(&Expr) -> bool| refers_through_definitions(expr, defs, is_found);
+    !uses(&goes_through_a_set)
+        && !may_be_costly(expr, defs)
+        && !(uses(&|part| matches!(part, Expr::QualifiedCall(..)))
+            && super::global_state::instance_definitions()
+                .iter()
+                .flat_map(|definitions| definitions.values())
+                .any(|(_, body)| visit_subexpressions(body, &goes_through_a_set)))
+}
+
+fn is_costly_inside(expr: &Expr, defs: &Definitions, inside: &RefCell<Vec<Arc<str>>>) -> bool {
+    visit_subexpressions(expr, &|part| {
+        let is_costly = match part {
+            Expr::Powerset(_)
+            | Expr::FunctionSet(..)
+            | Expr::RecordSet(_)
+            | Expr::Cartesian(_)
+            | Expr::SubBag(_)
+            | Expr::Permutations(_) => true,
+            Expr::QualifiedCall(..) => instances_may_be_costly(),
+            Expr::Let(name, binding, _) => {
+                let is_definition =
+                    matches!(**binding, Expr::FnDef(..)) || parameterized_let_op(binding).is_some();
+                crate::substitution::is_forward(name)
+                    || (is_definition
+                        && super::ast_utils::mentions(binding, name)
+                        && !is_function_on_listed(binding))
+            }
+            _ => false,
+        };
+        is_costly
+            || names_of(part)
+                .iter()
+                .any(|name| is_costly_definition(name, defs, inside))
+    })
+}
+
+/// Whether `expr` is a function on an interval or a listed set, which has a value or an error
+/// for each element although it uses itself.
+fn is_function_on_listed(expr: &Expr) -> bool {
+    matches!(expr, Expr::FnDef(_, domain, _)
+        if matches!(**domain, Expr::SetRange(..) | Expr::SetEnum(_)))
+}
+
+/// Whether an operator of an instance of the run [`may_be_costly`], looked for once in a run.
+fn instances_may_be_costly() -> bool {
+    COSTLY_INSTANCES.get().unwrap_or_else(|| {
+        COSTLY_INSTANCES.set(Some(true));
+        let found = super::global_state::instance_definitions()
+            .iter()
+            .any(|definitions| {
+                definitions.iter().any(|(name, _)| {
+                    is_costly_definition(name, definitions, &RefCell::new(Vec::new()))
+                })
+            });
+        COSTLY_INSTANCES.set(Some(found));
+        found
+    })
+}
+
+fn is_costly_definition(
+    name: &Arc<str>,
+    defs: &Definitions,
+    inside: &RefCell<Vec<Arc<str>>>,
+) -> bool {
+    let Some((_, body)) = defs.get(name) else {
+        return false;
+    };
+    if let Some(at) = inside.borrow().iter().rposition(|outer| outer == name) {
+        return at + 1 < inside.borrow().len() || !is_function_on_listed(body);
+    }
+    let key = Arc::as_ptr(body) as usize;
+    if let Some(known) = COSTLY.with(|costly| costly.borrow().get(&key).map(|(_, is)| *is)) {
+        return known;
+    }
+    inside.borrow_mut().push(name.clone());
+    let found = is_costly_inside(body, defs, inside);
+    inside.borrow_mut().pop();
+    COSTLY.with(|costly| {
+        let mut costly = costly.borrow_mut();
+        if costly.len() == KEPT_CALLS {
+            costly.clear();
+        }
+        costly.insert(key, (body.clone(), found));
+    });
+    found
 }
 
 /// [`crate::substitution::applied`] for the call of the operator `params` `body` with `args`,
@@ -65,6 +236,10 @@ fn bound(params: &[Arc<str>], args: &[Expr]) -> Vec<(Arc<str>, Expr)> {
 /// Drops the calls of the run in progress.
 pub(super) fn forget_calls() {
     CALLS.with(|calls| calls.borrow_mut().clear());
+    REPEATED.with(|repeated| repeated.borrow_mut().clear());
+    COSTLY.with(|costly| costly.borrow_mut().clear());
+    IN_INSTANCES.set(None);
+    COSTLY_INSTANCES.set(None);
 }
 
 #[cfg(test)]
