@@ -238,6 +238,19 @@ pub(crate) fn is_forward(name: &str) -> bool {
     name.contains(FORWARD)
 }
 
+/// `name`, one of a `LET` operator that is used before it is defined, as written and what
+/// follows, which the operators of one `LET` share.
+pub(crate) fn split_forward(name: &str) -> Option<(&str, &str)> {
+    name.rfind(FORWARD).map(|at| name.split_at(at))
+}
+
+/// Whether `name` and `other` are operators of one `LET` of which one is used before it is
+/// defined.
+pub(crate) fn are_defined_together(name: &str, other: &str) -> bool {
+    let id = |name| split_forward(name).map(|(_, id)| name_without_level(id));
+    id(name).is_some() && id(name) == id(other)
+}
+
 /// The definitions of a `LET` with a new name for each operator of `recursive` when one is
 /// used before it is defined; `id` tells the `LET`s of a module apart.
 pub(crate) fn naming_forward_uses(
@@ -359,9 +372,14 @@ fn let_operator(
         body,
         new_binding: &new_binding,
     };
-    let new_body = crate::primed_bindings::inside_operator(&definition, new_name, || {
-        substitute_let_body(body, subs, defined)
-    });
+    let (new_body, is_primed) =
+        crate::primed_bindings::inside_operator(&definition, new_name, || {
+            substitute_let_body(body, subs, defined)
+        });
+    let can_be_left_out = is_primed && is_identifier(new_name) && !is_forward(new_name);
+    if can_be_left_out && !crate::primed_bindings::uses(&new_body, new_name) {
+        return new_body;
+    }
     Expr::Let(new_name.clone(), Box::new(new_binding), Box::new(new_body))
 }
 
@@ -396,7 +414,8 @@ fn copy_let_value(
         let subs: Vec<_> = visible.into_iter().chain([operator]).collect();
         return crate::primed_bindings::inside_operator(&definition, name, || {
             substitute_expr(body, &subs)
-        });
+        })
+        .0;
     }
     let new = new.and_then(|new| new.into_iter().next());
     let (name, new_body, is_replaced) =

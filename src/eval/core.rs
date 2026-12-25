@@ -212,6 +212,73 @@ fn primed_argument_read_by_enabled(
         .any(|(param, arg)| primed_binding_read_by_enabled(param, arg, body, defs))
 }
 
+/// The body of an operator, its parameters and the definitions it is read with.
+pub(super) struct Called<'a> {
+    pub params: &'a [Arc<str>],
+    pub body: &'a Arc<Expr>,
+    pub defs: &'a Definitions,
+}
+
+/// `expr` as it takes the place of a name: when it uses a definition that `is_local`, `f[1]`
+/// for a function `f` of a `LET`, it is its value, since what `f` reads can have the name of
+/// a binder around the name, which would capture it. An expression that primes something or
+/// has no value stays as it is, as does one for a name that `is_primed`.
+pub(super) fn settled(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    is_local: &dyn Fn(&Arc<str>) -> bool,
+    is_primed: impl FnOnce() -> bool,
+) -> Expr {
+    let is_used = |part: &Expr| super::ast_utils::names_of(part).iter().any(is_local);
+    let stays = matches!(expr, Expr::Var(_) | Expr::Lit(_))
+        || !super::ast_utils::visit_subexpressions(expr, &is_used)
+        || super::ast_utils::contains_prime_ref(expr, defs)
+        || is_primed();
+    match stays {
+        true => expr.clone(),
+        false => eval(expr, env, defs).map_or_else(|_| expr.clone(), Expr::Lit),
+    }
+}
+
+/// `args`, each [`settled`], as they take the place of the parameters of `called`.
+pub(super) fn settled_arguments(
+    called: &Called<'_>,
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+    is_local: &dyn Fn(&Arc<str>) -> bool,
+) -> Vec<Expr> {
+    args.iter()
+        .enumerate()
+        .map(|(place, arg)| {
+            let is_primed = || {
+                called.params.get(place).is_none_or(|param| {
+                    let param = std::slice::from_ref(param);
+                    super::ast_utils::operator_primes_parameter(param, called.body, called.defs)
+                })
+            };
+            match matches!(arg, Expr::Var(_) | Expr::Lit(_)) || is_primed() {
+                true => arg.clone(),
+                false => settled(arg, env, defs, is_local, || false),
+            }
+        })
+        .collect()
+}
+
+/// The body of `called` evaluated with its parameters replaced by [`settled_arguments`].
+fn eval_settled(
+    called: &Called<'_>,
+    args: &[Expr],
+    env: &mut Env,
+    arg_defs: &Definitions,
+) -> Result<Value> {
+    let is_local = |name: &Arc<str>| arg_defs.contains_key(name);
+    let args = settled_arguments(called, args, env, arg_defs, &is_local);
+    let subs: Vec<(Arc<str>, Expr)> = called.params.iter().cloned().zip(args).collect();
+    eval(&substitute_expr(called.body, &subs), env, called.defs)
+}
+
 /// `body` evaluated with `params` replaced by `args` as expressions rather than
 /// bound to their values: for an argument that is an operator, or that refers to a
 /// primed variable without a value yet.
@@ -840,7 +907,12 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                     || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
                     || primed_argument_read_by_enabled(params, args, body, &merged_defs)
                 {
-                    return eval_substituted(body, params, args, env, &merged_defs);
+                    let called = Called {
+                        params,
+                        body,
+                        defs: &merged_defs,
+                    };
+                    return eval_settled(&called, args, env, defs);
                 }
                 if params.is_empty()
                     && let Some(definition) = FunctionDefinition::of(body)
@@ -897,7 +969,12 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                         || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
                         || primed_argument_read_by_enabled(params, args, body, &merged_defs)
                     {
-                        return eval_substituted(body, params, args, env, &merged_defs);
+                        let called = Called {
+                            params,
+                            body,
+                            defs: &merged_defs,
+                        };
+                        return eval_settled(&called, args, env, defs);
                     }
 
                     eval_call(body, params, args, env, defs, &merged_defs, true)
@@ -1701,7 +1778,8 @@ fn fn_call_value(
             || super::ast_utils::operator_primes_parameter(params, body, defs)
             || primed_argument_read_by_enabled(params, args, body, defs)
         {
-            return eval_substituted(body, params, args, env, defs);
+            let called = Called { params, body, defs };
+            return eval_settled(&called, args, env, defs);
         }
         eval_call(body, params, args, env, defs, defs, false)
     } else {
@@ -1753,7 +1831,8 @@ fn custom_op_value(
         }
         if super::ast_utils::operator_primes_parameter(params, body, defs) {
             let args = [(*left).clone(), (*right).clone()];
-            return eval_substituted(body, params, &args, env, defs);
+            let called = Called { params, body, defs };
+            return eval_settled(&called, &args, env, defs);
         }
         eval_call(body, params, &[left, right], env, defs, defs, false)
     } else {

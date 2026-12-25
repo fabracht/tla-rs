@@ -839,9 +839,9 @@ pub(crate) fn let_reaches_primed(
         && reaches_primed(body, std::slice::from_ref(name), defs)
 }
 
-/// Per operator body (by address): the body, the parameters it was checked for,
-/// and whether it primes one of them.
-type PrimedParameters = HashMap<usize, (Arc<Expr>, Vec<Arc<str>>, bool)>;
+/// Per operator body (by address) and place of the first parameter it was checked for: the
+/// body, these parameters, and whether it primes one of them.
+type PrimedParameters = HashMap<(usize, usize), (Arc<Expr>, Vec<Arc<str>>, bool)>;
 
 thread_local! {
     static PRIMED_PARAMETERS: RefCell<PrimedParameters> = RefCell::new(HashMap::new());
@@ -857,7 +857,10 @@ pub(crate) fn operator_primes_parameter(
     body: &Arc<Expr>,
     defs: &Definitions,
 ) -> bool {
-    let key = Arc::as_ptr(body) as usize;
+    let first = params
+        .first()
+        .map_or(0, |param| Arc::as_ptr(param).cast::<u8>() as usize);
+    let key = (Arc::as_ptr(body) as usize, first + params.len());
     let known = PRIMED_PARAMETERS.with(|cache| {
         cache
             .borrow()

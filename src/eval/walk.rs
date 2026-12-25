@@ -20,11 +20,14 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{
-    collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition,
+    collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition, reaches_primed,
     references_state, refers_through_definitions,
 };
 use super::compare::values_equal;
-use super::core::{STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts};
+use super::core::{
+    Called, STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, settled, settled_arguments,
+    unchanged_parts,
+};
 use super::error::{EvalError, Result};
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
@@ -488,8 +491,13 @@ fn walk_inner(
         },
         Expr::FnCall(name, args) => match ctx.defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
-                let subs: Vec<(Arc<str>, Expr)> =
-                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                let called = Called {
+                    params,
+                    body,
+                    defs: ctx.defs,
+                };
+                let settled = walked_arguments(&called, args, env, ctx, run);
+                let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(settled).collect();
                 let bound = substitute_expr(body, &subs);
                 in_call(
                     Some(name),
@@ -594,7 +602,16 @@ fn walk_inner(
                 run.local_operators.pop();
                 return walked;
             }
-            let bound = substitute_expr(body, &[(name.clone(), (**binding).clone())]);
+            let binding = match run.local_operators.is_empty() {
+                true => (**binding).clone(),
+                false => {
+                    let is_local = |name: &Arc<str>| run.local_operators.contains(name);
+                    settled(binding, env, ctx.defs, &is_local, || {
+                        reaches_primed(body, std::slice::from_ref(name), ctx.defs)
+                    })
+                }
+            };
+            let bound = substitute_expr(body, &[(name.clone(), binding)]);
             walk(&bound, cont, env, ctx, run)
         }
 
@@ -1176,6 +1193,22 @@ fn assign_or_constrain(
     }
 }
 
+/// [`settled_arguments`] of a call in an action, where the definitions of the `LET`s around
+/// it are known.
+fn walked_arguments(
+    called: &Called<'_>,
+    args: &[Expr],
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> Vec<Expr> {
+    if run.local_operators.is_empty() {
+        return args.to_vec();
+    }
+    let is_local = |name: &Arc<str>| run.local_operators.contains(name);
+    settled_arguments(called, args, env, ctx.defs, &is_local)
+}
+
 /// Resolve an instance operator to `(merged defs, params, body)`, then
 /// substitute the call arguments and walk the body as an action.
 fn walk_qualified_call(
@@ -1233,10 +1266,15 @@ fn walk_qualified_call(
         return walk_bool(&fallback, cont, env, ctx, run);
     }
 
-    let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
-    let bound_body = substitute_expr(&body, &subs);
-
     let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
+    let called = Called {
+        params: &params,
+        body: &body,
+        defs: &merged,
+    };
+    let settled = walked_arguments(&called, args, env, ctx, run);
+    let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(settled).collect();
+    let bound_body = substitute_expr(&body, &subs);
     let sub_ctx = WalkCtx {
         vars: ctx.vars,
         state_keys: ctx.state_keys,

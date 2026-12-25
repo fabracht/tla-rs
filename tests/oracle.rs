@@ -11103,7 +11103,13 @@ fn test_should_error_trailing_module_commented_out() {
 /// that a `LET` or a parameter names, `ExtendedStepLetOperator` through the `LET`
 /// operators of an extended module, and `InfixStepShadowed` primes a parameter whose name
 /// a function has outside. The variable in `InfixStepVariable` is all that an extended
-/// module declares. `InfixSameName` has two
+/// module declares. In `ExtendedStepCapture` and `InfixStepCapture` the operators that
+/// prime an argument bind names that the argument reads through `LET` operators and
+/// functions, in every kind of binder, and none may take the place of the caller's.
+/// `InfixStepOperand` does the same with an argument that is not primed, and in
+/// `InfixStepMutual` the argument is a call of mutually recursive `LET` operators.
+/// `ExtendedStepLetParameter` primes a parameter through a `LET` operator that reads it.
+/// `InfixSameName` has two
 /// `LET` operators of one name, of which one primes its parameter. In
 /// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
 /// inference engine overflows its stack on mutually recursive actions, with named
@@ -11138,6 +11144,11 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixStepShadowed", 4),
         ("InfixStepVariable", 3),
         ("InfixSameName", 3),
+        ("ExtendedStepCapture", 12),
+        ("InfixStepCapture", 5),
+        ("InfixStepOperand", 8),
+        ("InfixStepMutual", 2),
+        ("ExtendedStepLetParameter", 2),
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
         for use_inference_engine in [false, true] {
@@ -11157,6 +11168,20 @@ fn test_should_pass_infix_operator_steps() {
                  got: {result:?}"
             );
         }
+    }
+}
+
+/// `Never` primes an argument that reads the caller's `q` under a `\A q` of its own, so the
+/// property is violated by the first step to 1. It held when the caller's name was taken by
+/// that binder.
+#[test]
+fn test_should_violate_captured_step_property() {
+    let path = "test_cases/should_violate/infix_operator_steps/StepCaptureProperty.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::PropertyViolation(..)),
+            "inference={inference}: expected a violation, got: {result:?}"
+        );
     }
 }
 
