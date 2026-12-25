@@ -724,7 +724,8 @@ fn load_module_extends(
     domains: &mut crate::ast::Env,
     extended_defs: &mut Definitions,
     ancestors: &mut Vec<Arc<str>>,
-) -> Result<(), PrepareSpecError> {
+    merged: &Definitions,
+) -> Result<bool, PrepareSpecError> {
     if ancestors.contains(name) {
         return Err(module_load_error(name, ModuleError::cycle(ancestors, name)));
     }
@@ -733,11 +734,18 @@ fn load_module_extends(
         for (def_name, def) in &cached.definitions {
             extended_defs.insert(def_name.clone(), def.clone());
         }
-        return Ok(());
+        return Ok(true);
     }
 
-    let (child_extends, child_defs) = match registry.load(name, spec_path) {
-        Ok(loaded) => (loaded.extends.clone(), loaded.definitions.clone()),
+    let (child_extends, child_defs, mut is_merged) = match registry.load(name, spec_path) {
+        Ok(loaded) => (
+            loaded.extends.clone(),
+            loaded.definitions.clone(),
+            loaded
+                .definitions
+                .keys()
+                .all(|name| merged.contains_key(name) || loaded.defines_local(name)),
+        ),
         Err(error) => return Err(module_load_error(name, error)),
     };
 
@@ -746,7 +754,15 @@ fn load_module_extends(
         if stdlib::is_stdlib_module(ext) {
             stdlib::load_module(ext, domains);
         } else {
-            load_module_extends(ext, spec_path, registry, domains, extended_defs, ancestors)?;
+            is_merged &= load_module_extends(
+                ext,
+                spec_path,
+                registry,
+                domains,
+                extended_defs,
+                ancestors,
+                merged,
+            )?;
         }
     }
     ancestors.pop();
@@ -755,7 +771,7 @@ fn load_module_extends(
         extended_defs.insert(def_name, def);
     }
 
-    Ok(())
+    Ok(is_merged)
 }
 
 /// Loads module `name` with what it extends and instances merged in, once, and
@@ -998,6 +1014,7 @@ pub fn prepare_spec(
     }
 
     let mut extended_defs: Definitions = BTreeMap::new();
+    let mut is_merged = true;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spec_path) = spec_path {
         let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
@@ -1007,13 +1024,14 @@ pub fn prepare_spec(
             if stdlib::is_stdlib_module(module) {
                 continue;
             }
-            load_module_extends(
+            is_merged &= load_module_extends(
                 module,
                 spec_path,
                 &mut registry,
                 &mut domains,
                 &mut extended_defs,
                 &mut ancestors,
+                &spec.definitions,
             )?;
         }
     }
@@ -1023,21 +1041,21 @@ pub fn prepare_spec(
     let resolves_modules = false;
     if !resolves_modules {
         extended_defs.extend(spec.nested_imports());
+        is_merged = extended_defs
+            .keys()
+            .all(|name| spec.definitions.contains_key(name));
     }
-    let is_merged = extended_defs
-        .keys()
-        .all(|name| spec.definitions.contains_key(name));
+    let mut defs = spec.definitions.clone();
     if !is_merged {
-        extended_defs.extend(spec.definitions.clone());
+        extended_defs.extend(defs.clone());
         let mut merged = Spec {
-            definitions: std::mem::take(&mut extended_defs),
+            definitions: extended_defs,
             ..spec.clone()
         };
         crate::scopes::separate_names(&mut merged);
-        extended_defs = merged.definitions;
+        merged.definitions.extend(defs);
+        defs = merged.definitions;
     }
-    extended_defs.extend(spec.definitions.clone());
-    let mut defs = extended_defs;
 
     crate::config::bind_model_value_names(&mut domains, spec, &defs);
 
@@ -4866,6 +4884,7 @@ pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Optio
         .filter_map(|(name, (params, body))| {
             let body: &Expr = body;
             let looks_unchecked = params.is_empty()
+                && !crate::ast::is_local_key(name)
                 && !spec.theorem_names.contains(name)
                 && is_boolean_shaped(body)
                 && spec.vars.iter().any(|v| expr_references(body, v))

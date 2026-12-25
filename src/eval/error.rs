@@ -130,6 +130,7 @@ impl EvalError {
             .chain(defs.keys())
             .filter(|candidate| {
                 !crate::substitution::InstanceAbstraction::is_fresh_variable(candidate)
+                    && !crate::ast::is_local_key(candidate)
             })
             .map(|candidate| crate::ast::written_name(candidate))
             .filter(|candidate| *candidate != written)

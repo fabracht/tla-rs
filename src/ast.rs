@@ -814,9 +814,30 @@ pub fn instance_display(alias: &str) -> String {
         .split('!')
         .map(|part| part.strip_suffix(USED_SUFFIX).unwrap_or(part))
         .map(|part| part.split(['@', '#']).next().unwrap_or(part))
+        .map(without_local_mark)
         .map(crate::substitution::InstanceAbstraction::written_key)
         .collect::<Vec<_>>()
         .join("!")
+}
+
+const LOCAL_MARK: &str = "$LOCAL ";
+
+/// The key of `name`, a definition or named instance that `module` declares
+/// `LOCAL`, where the definitions of `module` are kept beside those of a module
+/// that does not see it: a name no source can have.
+pub(crate) fn local_key(name: &str, module: &str) -> Arc<str> {
+    format!("{name}{LOCAL_MARK}{}", module.replace(['!', '.'], " ")).into()
+}
+
+/// Whether `name` is a [`local_key`].
+pub(crate) fn is_local_key(name: &str) -> bool {
+    name.contains(LOCAL_MARK)
+}
+
+/// `name` as its module writes it when it is a [`local_key`], or else `name`.
+fn without_local_mark(name: &str) -> &str {
+    name.split_once(LOCAL_MARK)
+        .map_or(name, |(written, _)| written)
 }
 
 /// The name the definition under `key` is written by: `key` without the
@@ -824,10 +845,11 @@ pub fn instance_display(alias: &str) -> String {
 /// ([`crate::substitution::InstanceAbstraction::abstract_key`]).
 pub fn definition_display(key: &str) -> &str {
     let key = crate::substitution::InstanceAbstraction::written_key(key);
-    match key.split_once('.') {
+    let name = match key.split_once('.') {
         Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
         _ => key,
-    }
+    };
+    without_local_mark(name)
 }
 
 /// The name under which a substitution renames the infix operator `\name`,
@@ -1106,6 +1128,18 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
+    /// (`Op!1`) of such a definition: the modules importing it do not see it.
+    pub(crate) fn defines_local(&self, name: &str) -> bool {
+        let is_local = |name: &str| {
+            self.local_definitions.contains(name) || self.local_infix_symbols.contains(name)
+        };
+        is_local(name)
+            || name
+                .split_once('!')
+                .is_some_and(|(base, _)| !base.is_empty() && is_local(base))
+    }
+
     /// The definitions that the unnamed instances without substitutions of modules
     /// nested in this one bring in, for a spec checked from its text alone, where
     /// no module is loaded from a file.
@@ -2402,7 +2436,10 @@ impl Normalizer<'_> {
 /// The name a binder or an operator a `LET` declares has in the module, before a
 /// substitution gave it another.
 pub(crate) fn written_name(name: &str) -> &str {
-    name.split_once('$').map_or(name, |(written, _)| written)
+    match without_local_mark(name) {
+        written if written.len() < name.len() => written,
+        name => name.split_once('$').map_or(name, |(written, _)| written),
+    }
 }
 
 /// How many nodes `expr` has, counting no further than `limit`.

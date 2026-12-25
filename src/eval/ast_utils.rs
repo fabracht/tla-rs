@@ -299,7 +299,7 @@ pub(crate) fn parameterized_let_op(binding: &Expr) -> Option<(Vec<Arc<str>>, &Ex
 fn match_def_body(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
     for (name, (params, body)) in defs {
         if params.is_empty() && body.as_ref() == expr {
-            return Some(name.clone());
+            return Some(crate::ast::written_name(name).into());
         }
     }
     None
@@ -329,7 +329,7 @@ pub(crate) fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Opti
     }
     for (name, (params, body)) in defs {
         if params.len() == depth && body.as_ref() == inner {
-            return Some(name.clone());
+            return Some(crate::ast::written_name(name).into());
         }
     }
     infer_action_name(inner, defs)

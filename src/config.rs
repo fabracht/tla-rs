@@ -751,11 +751,26 @@ pub fn is_value_definition(name: &str) -> bool {
     name.ends_with(VALUE_DEFINITION_SUFFIX)
 }
 
+const TARGET_SUFFIX: &str = "$cfg";
+
+/// The copy of the definition `target` that a cfg substitution by `target` puts in
+/// the modules that see another definition of that name.
+fn target_copy_name(target: &str) -> Arc<str> {
+    Arc::from(format!("{target}{TARGET_SUFFIX}"))
+}
+
+/// Whether `name` is a [`target_copy_name`].
+pub(crate) fn is_target_copy(name: &str) -> bool {
+    name.ends_with(TARGET_SUFFIX)
+}
+
 /// Whether `name` is a definition the spec declares, rather than one made for
-/// a cfg value ([`is_value_definition`]) or an abstract copy of an instance's
+/// a cfg value ([`is_value_definition`]), a copy of a cfg substitution's target, or an abstract copy of an instance's
 /// definition ([`crate::substitution::InstanceAbstraction::abstract_key`]).
 pub fn is_declared_definition(name: &str) -> bool {
-    !is_value_definition(name) && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
+    !is_value_definition(name)
+        && !is_target_copy(name)
+        && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }
 
 /// The spec parsed again from `source` when the cfg substitutes an operator
@@ -801,14 +816,6 @@ pub fn override_operators(
             !spec.constants.contains(name)
                 && cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
                 && !cfg.substitutions.iter().any(|(other, _)| other == name)
-                && (root.definitions.contains_key(name)
-                    || match spec_path {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        Some(spec_path) => {
-                            !crate::modules::definition_is_local(&root, name, spec_path)
-                        }
-                        _ => true,
-                    })
         })
         .cloned()
         .collect();
@@ -918,12 +925,12 @@ pub fn override_operators(
     let mut view = ModuleView::new(&root, crate::parser::module_name(source), spec_path);
     let mut overrides = crate::parser::OperatorOverrides::new();
     for (name, target) in replaced {
-        let visible_only = valued.iter().any(|(other, _)| *other == name);
-        let home = view.root_home(&name, visible_only);
-        let replacement = view.replacement(&name, target, home, visible_only);
+        let home = view.root_home(&name);
+        let replacement = view.replacement(&name, target, home);
         overrides.entry(name).or_default().push(replacement);
     }
     let scoped_values = add_module_scoped(cfg, &spec, &assigned, &mut view, &mut overrides)?;
+    let copied_targets = separate_targets(&spec, &mut view, &mut overrides);
     let has_scoped = overrides
         .values()
         .flatten()
@@ -951,6 +958,15 @@ pub fn override_operators(
             .definitions
             .insert(value_definition_name(&name), (params, literal));
     }
+    for target in copied_targets {
+        let copy = target_copy_name(&target);
+        if let Some(conjuncts) = overridden.written_conjuncts.get(&target).cloned() {
+            overridden.written_conjuncts.insert(copy.clone(), conjuncts);
+        }
+        if let Some(definition) = overridden.definitions.get(&target).cloned() {
+            overridden.definitions.insert(copy, definition);
+        }
+    }
     if has_scoped {
         restore_named_definitions(&mut overridden, source, spec_path)?;
     }
@@ -961,6 +977,26 @@ pub fn override_operators(
             .insert(scoped.definition, (scoped.params, literal));
     }
     Ok(overridden)
+}
+
+/// Points each of `overrides` whose uses are in a module that sees another
+/// definition of the target's name at a copy of the target, which is the one the
+/// root sees: the module would take the name for the definition it sees. Returns
+/// the targets to copy.
+fn separate_targets(
+    spec: &Spec,
+    view: &mut ModuleView,
+    overrides: &mut crate::parser::OperatorOverrides,
+) -> BTreeSet<Arc<str>> {
+    let mut copied = BTreeSet::new();
+    for replaced in overrides.values_mut().flatten() {
+        let target = replaced.target.clone();
+        if spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target) {
+            replaced.target = target_copy_name(&target);
+            copied.insert(target);
+        }
+    }
+    copied
 }
 
 /// Gives back their own bodies to the root's definitions that only a cfg
@@ -1262,19 +1298,30 @@ impl<'a> ModuleView<'a> {
     }
 
     /// The module holding the definition of `name` the root module sees.
-    fn root_home(&self, name: &str, visible_only: bool) -> Option<Arc<str>> {
+    fn root_home(&self, name: &str) -> Option<Arc<str>> {
         if self.root.definitions.contains_key(name) {
             return self.root_name.clone();
         }
-        match (self.spec_path, visible_only) {
+        match self.spec_path {
             #[cfg(not(target_arch = "wasm32"))]
-            (Some(spec_path), true) => {
-                crate::modules::visible_definition_home(self.root, name, spec_path)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            (Some(spec_path), false) => crate::modules::definition_home(self.root, name, spec_path),
+            Some(spec_path) => crate::modules::definition_home(self.root, name, spec_path),
             _ => None,
         }
+    }
+
+    /// Whether one of `modules` sees a definition of `name` other than the one the
+    /// root module sees.
+    fn sees_other(&mut self, modules: &BTreeSet<Arc<str>>, name: &str) -> bool {
+        let home = self.root_home(name);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(loaded) = &mut self.modules {
+            return modules
+                .iter()
+                .filter(|module| self.root_name.as_ref() != Some(module))
+                .filter_map(|module| loaded.home_seen_by(module, name))
+                .any(|seen| Some(seen) != home);
+        }
+        false
     }
 
     /// The definitions of `name` that `module` reaches, nearest first, per
@@ -1327,9 +1374,9 @@ impl<'a> ModuleView<'a> {
         }
     }
 
-    fn sees_from_root(&self, name: &str, home: Option<&Arc<str>>, visible_only: bool) -> bool {
+    fn sees_from_root(&self, name: &str, home: Option<&Arc<str>>) -> bool {
         !self.root.constants.iter().any(|c| c.as_ref() == name)
-            && self.root_home(name, visible_only).as_ref() == home
+            && self.root_home(name).as_ref() == home
     }
 
     fn reaches_from_root(&mut self, name: &str, home: &Option<Arc<str>>) -> bool {
@@ -1397,12 +1444,11 @@ impl<'a> ModuleView<'a> {
         name: &Arc<str>,
         target: Arc<str>,
         home: Option<Arc<str>>,
-        visible_only: bool,
     ) -> crate::parser::Override {
-        let seen_by_root = self.sees_from_root(name, home.as_ref(), visible_only);
+        let seen_by_root = self.sees_from_root(name, home.as_ref());
         #[cfg(not(target_arch = "wasm32"))]
         let mut users = match self.modules.as_mut() {
-            Some(modules) => modules.users(name, home.as_ref(), visible_only),
+            Some(modules) => modules.users(name, home.as_ref()),
             None => BTreeSet::new(),
         };
         #[cfg(target_arch = "wasm32")]
@@ -1799,7 +1845,14 @@ fn apply_parsed_config(
                     "SYMMETRY definition '{sym_name}' must have zero parameters"
                 ));
             }
-            None => checker_config.symmetric_constants.push(sym_name.clone()),
+            None if spec.constants.contains(sym_name) => {
+                checker_config.symmetric_constants.push(sym_name.clone());
+            }
+            None => {
+                return Err(format!(
+                    "SYMMETRY definition '{sym_name}' not found in spec"
+                ));
+            }
         }
     }
 
