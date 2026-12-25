@@ -363,19 +363,19 @@ fn modules_that_share_another_keep_their_own_local_definitions() {
     let others = [
         (
             "SharedBase",
-            "EXTENDS Naturals\nLOCAL H(a) == a\nBase == H(1)",
+            "EXTENDS Naturals\nLOCAL H[a \\in 0..3] == a\nBase == H[1]",
         ),
         (
             "SharedLeft",
-            "EXTENDS SharedBase\nLOCAL H(a) == 2 * a\nLeft == H(1) + 10 * Base",
+            "EXTENDS SharedBase\nLOCAL H[a \\in 0..3] == 2 * a\nLeft == H[1] + 10 * Base",
         ),
         (
             "SharedRight",
-            "EXTENDS SharedBase\nLOCAL H(a) == 3 * a\nRight == H(1) + 10 * Base",
+            "EXTENDS SharedBase\nLOCAL H[a \\in 0..3] == 3 * a\nRight == H[1] + 10 * Base",
         ),
     ];
-    let declarations = "EXTENDS SharedLeft, SharedRight\nLOCAL H(a) == 4 * a";
-    let value = "Left + 1000 * (Right - 1) + 100 * Base + 1000000 * H(1) + 100000 + 20000";
+    let declarations = "EXTENDS SharedLeft, SharedRight\nLOCAL H[a \\in 0..3] == 4 * a";
+    let value = "Left + 1000 * (Right - 1) + 100 * Base + 1000000 * H[1] + 100000 + 20000";
     assert_value("SharedRoot", declarations, value, &others, "", "4132112");
 }
 
