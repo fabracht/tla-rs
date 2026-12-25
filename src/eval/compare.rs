@@ -34,7 +34,8 @@ use super::error::{EvalError, Result};
 use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
 use super::set_facts::{
-    FEW_MEMBERS, all_comparable, all_comparable_once_asked, all_differ, all_differ_once_asked,
+    FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_differ,
+    all_differ_once_asked, is_asked_about, was_asked,
 };
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
@@ -242,6 +243,122 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
     }
 }
 
+/// How many members each member of two sets is compared with on average before it is
+/// worth finding out which of them may not be comparable, which reads both sets whole.
+const MANY_COMPARISONS: usize = 64;
+
+/// How many before it is worth reading them to see whether they all have one shape.
+const SOME_COMPARISONS: usize = 4;
+
+/// How many times larger than the other a set is when what is known about it is worth
+/// more than reading it again.
+const MUCH_LARGER: usize = 8;
+
+/// TLC's error when one of `missed`, the elements of `whole` that are not in `set`,
+/// cannot be compared with a member of `set`, as for `value \in set`.
+pub(crate) fn misses_are_comparable<'a>(
+    whole: &Arc<BTreeSet<Value>>,
+    set: &Arc<BTreeSet<Value>>,
+    missed: impl IntoIterator<Item = &'a Value>,
+    misses: usize,
+) -> Result<()> {
+    if mismatch_is_false() || set.is_empty() || kinds_are_comparable(whole, set) {
+        return Ok(());
+    }
+    let pairs = misses * set.len();
+    let members = whole.len() + set.len();
+    let reads_both = pairs > MANY_COMPARISONS * members;
+    let is_worth_reading = pairs > SOME_COMPARISONS * members;
+    let is_comparable = pairs > ORDERED_MEMBERS
+        && if set.len() <= FEW_MEMBERS || set.len() < whole.len() / MUCH_LARGER && was_asked(whole)
+        {
+            set.iter().all(|member| all_comparable(whole, member))
+        } else if whole.len() < set.len() / MUCH_LARGER {
+            let is_known = match reads_both {
+                true => was_asked(set),
+                false => is_asked_about(set),
+            };
+            is_known && whole.iter().all(|value| all_comparable(set, value))
+        } else {
+            is_worth_reading && have_one_shape(whole, set)
+                || pairs > members && set.iter().all(|member| all_comparable(whole, member))
+        };
+    if is_comparable {
+        return Ok(());
+    }
+    let message = if reads_both {
+        let unlike = Unlike::between(whole, set);
+        missed.into_iter().find_map(|value| {
+            unlike
+                .members_for(value)
+                .find(|member| cannot_compare(member, value))
+                .and_then(|member| mismatch(member, value, true))
+        })
+    } else {
+        missed.into_iter().find_map(|value| {
+            incomparable_member(value, set).and_then(|member| mismatch(member, value, true))
+        })
+    };
+    match message {
+        Some(message) => Err(EvalError::incomparable(message)),
+        None => Ok(()),
+    }
+}
+
+/// Whether every member of both sets has the shape of the first one of `right`, so that
+/// any two of them can be compared. A member of another kind is often the last one, so
+/// those are read first.
+fn have_one_shape(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
+    right.first().is_some_and(|first| {
+        let lasts = left.last().into_iter().chain(right.last());
+        let mut members = lasts.chain(right).chain(left);
+        members.all(|member| has_shape_of(member, first))
+    })
+}
+
+/// Whether `value` is built as `shape` is, down to atoms of the same kinds. The members of
+/// a set all have the shape of its first one, which an empty set does not have. Sets of more
+/// than a few members are not read.
+fn has_shape_of(value: &Value, shape: &Value) -> bool {
+    match (value, shape) {
+        (Value::Int(_), Value::Int(_))
+        | (Value::Str(_), Value::Str(_))
+        | (Value::Bool(_), Value::Bool(_))
+        | (Value::Model(_), Value::Model(_)) => true,
+        (Value::Tuple(parts), Value::Tuple(shapes)) => {
+            parts.len() == shapes.len()
+                && parts
+                    .iter()
+                    .zip(shapes.iter())
+                    .all(|(part, shape)| has_shape_of(part, shape))
+        }
+        (Value::Record(fields), Value::Record(shapes)) => {
+            fields.len() == shapes.len()
+                && fields
+                    .iter()
+                    .zip(shapes.iter())
+                    .all(|((name, part), (shape_name, shape))| {
+                        name == shape_name && has_shape_of(part, shape)
+                    })
+        }
+        (Value::Set(members), Value::Set(shapes)) => {
+            members.len() <= FEW_MEMBERS
+                && shapes
+                    .first()
+                    .is_some_and(|shape| members.iter().all(|member| has_shape_of(member, shape)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether all members of both sets are atoms of kinds that can be compared.
+fn kinds_are_comparable(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
+    match (atom_kind(left), atom_kind(right)) {
+        (Some(left), Some(right)) => kinds_incomparable(left, right) == Some(false),
+        _ => false,
+    }
+}
+
 /// `value \in set` when the order of the values does not find a value held by its
 /// parts, or among such members: `value` is compared with each member. Of the
 /// comparisons that decide nothing, an undecided one is reported before one TLC
@@ -272,11 +389,13 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
     match (set, value) {
         (Value::Set(elements), _) => set_contains(elements, value),
         (Value::IntSet(domain), _) => infinite_set_contains(*domain, value),
-        (Value::InfiniteSet(set), Value::Int(n)) => Ok(set.contains_integer(*n)),
-        (Value::InfiniteSet(set), _) if !set.others().is_empty() => {
-            set_contains(set.others(), value)
+        (Value::InfiniteSet(set), Value::Int(n)) if set.contains_integer(*n) => Ok(true),
+        (Value::InfiniteSet(set), _)
+            if !set.others().is_empty() && set_contains(set.others(), value)? =>
+        {
+            Ok(true)
         }
-        (Value::InfiniteSet(_), Value::Model(_)) => Ok(false),
+        (Value::InfiniteSet(_), Value::Int(_) | Value::Model(_)) => Ok(false),
         (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
         (Value::LazySet(set), _) => super::infinite_sets::contains(set, value),
         _ => Err(EvalError::type_mismatch("Set", set.clone())),
@@ -488,7 +607,8 @@ pub(crate) fn cannot_compare(member: &Value, value: &Value) -> bool {
 }
 
 /// Whether two values are seen to be unequal from atoms of one kind that differ, from
-/// the lengths of tuples or the fields of records, or from sets of atoms of one kind.
+/// the lengths of tuples or the fields of records, from such values of two functions with
+/// one domain, or from sets of atoms of one kind.
 fn holds_a_difference(left: &Value, right: &Value) -> bool {
     #[cfg(test)]
     tests::count_a_comparison();
@@ -509,6 +629,12 @@ fn holds_a_difference(left: &Value, right: &Value) -> bool {
                     .any(|((left_field, left), (right_field, right))| {
                         left_field != right_field || holds_a_difference(left, right)
                     })
+        }
+        (Value::Fn(l), Value::Fn(r)) => {
+            l.keys().eq(r.keys())
+                && l.values()
+                    .zip(r.values())
+                    .any(|(left, right)| holds_a_difference(left, right))
         }
         (Value::Set(l), Value::Set(r)) => {
             let atoms = match l.len().cmp(&r.len()) {
@@ -648,10 +774,9 @@ fn incomparable_in_order<'a>(
             Value::Str(_) | Value::Model(_) => Some(Value::set(BTreeSet::new())),
             _ => None,
         };
+        let (_, first) = agreeing(least.clone()).next()?;
         let same_kind = after_kind.is_some_and(|after| {
-            let first = agreeing(least.clone()).next();
-            first
-                .is_none_or(|(_, other)| kinds_incomparable(kind(part), kind(other)) == Some(false))
+            kinds_incomparable(kind(part), kind(first)) == Some(false)
                 && agreeing(after).next().is_none()
         });
         if !same_kind {
@@ -1234,18 +1359,20 @@ mod tests {
                 let drop = 2 + below(9);
                 let kept = Value::set(set.iter().skip(drop % 3).step_by(drop).cloned().collect());
                 let whole = Value::Set(set.clone());
-                let mut made = |result: Result<Value>| match result {
-                    Ok(Value::Set(set)) => {
-                        agrees(&set);
-                        Value::Set(set)
+                let mut made = |operator: fn(Value, Value) -> Result<Value>, left, right| {
+                    match with_on_mismatch(OnMismatch::False, || operator(left, right)) {
+                        Ok(Value::Set(set)) => {
+                            agrees(&set);
+                            Value::Set(set)
+                        }
+                        other => panic!("not a set: {other:?}"),
                     }
-                    other => panic!("not a set: {other:?}"),
                 };
-                let fewer = made(difference(whole.clone(), kept));
-                let grown = made(union(fewer.clone(), Value::Set(added.clone())));
-                let common = made(intersection(grown.clone(), whole));
-                made(difference(grown, Value::Set(added)));
-                made(union(common, fewer));
+                let fewer = made(difference, whole.clone(), kept);
+                let grown = made(union, fewer.clone(), Value::Set(added.clone()));
+                let common = made(intersection, grown.clone(), whole);
+                made(difference, grown, Value::Set(added));
+                made(union, common, fewer);
             }
         }
         assert!(errors > 1000 && answers > 1000, "{errors} {answers}");
