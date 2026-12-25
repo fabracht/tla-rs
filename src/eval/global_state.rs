@@ -128,6 +128,15 @@ pub(crate) fn note_stats_read() {
     STATS_READS.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
+/// `body`, and whether it read a `TLCSet` register or the statistics of `TLCGet`, whose
+/// values change during the search.
+pub(crate) fn noting_search_reads<T>(body: impl FnOnce() -> T) -> (T, bool) {
+    let reads = || (REGISTER_READS.with(Cell::get), STATS_READS.with(Cell::get));
+    let before = reads();
+    let result = body();
+    (result, reads() != before)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct EffectsSeen {
     pub(crate) effect_run: bool,
