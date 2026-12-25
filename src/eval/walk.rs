@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{
-    collect_disjuncts_with_labels, contains_prime_ref, let_definition, references_state,
-    refers_through_definitions,
+    collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition,
+    references_state, refers_through_definitions,
 };
 use super::compare::values_equal;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts};
@@ -499,6 +499,9 @@ fn walk_inner(
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
+        Expr::CustomOp(name, left, right) if !primeless && ctx.defs.contains_key(name) => {
+            walk(&infix_call(name, left, right), cont, env, ctx, run)
+        }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
@@ -627,7 +630,9 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
     };
     names_a_disjunct(node)
         || refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
-            Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
+            Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+                defs.contains_key(name)
+            }
             Expr::Let(_, _, _) | Expr::LabeledAction(_, _) | Expr::QualifiedCall(..) => true,
             Expr::Or(_, _) => names_a_disjunct(expr),
             _ => false,
@@ -729,6 +734,11 @@ fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>)
         Expr::Var(name) => definition_branches(name, defs, seen),
         Expr::FnCall(name, args) => {
             args.iter().any(|arg| branches_as_action(arg, defs, seen))
+                || definition_branches(name, defs, seen)
+        }
+        Expr::CustomOp(name, left, right) => {
+            branches_as_action(left, defs, seen)
+                || branches_as_action(right, defs, seen)
                 || definition_branches(name, defs, seen)
         }
         _ => false,

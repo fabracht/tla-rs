@@ -52,6 +52,7 @@ fn binding(expr: &Expr) -> Binding {
         | Expr::Powerset(_)
         | Expr::BigUnion(_)
         | Expr::Domain(_)
+        | Expr::CustomOp(..)
         | Expr::Concat(..) => Binding::Operator,
         _ => Binding::Closed,
     }
@@ -212,6 +213,15 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!("CASE {}", branches.join(" [] "))
         }
         Expr::TLCGet(e) => format!("TLCGet({})", format_expr_brief(e)),
+        Expr::CustomOp(name, l, r) => {
+            let symbol = name.strip_prefix('\\').unwrap_or(name);
+            format!(
+                "{} {} {}",
+                grouped(l, Binding::Operator),
+                crate::ast::infix_display(symbol),
+                grouped(r, Binding::Operator)
+            )
+        }
         _ => "(complex)".to_string(),
     }
 }
@@ -436,6 +446,8 @@ struct Walk {
     substitutes_operators: bool,
     skips_deferred: bool,
     follows_definitions: bool,
+    /// Whether `leaf` answers for the body of an infix operator itself.
+    asks_primes: bool,
 }
 
 /// The definitions [`refers_through_defs`] is inside on the current path, and the
@@ -514,6 +526,7 @@ pub(crate) fn contains_free_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: true,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -633,6 +646,7 @@ pub(crate) fn mentions_enabled(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -656,13 +670,20 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
 
+/// Whether `expr`, or a definition it uses, primes a variable. What is found for the
+/// body of a top-level infix operator is remembered ([`infix_primes`]).
 pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = Visits::default();
-    let is_prime = |e: &Expr| matches!(e, Expr::Prime(_) | Expr::Unchanged(_));
+    let is_prime = |e: &Expr| match e {
+        Expr::Prime(_) | Expr::Unchanged(_) => true,
+        Expr::CustomOp(name, ..) => infix_primes(name, defs),
+        _ => false,
+    };
     refers_through_defs(
         expr,
         defs,
@@ -676,8 +697,65 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: true,
         },
     )
+}
+
+#[derive(Default)]
+struct PrimingInfix {
+    known: HashMap<usize, (Arc<Expr>, bool)>,
+    walking: Vec<usize>,
+    met_walking: bool,
+}
+
+thread_local! {
+    static PRIMING_INFIX: RefCell<PrimingInfix> = RefCell::new(PrimingInfix::default());
+}
+
+/// Whether the infix operator `name` primes a variable in its body. Remembered per
+/// body, as in [`operator_primes_parameter`]; one bound by a `LET` or a parameter has
+/// no body that lasts. An operator that reaches itself through a recursive one adds
+/// nothing where it is met again, and a negative answer that relied on this for an
+/// operator still being walked is not remembered.
+fn infix_primes(name: &Arc<str>, defs: &Definitions) -> bool {
+    let Some((_, body)) = defs.get(name) else {
+        return true;
+    };
+    if name.starts_with('\\') {
+        return contains_prime_ref(body, defs);
+    }
+    let key = Arc::as_ptr(body) as usize;
+    let known = PRIMING_INFIX.with(|state| {
+        let mut state = state.borrow_mut();
+        if let Some((_, primes)) = state.known.get(&key) {
+            return Some(*primes);
+        }
+        if state.walking.contains(&key) {
+            state.met_walking = true;
+            return Some(false);
+        }
+        state.walking.push(key);
+        None
+    });
+    if let Some(primes) = known {
+        return primes;
+    }
+    let primes = contains_prime_ref(body, defs);
+    PRIMING_INFIX.with(|state| {
+        let mut state = state.borrow_mut();
+        state.walking.pop();
+        if state.walking.is_empty() {
+            state.met_walking = false;
+        }
+        if primes || !state.met_walking {
+            if state.known.len() >= PRIMED_PARAMETERS_CAPACITY {
+                state.known.clear();
+            }
+            state.known.insert(key, (body.clone(), primes));
+        }
+    });
+    primes
 }
 
 /// Whether `body` primes one of `params`: it applies `'` or `UNCHANGED` to one,
@@ -818,6 +896,13 @@ fn primes_any(
             }
             _ => false,
         },
+        Expr::CustomOp(callee, l, r) => match definition(defs, callee).as_deref() {
+            Some((callee_params, callee_body)) if callee_params.len() == 2 => {
+                let args = [(**l).clone(), (**r).clone()];
+                passes_to_reaching(callee, callee_params, callee_body, &args)
+            }
+            _ => false,
+        },
         Expr::Let(name, binding, let_body) if through_instances => {
             mentions(binding)
                 && follow(
@@ -901,6 +986,7 @@ pub(crate) fn references_state_through(
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -975,6 +1061,7 @@ const WRITTEN_ALONE: Walk = Walk {
     skips_enabled: false,
     skips_deferred: false,
     follows_definitions: true,
+    asks_primes: false,
 };
 
 /// The names `collect` adds for each part of `expr`.
@@ -1034,6 +1121,7 @@ fn refers_to_state(
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1070,6 +1158,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1094,6 +1183,7 @@ pub(crate) fn needs_effects_in_order(
                     skips_enabled: false,
                     skips_deferred: false,
                     follows_definitions: true,
+                    asks_primes: false,
                 },
             ))
 }
@@ -1126,6 +1216,7 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1150,6 +1241,7 @@ pub(crate) fn refers_through_definitions(
             substitutes_operators: true,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1270,6 +1362,12 @@ fn read_or_passed(body: &Expr, name: &Arc<str>, defs: &Definitions) -> (bool, Ve
             }
             _ => false,
         },
+        Expr::CustomOp(callee, l, r) => match definition(defs, callee).as_deref() {
+            Some((callee_params, callee_body)) if callee_params.len() == 2 => {
+                pass(callee_params, callee_body, &[(**l).clone(), (**r).clone()])
+            }
+            _ => false,
+        },
         Expr::QualifiedCall(instance, op, args) => match instance_operator(instance, op) {
             Some((_, (op_params, op_body))) if op_params.len() == args.len() => {
                 pass(&op_params, &op_body, args)
@@ -1360,6 +1458,7 @@ pub(crate) fn hides_temporal_operator(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: true,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1383,6 +1482,7 @@ fn refers_through_named_definitions(
             substitutes_operators: false,
             skips_deferred: true,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1419,6 +1519,7 @@ pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1439,6 +1540,7 @@ pub(crate) fn visit_subexpressions(expr: &Expr, visit: &dyn Fn(&Expr) -> bool) -
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: false,
+            asks_primes: false,
         },
     )
 }
@@ -1460,6 +1562,7 @@ pub(crate) fn reaches_temporal(expr: &Expr, defs: &Definitions) -> bool {
             skips_enabled: false,
             skips_deferred: false,
             follows_definitions: true,
+            asks_primes: false,
         },
     )
 }
@@ -1671,8 +1774,7 @@ fn refers_through_defs(
         | Expr::Choose(_, d, b)
         | Expr::FnDef(_, d, b)
         | Expr::SetFilter(_, d, b)
-        | Expr::SetMap(_, d, b)
-        | Expr::CustomOp(_, d, b) => {
+        | Expr::SetMap(_, d, b) => {
             refers_through_defs(d, defs, visited, leaf, scope)
                 || refers_through_defs(b, defs, visited, leaf, scope)
         }
@@ -1694,6 +1796,9 @@ fn refers_through_defs(
                         || refers_through_defs(val, defs, visited, leaf, scope)
                 })
         }
+        Expr::CustomOp(name, l, r) if scope.skips_enabled => {
+            refers_through_defs(&infix_call(name, l, r), defs, visited, leaf, scope)
+        }
         Expr::FnCall(name, args) if scope.skips_enabled => match defs.get(name) {
             Some((params, body)) if params.len() == args.len() && !visited.contains(name) => {
                 visited.insert(name.clone());
@@ -1714,62 +1819,15 @@ fn refers_through_defs(
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope)),
         },
         Expr::FnCall(name, args) => {
-            if args
-                .iter()
-                .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
-            {
-                return true;
-            }
-            if !scope.follows_definitions {
-                return false;
-            }
-            match definition(defs, name).as_deref() {
-                Some((params, body)) => {
-                    let operators: Vec<(Arc<str>, Expr)> =
-                        if scope.substitutes_operators && params.len() == args.len() {
-                            params
-                                .iter()
-                                .zip(args)
-                                .filter(|(_, arg)| is_operator_argument(arg, defs))
-                                .map(|(param, arg)| (param.clone(), arg.clone()))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                    let key: Arc<str> =
-                        format!("{name}@{:p}{operators:?}", std::ptr::from_ref(defs)).into();
-                    if visited.contains(&key) || visited.explored(defs, &key) {
-                        return false;
-                    }
-                    if visited.contains(name) && calls_itself(name, body, defs) {
-                        return operators.iter().any(|(_, operator)| {
-                            refers_through_operator(operator, defs, visited, leaf, scope)
-                        });
-                    }
-                    let entered = visited.insert(name.clone());
-                    visited.insert(key.clone());
-                    let result = if operators.is_empty() {
-                        refers_through_defs(body, defs, visited, leaf, scope)
-                    } else {
-                        refers_through_defs(
-                            &crate::substitution::substitute_expr(body, &operators),
-                            defs,
-                            visited,
-                            leaf,
-                            scope,
-                        )
-                    };
-                    visited.remove(&key);
-                    if entered {
-                        visited.remove(name);
-                    }
-                    if !result {
-                        visited.mark_explored(defs, key);
-                    }
-                    result
-                }
-                None => scope.unknown_calls_match,
-            }
+            refers_through_call(name, args.iter(), defs, visited, leaf, scope)
+        }
+        Expr::CustomOp(_, l, r) if scope.asks_primes => {
+            refers_through_defs(l, defs, visited, leaf, scope)
+                || refers_through_defs(r, defs, visited, leaf, scope)
+        }
+        Expr::CustomOp(name, l, r) => {
+            let args = [l.as_ref(), r.as_ref()];
+            refers_through_call(name, args.into_iter(), defs, visited, leaf, scope)
         }
         Expr::QualifiedCall(instance_expr, op, args) => {
             if args
@@ -1840,6 +1898,78 @@ fn refers_through_defs(
                 || refers_through_defs(b, defs, visited, leaf, scope)
         }
     }
+}
+
+/// [`refers_through_defs`] for the call of `name` with `args`.
+fn refers_through_call<'a>(
+    name: &Arc<str>,
+    args: impl ExactSizeIterator<Item = &'a Expr> + Clone,
+    defs: &Definitions,
+    visited: &mut Visits,
+    leaf: &dyn Fn(&Expr) -> bool,
+    scope: Walk,
+) -> bool {
+    if args
+        .clone()
+        .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
+    {
+        return true;
+    }
+    if !scope.follows_definitions {
+        return false;
+    }
+    match definition(defs, name).as_deref() {
+        Some((params, body)) => {
+            let operators: Vec<(Arc<str>, Expr)> =
+                if scope.substitutes_operators && params.len() == args.len() {
+                    params
+                        .iter()
+                        .zip(args)
+                        .filter(|(_, arg)| is_operator_argument(arg, defs))
+                        .map(|(param, arg)| (param.clone(), arg.clone()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let key: Arc<str> =
+                format!("{name}@{:p}{operators:?}", std::ptr::from_ref(defs)).into();
+            if visited.contains(&key) || visited.explored(defs, &key) {
+                return false;
+            }
+            if visited.contains(name) && calls_itself(name, body, defs) {
+                return operators.iter().any(|(_, operator)| {
+                    refers_through_operator(operator, defs, visited, leaf, scope)
+                });
+            }
+            let entered = visited.insert(name.clone());
+            visited.insert(key.clone());
+            let result = if operators.is_empty() {
+                refers_through_defs(body, defs, visited, leaf, scope)
+            } else {
+                refers_through_defs(
+                    &crate::substitution::substitute_expr(body, &operators),
+                    defs,
+                    visited,
+                    leaf,
+                    scope,
+                )
+            };
+            visited.remove(&key);
+            if entered {
+                visited.remove(name);
+            }
+            if !result {
+                visited.mark_explored(defs, key);
+            }
+            result
+        }
+        None => scope.unknown_calls_match,
+    }
+}
+
+/// The application of a user-defined infix operator as the call it is.
+pub(crate) fn infix_call(name: &Arc<str>, left: &Expr, right: &Expr) -> Expr {
+    Expr::FnCall(name.clone(), vec![left.clone(), right.clone()])
 }
 
 pub(crate) fn collect_conjuncts(expr: &Expr) -> Vec<&Expr> {

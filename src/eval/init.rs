@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::Definitions;
+use super::ast_utils::infix_call;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
@@ -486,6 +487,9 @@ impl Collector<'_> {
                     collected?;
                 }
             }
+            Expr::CustomOp(name, left, right) => {
+                self.collect(&infix_call(name, left, right), env, defs, reached)?;
+            }
             Expr::FnCall(name, args) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
@@ -686,6 +690,7 @@ fn may_assign(
             }
             _ => false,
         },
+        Expr::CustomOp(name, left, right) => recurse(&infix_call(name, left, right), visiting),
         Expr::QualifiedCall(..) => true,
         _ => false,
     }

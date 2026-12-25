@@ -927,6 +927,9 @@ impl std::fmt::Display for PrimedName<'_> {
                 write!(f, "{}!{op}{}", instance(alias), arguments(args))
             }
             Expr::FnCall(op, args) if self.name == PRIMED => write!(f, "{op}{}", arguments(args)),
+            Expr::CustomOp(..) if self.name == PRIMED => {
+                write!(f, "({})", crate::eval::format_expr_brief(call))
+            }
             _ => f.write_str(self.name),
         }
     }
@@ -1120,10 +1123,10 @@ impl PrimeDistribution<'_> {
                 let (d, b) = binder(self, n, d, b, bound);
                 SetMap(n.clone(), d, b)
             }
-            CustomOp(n, d, b) => {
-                let (d, b) = binder(self, n, d, b, bound);
-                CustomOp(n.clone(), d, b)
+            CustomOp(n, l, r) if n.starts_with('\\') && bound.contains(n) => {
+                CustomOp(n.clone(), un(l, bound), un(r, bound))
             }
+            CustomOp(..) => primed_application(expr),
             ChooseUnbounded(n, b) => {
                 bound.push(n.clone());
                 let body = Box::new(self.distribute(b, bound));

@@ -11062,3 +11062,57 @@ fn test_should_error_trailing_module_commented_out() {
         );
     }
 }
+
+/// An application of a user-defined infix operator is the call it is: its value in the
+/// next state (#728), the variables its body assigns in `Init`, `Next` and `ENABLED`,
+/// also through a parameter (#479), a `LET`, an instance or a recursive operator, and
+/// its fairness. TLC finds these numbers of distinct states. The inference engine
+/// overflows its stack on mutually recursive actions, with named operators too, so
+/// `InfixMutual` runs on the default engine only.
+#[test]
+fn test_should_pass_infix_operator_steps() {
+    for (name, states) in [
+        ("InfixAction", 4),
+        ("InfixFair", 3),
+        ("InfixGuardPrimed", 4),
+        ("InfixInLet", 3),
+        ("InfixInit", 2),
+        ("InfixInstanced", 3),
+        ("InfixMutual", 3),
+        ("InfixPrimed", 3),
+    ] {
+        let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
+        for use_inference_engine in [false, true] {
+            if use_inference_engine && name == "InfixMutual" {
+                continue;
+            }
+            let config = CheckerConfig {
+                use_inference_engine,
+                allow_deadlock: true,
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{name} inference={use_inference_engine}: expected {states} distinct states, \
+                 got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `(0 ** 0)'` under `ENABLED`, whose operator reads a variable that is not assigned
+/// yet, is an error as `F(0, 0)'` is and as in TLC, not a verdict (#638).
+#[test]
+fn test_should_error_infix_primed_unassigned() {
+    let path = "test_cases/should_error/infix_operator_steps/InfixPrimedUnassigned.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(error, ..) => assert!(
+                error.to_string().contains("(0 ** 0)'"),
+                "inference={inference}: expected (0 ** 0)' to fail, got: {error}"
+            ),
+            other => panic!("inference={inference}: expected an error, got: {other:?}"),
+        }
+    }
+}

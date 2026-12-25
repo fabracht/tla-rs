@@ -1,4 +1,5 @@
 use super::Definitions;
+use super::ast_utils::infix_call;
 use super::contains_prime_ref;
 use super::core::eval;
 use super::error::{EvalError, Result};
@@ -255,6 +256,10 @@ fn candidate_sources_independent(expr: &Expr, defs: &Definitions) -> bool {
                     Some((_, body)) => candidate_sources_independent(body, defs),
                     None => !contains_prime_ref(expr, defs),
                 }
+        }
+        Expr::CustomOp(name, left, right) => {
+            !contains_prime_ref(expr, defs)
+                || candidate_sources_independent(&infix_call(name, left, right), defs)
         }
         Expr::Unchanged(_) => true,
         _ => !contains_prime_ref(expr, defs),
@@ -605,6 +610,11 @@ fn collect_candidates_impl<T: CandidateTarget>(
                     collected?;
                 }
             }
+        }
+
+        Expr::CustomOp(name, left, right) if contains_prime_ref(expr, defs) => {
+            let call = infix_call(name, left, right);
+            collect_candidates_impl(&call, env, defs, target, expanding, reached)?;
         }
 
         Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => {
