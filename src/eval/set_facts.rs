@@ -644,12 +644,17 @@ pub(crate) fn all_comparable(set: &Arc<Members>, value: &Value) -> bool {
         .is_some_and(|summary| summary.accepts(value))
 }
 
+/// Whether `set` was asked about before.
+pub(crate) fn is_asked_about(set: &Arc<Members>) -> bool {
+    known(set).is_some_and(|facts| facts.asked || facts.summary.is_some())
+}
+
 /// Whether `set` was asked about before, which it is from now on.
 pub(crate) fn was_asked(set: &Arc<Members>) -> bool {
-    let facts = known(set).unwrap_or_default();
-    let before = facts.asked || facts.summary.is_some();
+    let before = is_asked_about(set);
     if !before {
         let asked = true;
+        let facts = known(set).unwrap_or_default();
         keep(set, Facts { asked, ..facts });
     }
     before
@@ -773,20 +778,22 @@ impl Facts {
     }
 
     /// The facts about a set these are about with the members `added`. A summary they
-    /// do not fit in is made anew when it is asked for.
+    /// do not fit in is made anew when the set was asked about.
     fn with(self, added: &Members) -> Facts {
+        let had_summary = self.summary.is_some();
+        let summary = self.summary.and_then(|summary| match summary.as_ref() {
+            Some(known) if known.shape.fit_all(added) != Fit::Same => {
+                known.with(added).map(|grown| Rc::new(Some(grown)))
+            }
+            _ => Some(summary),
+        });
         Facts {
-            summary: self.summary.and_then(|summary| match summary.as_ref() {
-                Some(known) if known.shape.fit_all(added) != Fit::Same => {
-                    known.with(added).map(|grown| Rc::new(Some(grown)))
-                }
-                _ => Some(summary),
-            }),
+            asked: self.asked && (summary.is_some() || !had_summary),
+            summary,
             pattern: self
                 .pattern
                 .filter(|pattern| added.iter().all(|member| is_tuple_of(member, pattern))),
             whole: None,
-            asked: self.asked,
         }
     }
 }
