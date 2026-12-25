@@ -1024,9 +1024,19 @@ pub fn prepare_spec(
     if !resolves_modules {
         extended_defs.extend(spec.nested_imports());
     }
-    for (name, def) in &spec.definitions {
-        extended_defs.insert(name.clone(), def.clone());
+    let is_merged = extended_defs
+        .keys()
+        .all(|name| spec.definitions.contains_key(name));
+    if !is_merged {
+        extended_defs.extend(spec.definitions.clone());
+        let mut merged = Spec {
+            definitions: std::mem::take(&mut extended_defs),
+            ..spec.clone()
+        };
+        crate::scopes::separate_names(&mut merged);
+        extended_defs = merged.definitions;
     }
+    extended_defs.extend(spec.definitions.clone());
     let mut defs = extended_defs;
 
     crate::config::bind_model_value_names(&mut domains, spec, &defs);
@@ -1049,7 +1059,13 @@ pub fn prepare_spec(
         && let Some(spec_path) = spec_path
     {
         match resolve_spec_instances(spec, spec_path, quiet)? {
-            Ok((static_instances, param_instances, instance_vars)) => {
+            Ok((mut static_instances, mut param_instances, instance_vars)) => {
+                crate::scopes::separate_instances(
+                    spec,
+                    &defs,
+                    &mut static_instances,
+                    &mut param_instances,
+                );
                 let total = static_instances
                     .keys()
                     .chain(param_instances.keys())
@@ -1066,6 +1082,7 @@ pub fn prepare_spec(
                 set_resolved_instances(static_instances);
                 set_parameterized_instances(param_instances);
                 crate::eval::set_resolved_instance_vars(instance_vars);
+                crate::scopes::load_renamed_instances(spec, &defs);
             }
             Err(e) => {
                 if !quiet {
@@ -2666,8 +2683,7 @@ fn expand_action_property(
     match formula {
         Expr::Forall(var, domain, body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
-                let subs = [(var.clone(), Expr::Lit(element))];
-                let concrete = crate::substitution::substitute_expr(body, &subs);
+                let concrete = crate::ast::with_value(var, element, body);
                 expand_action_property(name, &concrete, vars, domains, defs, out)?;
             }
             Ok(())
@@ -4296,8 +4312,7 @@ fn split_assumption(
                     .into_iter()
                     .rev()
                 {
-                    let subs = [(var.clone(), Expr::Lit(element))];
-                    pending.push(expand(&crate::substitution::substitute_expr(&body, &subs))?);
+                    pending.push(expand(&crate::ast::with_value(&var, element, &body))?);
                 }
             }
             Expr::Exists(ref var, ref domain, ref body)
@@ -4305,8 +4320,8 @@ fn split_assumption(
             {
                 match quantifier_elements(domain, &spec.vars, domains, defs)?.as_slice() {
                     [only] => {
-                        let subs = [(var.clone(), Expr::Lit(only.clone()))];
-                        pending.push(expand(&crate::substitution::substitute_expr(body, &subs))?);
+                        let instance = crate::ast::with_value(var, only.clone(), body);
+                        pending.push(expand(&instance)?);
                     }
                     _ => left_over.push(formula),
                 }
@@ -4326,8 +4341,7 @@ fn expand_fairness(
     let mut pending = spec.quantified_fairness.clone();
     while let Some((var, domain, body)) = pending.pop() {
         for element in quantifier_elements(&domain, &spec.vars, domains, defs)? {
-            let subs = [(var.clone(), Expr::Lit(element))];
-            let concrete = crate::substitution::substitute_expr(&body, &subs);
+            let concrete = crate::ast::with_value(&var, element, &body);
             crate::ast::collect_temporal(
                 &concrete,
                 &mut fairness,
@@ -4354,8 +4368,7 @@ fn expand_liveness(
     match formula {
         Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
-                let subs = [(var.clone(), Expr::Lit(element))];
-                let concrete = crate::substitution::substitute_expr(body, &subs);
+                let concrete = crate::ast::with_value(var, element, body);
                 let mut instances = Vec::new();
                 crate::ast::collect_temporal(
                     &concrete,

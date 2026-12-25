@@ -354,12 +354,13 @@ impl Parser {
             .iter()
             .filter_map(|name| self.fn_definitions.remove_entry(name))
             .collect();
+        let declared = self.instances.len();
         let expr = self.parse_selected(&selected, top_level);
         self.definitions.extend(hidden_definitions);
         self.fn_definitions.extend(hidden_functions);
         let expr = expr?;
         let params = body.params.iter().cloned().chain(selected.names).collect();
-        Ok((params, expr))
+        Ok(self.own_scopes(params, expr, declared))
     }
 
     fn select(&self, body: Range, selectors: &[Selector]) -> Result<Selected> {

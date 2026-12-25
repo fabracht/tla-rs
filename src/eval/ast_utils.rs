@@ -218,6 +218,29 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
     }
 }
 
+/// [`format_expr_brief`] for the operand of a `!`, with a record and the `LET`s it starts with,
+/// apart from those of the parameters of a call that give one the argument of its own name.
+pub(super) fn format_selected(expr: &Expr) -> String {
+    match expr {
+        Expr::Let(name, binding, body) => {
+            let name = crate::ast::written_name(name);
+            let binding = format_expr_brief(binding);
+            match binding == name {
+                true => format_selected(body),
+                false => format!("LET {name} == {binding} IN {}", format_selected(body)),
+            }
+        }
+        Expr::RecordLit(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| format!("{name} |-> {}", format_expr_brief(value)))
+                .collect();
+            format!("[{}]", fields.join(", "))
+        }
+        _ => format_expr_brief(expr),
+    }
+}
+
 /// `expr` as an operand, in parentheses when it is itself an infix or open-ended form.
 fn format_operand(expr: &Expr) -> String {
     let formatted = format_expr_brief(expr);
@@ -539,6 +562,46 @@ pub(crate) fn is_operator_reference(
     }
 }
 
+/// `binding`, when it is an operator with parameters bound to `name` that an instance a `LET`
+/// of `body` declares can read, as the binding of a `LET` operator `name(...)`: such an
+/// instance calls it by its name, and an operator put in place of the name in `body` does not
+/// reach it.
+pub(crate) fn operator_read_by_instance(
+    name: &str,
+    binding: &Expr,
+    body: &Expr,
+    env: &crate::ast::Env,
+    defs: &Definitions,
+) -> Option<Expr> {
+    if !crate::substitution::is_read_by_instance(name, body)
+        || !is_operator_reference(binding, env, defs)
+    {
+        return None;
+    }
+    let arity = match binding {
+        Expr::Var(operator) => defs.get(operator)?.0.len(),
+        Expr::QualifiedCall(instance, op, _) => instance_operator(instance, op)?.1.0.len(),
+        _ => 0,
+    };
+    let params: Vec<Arc<str>> = (0..arity)
+        .map(|index| format!("arg${index}").into())
+        .collect();
+    let args = params.iter().cloned().map(Expr::Var).collect();
+    let call = match binding {
+        Expr::Lambda(..) => return Some(crate::substitution::let_binding(binding)),
+        _ if params.is_empty() => return None,
+        Expr::Var(operator) => Expr::FnCall(operator.clone(), args),
+        Expr::QualifiedCall(instance, op, _) => {
+            Expr::QualifiedCall(instance.clone(), op.clone(), args)
+        }
+        _ => return None,
+    };
+    Some(crate::substitution::let_binding(&Expr::Lambda(
+        params,
+        Box::new(call),
+    )))
+}
+
 /// Whether an argument of a qualified call `I!Op(args)` is an operator, which
 /// the callee applies and which is put in place of its parameter: a `LAMBDA`, the
 /// name of an operator with parameters that no value in `env` shadows, or an
@@ -675,6 +738,26 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
             lets: LetScope::Opaque,
             unknown_calls_match: true,
             operator_parameters_match: true,
+            skips_enabled: false,
+            skips_deferred: true,
+            follows_definitions: true,
+        },
+    )
+}
+
+/// Whether the text of `expr` or of a definition it uses primes something, where
+/// [`contains_prime_ref`] also counts each operator it cannot look into.
+pub(crate) fn holds_prime(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_defs(
+        expr,
+        defs,
+        &mut Visits::default(),
+        &|part| matches!(part, Expr::Prime(_) | Expr::Unchanged(_)),
+        Walk {
+            substitutes_operators: false,
+            lets: LetScope::Opaque,
+            unknown_calls_match: false,
+            operator_parameters_match: false,
             skips_enabled: false,
             skips_deferred: true,
             follows_definitions: true,
@@ -864,6 +947,58 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
     }
 }
 
+/// Whether an instance a `LET` declares that `expr` uses reads `name` ([`instance_reads`]).
+pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
+    used_instance_reads(expr, name, &RefCell::default())
+}
+
+/// Whether the instance `alias` of the run, one a `LET` declares, reads `name` where it is
+/// used, through its `WITH` expressions, which its definitions hold, or through another such
+/// instance that they use.
+pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
+    instance_reads_unless_seen(alias, name, &RefCell::default())
+}
+
+/// [`let_instance_reads`] apart from the instances in `seen`, which can use one another.
+fn used_instance_reads(expr: &Expr, name: &Arc<str>, seen: &RefCell<BTreeSet<Arc<str>>>) -> bool {
+    visit_subexpressions(expr, &|part| match part {
+        Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
+            Expr::Var(alias) | Expr::FnCall(alias, _) => {
+                crate::ast::is_let_instance_alias(alias)
+                    && instance_reads_unless_seen(alias, name, seen)
+            }
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// [`instance_reads`], `false` for an instance in `seen`, to which it adds `alias`.
+fn instance_reads_unless_seen(
+    alias: &Arc<str>,
+    name: &Arc<str>,
+    seen: &RefCell<BTreeSet<Arc<str>>>,
+) -> bool {
+    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    if !seen.borrow_mut().insert(alias.clone()) {
+        return false;
+    }
+    let reads = |text: &Expr| mentions(text, name) || used_instance_reads(text, name, seen);
+    let defines_read = |definitions: &Definitions| {
+        definitions
+            .values()
+            .any(|(params, body)| !params.contains(name) && reads(body))
+    };
+    RESOLVED_INSTANCES.with(|instances| instances.borrow().get(alias).is_some_and(defines_read))
+        || PARAMETERIZED_INSTANCES.with(|instances| {
+            instances.borrow().get(alias).is_some_and(|instance| {
+                !instance.params.contains(name)
+                    && (defines_read(&instance.module_defs)
+                        || instance.substitutions.iter().any(|(_, with)| reads(with)))
+            })
+        })
+}
+
 /// Whether `expr` can take different values in different states: it refers to a
 /// state variable (or primes one), `ENABLED`, or a built-in whose value depends on
 /// the run (`TLCGet`, `RandomElement`, time, `TLCExt`'s `Trace` and
@@ -949,8 +1084,63 @@ pub(crate) fn names_in(expr: &Expr) -> BTreeSet<Arc<str>> {
     })
 }
 
+/// The highest [`crate::substitution::level_inside`] of a name in `expr`.
+pub(crate) fn highest_level_inside(expr: &Expr) -> usize {
+    let highest = std::cell::Cell::new(0);
+    visit_subexpressions(expr, &|part| {
+        visit_names(part, &|name| {
+            highest.set(highest.get().max(crate::substitution::level_inside(name)));
+        });
+        false
+    });
+    highest.get()
+}
+
+/// Calls `visit` with the names that `expr` itself uses or binds, those in its parts left
+/// out.
+pub(crate) fn visit_names(expr: &Expr, visit: &dyn Fn(&Arc<str>)) {
+    match expr {
+        Expr::Var(name)
+        | Expr::Prime(name)
+        | Expr::FnCall(name, _)
+        | Expr::Forall(name, ..)
+        | Expr::Exists(name, ..)
+        | Expr::Choose(name, ..)
+        | Expr::ChooseUnbounded(name, _)
+        | Expr::FnDef(name, ..)
+        | Expr::SetFilter(name, ..)
+        | Expr::SetMap(name, ..)
+        | Expr::CustomOp(name, ..) => visit(name),
+        Expr::QualifiedCall(instance, ..) if names_let_instance(instance) => {
+            if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
+                crate::substitution::names_given_to_instance(alias)
+                    .for_each(|name| visit(&name.into()));
+            }
+        }
+        Expr::Let(name, binding, _) => {
+            visit(name);
+            if let Some((params, _)) = parameterized_let_op(binding) {
+                params.iter().for_each(visit);
+            }
+        }
+        Expr::Unchanged(names) | Expr::Lambda(names, _) => names.iter().for_each(visit),
+        _ => {}
+    }
+}
+
+/// Whether `expr` names an instance a `LET` declares, or calls an operator of
+/// one.
+pub(crate) fn names_let_instance(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(name) | Expr::FnCall(name, _) => crate::ast::is_let_instance_alias(name),
+        Expr::QualifiedCall(instance, ..) => names_let_instance(instance),
+        _ => false,
+    }
+}
+
 /// Whether `expr` uses `name`, as a value, primed or not, as an operator or as the
 /// instance a path starts from. A use of a bound variable of that name counts too.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn uses_name(expr: &Expr, name: &Arc<str>) -> bool {
     let infix = name.strip_prefix('\\');
     refers_through_defs(
@@ -1804,22 +1994,16 @@ fn refers_through_defs(
             }
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {
-                    use super::global_state::RESOLVED_INSTANCES;
-                    RESOLVED_INSTANCES.with(|inst_ref| {
-                        let instances = inst_ref.borrow();
-                        if let Some(instance_defs) = instances.get(instance_name)
-                            && let Some((_, body)) = instance_defs.get(op)
-                        {
-                            let marker: Arc<str> = Arc::from(format!("{instance_name}!{op}"));
-                            if !visited.insert(marker.clone()) {
-                                return false;
-                            }
-                            let result = refers_through_defs(body, defs, visited, leaf, scope);
-                            visited.remove(&marker);
-                            return result;
-                        }
-                        scope.unknown_calls_match
-                    })
+                    let Some((_, (_, body))) = instance_operator(instance_expr, op) else {
+                        return scope.unknown_calls_match;
+                    };
+                    let marker: Arc<str> = Arc::from(format!("{instance_name}!{op}"));
+                    if !visited.insert(marker.clone()) {
+                        return false;
+                    }
+                    let result = refers_through_defs(&body, defs, visited, leaf, scope);
+                    visited.remove(&marker);
+                    result
                 }
                 _ => scope.unknown_calls_match,
             }
@@ -1884,6 +2068,17 @@ pub(crate) fn expr_references(expr: &Expr, name: &Arc<str>) -> bool {
 /// binder of `name` around `expr` would capture it.
 pub(crate) fn mentions(expr: &Expr, name: &Arc<str>) -> bool {
     refers_to_name(expr, name, true)
+}
+
+/// Whether `instance`, the one of a call `I!Op`, is a copy of a `LET` instance that reads
+/// `name` instead of another name.
+fn reads_through_copy(instance: &Expr, name: &Arc<str>) -> bool {
+    match instance {
+        Expr::Var(alias) | Expr::FnCall(alias, _) if names_let_instance(instance) => {
+            crate::substitution::names_given_to_instance(alias).any(|given| given == &**name)
+        }
+        _ => false,
+    }
 }
 
 fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
@@ -1975,8 +2170,7 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         | Expr::BagOfAll(l, r)
         | Expr::CopiesIn(l, r)
         | Expr::SqSubseteq(l, r)
-        | Expr::LeadsTo(l, r)
-        | Expr::CustomOp(_, l, r) => {
+        | Expr::LeadsTo(l, r) => {
             refers_to_name(l, name, counts_calls) || refers_to_name(r, name, counts_calls)
         }
         Expr::If(c, t, e) | Expr::SubSeq(c, t, e) => {
@@ -1992,6 +2186,11 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         | Expr::SetMap(v, d, b) => {
             refers_to_name(d, name, counts_calls)
                 || (v != name && refers_to_name(b, name, counts_calls))
+        }
+        Expr::CustomOp(operator, l, r) => {
+            (counts_calls && operator == name)
+                || refers_to_name(l, name, counts_calls)
+                || refers_to_name(r, name, counts_calls)
         }
         Expr::ChooseUnbounded(v, b) => v != name && refers_to_name(b, name, counts_calls),
         Expr::SetEnum(elems) | Expr::TupleLit(elems) | Expr::Cartesian(elems) => {
@@ -2018,14 +2217,20 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         }
         Expr::QualifiedCall(instance, _, args) => {
             refers_to_name(instance, name, counts_calls)
+                || reads_through_copy(instance, name)
                 || args.iter().any(|a| refers_to_name(a, name, counts_calls))
         }
         Expr::Lambda(params, body) => {
             !params.contains(name) && refers_to_name(body, name, counts_calls)
         }
         Expr::Let(v, binding, body) => {
-            refers_to_name(binding, name, counts_calls)
-                || (v != name && refers_to_name(body, name, counts_calls))
+            let in_binding = match parameterized_let_op(binding) {
+                Some((params, operator)) => {
+                    !params.contains(name) && refers_to_name(operator, name, counts_calls)
+                }
+                None => refers_to_name(binding, name, counts_calls),
+            };
+            in_binding || (v != name && refers_to_name(body, name, counts_calls))
         }
         Expr::Case(branches) => branches.iter().any(|(c, r)| {
             refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
@@ -2258,6 +2463,27 @@ mod prime_ref_tests {
         let d = defs(vec![("En", vec!["a"], Expr::EnabledOp(Box::new(v("a"))))]);
         let action = Expr::Eq(Box::new(prime("x")), Box::new(v("x")));
         assert!(!contains_free_prime_ref(&call("En", vec![action]), &d));
+    }
+
+    #[test]
+    fn an_instance_operator_is_read_while_a_copy_of_a_let_instance_is_made() {
+        let name = |text: &str| -> Arc<str> { text.into() };
+        let call = |instance: &str| {
+            Expr::QualifiedCall(Box::new(Expr::Var(name(instance))), name("Op"), Vec::new())
+        };
+        let operator = |body: Expr| Definitions::from([(name("Op"), (Vec::new(), Arc::new(body)))]);
+        let outer = Expr::Let(
+            name("q$1"),
+            Box::new(Expr::Var(name("q"))),
+            Box::new(call("M@P@0")),
+        );
+        crate::eval::set_resolved_instances(std::collections::BTreeMap::from([
+            (name("I"), operator(outer)),
+            (name("M@P@0"), operator(Expr::Var(name("q$1")))),
+        ]));
+        let is_primed = contains_free_prime_ref(&call("I"), &Definitions::new());
+        crate::eval::clear_resolved_instances();
+        assert!(!is_primed);
     }
 
     #[test]

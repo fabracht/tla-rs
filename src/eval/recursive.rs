@@ -371,7 +371,10 @@ fn build_function(
         return Ok(whole);
     }
     if function.building.replace(true) {
-        let name = function.name.as_deref().unwrap_or("a function");
+        let name = function
+            .name
+            .as_deref()
+            .map_or("a function", crate::ast::written_name);
         return Err(EvalError::domain_error(format!(
             "`{name}` is used as a whole value in its own definition"
         )));
@@ -546,10 +549,8 @@ fn eval_with_memo_inner(
             if matches!(binding.as_ref(), Expr::FnDef(..)) {
                 return eval(expr, env, defs);
             }
-            if super::ast_utils::is_operator_reference(binding, env, defs) {
-                let mut local_defs = defs.clone();
-                local_defs.insert(var.clone(), (vec![], Arc::new((**binding).clone())));
-                return eval_with_memo(body, env, &local_defs, function);
+            if crate::substitution::is_read_by_instance(var, body) {
+                return eval(expr, env, defs);
             }
             let substituted =
                 crate::substitution::substitute_expr(body, &[(var.clone(), (**binding).clone())]);

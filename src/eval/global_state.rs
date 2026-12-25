@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
@@ -376,9 +376,6 @@ pub(crate) fn with_deferred_errors<T>(
 
 /// The error held under `name` by an enclosing [`with_deferred_errors`].
 pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
-    if !name.contains(DEFERRED_ERROR_MARK) {
-        return None;
-    }
     DEFERRED_ERRORS.with(|errors| {
         errors
             .borrow()
@@ -506,11 +503,100 @@ pub fn set_checker_level(level: i64) {
 
 pub fn set_resolved_instances(instances: ResolvedInstances) {
     super::constant_expressions::forget_constant_expressions();
+    super::operator_calls::forget_calls();
     RESOLVED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
+}
+
+thread_local! {
+    static INSTANCES_BEING_COPIED: RefCell<BTreeSet<Arc<str>>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// Adds the instance `copy` to those of the run, unless it is there: `resolved` or
+/// `parameterized` of `alias`, whichever kind that is. A copy whose making asks for itself is
+/// made once: two instances can name each other, as one that a module declares in a `LET`
+/// takes the operators of that module for the names its own module leaves open.
+pub(crate) fn copy_let_instance(
+    alias: &str,
+    copy: &Arc<str>,
+    resolved: impl FnOnce(&Definitions) -> Definitions,
+    parameterized: impl FnOnce(&super::ParameterizedInstance) -> super::ParameterizedInstance,
+) {
+    if !INSTANCES_BEING_COPIED.with(|copies| copies.borrow_mut().insert(copy.clone())) {
+        return;
+    }
+    add_copy(alias, copy, resolved, parameterized);
+    INSTANCES_BEING_COPIED.with(|copies| copies.borrow_mut().remove(copy));
+}
+
+/// Whether the instance `alias` is one of the run. Those of a property that is rewritten
+/// before the run are not.
+pub(crate) fn is_instance_of_run(alias: &str) -> bool {
+    RESOLVED_INSTANCES.with(|instances| instances.borrow().contains_key(alias))
+        || PARAMETERIZED_INSTANCES.with(|instances| instances.borrow().contains_key(alias))
+}
+
+fn add_copy(
+    alias: &str,
+    copy: &Arc<str>,
+    resolved: impl FnOnce(&Definitions) -> Definitions,
+    parameterized: impl FnOnce(&super::ParameterizedInstance) -> super::ParameterizedInstance,
+) {
+    let original = RESOLVED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        let is_new = !instances.contains_key(copy);
+        is_new.then(|| instances.get(alias).cloned()).flatten()
+    });
+    if let Some(definitions) = original {
+        let definitions = resolved(&definitions);
+        RESOLVED_INSTANCES.with(|instances| {
+            instances.borrow_mut().insert(copy.clone(), definitions);
+        });
+    }
+    let original = PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        let is_new = !instances.contains_key(copy);
+        is_new.then(|| instances.get(alias).cloned()).flatten()
+    });
+    if let Some(instance) = original {
+        let instance = Arc::new(parameterized(&instance));
+        PARAMETERIZED_INSTANCES.with(|instances| {
+            instances.borrow_mut().insert(copy.clone(), instance);
+        });
+    }
+}
+
+/// The definitions of the parameterized instance `alias` of the run for the arguments
+/// `args`, if it takes as many. They can use copies of `LET` instances, which are added to
+/// the instances of the run then.
+pub(crate) fn parameterized_definitions(alias: &Arc<str>, args: Vec<Expr>) -> Option<Definitions> {
+    let instance = PARAMETERIZED_INSTANCES
+        .with(|instances| instances.borrow().get(alias).cloned())
+        .filter(|instance| instance.params.len() == args.len())?;
+    Some(super::resolve_parameterized_defs_symbolic(&instance, args))
+}
+
+/// The bodies of the operators of the instances of the run that a use of an instance can be
+/// in.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn definitions_of_instances() -> Vec<Arc<Expr>> {
+    let bodies = |definitions: &Definitions| -> Vec<Arc<Expr>> {
+        definitions.values().map(|(_, body)| body.clone()).collect()
+    };
+    let resolved: Vec<Arc<Expr>> =
+        RESOLVED_INSTANCES.with(|instances| instances.borrow().values().flat_map(bodies).collect());
+    let parameterized: Vec<Arc<Expr>> = PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        instances
+            .values()
+            .flat_map(|instance| bodies(&instance.module_defs))
+            .collect()
+    });
+    resolved.into_iter().chain(parameterized).collect()
 }
 
 pub fn clear_resolved_instances() {
     super::constant_expressions::forget_constant_expressions();
+    super::operator_calls::forget_calls();
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
