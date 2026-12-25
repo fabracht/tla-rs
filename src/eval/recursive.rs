@@ -103,7 +103,7 @@ fn is_small_argument(key: &Value) -> bool {
     }
 }
 
-pub(super) fn is_small_value(value: &Value) -> bool {
+fn is_small_value(value: &Value) -> bool {
     parts_within(value, KEPT_VALUE_PARTS).is_some()
 }
 

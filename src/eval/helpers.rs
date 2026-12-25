@@ -5,7 +5,7 @@ use super::compare::{
     set_values_equal, value_contains,
 };
 use super::constant_expressions::constant_value;
-use super::core::{eval, recursive_domain};
+use super::core::{eval, written_domain};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{
     apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
@@ -183,7 +183,7 @@ fn is_symbolic_through(
         },
         Expr::Lit(value) => is_infinite(value),
         Expr::SetFilter(_, domain, _) => is_lazy_filter_domain(domain, env, defs, entered),
-        Expr::Domain(function) => recursive_domain(function, env, defs).is_some(),
+        Expr::Domain(function) => written_domain(function, env, defs).is_some(),
         _ => false,
     }
 }
@@ -592,7 +592,7 @@ pub(crate) fn in_set_symbolic(
             };
             in_set_symbolic(val, taken, env, defs)
         }
-        Expr::Domain(function) => match recursive_domain(function, env, defs) {
+        Expr::Domain(function) => match written_domain(function, env, defs) {
             Some(domain) => in_set_symbolic(val, domain, env, defs),
             None => in_evaluated_set(val, set_expr, env, defs),
         },

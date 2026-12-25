@@ -3,7 +3,7 @@ use super::combinatorics::{
     allowed_sizes, at_most_the_empty_subset, enumerate_subbags, permutations, subsets_of_sizes,
 };
 use super::compare::{lenient_membership, operands_equal, value_contains};
-use super::constant_expressions::{build_and_note, constant_value, is_costly, was_built};
+use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -1739,38 +1739,27 @@ fn old_value_value(env: &mut Env) -> Result<Value> {
         .ok_or(EvalError::domain_error("@ used outside EXCEPT".to_string()))
 }
 
-/// `DOMAIN f`. As in TLC, the domain of a function constructor or definition is
-/// taken without evaluating its values only for a recursive function definition
-/// and over a set that is not enumerated (`[n \in Nat |-> e]`, whose value holds
-/// its domain); otherwise the function is built, so an error in one of its values
-/// is raised; a definition that was built without one is not built again from the
-/// same values ([`was_built`]).
+/// `DOMAIN f`: of a function constructor or definition, the set after its `\in`,
+/// without evaluating the values, whose errors do not change the domain.
 fn domain_value(f: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if let Some(domain) = recursive_domain(f, env, defs) {
-        return eval(domain, env, defs);
+    match written_domain(f, env, defs) {
+        Some(domain) => eval(domain, env, defs),
+        None => domain_of_value(eval(f, env, defs)?),
     }
-    let named = match f {
-        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs)
-            .and_then(|definition| Some((name, &defs.get(name)?.1, definition.domain))),
-        _ => None,
-    };
-    let Some((name, written, domain)) = named else {
-        return domain_of_value(eval(f, env, defs)?);
-    };
-    if was_built(name, written, env, defs) {
-        return eval(domain, env, defs);
-    }
-    let built = build_and_note(name, written, env, defs, |env| eval(f, env, defs))?;
-    domain_of_value(built)
 }
 
-/// The domain of the recursive function definition `f` names, which `DOMAIN f` takes
-/// without building the function.
-pub(crate) fn recursive_domain<'a>(f: &Expr, env: &Env, defs: &'a Definitions) -> Option<&'a Expr> {
+/// The domain of `f` as it is written, when `f` is a function constructor or the name
+/// of a function definition.
+pub(crate) fn written_domain<'a>(
+    f: &'a Expr,
+    env: &Env,
+    defs: &'a Definitions,
+) -> Option<&'a Expr> {
     match f {
-        Expr::Var(name) if !env.contains_key(name) => function_definition(name, defs)
-            .filter(|definition| super::ast_utils::expr_references(definition.body, name))
-            .map(|definition| definition.domain),
+        Expr::FnDef(_, domain, _) => Some(domain),
+        Expr::Var(name) if !env.contains_key(name) => {
+            function_definition(name, defs).map(|definition| definition.domain)
+        }
         _ => None,
     }
 }

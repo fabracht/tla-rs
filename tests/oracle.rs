@@ -144,19 +144,17 @@ fn test_should_pass_old_value_is_not_reused() {
     }
 }
 
-/// `DOMAIN g` builds the function `g`, which divides by zero for one value of `@`,
-/// read by `g` itself or by an operator it calls: an error, as in TLC, also after `g`
-/// was built for another `@`. A `g` known by the address of its body can pass here by
-/// chance; `domain_builds_a_function_for_each_old_value` in `eval` cannot.
+/// `DOMAIN g` of a function `g` that divides by zero for one value of `@`, read by `g`
+/// itself or by an operator it calls, is the set after its `\in`. TLC reports the
+/// division by zero.
 #[test]
-fn test_should_error_domain_of_a_function_of_the_old_value() {
+fn test_should_pass_domain_of_a_function_of_the_old_value() {
     for spec in ["domain", "domain_through_operator"] {
-        let path = format!("test_cases/should_error/old_value_reuse/{spec}.tla");
+        let path = format!("test_cases/should_pass/old_value_reuse/{spec}.tla");
         for (inference, result) in check_on_both_engines(&path) {
-            let message = format!("{result:?}");
             assert!(
-                message.contains("DivisionByZero"),
-                "{spec} inference={inference}: expected a division by zero, got: {message}"
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 25),
+                "{spec} inference={inference}: expected 25 distinct states, got: {result:?}"
             );
         }
     }
@@ -10500,7 +10498,9 @@ fn check_on_every_engine(path: &str) -> Vec<(String, CheckResult)> {
 /// fairness constraints evaluate the action on a step (#521): `f[x, "Stationary"]`
 /// is outside `f`'s domain, but `x = 5` is false first, under `WF`, `SF`,
 /// quantified fairness `\A p \in S : WF_x(A(p))`, as the argument of `WF_x(A(...))`
-/// and in an invariant. TLC finds 2 distinct states and no error in each.
+/// and in an invariant. TLC finds 2 distinct states and no error in each. In
+/// `ReachedDomainWeak` the action reaches it only inside the values of a function whose
+/// `DOMAIN` it takes, which is no error (#660); TLC reports one.
 #[test]
 fn test_should_pass_fairness_unreached_let() {
     for name in [
@@ -10509,6 +10509,7 @@ fn test_should_pass_fairness_unreached_let() {
         "UnreachedLetQuantified",
         "UnreachedArgument",
         "UnreachedLetInvariant",
+        "ReachedDomainWeak",
     ] {
         let path = format!("test_cases/should_pass/fairness_unreached_let/{name}.tla");
         for (engines, result) in check_on_every_engine(&path) {
@@ -10523,85 +10524,49 @@ fn test_should_pass_fairness_unreached_let() {
 /// A `LET` definition the fairness action reaches still fails, in the state where
 /// it is reached (#521): `WF_x(A)` with `A` guarded by `x = 1` reads
 /// `f[1, "Stationary"]`, as in TLC, not `f[0, "Stationary"]` in the state where the
-/// guard is false, also when only `DOMAIN` of a function constructor reads it
-/// (TLC reports an error in the state `x = 1`, without its message).
+/// guard is false.
 #[test]
 fn test_should_error_fairness_reached_let() {
-    for path in [
-        "test_cases/should_error/fairness_unreached_let/ReachedLetWeak.tla",
-        "test_cases/should_error/fairness_unreached_let/ReachedDomainWeak.tla",
-    ] {
-        for (engines, result) in check_on_every_engine(path) {
-            match result {
-                CheckResult::LivenessError(error, _) => assert!(
-                    error
-                        .error
-                        .to_string()
-                        .contains(r#"key <<1, "Stationary">> not in function domain"#),
-                    "{path} {engines}: TLC applies f to <<1, \"Stationary\">>, got: {}",
-                    error.error
-                ),
-                other => panic!("{path} {engines}: TLC reports an error, got: {other:?}"),
-            }
+    let path = "test_cases/should_error/fairness_unreached_let/ReachedLetWeak.tla";
+    for (engines, result) in check_on_every_engine(path) {
+        match result {
+            CheckResult::LivenessError(error, _) => assert!(
+                error
+                    .error
+                    .to_string()
+                    .contains(r#"key <<1, "Stationary">> not in function domain"#),
+                "{path} {engines}: TLC applies f to <<1, \"Stationary\">>, got: {}",
+                error.error
+            ),
+            other => panic!("{path} {engines}: TLC reports an error, got: {other:?}"),
         }
     }
 }
 
-/// `DOMAIN` of a function constructor or a function definition over a set TLC
-/// enumerates builds the function, as TLC does, so an error in one of its values
-/// is raised (#521): a deferred `LET` definition read only by the values, and a
-/// value out of a tuple's bounds directly or through a definition, and a `LET`
-/// function that reads no state but reads a bound variable, built again for each
-/// value of it. TLC reports the error in the initial state.
-#[test]
-fn test_should_error_domain_evaluates_values() {
-    for (name, error) in [
-        (
-            "DomainOfDeferred",
-            r#"key <<0, "Stationary">> not in function domain"#,
-        ),
-        ("DomainOfConstructor", "sequence index 5 out of bounds"),
-        ("DomainOfDefinition", "sequence index 5 out of bounds"),
-        ("DomainOfLetPerBinding", "division by zero"),
-    ] {
-        let path = format!("test_cases/should_error/domain_evaluates_values/{name}.tla");
-        for (inference, result) in check_on_both_engines(&path) {
-            match result {
-                CheckResult::InvariantError(e, trace, ..) => {
-                    assert!(
-                        e.to_string().contains(error),
-                        "{name} inference={inference}: TLC reports {error}, got: {e}"
-                    );
-                    assert_eq!(trace.len(), 1, "{name} inference={inference}");
-                }
-                other => {
-                    panic!("{name} inference={inference}: TLC reports an error, got: {other:?}")
-                }
-            }
-        }
-    }
-}
-
-/// `DOMAIN` of a function over `Nat`, over a filter of `Nat` or `Int` (directly or
-/// through a definition), over `Nat` reached through `IF`, `CHOOSE`, `CASE` or an
-/// instance's definition, over a constant the cfg substitutes by a filter of
-/// `Nat`, and of a recursive function definition is taken without evaluating the
-/// values, as in TLC (#521): no error, 2 distinct states, although every value
-/// fails.
+/// `DOMAIN` of a function constructor or a function definition is the set after its
+/// `\in`, also when every value fails (#660): over a finite set, over `Nat` or a filter
+/// of it reached in several ways, over a `SUBSET`, of a recursive definition, and when
+/// the failure is a deferred `LET` definition only the values read. TLC reports the
+/// error of a value over a finite set that is not a `SUBSET`, and agrees on the others.
 #[test]
 fn test_should_pass_domain_without_values() {
     for name in [
-        "DomainOverNat",
-        "DomainOverFilter",
+        "DomainOfConstructor",
+        "DomainOfDefinition",
+        "DomainOfDeferred",
+        "DomainOfLetPerBinding",
         "DomainOfRecursive",
+        "DomainOverFilter",
+        "DomainOverNat",
         "DomainOverReachedNat",
+        "DomainOverSubset",
         "DomainOverSubstitutedConstant",
     ] {
-        let path = format!("test_cases/should_pass/domain_evaluates_values/{name}.tla");
+        let path = format!("test_cases/should_pass/domain_without_values/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
             assert!(
                 matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 2),
-                "{name} inference={inference}: TLC finds 2 distinct states, got: {result:?}"
+                "{name} inference={inference}: expected 2 distinct states, got: {result:?}"
             );
         }
     }

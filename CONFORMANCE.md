@@ -207,7 +207,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
 
-Three kept differences have no corpus case:
+Four kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
@@ -229,6 +229,14 @@ Three kept differences have no corpus case:
   `equality_kinds_missed_model_value_order.tla`. A membership test that misses, with a
   member it cannot compare, is not covered, and neither is `{1, "a"} = {1}`: they are errors
   in any order (#491).
+- `DOMAIN [n \in S |-> e]` and `DOMAIN f` of a function definition are `S`, also when `e`
+  fails for some `n`: that is the definition of the function constructor, whatever `e` is.
+  TLC builds the function first and reports the error of the value, but not over a
+  `SUBSET` or a set it cannot enumerate, so which sets raise it is a matter of how TLC
+  stores them. Read literally, case 1 above would follow TLC's error; the maintainer
+  decided otherwise, because `DOMAIN` does not need the values (#660). Where the function
+  comes from another expression, such as an `IF` or an `EXCEPT`, tla-rs builds it and
+  reports the error too. Fixtures: `test_cases/should_pass/domain_without_values`.
 
 ## Adding a corpus
 
