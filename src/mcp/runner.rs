@@ -432,12 +432,14 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
 
     let result = check(&loaded.spec, &loaded.domains, &loaded.checker_config);
     let bounded_integer_warnings = crate::eval::bounded_integer_warnings();
+    let no_behavior_warning = crate::checker::no_behavior_warning(&loaded.spec, &result);
     let outcome = map_check_result(result, &loaded.spec, &loaded.source);
     let mut warnings = loaded.warnings;
     for message in predicate_warning
         .into_iter()
         .chain(legacy_warning)
         .chain(bounded_integer_warnings)
+        .chain(no_behavior_warning)
     {
         warnings.push(ParseWarning {
             message,

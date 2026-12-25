@@ -896,6 +896,18 @@ pub struct NestedScope {
     pub captured: BTreeSet<Arc<str>>,
 }
 
+/// How a conjunct of a definition is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WrittenConjunct {
+    /// As a name: of a definition, a constant or an instance's operator, or `TRUE` or
+    /// `FALSE`.
+    Name(Arc<str>),
+    /// As a conjunction of its own with a name in it, or without any conjunct when these
+    /// cannot be told from its layout.
+    Conjunction(Vec<WrittenConjunct>),
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct Spec {
     pub vars: Vec<Arc<str>>,
@@ -951,19 +963,18 @@ pub struct Spec {
     /// TLC applies no `SYMMETRY` whose count is at least its number of
     /// permutations. `None` for a body that is a `LET`, which applies no operator.
     pub operator_arities: BTreeMap<Arc<str>, Option<usize>>,
-    /// For each zero-parameter definition with a top-level conjunct written as a
-    /// name (`Init`, a constant, `TRUE`), the names its conjuncts are written as,
-    /// in order, `None` for one written otherwise: the parser inlines the
-    /// definitions those names stand for, and TLC reports a conjunct of a
-    /// `SPECIFICATION` by its name.
-    pub written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    /// For each zero-parameter definition with a conjunct written as a name
+    /// (`Init`, a constant, `TRUE`), how its conjuncts are written, in order: the
+    /// parser inlines the definitions those names stand for, and TLC reports a
+    /// conjunct of a `SPECIFICATION` by its name.
+    pub written_conjuncts: BTreeMap<Arc<str>, Vec<WrittenConjunct>>,
     /// The module's zero-parameter definitions whose names end in `Spec`, in order,
     /// as long as no cfg defines the behavior: one of them is then the behavior, which
     /// [`crate::config::read_module_specifications`] chooses.
     pub specification_names: Vec<Arc<str>>,
-    /// For a module without variables, the conjuncts of the initial predicate of
-    /// its cfg `SPECIFICATION`, each with the name it is written as, if any: TLC
-    /// evaluates a named one as a constant. `None` without a `SPECIFICATION`.
+    /// The conjuncts of the initial predicate of the cfg's `SPECIFICATION`, each
+    /// with the name it is written as, if any: TLC evaluates a named one that is a
+    /// constant before the search. `None` without a `SPECIFICATION`.
     pub specification_init: Option<Vec<(Option<Arc<str>>, Expr)>>,
     /// How the module uses and defines `/`, which decides across the modules of
     /// a spec whether a `/` without a definition is integer division or an error.

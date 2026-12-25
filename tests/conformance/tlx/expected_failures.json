@@ -82,14 +82,6 @@
   "flaky": true
  },
  {
-  "id": "CC1",
-  "tlc": "pass 1",
-  "observed": "error",
-  "group": "cfg directive not applied as TLC applies it",
-  "reason": "cfg directive not applied as TLC applies it: the cfg value for the variable x (CONSTANT x = 99) leaves no initial state, where TLC ignores it",
-  "issue": 552
- },
- {
   "id": "CMP80Net",
   "tlc": "violation property",
   "observed": "error",
@@ -187,6 +179,14 @@
   "group": "constant invariant equal to FALSE (documented difference)",
   "reason": "constant invariant equal to FALSE (documented difference): [](1 > 2) is false of every behavior (Specifying Systems section 8.1), so the specification violates the invariant; TLC 2026.10.03 and v1.8.0 (7c00e6c) report at startup that the invariant is equal to FALSE, and report a violation for the equivalent 1 > 2 /\\ x = x",
   "issue": 438
+ },
+ {
+  "id": "FzConstTemporalError",
+  "tlc": "error",
+  "observed": "pass 0",
+  "group": "property of a specification without behaviors (documented difference)",
+  "reason": "property of a specification without behaviors (documented difference): no state satisfies v3 \\in {}, so the specification has no behavior and satisfies every property (Specifying Systems section 8.1); TLC evaluates the constant part of the property, IsInjective(Restrict((-2) :> (-1), {1})), before it looks for initial states and reports the error of applying the function outside its domain",
+  "issue": 424
  },
  {
   "id": "FzConstView",

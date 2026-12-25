@@ -110,7 +110,7 @@ pub struct Parser {
     pub(super) module_name: Option<Arc<str>>,
     pub(super) operator_segments: Vec<super::precedence::OperatorSegment>,
     pub(super) operator_arities: BTreeMap<Arc<str>, Option<usize>>,
-    pub(super) written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    pub(super) written_conjuncts: BTreeMap<Arc<str>, Vec<crate::ast::WrittenConjunct>>,
     /// Where the body of each top-level operator definition is written, which a
     /// subexpression name selects from.
     pub(super) definition_bodies: BTreeMap<Arc<str>, super::subexpression::DefinitionBody>,
