@@ -15,8 +15,8 @@ use super::global_state::{
     tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
-    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
-    eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
+    Sequence, TestedSet, apply_fn_value, as_record, decided_membership, eval_bool, eval_fn,
+    eval_int, eval_set, eval_set_within_bound, eval_tuple, function_map, get_nested, is_member,
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
 use super::infinite_sets::{self, is_infinite, undecided};
@@ -1232,7 +1232,7 @@ fn not_in_value(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> R
 
 fn expression_in(elem: &Expr, set: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
     let ev = eval(elem, env, defs)?;
-    lenient_membership(|| in_set_symbolic(&ev, set, env, defs))
+    lenient_membership(|| is_member(&ev, set, env, defs))
 }
 
 fn add_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -1576,7 +1576,7 @@ fn filter_by_membership(
 ) -> Result<Value> {
     let mut result = BTreeSet::new();
     for element in elements.iter() {
-        if in_set_symbolic(element, set, env, defs)? == kept {
+        if is_member(element, set, env, defs)? == kept {
             result.insert(element.clone());
         }
     }
@@ -1603,11 +1603,11 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
     if !is_symbolic_set_expr(r, env, defs) {
         return included(&Value::Set(ls), &eval(r, env, defs)?);
     }
-    lenient_membership(|| {
+    let mut contains_all = || {
         let set = TestedSet::new(r, env, defs)?;
         every_part_contained(ls.iter().map(|member| set.contains(member, env, defs)))
-    })
-    .map(Value::Bool)
+    };
+    lenient_membership(|| decided_membership(&mut contains_all)).map(Value::Bool)
 }
 
 /// `left \subseteq right` as the operator evaluates it in the current mode.

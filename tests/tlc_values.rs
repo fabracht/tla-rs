@@ -76,10 +76,18 @@ fn a_value_of_another_kind_is_no_member_of_an_empty_set() {
             "Difference",
             "IntervalDifference",
             "Intersection",
+            "Included",
         ] {
             let (status, printed) =
                 output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
             assert_eq!(status, Some(0), "{engine} {invariant}: {printed}");
+        }
+        for invariant in ["UnionOperand", "DifferenceOperand", "RecordPart"] {
+            let (status, printed) =
+                output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
+            assert_eq!(status, Some(0), "{engine} {invariant}: {printed}");
+            let evaluations = printed.matches("listed").count();
+            assert_eq!(evaluations, 1, "{engine} {invariant}: {printed}");
         }
         for invariant in [
             "NotEmptyInterval",

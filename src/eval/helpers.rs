@@ -792,6 +792,65 @@ fn listed_filter(
     Ok(Value::set(kept?))
 }
 
+/// What a membership test does with an intersection or a difference with a listed operand
+/// whose operands do not decide it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UndecidedSet {
+    /// It keeps the error: what the set is a part of may still decide.
+    Kept,
+    /// It kept the error of at least one.
+    Met,
+    /// It builds the set, as TLC does.
+    Built,
+}
+
+thread_local! {
+    static UNDECIDED_SET: std::cell::Cell<UndecidedSet> =
+        const { std::cell::Cell::new(UndecidedSet::Kept) };
+}
+
+/// Whether the undecided set just met is to be built; when not, that it was met is noted.
+fn may_build_undecided() -> bool {
+    UNDECIDED_SET.with(|cell| match cell.get() {
+        UndecidedSet::Built => true,
+        UndecidedSet::Kept | UndecidedSet::Met => {
+            cell.set(UndecidedSet::Met);
+            false
+        }
+    })
+}
+
+/// The membership `test`, of a value or of all members of a set. When the parts of the sets
+/// it asks about leave it undecided, it is made again with those sets built that the first
+/// one kept as they are written.
+pub(crate) fn decided_membership(mut test: impl FnMut() -> Result<bool>) -> Result<bool> {
+    let around = UNDECIDED_SET.replace(UndecidedSet::Kept);
+    let before = super::compare::operand_errors();
+    let kept = test();
+    let is_undecided = matches!(kept, Err(EvalError::Incomparable { .. }))
+        && UNDECIDED_SET.get() == UndecidedSet::Met
+        && super::compare::operand_errors() == before;
+    let membership = match is_undecided {
+        true => {
+            UNDECIDED_SET.set(UndecidedSet::Built);
+            test()
+        }
+        false => kept,
+    };
+    UNDECIDED_SET.set(around);
+    membership
+}
+
+/// `val \in set_expr`, by [`decided_membership`].
+pub(crate) fn is_member(
+    val: &Value,
+    set_expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    decided_membership(|| in_set_symbolic(val, set_expr, env, defs))
+}
+
 pub(crate) fn in_set_symbolic(
     val: &Value,
     set_expr: &Expr,
@@ -861,11 +920,12 @@ pub(crate) fn in_set_symbolic(
         }
         Expr::Intersect(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
-            let is_listed = |env: &Env| {
-                !is_symbolic_set_expr(l, env, defs) || !is_symbolic_set_expr(r, env, defs)
-            };
             match combine(MembershipOf::Intersect, left, right) {
-                Err(EvalError::Incomparable { .. }) if is_listed(env) => {
+                Err(EvalError::Incomparable { .. })
+                    if (!is_symbolic_set_expr(l, env, defs)
+                        || !is_symbolic_set_expr(r, env, defs))
+                        && may_build_undecided() =>
+                {
                     in_evaluated_set(val, set_expr, env, defs)
                 }
                 membership => membership,
@@ -874,7 +934,9 @@ pub(crate) fn in_set_symbolic(
         Expr::SetMinus(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
             match combine(MembershipOf::SetMinus, left, right) {
-                Err(EvalError::Incomparable { .. }) if !is_symbolic_set_expr(l, env, defs) => {
+                Err(EvalError::Incomparable { .. })
+                    if !is_symbolic_set_expr(l, env, defs) && may_build_undecided() =>
+                {
                     in_evaluated_set(val, set_expr, env, defs)
                 }
                 membership => membership,
