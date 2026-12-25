@@ -21,9 +21,7 @@ use crate::eval::{
     Definitions, STACK_GROWTH, STACK_RED_ZONE, called_operator, defines_temporal, for_each_part,
     mentions, names_of, parameterized_let_op, reads_variables,
 };
-use crate::substitution::{
-    PRIMED, are_defined_together, is_forward, split_forward, substitute_expr,
-};
+use crate::substitution::{PRIMED, are_defined_together, is_forward, substitute_expr};
 use crate::symmetry::Fnv;
 
 /// The most subexpressions an argument is written out to. A larger one is put inside the
@@ -59,13 +57,6 @@ fn for_each_subexpression<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr)) {
         visit(expr);
         for_each_part(expr, &mut |part| for_each_subexpression(part, visit));
     });
-}
-
-/// Whether `expr` has a use of `name`, primed or not.
-pub(crate) fn uses(expr: &Expr, name: &Arc<str>) -> bool {
-    let mut is_used = false;
-    for_each_subexpression(expr, &mut |part| is_used |= names_of(part).contains(name));
-    is_used
 }
 
 /// A name in scope where [`Analysis`] is.
@@ -403,23 +394,13 @@ struct Bound {
     refers_to: Vec<usize>,
     /// How many subexpressions it has with these names replaced as well.
     size: usize,
-    /// `binding` with these names replaced, unless one of them or itself is an operator or
-    /// a recursive function, which only a `LET` can define.
-    written: OnceCell<Option<Rc<Expr>>>,
-    carried: Carried,
-}
-
-/// How [`Replacement::inside_lets`] defines a name again around an argument.
-struct Carried {
-    /// The name it has there. No binder has it, so none between the definition and the
-    /// argument can take what the argument or another of these definitions refers to.
-    name: Arc<str>,
-    /// Whether the definition uses the name it defines.
-    is_recursive: bool,
-    /// The operators of the same `LET` that the definition uses before they are defined.
-    later: Vec<Arc<str>>,
-    /// The definition, with the names it refers to as they are there.
-    binding: OnceCell<Rc<Expr>>,
+    /// `binding` with these names replaced.
+    written: OnceCell<Rc<Expr>>,
+    /// The name it has in the `LET`s of [`Replacement::inside_lets`]. No binder has it, so
+    /// none between the definition and the argument can take what these refer to.
+    carried_name: Arc<str>,
+    /// `binding` with these names as they are there.
+    carried: OnceCell<Rc<Expr>>,
 }
 
 /// A name in scope where a [`Replacement`] is.
@@ -537,13 +518,25 @@ pub(crate) struct LetDefinition<'a> {
     pub new_binding: &'a Expr,
 }
 
-/// `body` run on the body of `definition`, an operator the copy names `new_name`, and
-/// whether it is used in what is primed.
+/// `definition`, an operator or a function, as the copy has it: with the names it reads
+/// replaced by what they stand for when it is used in what is primed. The evaluator looks a
+/// definition up where it is used and evaluates it in the next state there, so nothing else
+/// has to change where it is.
+pub(crate) fn primed_definition(name: &Arc<str>, body: &Expr, definition: Expr) -> Expr {
+    with_replacement(|replacement| match replacement.is_primed_in(body) {
+        true => replacement.definition(name, &definition),
+        false => None,
+    })
+    .flatten()
+    .unwrap_or(definition)
+}
+
+/// `body` run on the body of `definition`, an operator the copy names `new_name`.
 pub(crate) fn inside_operator<T>(
     definition: &LetDefinition,
     new_name: &Arc<str>,
     body: impl FnOnce() -> T,
-) -> (T, bool) {
+) -> T {
     let enter = |replacement: &mut Replacement| {
         let op_body = match (parameterized_let_op(definition.binding), definition.binding) {
             (Some((_, op_body)), _) => Some(op_body),
@@ -559,17 +552,6 @@ pub(crate) fn inside_operator<T>(
             (None, Expr::Var(alias)) => replacement.primes_of(alias),
             _ => None,
         };
-        let is_primed = replacement.is_primed_in(definition.body);
-        let bound = is_primed
-            .then(|| {
-                let is_recursive = parameterized_let_op(definition.new_binding).is_some();
-                replacement.bound(new_name, definition.new_binding, is_recursive, false)
-            })
-            .filter(|bound| {
-                !bound.refers_to.is_empty()
-                    || !bound.carried.later.is_empty()
-                    || replacement.reads_local(&bound.binding)
-            });
         if matches!(definition.new_binding, Expr::Lambda(..)) {
             replacement.keep_uncaptured(definition.new_binding);
         }
@@ -577,11 +559,10 @@ pub(crate) fn inside_operator<T>(
             source: definition.name.clone(),
             name: new_name.clone(),
             operator,
-            bound,
+            bound: None,
         });
-        is_primed
     };
-    scoped(enter, |is_primed| (body(), is_primed.unwrap_or(false)))
+    scoped(enter, |_| body())
 }
 
 /// `body` run on the body of `definition`, a value, and the name the copy has for it:
@@ -602,23 +583,19 @@ pub(crate) fn inside_value<T>(
             Expr::Var(alias) => replacement.primes_of(alias),
             _ => None,
         };
-        let is_replaced = replacement.is_primed_in(definition.body)
-            && (replacement.reads_variable(new_binding)
-                || matches!(new_binding, Expr::FnDef(..)) && replacement.reads_local(new_binding));
-        let bound = is_replaced.then(|| {
-            let is_recursive = new_name.is_some();
-            let name = new_name.as_ref().unwrap_or(name);
-            replacement.bound(name, new_binding, is_recursive, !is_recursive)
-        });
+        let is_function = matches!(new_binding, Expr::FnDef(..));
+        let is_varying =
+            replacement.is_primed_in(definition.body) && replacement.reads_variable(new_binding);
+        let is_replaced = is_varying && !is_function;
+        let bound = is_replaced.then(|| replacement.bound(name, new_binding));
         let new_name = new_name.unwrap_or_else(|| {
-            let is_function = matches!(new_binding, Expr::FnDef(..));
             if replacement.captured.contains(name) || is_function && mentions(new_binding, name) {
                 let number = replacement.next_number();
                 return numbered(name, number);
             }
             name.clone()
         });
-        if is_replaced {
+        if is_varying {
             replacement.varying.push(new_name.clone());
         }
         replacement.scope.push(Item {
@@ -666,14 +643,6 @@ pub(crate) fn primed_operand(operand: Expr) -> Expr {
 
 fn numbered(name: &str, number: u64) -> Arc<str> {
     format!("{name}${number}").into()
-}
-
-/// `name` with `number`, which leaves what tells the `LET` of a [`is_forward`] name apart.
-fn carried_name(name: &str, number: u64) -> Arc<str> {
-    match split_forward(name) {
-        Some((name, id)) => format!("{name}${number}{id}").into(),
-        None => numbered(name, number),
-    }
 }
 
 impl Replacement {
@@ -747,30 +716,19 @@ impl Replacement {
         }
     }
 
-    /// What `name` stands for, defined by `binding`, which `is_recursive` when it uses
-    /// `name` itself.
-    fn bound(
-        &mut self,
-        name: &Arc<str>,
-        binding: &Expr,
-        is_recursive: bool,
-        can_be_written: bool,
-    ) -> Bound {
+    /// What `name`, a value defined by `binding`, stands for.
+    fn bound(&mut self, name: &Arc<str>, binding: &Expr) -> Bound {
         let mut refers_to = Vec::new();
-        let mut later = Vec::new();
         let mut size = 0usize;
         for_each_subexpression(binding, &mut |part| {
             size = size.saturating_add(1);
             for used in names_of(part) {
-                self.capture(used);
-                if is_recursive && used == name {
-                    continue;
-                }
-                if let Some(place) = self.place(used) {
-                    size = size.saturating_add(self.size_added(place));
-                    refers_to.push(place);
-                } else if is_recursive && are_defined_together(used, name) {
-                    later.push(used.clone());
+                match self.place(used) {
+                    Some(place) => {
+                        size = size.saturating_add(self.size_added(place));
+                        refers_to.push(place);
+                    }
+                    None => self.capture(used),
                 }
             }
         });
@@ -779,16 +737,9 @@ impl Replacement {
             binding: binding.clone(),
             refers_to,
             size,
-            written: match can_be_written {
-                true => OnceCell::new(),
-                false => OnceCell::from(None),
-            },
-            carried: Carried {
-                name: carried_name(name, number),
-                is_recursive,
-                later,
-                binding: OnceCell::new(),
-            },
+            written: OnceCell::new(),
+            carried_name: numbered(name, number),
+            carried: OnceCell::new(),
         }
     }
 
@@ -800,14 +751,47 @@ impl Replacement {
             .map_or(0, |bound| bound.size - 1)
     }
 
+    /// The operator or function `definition` of `name` with the names in it replaced by what
+    /// they stand for, `None` when there are none. Its parameters and `name` are its own.
+    fn definition(&mut self, name: &Arc<str>, definition: &Expr) -> Option<Expr> {
+        let own = |params: &[Arc<str>]| [std::slice::from_ref(name), params].concat();
+        match definition {
+            Expr::FnDef(var, domain, body) => {
+                let new_domain = self.replaced(domain);
+                let new_body = self.replaced_apart_from(body, &own(std::slice::from_ref(var)));
+                (new_domain.is_some() || new_body.is_some()).then(|| {
+                    let domain = new_domain.map_or_else(|| domain.clone(), Box::new);
+                    let body = new_body.map_or_else(|| body.clone(), Box::new);
+                    Expr::FnDef(var.clone(), domain, body)
+                })
+            }
+            Expr::Lambda(params, body) => {
+                let body = self.replaced_apart_from(body, &own(params))?;
+                Some(Expr::Lambda(params.clone(), Box::new(body)))
+            }
+            Expr::Let(made_up, names, body) => {
+                let (params, _) = parameterized_let_op(definition)?;
+                let body = self.replaced_apart_from(body, &own(&params))?;
+                Some(Expr::Let(made_up.clone(), names.clone(), Box::new(body)))
+            }
+            _ => None,
+        }
+    }
+
     /// `expr` with the names in it replaced by what they stand for; `None` when there are
     /// none.
     fn replaced(&mut self, expr: &Expr) -> Option<Expr> {
+        self.replaced_apart_from(expr, &[])
+    }
+
+    /// [`Self::replaced`] where the names `own` have another meaning.
+    fn replaced_apart_from(&mut self, expr: &Expr, own: &[Arc<str>]) -> Option<Expr> {
         let mut size = 0usize;
         let mut places = BTreeSet::new();
         for_each_subexpression(expr, &mut |part| {
             size = size.saturating_add(1);
-            for place in names_of(part).iter().filter_map(|name| self.place(name)) {
+            let names = names_of(part).iter().filter(|name| !own.contains(name));
+            for place in names.filter_map(|name| self.place(name)) {
                 size = size.saturating_add(self.size_added(place));
                 places.insert(place);
             }
@@ -817,13 +801,9 @@ impl Replacement {
             return None;
         }
         self.has_replaced = true;
-        let written = match size <= MAX_WRITTEN_SIZE {
-            true => self.written_names(places.iter().copied()),
-            false => None,
-        };
-        let replaced = match written {
-            Some(subs) => substitute_expr(expr, &subs),
-            None => self.inside_lets(expr, places),
+        let replaced = match size <= MAX_WRITTEN_SIZE {
+            true => substitute_expr(expr, &self.written_names(places.into_iter())),
+            false => self.inside_lets(expr, places),
         };
         Some(self.repeated_once(replaced))
     }
@@ -859,25 +839,11 @@ impl Replacement {
             let number = self.next_number();
             let once = numbered(&name, number);
             let argument = substitute_expr(&argument, &[(name.clone(), Expr::Var(once.clone()))]);
-            if !self::uses(&argument, &once) {
+            if !mentions(&argument, &once) {
                 return argument;
             }
             Expr::Let(once, Box::new(Expr::Var(name)), Box::new(argument))
         })
-    }
-
-    /// Whether `binding` has a parameter or a name of a `LET` around it: an operator or a
-    /// function that reads one is evaluated where it is used, where an operator that is
-    /// called may have a binder of the same name.
-    fn reads_local(&self, binding: &Expr) -> bool {
-        let is_local = |name: &Arc<str>| {
-            self.is_parameter(name) || self.scope.iter().any(|item| item.name == *name)
-        };
-        let mut reads = false;
-        for_each_subexpression(binding, &mut |part| {
-            reads = reads || names_of(part).iter().any(is_local);
-        });
-        reads
     }
 
     fn is_parameter(&self, name: &Arc<str>) -> bool {
@@ -885,81 +851,57 @@ impl Replacement {
     }
 
     /// What to put for the names at `places` to write out what they stand for.
-    fn written_names(&self, places: impl Iterator<Item = usize>) -> Option<Vec<(Arc<str>, Expr)>> {
+    fn written_names(&self, places: impl Iterator<Item = usize>) -> Vec<(Arc<str>, Expr)> {
         places
-            .map(|place| {
-                let written = self.written(place)?;
-                Some((self.scope[place].name.clone(), written.as_ref().clone()))
+            .filter_map(|place| {
+                let item = &self.scope[place];
+                let written = self.written(item.bound.as_ref()?);
+                Some((item.name.clone(), written.as_ref().clone()))
             })
             .collect()
     }
 
-    fn written(&self, place: usize) -> Option<Rc<Expr>> {
-        let bound = self.scope[place].bound.as_ref()?;
+    fn written(&self, bound: &Bound) -> Rc<Expr> {
+        let write = || {
+            let subs = self.written_names(bound.refers_to.iter().copied());
+            Rc::new(substitute_expr(&bound.binding, &subs))
+        };
         bound
             .written
-            .get_or_init(|| match (&bound.binding, bound.refers_to.as_slice()) {
-                (Expr::Var(_), [place]) => {
-                    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || self.written(*place))
-                }
-                (binding, places) => {
-                    let subs = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
-                        self.written_names(places.iter().copied())
-                    })?;
-                    Some(Rc::new(substitute_expr(binding, &subs)))
-                }
-            })
+            .get_or_init(|| stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, write))
             .clone()
     }
 
     /// `expr` inside `LET`s for the names at `places` and for those they refer to, each
-    /// under the name of [`Carried`]. A name for another name needs none.
+    /// under its [`Bound::carried_name`]. A name for another name needs none.
     fn inside_lets(&self, expr: &Expr, places: BTreeSet<usize>) -> Expr {
-        let written = match (expr, places.first()) {
-            (Expr::Var(_), Some(place)) => self.carried_value(*place),
+        let value = match (expr, places.first()) {
+            (Expr::Var(_), Some(place)) => self.carried(*place),
             _ => None,
         };
-        let result = match written {
+        let result = match value {
             Some(value) => value.as_ref().clone(),
             None => substitute_expr(expr, &self.carried_names(places.iter().copied())),
         };
         let mut pending: Vec<usize> = places.iter().copied().collect();
         let mut needed = places;
         while let Some(bound) = pending.pop().and_then(|place| self.bound_at(place)) {
-            let later = bound
-                .carried
-                .later
-                .iter()
-                .filter_map(|name| self.place(name));
-            for place in bound.refers_to.iter().copied().chain(later) {
+            for place in bound.refers_to.iter().copied() {
                 if needed.insert(place) {
                     pending.push(place);
                 }
             }
         }
         needed.into_iter().rev().fold(result, |inner, place| {
-            let Some((bound, binding)) = self.bound_at(place).zip(self.carried(place)) else {
+            let Some((bound, value)) = self.bound_at(place).zip(self.carried(place)) else {
                 return inner;
             };
-            let name = &bound.carried.name;
-            if !is_forward(name) && !uses(&inner, name) {
+            if !mentions(&inner, &bound.carried_name) {
                 return inner;
             }
-            Expr::Let(
-                name.clone(),
-                Box::new(binding.as_ref().clone()),
-                Box::new(inner),
-            )
+            let value = Box::new(value.as_ref().clone());
+            Expr::Let(bound.carried_name.clone(), value, Box::new(inner))
         })
-    }
-
-    /// The definition of the name at `place` when it can stand for the name.
-    fn carried_value(&self, place: usize) -> Option<Rc<Expr>> {
-        let bound = self.bound_at(place)?;
-        let is_value = !bound.carried.is_recursive
-            && !matches!(bound.binding, Expr::Lambda(..))
-            && parameterized_let_op(&bound.binding).is_none();
-        is_value.then(|| self.carried(place))?
     }
 
     fn bound_at(&self, place: usize) -> Option<&Bound> {
@@ -970,39 +912,26 @@ impl Replacement {
     fn carried_names(&self, places: impl Iterator<Item = usize>) -> Vec<(Arc<str>, Expr)> {
         places
             .filter_map(|place| {
-                let carried = &self.bound_at(place)?.carried;
-                let is_name = |value: &Rc<Expr>| matches!(**value, Expr::Var(_));
-                let used = match self.carried_value(place).filter(is_name) {
-                    Some(other) => other.as_ref().clone(),
-                    None => Expr::Var(carried.name.clone()),
+                let used = match self.carried(place)?.as_ref() {
+                    Expr::Var(other) => other.clone(),
+                    _ => self.bound_at(place)?.carried_name.clone(),
                 };
-                Some((self.scope[place].name.clone(), used))
+                Some((self.scope[place].name.clone(), Expr::Var(used)))
             })
             .collect()
     }
 
-    /// The definition of the name at `place` in the `LET`s of [`Self::inside_lets`], which
-    /// is kept once everything it uses is defined.
+    /// The definition of the name at `place` in the `LET`s of [`Self::inside_lets`].
     fn carried(&self, place: usize) -> Option<Rc<Expr>> {
         let bound = self.bound_at(place)?;
-        let carried = &bound.carried;
-        if let Some(binding) = carried.binding.get() {
-            return Some(binding.clone());
-        }
-        let itself = carried.is_recursive.then_some(place);
-        let later = carried.later.iter().filter_map(|name| self.place(name));
-        let names: BTreeSet<usize> = itself
-            .into_iter()
-            .chain(bound.refers_to.iter().copied())
-            .chain(later)
-            .collect();
-        let subs = self.carried_names(names.into_iter());
-        let binding = Rc::new(substitute_expr(&bound.binding, &subs));
-        let is_complete = carried.later.iter().all(|name| self.place(name).is_some());
-        Some(match is_complete {
-            true => carried.binding.get_or_init(|| binding).clone(),
-            false => binding,
-        })
+        let carry = || {
+            let subs = self.carried_names(bound.refers_to.iter().copied());
+            Rc::new(substitute_expr(&bound.binding, &subs))
+        };
+        let carried = bound
+            .carried
+            .get_or_init(|| stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, carry));
+        Some(carried.clone())
     }
 }
 

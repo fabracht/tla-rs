@@ -26,7 +26,8 @@ use super::ast_utils::{
 };
 use super::compare::values_equal;
 use super::core::{
-    STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts, value_of_let_instance,
+    ArgumentVariables, STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts,
+    value_of_let_instance,
 };
 use super::error::{EvalError, Result};
 use super::helpers::{
@@ -494,6 +495,11 @@ fn walk_inner(
         Expr::FnCall(name, args) => match ctx.defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
                 let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
+                let defs = (ctx.defs, ctx.defs);
+                if let Some(variables) = ArgumentVariables::of(params, body, &args, env, defs) {
+                    let call = Expr::FnCall(name.clone(), variables.args.clone());
+                    return variables.inside(env, |env| walk(&call, cont, env, ctx, run));
+                }
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
                 let bound = match params.iter().any(|param| is_read_by_instance(param, body))
@@ -1289,7 +1295,13 @@ fn walk_qualified_call(
             Some((instance_defs.clone(), params.clone(), body.clone()))
         }),
         Expr::FnCall(instance_name, instance_args) => {
-            let inst_args = super::instance_arguments(instance_args, env, ctx.defs, Some(ctx.vars));
+            let vars = super::global_state::state_vars_in_scope();
+            let inst_args = super::instance_arguments(
+                instance_args,
+                env,
+                ctx.defs,
+                vars.as_deref().or(Some(ctx.vars)),
+            );
             super::global_state::parameterized_definitions(instance_name, inst_args).and_then(
                 |instance_defs| {
                     let key = crate::ast::instance_key(instance_name, op);
@@ -1316,7 +1328,14 @@ fn walk_qualified_call(
     }
 
     let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
-    let args = arguments_of_call(&params, &body, args, env, (ctx.defs, &merged));
+    let defs = (ctx.defs, &merged);
+    let args = arguments_of_call(&params, &body, args, env, defs);
+    if let Some(variables) = ArgumentVariables::of(&params, &body, &args, env, defs) {
+        let args = variables.args.clone();
+        return variables.inside(env, |env| {
+            walk_qualified_call(instance_expr, op, &args, cont, env, ctx, run)
+        });
+    }
     let args = args.as_ref();
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let carries_names = args.iter().any(|arg| {

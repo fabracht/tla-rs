@@ -603,6 +603,7 @@ pub fn clear_resolved_instances() {
 }
 
 pub fn set_parameterized_instances(instances: ParameterizedInstances) {
+    super::operator_calls::forget_calls();
     PARAMETERIZED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
 }
 
@@ -828,6 +829,33 @@ pub(crate) fn loads_tlcext(defs: &Definitions) -> bool {
                 .values()
                 .any(|instance| defines_trace(&instance.module_defs))
         })
+}
+
+/// The definitions of each instance of the run, those of one with parameters as written.
+pub(crate) fn instance_definitions() -> Vec<Definitions> {
+    let resolved: Vec<Definitions> =
+        RESOLVED_INSTANCES.with(|instances| instances.borrow().values().cloned().collect());
+    PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        let parameterized = instances
+            .values()
+            .map(|instance| instance.module_defs.clone());
+        resolved.into_iter().chain(parameterized).collect()
+    })
+}
+
+/// Whether a definition or a `WITH` expression of a parameterized instance `is_found`.
+pub(crate) fn any_in_parameterized_instances(is_found: &dyn Fn(&Expr) -> bool) -> bool {
+    PARAMETERIZED_INSTANCES.with(|instances| {
+        instances.borrow().values().any(|instance| {
+            let mut bodies = instance.module_defs.values().map(|(_, body)| body.as_ref());
+            bodies.any(is_found)
+                || instance
+                    .substitutions
+                    .iter()
+                    .any(|(_, with)| is_found(with))
+        })
+    })
 }
 
 /// Notes that the state `env` holds is left to evaluate an expression in its

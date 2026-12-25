@@ -11101,9 +11101,12 @@ fn test_should_error_trailing_module_commented_out() {
 /// functions, in every kind of binder, and none may take the place of the caller's.
 /// `InfixStepOperand` does the same with an argument that is not primed, and in
 /// `InfixStepMutual` the argument is a call of mutually recursive `LET` operators.
-/// `ExtendedStepLetParameter` primes a parameter through a `LET` operator that reads it.
-/// `InfixSameName` has two
-/// `LET` operators of one name, of which one primes its parameter. In
+/// `ExtendedStepLetParameter` primes a parameter through a `LET` operator that reads it,
+/// and the operators of `StepRepeatedParameter` use theirs often enough to have its values
+/// in both states, which `StepUnneededArgument` must not look for: its argument has no value
+/// where the operator does not use it. `InfixStepRecursiveFunction` primes an operator that
+/// reads a recursive function, which has values in the current state as well. `InfixSameName`
+/// has two `LET` operators of one name, of which one primes its parameter. In
 /// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
 /// inference engine overflows its stack on mutually recursive actions, with named
 /// operators too, so `InfixMutual` runs on the default engine only.
@@ -11142,6 +11145,9 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixStepOperand", 8),
         ("InfixStepMutual", 2),
         ("ExtendedStepLetParameter", 2),
+        ("StepRepeatedParameter", 4),
+        ("StepUnneededArgument", 4),
+        ("InfixStepRecursiveFunction", 7),
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
         for use_inference_engine in [false, true] {

@@ -986,7 +986,7 @@ fn primes_any(
     let mentions = |e: &Expr| {
         visit_subexpressions(
             e,
-            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) if is_param(n)),
+            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) | Expr::FnCall(n, _) if is_param(n)),
         )
     };
     let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
@@ -1049,7 +1049,17 @@ fn primes_any(
         Expr::Let(name, binding, let_body)
             if through_instances && parameterized_let_op(binding).is_some() =>
         {
+            let is_used = || {
+                follow(
+                    Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
+                    name,
+                    let_body,
+                )
+            };
             parameterized_let_op(binding).is_some_and(|(op_params, op_body)| {
+                if mentions(op_body) && is_used() {
+                    return true;
+                }
                 let operator = (op_params, Arc::new(op_body.clone()));
                 primes_through_operator(name, let_body, operator)
             })
@@ -1166,6 +1176,30 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
 /// assigned fails as in TLC.
 pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
     refers_to_state(expr, vars, defs, false)
+}
+
+/// Whether `expr`, a definition it uses or a parameterized instance of the run has an
+/// `ENABLED`, which has next states of its own, or a built-in whose evaluation
+/// [`evaluation_is_observable`].
+pub(super) fn needs_written_arguments(expr: &Expr, defs: &Definitions) -> bool {
+    let is_sensitive = |part: &Expr| {
+        matches!(
+            part,
+            Expr::EnabledOp(_)
+                | Expr::InstanceEnabled(..)
+                | Expr::TLCSet(..)
+                | Expr::Print(..)
+                | Expr::PrintT(_)
+                | Expr::Assert(..)
+                | Expr::TLCGet(_)
+                | Expr::TLCExt(..)
+                | Expr::RandomElement(_)
+                | Expr::JavaTime
+                | Expr::SystemTime
+        )
+    };
+    super::operator_calls::parameterized_instances_have(&is_sensitive)
+        || refers_through_definitions(expr, defs, &is_sensitive)
 }
 
 /// [`references_state`], with `call` deciding for a call of an instance's operator, and

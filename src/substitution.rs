@@ -129,6 +129,21 @@ pub(crate) fn name_at_level(name: &str, level: usize) -> Arc<str> {
     format!("{name}{LEVEL}{level}").into()
 }
 
+/// What a name has behind [`LEVEL`] when a call treats it as a state variable.
+const AS_VARIABLE: &str = "v";
+
+/// The name of a parameter `name` that a call treats as the state variable `number`.
+pub(crate) fn name_as_variable(name: &str, number: usize) -> Arc<str> {
+    let written = name_without_level(name);
+    crate::intern::intern(&format!("{written}{LEVEL}{AS_VARIABLE}{number}"))
+}
+
+/// Whether `name` is one that [`name_as_variable`] gives.
+pub(crate) fn is_named_as_variable(name: &str) -> bool {
+    name.split_once(LEVEL)
+        .is_some_and(|(_, level)| level.starts_with(AS_VARIABLE))
+}
+
 /// What tells the name of a binder that a `LET` instance can read from every other name of the
 /// run, before the module and a number.
 const OWNED: &str = "$_";
@@ -835,17 +850,14 @@ pub(crate) fn is_forward(name: &str) -> bool {
     name.contains(FORWARD)
 }
 
-/// `name`, one of a `LET` operator that is used before it is defined, as written and what
-/// follows, which the operators of one `LET` share.
-pub(crate) fn split_forward(name: &str) -> Option<(&str, &str)> {
-    name.rfind(FORWARD).map(|at| name.split_at(at))
-}
-
 /// Whether `name` and `other` are operators of one `LET` of which one is used before it is
 /// defined.
 pub(crate) fn are_defined_together(name: &str, other: &str) -> bool {
-    let id = |name| split_forward(name).map(|(_, id)| name_without_level(id));
-    id(name).is_some() && id(name) == id(other)
+    let id = |name: &str| {
+        let (_, id) = name.rsplit_once(FORWARD)?;
+        Some(name_without_level(id).to_owned())
+    };
+    id(name).is_some_and(|own| id(other) == Some(own))
 }
 
 /// The definitions of a `LET` with a new name for each operator of `recursive` when one is
@@ -961,7 +973,7 @@ fn let_operator(
             let operand = crate::primed_bindings::primed_operand(*operand);
             Expr::Let(params, arguments, Box::new(operand))
         }
-        other => other,
+        other => crate::primed_bindings::primed_definition(new_name, body, other),
     };
     let definition = crate::primed_bindings::LetDefinition {
         name,
@@ -969,14 +981,9 @@ fn let_operator(
         body,
         new_binding: &new_binding,
     };
-    let (new_body, is_primed) =
-        crate::primed_bindings::inside_operator(&definition, new_name, || {
-            substitute_let_body(body, subs, defined)
-        });
-    let can_be_left_out = is_primed && is_identifier(new_name) && !is_forward(new_name);
-    if can_be_left_out && !crate::primed_bindings::uses(&new_body, new_name) {
-        return new_body;
-    }
+    let new_body = crate::primed_bindings::inside_operator(&definition, new_name, || {
+        substitute_let_body(body, subs, defined)
+    });
     Expr::Let(new_name.clone(), Box::new(new_binding), Box::new(new_body))
 }
 
@@ -1000,6 +1007,13 @@ fn copy_let_value(
         }
         None => substitute_expr(binding, subs),
     };
+    let new_binding = match &new_binding {
+        Expr::FnDef(..) | Expr::Lambda(..) => {
+            let new_name = new.as_ref().map_or(name, |new| &new[0]);
+            crate::primed_bindings::primed_definition(new_name, body, new_binding)
+        }
+        _ => new_binding,
+    };
     let definition = crate::primed_bindings::LetDefinition {
         name,
         binding,
@@ -1011,8 +1025,7 @@ fn copy_let_value(
         let subs: Vec<_> = visible.into_iter().chain([operator]).collect();
         return crate::primed_bindings::inside_operator(&definition, name, || {
             substitute_expr(body, &subs)
-        })
-        .0;
+        });
     }
     let new = new.and_then(|new| new.into_iter().next());
     let (name, new_body, is_replaced) =
