@@ -35,14 +35,15 @@ fn is_identifier(name: &str) -> bool {
 }
 
 /// `LET operator == binding IN body`, or `body` alone when it does not use `operator`,
-/// directly or through the definitions of `scope`.
+/// directly, through the definitions of `scope` or through an instance that a `LET` declares.
 pub(crate) fn bind_let_operator(
     operator: &Arc<str>,
     binding: &Expr,
     body: Expr,
     scope: &Definitions,
 ) -> Expr {
-    if is_identifier(operator) && !reaches_operator(&body, operator, scope) {
+    let is_read = is_read_by_instance(operator, &body) && uses_let_instance(&body);
+    if is_identifier(operator) && !is_read && !reaches_operator(&body, operator, scope) {
         return body;
     }
     Expr::Let(operator.clone(), Box::new(binding.clone()), Box::new(body))
@@ -134,7 +135,7 @@ const OWNED: &str = "$_";
 
 /// The name of the binder `name` of the module `module` that no other has: the `number`th.
 pub(crate) fn owned_name(name: &str, module: &str, number: usize) -> Arc<str> {
-    format!("{name}{OWNED}{module}_{number}").into()
+    format!("{name}{OWNED}{}_{number}", module.replace('!', ".")).into()
 }
 
 /// Whether `name` is one [`owned_name`] gives, or one made from it for a call: a name that
@@ -286,6 +287,12 @@ pub(crate) fn called(
     subs: &[(Arc<str>, Expr)],
     is_only_bound: &dyn Fn(&Argument) -> bool,
 ) -> (Expr, Vec<(Arc<str>, Expr)>) {
+    if is_only_replaced(body) && subs.iter().all(|(_, argument)| is_only_replaced(argument)) {
+        return (
+            naming_as(COPYING, || substitute_expr(body, subs)),
+            Vec::new(),
+        );
+    }
     let level = subs
         .iter()
         .map(|(_, argument)| crate::eval::highest_level_inside(argument))
@@ -338,6 +345,37 @@ pub(crate) fn called(
         .into_iter()
         .map(|(_, new, value)| (new, let_binding(&value)));
     (called, bound.collect())
+}
+
+/// Whether a call only replaces names in `expr`, its operator or an argument, with nothing to
+/// give a name of its own: no instance reads a name there, and no binder is around something
+/// that could read the name it binds after the call, a parameter or an operator. The
+/// parameters of `expr` itself, a `LAMBDA`, are replaced when it is called.
+fn is_only_replaced(expr: &Expr) -> bool {
+    let is_around = |names: &[Arc<str>], scope: &Expr| {
+        crate::eval::visit_subexpressions(scope, &|part| match part {
+            Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => !names.contains(name),
+            Expr::CustomOp(..) | Expr::Unchanged(_) => true,
+            _ => false,
+        })
+    };
+    let expr = match expr {
+        Expr::Lambda(_, body) => body,
+        _ => expr,
+    };
+    !crate::eval::visit_subexpressions(expr, &|part| match part {
+        Expr::Forall(name, _, scope)
+        | Expr::Exists(name, _, scope)
+        | Expr::Choose(name, _, scope)
+        | Expr::ChooseUnbounded(name, scope)
+        | Expr::FnDef(name, _, scope)
+        | Expr::SetFilter(name, _, scope)
+        | Expr::SetMap(name, _, scope) => is_around(std::slice::from_ref(name), scope),
+        Expr::Lambda(params, scope) => is_around(params, scope),
+        Expr::Let(..) | Expr::QualifiedCall(..) | Expr::InstanceEnabled(..) => true,
+        Expr::Var(name) | Expr::FnCall(name, _) => crate::ast::is_let_instance_alias(name),
+        _ => false,
+    })
 }
 
 /// Whether the argument of `body` for a parameter is bound by a `LET` and not put in the text
@@ -411,26 +449,38 @@ fn renamed_instance(alias: &Arc<str>, subs: &[(Arc<str>, Expr)]) -> Arc<str> {
         _ => None,
     });
     if let Some(scopes) = scopes {
-        scopes.read_by(instance_without_renames(alias), subs);
+        scopes.read_by(declared_instance(alias), subs);
     }
     let is_given = |name: &Arc<str>| names_given_to_instance(alias).any(|given| given == &**name);
     let is_run = NAMING.with(|cell| cell.borrow().is_run);
-    let renames: Vec<(&Arc<str>, &Arc<str>)> = subs
+    let renames: Vec<(Arc<str>, Arc<str>)> = subs
         .iter()
         .filter_map(|(from, to)| match to {
-            Expr::Var(to) if to != from && (is_owned(from) || is_given(from)) => Some((from, to)),
+            Expr::Var(to) if to != from && (is_owned(from) || is_given(from)) => {
+                Some((from.clone(), to.clone()))
+            }
             _ => None,
         })
-        .filter(|(from, _)| !is_run || crate::eval::instance_reads(alias, from))
+        .filter(|(from, _)| {
+            !is_run
+                || !crate::eval::is_instance_of_run(alias)
+                || crate::eval::instance_reads(alias, from)
+        })
         .collect();
+    renamed_alias(alias, &renames)
+}
+
+/// The alias of the copy of the instance `alias`, itself a copy or not, that reads the second
+/// name of each of `renames` where it reads the first.
+fn renamed_alias(alias: &Arc<str>, renames: &[(Arc<str>, Arc<str>)]) -> Arc<str> {
     if renames.is_empty() {
         return alias.clone();
     }
     let (base, mut all) = instance_renames(alias);
     let given: Vec<Arc<str>> = all.values().cloned().collect();
     for to in all.values_mut() {
-        if let Some((_, new)) = renames.iter().find(|(from, _)| *from == to) {
-            *to = Arc::clone(new);
+        if let Some((_, new)) = renames.iter().find(|(from, _)| from == to) {
+            *to = new.clone();
         }
     }
     for (from, to) in renames {
@@ -482,6 +532,13 @@ pub(crate) fn names_given_to_instance(alias: &str) -> impl Iterator<Item = &str>
 /// The alias `alias` as declared, without what tells a copy apart.
 pub(crate) fn instance_without_renames(alias: &str) -> &str {
     alias.split_once(RENAMED).map_or(alias, |(base, _)| base)
+}
+
+/// The alias of the instance a `LET` declares that the path `alias` starts from in the text
+/// of its own module: `L` of `L!J`, without what tells a copy apart.
+pub(crate) fn declared_instance(alias: &str) -> &str {
+    let path = instance_without_renames(alias);
+    path.split_once('!').map_or(path, |(declared, _)| declared)
 }
 
 /// The alias `alias` as declared, and the names it reads instead of others.
@@ -1869,25 +1926,15 @@ fn substitute_instance(instance: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         _ => return substitute_expr(instance, subs),
     };
     let alias = renamed_instance(alias, subs);
-    let (base, renames) = match alias.find(RENAMED) {
-        Some(at) => alias.split_at(at),
-        None => (&*alias, ""),
-    };
+    let (base, renames) = instance_renames(&alias);
+    let renames: Vec<(Arc<str>, Arc<str>)> = renames.into_iter().collect();
     let declared = match instance {
         Expr::FnCall(_, args) => Expr::FnCall(base.into(), args.clone()),
         _ => Expr::Var(base.into()),
     };
-    let copy = |alias: Arc<str>| -> Arc<str> {
-        if renames.is_empty() {
-            return alias;
-        }
-        let copy = format!("{alias}{renames}").into();
-        load_renamed_instance(&copy);
-        copy
-    };
     match substitute_expr(&declared, subs) {
-        Expr::Var(alias) => Expr::Var(copy(alias)),
-        Expr::FnCall(alias, args) => Expr::FnCall(copy(alias), args),
+        Expr::Var(alias) => Expr::Var(renamed_alias(&alias, &renames)),
+        Expr::FnCall(alias, args) => Expr::FnCall(renamed_alias(&alias, &renames), args),
         other => other,
     }
 }

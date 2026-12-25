@@ -526,7 +526,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 || super::ast_utils::is_operator_reference(binding, env, defs)
                 || super::ast_utils::let_reaches_primed(bound, binding, body, defs) =>
         {
-            super::core::let_substituted(bound, binding, body, env, defs, |body, env| {
+            super::core::let_substituted(bound, binding, body, env, defs, |body, env, defs| {
                 collect_candidates_impl(body, env, defs, target, expanding, reached)
             })?;
         }
@@ -547,6 +547,18 @@ fn collect_candidates_impl<T: CandidateTarget>(
                 ) =>
             {
                 collect_candidates_impl(body, env, defs, target, expanding, reached)?;
+            }
+            Err(error)
+                if !matches!(error, EvalError::UndefinedVar { .. })
+                    && crate::substitution::is_read_by_instance(bound, body) =>
+            {
+                let shadowed = env.remove(bound);
+                let collected =
+                    super::core::with_unevaluated(bound, binding, error, defs, |defs| {
+                        collect_candidates_impl(body, env, defs, target, expanding, reached)
+                    });
+                restore_env(env, vec![(bound.clone(), shadowed)]);
+                collected?;
             }
             Err(error) if !matches!(error, EvalError::UndefinedVar { .. }) => {
                 let held = super::global_state::deferred_error_name(bound);

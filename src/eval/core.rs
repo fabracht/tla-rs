@@ -245,39 +245,64 @@ fn eval_let_substituted(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let_substituted(name, binding, body, env, defs, |body, env| {
-        eval(body, env, defs)
-    })
+    let_substituted(name, binding, body, env, defs, eval)
 }
 
 /// `evaluate` with the `body` of a `LET` in which `name` is replaced by `binding`, and with
-/// what an instance a `LET` declares reads as `name` bound to the value of `binding`, if it
-/// has one.
+/// what an instance a `LET` declares reads as `name` bound to the value of `binding`, or to
+/// why it has none here ([`with_unevaluated`]).
 pub(crate) fn let_substituted<T>(
     name: &Arc<str>,
     binding: &Expr,
     body: &Expr,
     env: &mut Env,
     defs: &Definitions,
-    evaluate: impl FnOnce(&Expr, &mut Env) -> T,
+    evaluate: impl FnOnce(&Expr, &mut Env, &Definitions) -> T,
 ) -> T {
     let subs = [(name.clone(), binding.clone())];
     let (body, read) = crate::substitution::called(body, &subs, &|_| false);
-    let mut bound = Vec::new();
-    for (name, binding) in read {
-        if let Ok(value) = eval(&binding, env, defs) {
+    let Some((name, binding)) = read.first() else {
+        return evaluate(&body, env, defs);
+    };
+    let (shadowed, result) = match eval(binding, env, defs) {
+        Ok(value) => {
             let shadowed = env.insert(name.clone(), value);
-            bound.push((name, shadowed));
+            (shadowed, evaluate(&body, env, defs))
         }
-    }
-    let result = evaluate(&body, env);
-    for (name, shadowed) in bound.into_iter().rev() {
-        match shadowed {
-            Some(value) => env.insert(name, value),
-            None => env.remove(&name),
-        };
-    }
+        Err(error) => {
+            let shadowed = env.remove(name);
+            let evaluate = |defs: &Definitions| evaluate(&body, env, defs);
+            let result = with_unevaluated(name, binding, error, defs, evaluate);
+            (shadowed, result)
+        }
+    };
+    match shadowed {
+        Some(value) => env.insert(name.clone(), value),
+        None => env.remove(name),
+    };
     result
+}
+
+/// `evaluate` with what an instance a `LET` declares reads as `name`, which has no value in
+/// the environment: `binding`, which raised `error`. When that is a variable without its next
+/// value yet, `name` is a definition, evaluated where it is read. Any other error is raised
+/// where `name` is read, as in TLC, which evaluates a `LET` only there.
+pub(crate) fn with_unevaluated<T>(
+    name: &Arc<str>,
+    binding: &Expr,
+    error: EvalError,
+    defs: &Definitions,
+    evaluate: impl FnOnce(&Definitions) -> T,
+) -> T {
+    let mut defs = defs.clone();
+    let waits = matches!(error, EvalError::UndefinedVar { .. })
+        && !super::ast_utils::mentions(binding, name);
+    if waits {
+        defs.insert(name.clone(), (Vec::new(), Arc::new(binding.clone())));
+        return evaluate(&defs);
+    }
+    defs.remove(name);
+    super::global_state::with_deferred_errors(vec![(name.clone(), error)], || evaluate(&defs))
 }
 
 /// `body` with `params` bound to `args`, evaluated with `arg_defs` in the caller's
@@ -317,11 +342,20 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
     }
     let deferred_body;
     let deferred_defs;
+    let mut prevs = Vec::with_capacity(params.len());
     let (body, body_defs, errors) = if deferred.is_empty() {
         (body, body_defs, Vec::new())
     } else {
-        let DeferredBody { body, defs, errors } =
-            with_deferred_definitions(body, deferred, env, body_defs);
+        let DeferredBody {
+            body,
+            defs,
+            errors,
+            kept,
+        } = with_deferred_definitions(body, deferred, env, body_defs);
+        prevs.extend(kept.into_iter().map(|param| {
+            let shadowed = env.remove(&param);
+            (param, shadowed)
+        }));
         deferred_body = body;
         deferred_defs = defs;
         (
@@ -330,7 +364,6 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
             errors,
         )
     };
-    let mut prevs = Vec::with_capacity(arg_vals.len());
     for (param, val) in arg_vals {
         prevs.push((param.clone(), env.insert(param, val)));
     }
@@ -357,7 +390,8 @@ enum Deferred {
     Error(EvalError),
 }
 
-/// A body whose deferred parameters are renamed to fresh names: `defs`, when a
+/// A body whose deferred parameters are renamed to fresh names, except `kept`, which
+/// must have no value while the body is evaluated: `defs`, when a
 /// new deferred expression needed it, extends the definitions with one
 /// zero-parameter definition per such expression, and `errors` holds each
 /// deferred error under its name, for [`super::global_state::with_deferred_errors`].
@@ -365,12 +399,15 @@ struct DeferredBody {
     body: Expr,
     defs: Option<Definitions>,
     errors: Vec<(Arc<str>, EvalError)>,
+    kept: Vec<Arc<str>>,
 }
 
 /// `body` with each deferred parameter renamed to a fresh name: a deferred
 /// expression is shared by every use. A deferred expression that is already a
 /// name (the previous level's definition, through recursion) is used as it is,
-/// so `defs` is extended only for a new expression.
+/// so `defs` is extended only for a new expression. A parameter that an instance a
+/// `LET` declares can read keeps its name, which spares a copy of the instance at each
+/// call, unless the expression deferred for it is one of that name.
 fn with_deferred_definitions(
     body: &Expr,
     deferred: Vec<(Arc<str>, Deferred)>,
@@ -380,7 +417,27 @@ fn with_deferred_definitions(
     let mut extended: Option<Definitions> = None;
     let mut errors = Vec::new();
     let mut renames = Vec::with_capacity(deferred.len());
+    let mut kept = Vec::new();
     for (param, deferral) in deferred {
+        let is_its_own = matches!(&deferral, Deferred::Expression(expr)
+            if super::ast_utils::mentions(expr, &param));
+        if !is_its_own && crate::substitution::is_read_by_instance(&param, body) {
+            match deferral {
+                Deferred::Expression(expr) => {
+                    let extended = extended.get_or_insert_with(|| defs.clone());
+                    extended.insert(param.clone(), (Vec::new(), Arc::new(expr)));
+                }
+                Deferred::Error(error) => {
+                    if defs.contains_key(&param) {
+                        let extended = extended.get_or_insert_with(|| defs.clone());
+                        extended.remove(&param);
+                    }
+                    errors.push((param.clone(), error));
+                }
+            }
+            kept.push(param);
+            continue;
+        }
         let name = match deferral {
             Deferred::Expression(Expr::Var(name)) => name,
             Deferred::Expression(expr) => {
@@ -404,6 +461,7 @@ fn with_deferred_definitions(
         body: substitute_expr(body, &renames),
         defs: extended,
         errors,
+        kept,
     }
 }
 
@@ -2516,6 +2574,23 @@ fn if_value(
     }
 }
 
+/// Whether nothing reads `name`, a value of a `LET` around `body`, in a spec where a `LET`
+/// declares an instance: neither `body` nor an instance it uses. Its value can cost a call
+/// of every operator around it, and TLC does not evaluate it either.
+fn is_unread(name: &Arc<str>, value: &Expr, body: &Expr) -> bool {
+    let is_call = |part: &Expr| {
+        matches!(
+            part,
+            Expr::FnCall(..) | Expr::QualifiedCall(..) | Expr::CustomOp(..) | Expr::Let(..)
+        )
+    };
+    crate::substitution::has_let_instance()
+        && !matches!(value, Expr::Lit(_) | Expr::Var(_))
+        && super::ast_utils::visit_subexpressions(value, &is_call)
+        && !super::ast_utils::mentions(body, name)
+        && !super::let_instance_reads(body, name)
+}
+
 fn let_value(
     var: &Arc<str>,
     binding: &Expr,
@@ -2554,6 +2629,9 @@ fn let_value(
         {
             return eval_let_substituted(var, binding, body, env, defs);
         }
+        if is_unread(var, binding, body) {
+            return eval(body, env, defs);
+        }
         let val = match eval(binding, env, defs) {
             Ok(value) => value,
             Err(_) if super::ast_utils::contains_prime_ref(binding, defs) => {
@@ -2565,10 +2643,18 @@ fn let_value(
                         body,
                         defs: extended,
                         errors,
+                        kept,
                     } = with_deferred_definitions(body, vec![(var.clone(), lazy)], env, defs);
-                    return super::global_state::with_deferred_errors(errors, || {
+                    let shadowed = kept
+                        .first()
+                        .and_then(|name| Some((name.clone(), env.remove(name)?)));
+                    let result = super::global_state::with_deferred_errors(errors, || {
                         eval(&body, env, extended.as_ref().unwrap_or(defs))
                     });
+                    if let Some((name, value)) = shadowed {
+                        env.insert(name, value);
+                    }
+                    return result;
                 }
                 None => return Err(e),
             },

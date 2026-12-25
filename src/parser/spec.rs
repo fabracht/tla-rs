@@ -524,14 +524,7 @@ impl Parser {
             let instances = self
                 .instances
                 .iter()
-                .map(|instance| InstanceDecl {
-                    substitutions: instance
-                        .substitutions
-                        .iter()
-                        .map(|(param, expr)| (param.clone(), rename(expr)))
-                        .collect(),
-                    ..instance.clone()
-                })
+                .map(|instance| self.rename_overridden_in_instance(instance))
                 .collect();
             self.fn_definitions = fn_definitions;
             self.definitions = definitions;

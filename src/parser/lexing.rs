@@ -168,6 +168,29 @@ impl Parser {
         }
     }
 
+    /// [`Self::rename_overridden`] for the parameters and the `WITH` expressions of
+    /// `instance`. A parameter that gets another name still stands for the name of the
+    /// instanced module that it is written as.
+    pub(super) fn rename_overridden_in_instance(&self, instance: &InstanceDecl) -> InstanceDecl {
+        let (targets, withs): (Vec<Arc<str>>, Vec<Expr>) =
+            instance.substitutions.iter().cloned().unzip();
+        let (params, renamed) = self.rename_overridden(&instance.params, &Expr::TupleLit(withs));
+        let Expr::TupleLit(withs) = renamed else {
+            return instance.clone();
+        };
+        let implicit = instance
+            .params
+            .iter()
+            .zip(&params)
+            .filter(|(written, new)| written != new && !targets.contains(written))
+            .map(|(written, new)| (written.clone(), Expr::Var(new.clone())));
+        InstanceDecl {
+            substitutions: targets.iter().cloned().zip(withs).chain(implicit).collect(),
+            params,
+            ..instance.clone()
+        }
+    }
+
     pub fn new(input: &str) -> Result<Self> {
         let mut lexer = Lexer::new(input);
         let tokens = lexer.tokenize_spanned()?;

@@ -2513,8 +2513,7 @@ fn expand_action_property(
     match formula {
         Expr::Forall(var, domain, body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
-                let subs = [(var.clone(), Expr::Lit(element))];
-                let concrete = crate::substitution::substitute_expr(body, &subs);
+                let concrete = crate::ast::with_value(var, element, body);
                 expand_action_property(name, &concrete, vars, domains, defs, out)?;
             }
             Ok(())
@@ -4143,8 +4142,7 @@ fn split_assumption(
                     .into_iter()
                     .rev()
                 {
-                    let subs = [(var.clone(), Expr::Lit(element))];
-                    pending.push(expand(&crate::substitution::substitute_expr(&body, &subs))?);
+                    pending.push(expand(&crate::ast::with_value(&var, element, &body))?);
                 }
             }
             Expr::Exists(ref var, ref domain, ref body)
@@ -4152,8 +4150,8 @@ fn split_assumption(
             {
                 match quantifier_elements(domain, &spec.vars, domains, defs)?.as_slice() {
                     [only] => {
-                        let subs = [(var.clone(), Expr::Lit(only.clone()))];
-                        pending.push(expand(&crate::substitution::substitute_expr(body, &subs))?);
+                        let instance = crate::ast::with_value(var, only.clone(), body);
+                        pending.push(expand(&instance)?);
                     }
                     _ => left_over.push(formula),
                 }
@@ -4173,8 +4171,7 @@ fn expand_fairness(
     let mut pending = spec.quantified_fairness.clone();
     while let Some((var, domain, body)) = pending.pop() {
         for element in quantifier_elements(&domain, &spec.vars, domains, defs)? {
-            let subs = [(var.clone(), Expr::Lit(element))];
-            let concrete = crate::substitution::substitute_expr(&body, &subs);
+            let concrete = crate::ast::with_value(&var, element, &body);
             crate::ast::collect_temporal(
                 &concrete,
                 &mut fairness,
@@ -4201,8 +4198,7 @@ fn expand_liveness(
     match formula {
         Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
-                let subs = [(var.clone(), Expr::Lit(element))];
-                let concrete = crate::substitution::substitute_expr(body, &subs);
+                let concrete = crate::ast::with_value(var, element, body);
                 let mut instances = Vec::new();
                 crate::ast::collect_temporal(
                     &concrete,

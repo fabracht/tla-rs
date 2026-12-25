@@ -22,7 +22,7 @@ use crate::eval::{
     names_let_instance, visit_subexpressions,
 };
 use crate::substitution::{
-    SharedDefinitions, instance_without_renames, is_exchangeable, is_owned, name_without_level,
+    SharedDefinitions, declared_instance, is_exchangeable, is_owned, name_without_level,
     names_given_to_instance, owned_name, owning, separated,
 };
 
@@ -275,7 +275,7 @@ impl InstanceScopes {
     /// has it, or its module can declare it and no `WITH` expression is for it, or `alias` is
     /// that of a copy that was given the name.
     fn can_read(&self, alias: &str, name: &Arc<str>) -> bool {
-        let base = instance_without_renames(alias);
+        let base = declared_instance(alias);
         let is_of = |instance: &&InstanceDecl| instance.alias.as_deref() == Some(base);
         let is_given = names_given_to_instance(alias).any(|given| given == &**name);
         is_given

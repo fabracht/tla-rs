@@ -3,6 +3,7 @@ use std::process::Command;
 const BEHAVIOR: &str = "INIT Init\nNEXT Next\n";
 const OK: i32 = 0;
 const VIOLATED: i32 = 12;
+const ACTION_VIOLATED: i32 = 13;
 
 /// The exit code and the output of `tla` with `engine` for the module `name`, whose text
 /// is `root` between its header and its end, among the modules `others` of `(name, text)`.
@@ -905,5 +906,203 @@ fn nested_operator_arguments_are_not_copied() {
         ),
         &[SUM],
         2,
+    );
+}
+
+const LEAF: (&str, &str) = (
+    "PathLeaf",
+    "EXTENDS Naturals\nCONSTANT c\nVal(k) == k + c\nHp(F(_)) == LET d == 1 IN d + F(1)",
+);
+
+/// The operator of an instance named inside the module of a `LET` instance, `J!N!Val` or
+/// `J!P(d)!Val`, reads the parameter `b` that the `WITH` of `J` reads, and not the `b` defined
+/// later (TLC: `Inv` holds, and is violated with the bound 10).
+#[test]
+fn a_path_through_a_let_instance_reads_the_parameter_around_it() {
+    let mid = (
+        "PathMid",
+        "EXTENDS Naturals\nCONSTANT c\nN == INSTANCE PathLeaf WITH c <- c\n\
+         P(e) == INSTANCE PathLeaf WITH c <- c + e",
+    );
+    let root = |inv: &str| {
+        format!(
+            "EXTENDS Naturals\nVARIABLE x\n\
+             G(b) == LET J == INSTANCE PathMid WITH c <- b IN J!N!Val(b)\n\
+             H(b) == LET J == INSTANCE PathMid WITH c <- b IN J!P(b)!Val(b)\nb == 0\n\
+             Init == x = 0\nNext == x < 6 /\\ x' = x + 1\nInv == {inv}"
+        )
+    };
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv");
+    let others = [mid, LEAF];
+    let holds = root("G(x) = 2 * x /\\ H(x) = 3 * x");
+    assert_states("PathValue", &holds, &others, &cfg, 7);
+    for engine in ["walker", "inference"] {
+        let (code, output) = run("PathBound", engine, &root("G(x) < 10"), &others, &cfg);
+        assert_eq!(code, Some(VIOLATED), "{engine}\n{output}");
+    }
+}
+
+/// An instance of a `LET` in a module nested in the root (TLC: 4 states).
+#[test]
+fn a_let_instance_in_a_nested_module_is_found() {
+    assert_states(
+        "NestedLet",
+        "EXTENDS Naturals\nVARIABLE x\n---- MODULE P ----\nEXTENDS Naturals\nCONSTANT c\n\
+         Val(k) == k + c\n====\n---- MODULE A ----\nEXTENDS Naturals\nTw(F(_)) == F(F(1))\n\
+         Op(v) == Tw(LAMBDA e : LET M == INSTANCE P WITH c <- v IN M!Val(e))\n====\n\
+         I == INSTANCE A\nInit == x = 0\nNext == x < 6 /\\ x' = I!Op(x)",
+        &[],
+        BEHAVIOR,
+        4,
+    );
+}
+
+/// An action of an instance passes a `LAMBDA` that reads the names of its own binders to an
+/// instance that its `LET` declares (TLC: 13 states).
+#[test]
+fn an_instance_passes_an_operator_to_a_let_instance_of_its_action() {
+    assert_states(
+        "PathStep",
+        "EXTENDS Naturals\nVARIABLE x\n---- MODULE A ----\nEXTENDS Naturals\nVARIABLE v\n\
+         CONSTANT c\nStep(q) == \\E y \\in {1, 2} :\n\
+         \x20 LET J == INSTANCE PathAct WITH w <- v, c <- y + q IN J!Do(LAMBDA z : z + q)\n\
+         ====\nI == INSTANCE A WITH v <- x, c <- 1\nInit == x = 0\nNext == x < 12 /\\ I!Step(1)",
+        &[(
+            "PathAct",
+            "EXTENDS Naturals\nVARIABLE w\nCONSTANT c\n\
+             Do(F(_)) == \\E y \\in {0, c} : w < 9 /\\ w' = w + F(y)",
+        )],
+        BEHAVIOR,
+        13,
+    );
+}
+
+/// What a `LET` value costs is not spent where nothing reads it, however many calls are
+/// around it (TLC: 3 states).
+#[test]
+fn an_unread_let_value_beside_a_let_instance_is_not_evaluated() {
+    assert_value(
+        "UnreadValue",
+        "RECURSIVE T(_, _)\n\
+         T(n, b) == IF n = 0 THEN LET J == INSTANCE PathLeaf WITH c <- b IN J!Val(1)\n\
+         \x20          ELSE LET q == T(n - 1, b) + T(n - 1, b + 1) IN b + 1\n\
+         Next == x < 2 /\\ x' = x + 1\nInv == T(40, x) = x + 1",
+        &[LEAF],
+        3,
+    );
+}
+
+/// A `LET` value that has none is an error only where it is read, also when an instance that
+/// a `LET` declares can read it (TLC: 3 states).
+#[test]
+fn a_let_instance_that_is_not_used_does_not_need_the_value_it_reads() {
+    assert_value(
+        "UnusedValue",
+        "F(d) == LET b == (LET J == INSTANCE UnusedMid WITH c <- d IN J!G(x)) IN\n\
+         \x20       LET e == (LET K == INSTANCE PathLeaf WITH c <- b + x IN K!Val(0)) IN 1\n\
+         Next == x < 2 /\\ x' = x + 1\nInv == F({1}) = 1",
+        &[
+            (
+                "UnusedMid",
+                "EXTENDS Naturals\nCONSTANT c\nN == INSTANCE PathLeaf WITH c <- c\n\
+                 G(d) == N!Hp(N!Val)",
+            ),
+            LEAF,
+        ],
+        3,
+    );
+}
+
+/// A `LET` value of `x'` that a `LET` instance reads waits for the step to assign `x`
+/// (TLC: 3 states).
+#[test]
+fn a_let_instance_reads_a_next_value_assigned_later() {
+    assert_states(
+        "NextValue",
+        "EXTENDS Naturals\nVARIABLE x\n\
+         G(b) == x' = x + 1 /\\ LET K == INSTANCE PathLeaf WITH c <- b IN K!Val(0) < 3\n\
+         Init == x = 0\nNext == G(x')",
+        &[LEAF],
+        BEHAVIOR,
+        3,
+    );
+}
+
+/// The cfg's `Base <- D` is not the parameter `D` of an instance (TLC: `Inv` holds).
+#[test]
+fn an_override_is_not_captured_by_a_parameter_of_an_instance() {
+    let root = "EXTENDS Naturals\nVARIABLE x\nBase == 1\n\
+                J(D) == INSTANCE PathLeaf WITH c <- D + Base\n\
+                G(k) == LET L(D) == INSTANCE PathLeaf WITH c <- D + Base IN L(k)!Val(0)\n\
+                Init == x = 1\nNext == x < 3 /\\ x' = x + 1\n\
+                Inv == J(x)!Val(0) = x + 7 /\\ G(x) = x + 7\nD == 7";
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv\nCONSTANT Base <- D");
+    assert_states("OverrideInstance", root, &[LEAF], &cfg, 3);
+}
+
+/// The parameter of a temporal operator, and the variable of a quantifier around a temporal
+/// formula, are read by an instance that a `LET` inside declares (exit codes from TLC).
+#[test]
+fn a_property_reads_the_names_that_a_let_instance_reads() {
+    let act = (
+        "PropertyAct",
+        "EXTENDS Naturals\nVARIABLE w\nCONSTANT c\nNxt == w' = w + c\nSp == [][Nxt]_w\n\
+         Below == w < c\nReached == <>(w > 2 + c)",
+    );
+    let read = "LET J == INSTANCE PropertyAct WITH w <- x, c <- k IN";
+    let cases = [
+        ("R(k)", "J!Sp", "R(1)", OK),
+        ("R(k)", "J!Sp", "R(2)", ACTION_VIOLATED),
+        ("R(k)", "[][J!Nxt]_x", "R(1)", OK),
+        ("R(k)", "[][J!Nxt]_x", "R(2)", ACTION_VIOLATED),
+        ("R(k)", "[]J!Below", "R(5)", OK),
+        ("R(k)", "[]J!Below", "R(3)", VIOLATED),
+        ("R(k)", "J!Reached", "R(1)", OK),
+        ("R(k)", "J!Reached", "R(2)", ACTION_VIOLATED),
+        ("R(k)", "<>J!Below", "\\A k \\in {1, 5} : R(k)", OK),
+        (
+            "R(k)",
+            "<>[]J!Below",
+            "\\A k \\in {1, 5} : R(k)",
+            ACTION_VIOLATED,
+        ),
+    ];
+    for (index, (operator, formula, property, expected)) in cases.iter().enumerate() {
+        let root = format!(
+            "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nNext == x < 4 /\\ x' = x + 1\n\
+             Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\n{operator} == {read} {formula}\n\
+             Property == {property}"
+        );
+        for engine in ["walker", "inference"] {
+            let (code, output) = run(
+                &format!("PropertyRead{index}"),
+                engine,
+                &root,
+                &[act],
+                "SPECIFICATION Spec\nPROPERTY Property",
+            );
+            assert_eq!(code, Some(*expected), "{formula} {property}\n{output}");
+        }
+    }
+}
+
+/// The names an instance of a `LET` reads are followed through an instance nested in it that
+/// reads them in its `WITH` (TLC: 3 states).
+#[test]
+fn a_nested_let_instance_reads_a_parameter_beside_an_operator_parameter() {
+    assert_value(
+        "NestedRead",
+        "G(F(_), b) == LET K(q) == INSTANCE NestedReadMid WITH\n\
+         \x20               c <- (LET J == INSTANCE PathLeaf WITH c <- b IN J!Val(1)) IN K(x)!Hq(1)\n\
+         Next == x < 2 /\\ x' = x + 1\nInv == G(LAMBDA d : 1, x) = x + 2",
+        &[
+            (
+                "NestedReadMid",
+                "EXTENDS Naturals\nCONSTANT c\n\
+                 Hq(q) == LET J == INSTANCE PathLeaf WITH c <- c IN J!Val(q)",
+            ),
+            LEAF,
+        ],
+        3,
     );
 }

@@ -607,8 +607,13 @@ fn walk_inner(
             }
             if is_read_by_instance(name, body)
                 && !super::ast_utils::is_operator_reference(binding, env, ctx.defs)
-                && let Ok(value) = eval(binding, env, ctx.defs)
             {
+                let value = match eval(binding, env, ctx.defs) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return walk_unevaluated(name, (binding, error), body, cont, env, ctx, run);
+                    }
+                };
                 if !super::ast_utils::let_reaches_primed(name, binding, body, ctx.defs) {
                     return walk_with_value(name, value, body, cont, env, ctx, run);
                 }
@@ -644,6 +649,38 @@ fn walk_with_value(
     let shadowed = env.insert(name.clone(), value);
     run.journal.push((name.clone(), shadowed));
     let walked = walk(body, cont, env, ctx, run);
+    let (name, previous) = run.journal.pop().expect("journal balanced");
+    restore(env, &name, previous);
+    walked
+}
+
+/// The `body` of a `LET` walked with `name` replaced by its `binding`, which raised `error`,
+/// and with what an instance a `LET` declares reads as `name` as
+/// [`super::core::with_unevaluated`] gives it.
+fn walk_unevaluated(
+    name: &Arc<str>,
+    (binding, error): (&Expr, EvalError),
+    body: &Expr,
+    cont: &Cont<'_>,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<()> {
+    let shadowed = env.remove(name);
+    run.journal.push((name.clone(), shadowed));
+    let walked = super::core::with_unevaluated(name, binding, error, ctx.defs, |defs| {
+        let ctx = WalkCtx {
+            vars: ctx.vars,
+            state_keys: ctx.state_keys,
+            defs,
+            phase: ctx.phase,
+            require_total: ctx.require_total,
+            partial_successors: ctx.partial_successors,
+            side_effects: ctx.side_effects.clone(),
+        };
+        let bound = substitute_expr(body, &[(name.clone(), binding.clone())]);
+        walk(&bound, cont, env, &ctx, run)
+    });
     let (name, previous) = run.journal.pop().expect("journal balanced");
     restore(env, &name, previous);
     walked

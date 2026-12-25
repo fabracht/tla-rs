@@ -86,6 +86,7 @@ pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::copy_let_instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::global_state::definitions_of_instances;
+pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
     evaluate_trace_at, loaded_instances, loads_tlcext, track_trace, with_state_vars,
 };

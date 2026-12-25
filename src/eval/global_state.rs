@@ -375,9 +375,6 @@ pub(crate) fn with_deferred_errors<T>(
 
 /// The error held under `name` by an enclosing [`with_deferred_errors`].
 pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
-    if !name.contains(DEFERRED_ERROR_MARK) {
-        return None;
-    }
     DEFERRED_ERRORS.with(|errors| {
         errors
             .borrow()
@@ -500,6 +497,13 @@ pub(crate) fn copy_let_instance(
     }
     add_copy(alias, copy, resolved, parameterized);
     INSTANCES_BEING_COPIED.with(|copies| copies.borrow_mut().remove(copy));
+}
+
+/// Whether the instance `alias` is one of the run. Those of a property that is rewritten
+/// before the run are not.
+pub(crate) fn is_instance_of_run(alias: &str) -> bool {
+    RESOLVED_INSTANCES.with(|instances| instances.borrow().contains_key(alias))
+        || PARAMETERIZED_INSTANCES.with(|instances| instances.borrow().contains_key(alias))
 }
 
 fn add_copy(
