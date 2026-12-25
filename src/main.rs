@@ -206,12 +206,35 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
             format_eval_error(&error.error)
         )),
         CheckResult::PostconditionFailure(failure, _) => Some(failure.describe()),
-        _ => None,
+        CheckResult::InitError(error)
+        | CheckResult::NextError(error, ..)
+        | CheckResult::SuccessorError(_, error, ..)
+        | CheckResult::InvariantError(error, ..) => {
+            Some(format!("error: {}", format_eval_error(error)))
+        }
+        CheckResult::PrepareError(error) => Some(format!("error: {}", error.describe(spec))),
+        CheckResult::NoInitialStates => Some("error: no initial states found".to_string()),
+        CheckResult::Ok(_)
+        | CheckResult::MaxStatesExceeded { .. }
+        | CheckResult::MaxDepthExceeded { .. }
+        | CheckResult::MaxTimeExceeded(_) => None,
     };
-    let postcondition =
-        extract_stats(result).and_then(|stats| stats.postcondition_failure.as_ref());
+    let stats = extract_stats(result);
+    let counted = stats.into_iter().flat_map(|stats| {
+        let invariants = stats.violations_by_invariant.iter().map(|(name, count)| {
+            let name = name.as_deref().unwrap_or("(unnamed)");
+            format!("Invariant {name} is violated {count} time(s)")
+        });
+        let properties = stats
+            .violations_by_property
+            .iter()
+            .map(|(name, count)| format!("Property {name} is violated {count} time(s)"));
+        invariants.chain(properties)
+    });
+    let postcondition = stats.and_then(|stats| stats.postcondition_failure.as_ref());
     violation
         .into_iter()
+        .chain(counted)
         .chain(postcondition.map(PostconditionFailure::describe))
         .collect()
 }
@@ -232,6 +255,10 @@ fn run_sweep(
     println!();
 
     let mut results: Vec<(String, CheckResult)> = Vec::new();
+    let mut spec = spec.clone();
+    spec.constant_substitutions
+        .retain(|(name, _)| name.as_ref() != sweep_name);
+    let spec = &spec;
 
     for val in sweep_values {
         let label = format_value_short(val);
@@ -253,7 +280,7 @@ fn run_sweep(
                 stats.states_explored, stats.transitions, stats.elapsed_secs
             );
         } else {
-            println!("    error (see below)");
+            println!("    error");
         }
 
         results.push((label, result));
@@ -321,20 +348,18 @@ fn run_sweep(
                 }
             }
             println!();
-
-            let failures = sweep_failures(result, spec);
-            for failure in &failures {
-                println!("  {failure}");
-            }
-            if stats.violation_count > 0 || !failures.is_empty() {
-                any_error = true;
-            }
+            any_error |= stats.violation_count > 0;
         } else {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", "ERROR", w = col_width);
             println!();
             any_error = true;
         }
+        let failures = sweep_failures(result, spec);
+        for failure in &failures {
+            println!("  {failure}");
+        }
+        any_error |= !failures.is_empty();
     }
 
     println!();
