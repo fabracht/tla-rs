@@ -1274,7 +1274,6 @@ fn nested_capturing(module: &Spec, name: &str) -> Vec<Arc<str>> {
 struct ModuleView<'a> {
     root: &'a Spec,
     root_name: Option<Arc<str>>,
-    spec_path: Option<&'a std::path::Path>,
     #[cfg(not(target_arch = "wasm32"))]
     modules: Option<crate::modules::SpecModules>,
 }
@@ -1288,7 +1287,6 @@ impl<'a> ModuleView<'a> {
         Self {
             root,
             root_name,
-            spec_path,
             #[cfg(not(target_arch = "wasm32"))]
             modules: spec_path.map(|path| crate::modules::SpecModules::new(root, path)),
         }
@@ -1327,15 +1325,15 @@ impl<'a> ModuleView<'a> {
     }
 
     /// The module holding the definition of `name` the root module sees.
-    fn root_home(&self, name: &str) -> Option<Arc<str>> {
+    fn root_home(&mut self, name: &str) -> Option<Arc<str>> {
         if self.root.definitions.contains_key(name) {
             return self.root_name.clone();
         }
-        match self.spec_path {
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(spec_path) => crate::modules::definition_home(self.root, name, spec_path),
-            _ => None,
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(modules), Some(root_name)) = (&mut self.modules, &self.root_name) {
+            return modules.home_seen_by_root(self.root, root_name, name);
         }
+        None
     }
 
     /// Whether one of `modules` sees a definition of `name` other than the one the
@@ -1403,7 +1401,7 @@ impl<'a> ModuleView<'a> {
         }
     }
 
-    fn sees_from_root(&self, name: &str, home: Option<&Arc<str>>) -> bool {
+    fn sees_from_root(&mut self, name: &str, home: Option<&Arc<str>>) -> bool {
         !self.root.constants.iter().any(|c| c.as_ref() == name)
             && self.root_home(name).as_ref() == home
     }

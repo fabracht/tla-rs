@@ -1471,22 +1471,6 @@ fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
     }
 }
 
-/// The module whose definition of `name` the module `spec` sees through the
-/// modules it extends and instances without a name, transitively, as
-/// [`merge_extended_declarations`] merges them: a module's own definition wins
-/// over the ones it brings in, and a later module over an earlier one, without
-/// what those modules declare `LOCAL`. `None` when `spec` sees none.
-pub fn definition_home(spec: &Spec, name: &str, spec_path: &Path) -> Option<Arc<str>> {
-    let mut registry = ModuleRegistry::new();
-    home_among(
-        &imported_modules(&spec.extends, &spec.instances),
-        name,
-        spec_path,
-        &mut registry,
-        &mut Vec::new(),
-    )
-}
-
 /// `spec` naming each module that it, read from `spec_path`, sees nested in
 /// one it extends by its path, as the merge of its declarations does.
 pub fn link_nested_modules(mut spec: Spec, spec_path: &Path) -> Spec {
@@ -1514,6 +1498,14 @@ pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> boo
         pending.extend(loaded.extends.iter().cloned());
     }
     false
+}
+
+/// Where a definition that a module gets from others is held, and the module that SANY
+/// says it is originally defined in: the one that writes it, or the last to substitute
+/// something in it.
+struct HeldDefinition {
+    holder: Arc<str>,
+    origin: Arc<str>,
 }
 
 /// The modules of the spec whose root module is `spec`: those it extends and
@@ -1612,22 +1604,101 @@ impl SpecModules {
             .map(|(params, _)| params.len())
     }
 
+    /// Whether `module` has no constants or variables, not even through the modules it
+    /// extends: an `INSTANCE` of it then substitutes nothing.
+    fn is_parameter_free(&mut self, module: &str) -> bool {
+        let declared = self
+            .registry
+            .exported_names(&Arc::from(module), &self.spec_path);
+        declared.constants.is_empty() && declared.variables.is_empty()
+    }
+
     /// The module holding the definition of `name` that `module` sees: `module`
-    /// itself when it defines `name`, else the one it extends or instances without
-    /// a name, as [`definition_home`] finds it for the root.
+    /// itself when it defines `name` or has a copy of its own, else the one it extends
+    /// or instances without a name.
     pub(crate) fn home_seen_by(&mut self, module: &str, name: &str) -> Option<Arc<str>> {
         let loaded = self.load(module)?;
         if loaded.definitions.contains_key(name) {
             return Some(Arc::from(module));
         }
-        let imported = imported_modules(&loaded.extends, &loaded.instances);
-        home_among(
-            &imported,
-            name,
-            &self.spec_path,
-            &mut self.registry,
-            &mut vec![Arc::from(module)],
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        let visiting = &mut vec![Arc::from(module)];
+        Some(
+            self.imported_home(&Arc::from(module), &extends, &instances, name, visiting)?
+                .holder,
         )
+    }
+
+    /// [`Self::home_seen_by`] for the root module `root`, named `root_name`.
+    pub(crate) fn home_seen_by_root(
+        &mut self,
+        root: &Spec,
+        root_name: &Arc<str>,
+        name: &str,
+    ) -> Option<Arc<str>> {
+        let visiting = &mut vec![root_name.clone()];
+        Some(
+            self.imported_home(root_name, &root.extends, &root.instances, name, visiting)?
+                .holder,
+        )
+    }
+
+    /// The definition of `name` that `module` gets from those it extends and instances
+    /// without a name. As in SANY, `module` holds a copy of its own when the `INSTANCE` is
+    /// `LOCAL`, or when both the instanced module and the one the definition comes from
+    /// have constants or variables; else it shares the definition.
+    fn imported_home(
+        &mut self,
+        module: &Arc<str>,
+        extends: &[Arc<str>],
+        instances: &[InstanceDecl],
+        name: &str,
+        visiting: &mut Vec<Arc<str>>,
+    ) -> Option<HeldDefinition> {
+        let shared = extends.iter().map(|module| (module, None));
+        let instanced = instances
+            .iter()
+            .filter(|inst| inst.alias.is_none())
+            .map(|inst| (&inst.module_name, Some(inst.local)));
+        let mut home = None;
+        for (imported, instance) in shared.chain(instanced) {
+            if visiting.contains(imported) {
+                continue;
+            }
+            let Some(loaded) = self.load(imported) else {
+                continue;
+            };
+            let found = if loaded.definitions.contains_key(name) {
+                (!loaded.defines_local(name)).then(|| HeldDefinition {
+                    holder: imported.clone(),
+                    origin: imported.clone(),
+                })
+            } else {
+                let (extends, instances) = (loaded.extends.clone(), public_instances(loaded));
+                visiting.push(imported.clone());
+                let found = self.imported_home(imported, &extends, &instances, name, visiting);
+                visiting.pop();
+                found
+            };
+            let Some(found) = found else {
+                continue;
+            };
+            let is_substituted = instance.is_some()
+                && !self.is_parameter_free(imported)
+                && !self.is_parameter_free(&found.origin);
+            home = Some(match (is_substituted, instance) {
+                (true, _) => HeldDefinition {
+                    holder: module.clone(),
+                    origin: module.clone(),
+                },
+                (false, Some(true)) => HeldDefinition {
+                    holder: module.clone(),
+                    ..found
+                },
+                _ => found,
+            });
+        }
+        home
     }
 
     /// The modules other than the root whose uses of `name` refer to its
@@ -1709,13 +1780,13 @@ impl SpecModules {
         name: &str,
         visiting: &mut Vec<Arc<str>>,
     ) -> Vec<Option<Arc<str>>> {
-        let shared = extends.iter().map(|module| (module, None));
+        let shared = extends.iter().map(|module| (module, false));
         let instanced = instances
             .iter()
             .filter(|inst| inst.alias.is_none())
-            .map(|inst| (&inst.module_name, Some(!inst.substitutions.is_empty())));
+            .map(|inst| (&inst.module_name, true));
         let mut chain = Vec::new();
-        for (imported, substituted) in shared.chain(instanced) {
+        for (imported, is_instanced) in shared.chain(instanced) {
             if visiting.contains(imported) {
                 continue;
             }
@@ -1728,9 +1799,6 @@ impl SpecModules {
                 let Some(loaded) = self.load(imported) else {
                     continue;
                 };
-                let copied = substituted.is_some_and(|substituted| {
-                    substituted || !loaded.constants.is_empty() || !loaded.vars.is_empty()
-                });
                 let defines = loaded.definitions.contains_key(name) && !loaded.defines_local(name);
                 let declares = loaded.constants.iter().any(|c| c.as_ref() == name);
                 let (next_extends, next_instances) =
@@ -1751,7 +1819,10 @@ impl SpecModules {
                         reached
                     }
                 };
-                if copied && !reached.is_empty() {
+                let is_copied = is_instanced
+                    && !self.is_parameter_free(imported)
+                    && matches!(reached.first(), Some(Some(origin)) if !self.is_parameter_free(origin));
+                if is_copied {
                     std::iter::once(Some(Arc::from(module)))
                         .chain(reached)
                         .collect()
@@ -1893,39 +1964,6 @@ fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc
 fn public_instances(module: &Spec) -> Vec<InstanceDecl> {
     let is_public = |inst: &&InstanceDecl| !inst.local;
     module.instances.iter().filter(is_public).cloned().collect()
-}
-
-/// The module among `modules`, or among those they import and show, whose
-/// definition of `name` a module importing them sees.
-fn home_among(
-    modules: &[Arc<str>],
-    name: &str,
-    spec_path: &Path,
-    registry: &mut ModuleRegistry,
-    visiting: &mut Vec<Arc<str>>,
-) -> Option<Arc<str>> {
-    let mut home = None;
-    for module in modules {
-        if visiting.contains(module) {
-            continue;
-        }
-        let Ok(loaded) = registry.load(module, spec_path) else {
-            continue;
-        };
-        if loaded.definitions.contains_key(name) {
-            if !loaded.defines_local(name) {
-                home = Some(module.clone());
-            }
-            continue;
-        }
-        let imported = imported_modules(&loaded.extends, &public_instances(loaded));
-        visiting.push(module.clone());
-        if let Some(found) = home_among(&imported, name, spec_path, registry, visiting) {
-            home = Some(found);
-        }
-        visiting.pop();
-    }
-    home
 }
 
 #[derive(Default)]
