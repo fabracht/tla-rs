@@ -1106,3 +1106,41 @@ fn a_nested_let_instance_reads_a_parameter_beside_an_operator_parameter() {
         3,
     );
 }
+
+/// The `WITH` of a `LET` instance calls an operator parameter that the caller got as a
+/// parameter of its own (TLC: 2 states).
+#[test]
+fn a_let_instance_calls_an_operator_passed_through_two_calls() {
+    assert_value(
+        "PassedTwice",
+        "K(G(_), c) == LET J == INSTANCE PathLeaf WITH c <- G(c) IN J!Val(c)\n\
+         Ac(F(_), c) == K(F, c)\nNext == x < 1 /\\ x' = Ac(LAMBDA c : c, 0) + 1\n\
+         Inv == Ac(LAMBDA c : c + 1, x) = 2 * x + 1",
+        &[LEAF],
+        2,
+    );
+}
+
+/// The value of a `LET` in an action of an instance is an operator without parameters that its
+/// module extends, which the `WITH` of a `LET` instance reads (TLC: 2 states).
+#[test]
+fn a_let_instance_in_an_action_reads_a_definition_its_module_extends() {
+    assert_states(
+        "ActionDefinition",
+        "EXTENDS Naturals\nVARIABLE x\nR == INSTANCE DefinitionMid\nSpec == R!Sp",
+        &[
+            ("DefinitionLow", "q == 1"),
+            (
+                "DefinitionMid",
+                "EXTENDS Naturals, DefinitionLow\nVARIABLE x\n\
+                 Ac(G(_), c) == \\E p \\in {G(c)} : x' = p\n\
+                 Nx == LET p == q IN\n\
+                 \x20     Ac(LAMBDA c : c, LET J == INSTANCE PathLeaf WITH c <- p IN J!Val(1))\n\
+                 Sp == x = 0 /\\ [][Nx]_x",
+            ),
+            LEAF,
+        ],
+        "SPECIFICATION Spec",
+        2,
+    );
+}

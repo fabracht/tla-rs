@@ -605,9 +605,7 @@ fn walk_inner(
                 let bound = Expr::Let(name.clone(), Box::new(operator), body.clone());
                 return walk(&bound, cont, env, ctx, run);
             }
-            if is_read_by_instance(name, body)
-                && !super::ast_utils::is_operator_reference(binding, env, ctx.defs)
-            {
+            if is_read_by_instance(name, body) {
                 let value = match eval(binding, env, ctx.defs) {
                     Ok(value) => value,
                     Err(error) => {

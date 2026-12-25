@@ -2307,6 +2307,15 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 }
             }
             let binding = substitute_expr(binding, subs);
+            if matches!(binding, Expr::Lambda(_, _))
+                && is_read_by_instance(var, body)
+                && uses_let_instance(body)
+            {
+                let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
+                if !mentions(&binding, &nvar) {
+                    return Expr::Let(nvar, Box::new(let_binding(&binding)), Box::new(nbody));
+                }
+            }
             if matches!(binding, Expr::Lambda(_, _)) {
                 let mut with_operator = filtered_subs;
                 with_operator.push((var.clone(), binding));
