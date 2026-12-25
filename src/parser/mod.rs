@@ -157,16 +157,33 @@ pub fn parse_module(
     symbols: &BTreeSet<Arc<str>>,
     selections: &BTreeSet<crate::ast::Selection>,
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
+    let (mut spec, warnings) = parse_as_written(input, overrides, symbols, selections)?;
+    crate::primed_bindings::substitute_in_spec(&mut spec);
+    Ok((spec, warnings))
+}
+
+/// The declarations and definitions of the module `input`, not to be checked: the `LET`
+/// names that its operators prime are not replaced.
+pub(crate) fn parse_declarations(input: &str) -> Result<Spec> {
+    let none = OperatorOverrides::default();
+    parse_as_written(input, &none, &BTreeSet::new(), &BTreeSet::new()).map(|(spec, _)| spec)
+}
+
+fn parse_as_written(
+    input: &str,
+    overrides: &OperatorOverrides,
+    symbols: &BTreeSet<Arc<str>>,
+    selections: &BTreeSet<crate::ast::Selection>,
+) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
     parser.user_infix_ops.extend(symbols.iter().cloned());
     parser.requested_selections = selections.clone();
-    let mut spec = parser.parse_spec()?;
+    let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
     if let Some(unclosed) = parser.unclosed_module.take() {
         return Err(parser.first_definition_error.take().unwrap_or(unclosed));
     }
-    crate::primed_bindings::substitute_in_spec(&mut spec);
     Ok((spec, warnings))
 }
 

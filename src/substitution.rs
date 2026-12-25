@@ -109,7 +109,7 @@ fn is_exchangeable(name: &str) -> bool {
 /// is what the scope holds.
 fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
     BINDERS.with(|cell| match &*cell.borrow() {
-        Binders::Kept => None,
+        Binders::Kept => crate::primed_bindings::names_avoiding_capture(names),
         Binders::Distinct(level) => Some(
             names
                 .iter()
@@ -151,7 +151,7 @@ fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -
         Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
     };
     BINDERS.with(enter);
-    let result = body();
+    let result = crate::primed_bindings::inside_names(names, new, body);
     BINDERS.with(leave);
     result
 }
@@ -233,6 +233,11 @@ pub(crate) fn with_written_binders(expr: &Expr, is_defined: &dyn Fn(&Arc<str>) -
 /// definition uses is known to be the later operator and not one outside the `LET`.
 const FORWARD: &str = "$rec";
 
+/// Whether `name` is that of a `LET` operator that is used before it is defined.
+pub(crate) fn is_forward(name: &str) -> bool {
+    name.contains(FORWARD)
+}
+
 /// The definitions of a `LET` with a new name for each operator of `recursive` when one is
 /// used before it is defined; `id` tells the `LET`s of a module apart.
 pub(crate) fn naming_forward_uses(
@@ -300,15 +305,7 @@ fn substitute_let_operator(
 ) -> Expr {
     if let Some((_, new)) = defined.iter().find(|(old, _)| old == name) {
         let later: Vec<_> = defined.iter().filter(|(o, _)| o != name).cloned().collect();
-        return Expr::Let(
-            new.clone(),
-            Box::new(substitute_expr(binding, subs)),
-            Box::new(crate::primed_bindings::inside_operator(
-                new,
-                binding,
-                || substitute_let_body(body, subs, &later),
-            )),
-        );
+        return let_operator((name, binding, body), new, subs, &later);
     }
     let names = defined_with(name, body);
     let visible: Vec<(Arc<str>, Expr)> = subs
@@ -336,17 +333,83 @@ fn substitute_let_operator(
     let later: Vec<_> = names.iter().cloned().zip(new.iter().cloned()).collect();
     with_bound(&names, || {
         inside_binders(&names, &new, || {
-            Expr::Let(
-                new[0].clone(),
-                Box::new(substitute_expr(binding, &inner)),
-                Box::new(crate::primed_bindings::inside_operator(
-                    &new[0],
-                    binding,
-                    || substitute_let_body(body, &inner, &later[1..]),
-                )),
-            )
+            let_operator((name, binding, body), &new[0], &inner, &later[1..])
         })
     })
+}
+
+/// `LET new_name == binding IN body`, the operator written as `name`, with `subs` applied
+/// to `binding` and `body`; `defined` as in [`substitute_let_operator`].
+fn let_operator(
+    (name, binding, body): (&Arc<str>, &Expr, &Expr),
+    new_name: &Arc<str>,
+    subs: &[(Arc<str>, Expr)],
+    defined: &[(Arc<str>, Arc<str>)],
+) -> Expr {
+    let new_binding = match substitute_expr(binding, subs) {
+        Expr::Let(params, arguments, operand) if name.as_ref() == PRIMED => {
+            let operand = crate::primed_bindings::primed_operand(*operand);
+            Expr::Let(params, arguments, Box::new(operand))
+        }
+        other => other,
+    };
+    let definition = crate::primed_bindings::LetDefinition {
+        name,
+        binding,
+        body,
+        new_binding: &new_binding,
+    };
+    let new_body = crate::primed_bindings::inside_operator(&definition, new_name, || {
+        substitute_let_body(body, subs, defined)
+    });
+    Expr::Let(new_name.clone(), Box::new(new_binding), Box::new(new_body))
+}
+
+/// `LET name == binding IN body`, `name` a value, copied while names are replaced in what
+/// is primed; `body` alone when every use of `name` is.
+fn copy_let_value(
+    (name, binding, body): (&Arc<str>, &Expr, &Expr),
+    subs: &[(Arc<str>, Expr)],
+) -> Expr {
+    let names = std::slice::from_ref(name);
+    let visible: Vec<_> = subs.iter().filter(|(p, _)| p != name).cloned().collect();
+    let is_recursive = matches!(binding, Expr::FnDef(..)) && mentions(binding, name);
+    let new = match is_recursive {
+        true => names_for(names, &[binding, body]),
+        false => None,
+    };
+    let new_binding = match &new {
+        Some(new) => {
+            let inner = with_names(&visible, names, new);
+            inside_binders(names, new, || substitute_expr(binding, &inner))
+        }
+        None => substitute_expr(binding, subs),
+    };
+    let definition = crate::primed_bindings::LetDefinition {
+        name,
+        binding,
+        body,
+        new_binding: &new_binding,
+    };
+    if matches!(new_binding, Expr::Lambda(..)) {
+        let operator = (name.clone(), new_binding.clone());
+        let subs: Vec<_> = visible.into_iter().chain([operator]).collect();
+        return crate::primed_bindings::inside_operator(&definition, name, || {
+            substitute_expr(body, &subs)
+        });
+    }
+    let new = new.and_then(|new| new.into_iter().next());
+    let (name, new_body, is_replaced) =
+        crate::primed_bindings::inside_value(&definition, new, |new| {
+            substitute_expr(
+                body,
+                &with_names(&visible, names, std::slice::from_ref(new)),
+            )
+        });
+    if is_replaced && !mentions(&new_body, &name) {
+        return new_body;
+    }
+    Expr::Let(name, Box::new(new_binding), Box::new(new_body))
 }
 
 /// `body` of a `LET` with `subs` applied; `defined` as in [`substitute_let_operator`].
@@ -898,7 +961,7 @@ impl InstanceAbstraction {
 }
 
 /// The name [`primed_application`] binds its operator to.
-const PRIMED: &str = "$primed";
+pub(crate) const PRIMED: &str = "$primed";
 
 /// How `name'` is shown in a message, where `name` is defined by `body`: the
 /// operator call [`primed_application`] binds to its internal name, or `name`.
@@ -1325,20 +1388,14 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 }
 
 /// The argument at `index` of a call of `operator` with `subs` applied, and what
-/// [`crate::primed_bindings`] puts there when the operator primes it.
+/// [`crate::primed_bindings`] puts for the names in it when the operator primes it.
 fn substitute_argument(
     operator: &Arc<str>,
     index: usize,
     argument: &Expr,
     subs: &[(Arc<str>, Expr)],
 ) -> Expr {
-    match crate::primed_bindings::primed_substitution(operator, index) {
-        Some(primed) => {
-            let subs: Vec<_> = subs.iter().cloned().chain([primed]).collect();
-            substitute_expr(argument, &subs)
-        }
-        None => substitute_expr(argument, subs),
-    }
+    crate::primed_bindings::primed_argument(operator, index, substitute_expr(argument, subs))
 }
 
 fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
@@ -1551,7 +1608,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 Some(Expr::Lambda(params, body)) if params.len() == args.len() => {
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip(args).collect();
-                    substitute_expr(body, &bindings)
+                    crate::primed_bindings::suspended(|| substitute_expr(body, &bindings))
                 }
                 _ => Expr::FnCall(name.clone(), args),
             }
@@ -1620,7 +1677,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 Some(Expr::Lambda(params, body)) if params.len() == 2 => {
                     let bindings: Vec<(Arc<str>, Expr)> =
                         params.iter().cloned().zip([l, r]).collect();
-                    substitute_expr(body, &bindings)
+                    crate::primed_bindings::suspended(|| substitute_expr(body, &bindings))
                 }
                 _ => Expr::CustomOp(name.clone(), Box::new(l), Box::new(r)),
             }
@@ -1714,6 +1771,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             if crate::eval::parameterized_let_op(binding).is_some() {
                 return substitute_let_operator((var, binding, body), subs, &[]);
             }
+            if crate::primed_bindings::is_replacing() {
+                return copy_let_value((var, binding, body), subs);
+            }
             let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
             if matches!(**binding, Expr::FnDef(..)) {
                 let inside = Expr::TupleLit(vec![(**binding).clone(), (**body).clone()]);
@@ -1732,9 +1792,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                     substitute_expr(body, &with_operator)
                 });
             }
-            let (nvar, nbody) = crate::primed_bindings::inside_value(var, &binding, || {
-                substitute_bound(var, body, &filtered_subs)
-            });
+            let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             if matches!(binding, Expr::FnDef(..)) && mentions(&binding, &nvar) {
                 let fresh = fresh_name(&nvar, |candidate| {
                     mentions(&binding, candidate) || mentions(&nbody, candidate)
@@ -1742,8 +1800,6 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 let nbody = substitute_expr(&nbody, &[(nvar, Expr::Var(fresh.clone()))]);
                 return Expr::Let(fresh, Box::new(binding), Box::new(nbody));
             }
-            let (nvar, nbody) =
-                crate::primed_bindings::with_primed_arguments(nvar, &binding, nbody);
             Expr::Let(nvar, Box::new(binding), Box::new(nbody))
         }
         Expr::Case(branches) => Expr::Case(
@@ -1753,14 +1809,35 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 .collect(),
         ),
 
+        Expr::Unchanged(vars) if crate::primed_bindings::is_replacing() => {
+            let values: Vec<_> = vars
+                .iter()
+                .filter_map(|name| {
+                    let new_name = match subs.iter().find(|(old, _)| old == name) {
+                        Some((_, Expr::Var(new))) => new,
+                        _ => name,
+                    };
+                    Some((
+                        name.clone(),
+                        crate::primed_bindings::primed_value(new_name)?,
+                    ))
+                })
+                .chain(subs.iter().cloned())
+                .collect();
+            substitute_unchanged(vars, &values)
+        }
         Expr::Unchanged(vars) => substitute_unchanged(vars, subs),
         Expr::Prime(var) => {
-            for (param, replacement) in subs {
-                if param == var {
-                    return prime_distribute(replacement, &[]);
-                }
+            let replacement = subs.iter().find(|(param, _)| param == var).map(|(_, r)| r);
+            let name = match replacement {
+                Some(Expr::Var(name)) => name,
+                Some(other) => return prime_distribute(other, &[]),
+                None => var,
+            };
+            match crate::primed_bindings::primed_value(name) {
+                Some(value) => prime_distribute(&value, &[]),
+                None => Expr::Prime(name.clone()),
             }
-            Expr::Prime(var.clone())
         }
 
         Expr::Always(e) => Expr::Always(Box::new(substitute_expr(e, subs))),

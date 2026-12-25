@@ -778,7 +778,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
-    let root = crate::parser::parse(source)
+    let root = crate::parser::parse_declarations(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
     let root = match spec_path {

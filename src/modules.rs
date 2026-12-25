@@ -1017,11 +1017,20 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
+    let own_names = named(spec);
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
+    if named(spec) != own_names {
+        crate::primed_bindings::substitute_in_spec(spec);
+    }
     define_unselectable(spec);
-    crate::primed_bindings::substitute_in_spec(spec);
     spec.forget_behavior_without_variables();
     Ok(())
+}
+
+/// How many variables and definitions `spec` has, which only grow when a module it extends
+/// is merged.
+fn named(spec: &Spec) -> (usize, usize) {
+    (spec.vars.len(), spec.definitions.len())
 }
 
 /// Defines each subexpression name the spec uses that does not select one, as
@@ -1077,11 +1086,14 @@ pub fn merge_root_declarations(
     spec_path: &Path,
     warnings: Vec<crate::span::Spanned<String>>,
 ) -> (Vec<crate::span::Spanned<String>>, Result<(), String>) {
+    let own_names = named(spec);
     let (reparse_warnings, merged) =
         sharing_module_parses(|| merge_reparsing(spec, spec_path, spec_path));
     if merged.is_ok() {
+        if named(spec) != own_names {
+            crate::primed_bindings::substitute_in_spec(spec);
+        }
         define_unselectable(spec);
-        crate::primed_bindings::substitute_in_spec(spec);
     }
     let slash_defined = spec.infix_symbols.contains("/");
     let warnings = reparse_warnings

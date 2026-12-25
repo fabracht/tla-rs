@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use super::Definitions;
@@ -308,31 +309,50 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
 }
 
 fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
-    let (depth, inner) = inside_let_chain(expr);
-    match_operator_body(depth, inner, defs).or_else(|| infer_action_name(inner, defs))
+    let called = called_operator(expr, |arities, _, body| {
+        defs.iter()
+            .find(|(_, (params, written))| {
+                arities.contains(&params.len()) && written.as_ref() == body
+            })
+            .map(|(name, _)| name.clone())
+    });
+    called.or_else(|| infer_action_name(let_chain(expr).last()?, defs))
 }
 
-/// The operator of `defs` that the `LET`s of `expr` are a call of, which the parser
-/// writes as one `LET` for each parameter around the operator's body.
-pub(crate) fn called_operator(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
-    let (depth, inner) = inside_let_chain(expr);
-    match_operator_body(depth, inner, defs).filter(|_| depth > 0)
-}
-
-fn inside_let_chain(expr: &Expr) -> (usize, &Expr) {
+/// `expr` and the body of each `LET` that it starts with, the outermost first.
+fn let_chain(expr: &Expr) -> Vec<&Expr> {
+    let mut bodies = vec![expr];
     let mut inner = expr;
-    let mut depth = 0usize;
     while let Expr::Let(_, _, body) = inner {
+        bodies.push(body);
         inner = body;
-        depth += 1;
     }
-    (depth, inner)
+    bodies
 }
 
-fn match_operator_body(depth: usize, inner: &Expr, defs: &Definitions) -> Option<Arc<str>> {
-    defs.iter()
-        .find(|(_, (params, body))| params.len() == depth && body.as_ref() == inner)
-        .map(|(name, _)| name.clone())
+/// The operator that the action `expr` is a call of. The parser writes a call as one `LET`
+/// for each parameter around the operator's body, which can start with `LET`s of its own.
+/// `defined_as` gives an operator with a number of parameters in the range and the body
+/// that is inside so many of these `LET`s. The outermost call with arguments counts, or
+/// else the innermost definition. A disjunction or `\\E` that is not the whole body of an
+/// operator called has none: its parts have names of their own.
+pub(crate) fn called_operator(
+    expr: &Expr,
+    defined_as: impl Fn(RangeInclusive<usize>, usize, &Expr) -> Option<Arc<str>>,
+) -> Option<Arc<str>> {
+    let bodies = let_chain(expr);
+    let last = bodies.len() - 1;
+    if matches!(bodies[last], Expr::Or(..) | Expr::Exists(..)) {
+        return defined_as(1..=last, last, bodies[last]);
+    }
+    let inside = || bodies.iter().enumerate();
+    inside()
+        .find_map(|(depth, body)| defined_as(1..=depth, depth, body))
+        .or_else(|| {
+            inside()
+                .rev()
+                .find_map(|(depth, body)| defined_as(0..=0, depth, body))
+        })
 }
 
 /// `\\E x \\in S : A \\/ B` is `(\\E x \\in S : A) \\/ (\\E x \\in S : B)`. Splitting it
@@ -786,15 +806,7 @@ fn infix_primes(name: &Arc<str>, defs: &Definitions) -> bool {
 /// primes its argument expression, so such an operator is called by substitution:
 /// a value bound to the parameter has lost the expression to prime.
 pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    let followed = RefCell::new(BTreeSet::new());
-    primes_any(body, params, defs, Followable::Calls, &followed)
-}
-
-/// [`primes_parameter`], also through the `LET` names bound to an expression of a
-/// parameter, as in `LET c == a IN Set(c, b)`.
-pub(crate) fn primes_through_lets(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    let followed = RefCell::new(BTreeSet::new());
-    primes_any(body, params, defs, Followable::Lets, &followed)
+    primes_any(body, params, defs, false, &RefCell::new(BTreeSet::new()))
 }
 
 /// [`primes_parameter`] with the instances of the run known: one of `params`
@@ -806,8 +818,7 @@ pub(crate) fn primes_through_lets(body: &Expr, params: &[Arc<str>], defs: &Defin
 /// argument; one that reaches nothing primed is bound to the argument's value
 /// (`I!Has(Cardinality(a), i)` with `Has(n, i) == i <= n`).
 pub(crate) fn reaches_primed(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    let followed = RefCell::new(BTreeSet::new());
-    primes_any(body, params, defs, Followable::Instances, &followed)
+    primes_any(body, params, defs, true, &RefCell::new(BTreeSet::new()))
 }
 
 /// Whether a `LET` binding `name` to `binding` in `body` must be substituted
@@ -876,15 +887,6 @@ enum Followed {
     LetName(usize, Arc<str>),
 }
 
-/// What a parameter is followed through: the operators it is passed to, `LET` names
-/// too, or the operators of instances as well.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Followable {
-    Calls,
-    Lets,
-    Instances,
-}
-
 /// Whether `body` primes one of `params` itself or through the names it passes
 /// them to. `followed` holds the names followed so far for one question: one that
 /// is met again was found to reach nothing, or is being looked at, so each is
@@ -893,7 +895,7 @@ fn primes_any(
     body: &Expr,
     params: &[Arc<str>],
     defs: &Definitions,
-    through: Followable,
+    through_instances: bool,
     followed: &RefCell<BTreeSet<Followed>>,
 ) -> bool {
     let is_param = |name: &Arc<str>| params.contains(name);
@@ -905,7 +907,13 @@ fn primes_any(
     };
     let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
         followed.borrow_mut().insert(name)
-            && primes_any(body, std::slice::from_ref(param), defs, through, followed)
+            && primes_any(
+                body,
+                std::slice::from_ref(param),
+                defs,
+                through_instances,
+                followed,
+            )
     };
     let passes_to_reaching =
         |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
@@ -918,6 +926,24 @@ fn primes_any(
                     )
             })
         };
+    let primes_through_operator = |name: &Arc<str>, let_body: &Expr, operator: Definition| {
+        let place = std::ptr::from_ref(let_body) as usize;
+        params.iter().any(|param| {
+            followed
+                .borrow_mut()
+                .insert(Followed::LetName(place, param.clone()))
+        }) && {
+            let mut with_operator = defs.clone();
+            with_operator.insert(name.clone(), operator);
+            primes_any(
+                let_body,
+                params,
+                &with_operator,
+                through_instances,
+                followed,
+            )
+        }
+    };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
         Expr::Unchanged(names) => names.iter().any(is_param),
@@ -936,7 +962,15 @@ fn primes_any(
             }
             _ => false,
         },
-        Expr::Let(name, binding, let_body) if through >= Followable::Lets => {
+        Expr::Let(name, binding, let_body)
+            if through_instances && parameterized_let_op(binding).is_some() =>
+        {
+            parameterized_let_op(binding).is_some_and(|(op_params, op_body)| {
+                let operator = (op_params, Arc::new(op_body.clone()));
+                primes_through_operator(name, let_body, operator)
+            })
+        }
+        Expr::Let(name, binding, let_body) if through_instances => {
             mentions(binding)
                 && follow(
                     Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
@@ -944,7 +978,7 @@ fn primes_any(
                     let_body,
                 )
         }
-        Expr::QualifiedCall(instance, op, args) if through == Followable::Instances => {
+        Expr::QualifiedCall(instance, op, args) if through_instances => {
             let instance_args = match instance.as_ref() {
                 Expr::FnCall(_, instance_args) => instance_args.as_slice(),
                 _ => &[],
@@ -1068,6 +1102,7 @@ pub(crate) fn names_in(expr: &Expr) -> BTreeSet<Arc<str>> {
 
 /// Whether `expr` uses `name`, as a value, primed or not, as an operator or as the
 /// instance a path starts from. A use of a bound variable of that name counts too.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn uses_name(expr: &Expr, name: &Arc<str>) -> bool {
     let infix = name.strip_prefix('\\');
     refers_through_defs(
@@ -1568,6 +1603,166 @@ pub(crate) fn contains_prime_syntactically(expr: &Expr) -> bool {
             asks_primes: false,
         },
     )
+}
+
+/// Calls `visit` on each of the expressions `expr` is made of, in the order they are
+/// written, and not on what those are made of in turn.
+pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr)) {
+    match expr {
+        Expr::Lit(_)
+        | Expr::Var(_)
+        | Expr::Prime(_)
+        | Expr::Unchanged(_)
+        | Expr::OldValue
+        | Expr::Unbounded(..)
+        | Expr::Unparsed(_)
+        | Expr::Any
+        | Expr::EmptyBag
+        | Expr::JavaTime
+        | Expr::SystemTime => {}
+        Expr::Not(e)
+        | Expr::Neg(e)
+        | Expr::Cardinality(e)
+        | Expr::IsFiniteSet(e)
+        | Expr::Powerset(e)
+        | Expr::BigUnion(e)
+        | Expr::Domain(e)
+        | Expr::Len(e)
+        | Expr::Head(e)
+        | Expr::Tail(e)
+        | Expr::TransitiveClosure(e)
+        | Expr::ReflexiveTransitiveClosure(e)
+        | Expr::SeqSet(e)
+        | Expr::PrintT(e)
+        | Expr::Permutations(e)
+        | Expr::TLCToString(e)
+        | Expr::RandomElement(e)
+        | Expr::TLCGet(e)
+        | Expr::TLCEval(e)
+        | Expr::IsABag(e)
+        | Expr::BagToSet(e)
+        | Expr::SetToBag(e)
+        | Expr::BagUnion(e)
+        | Expr::SubBag(e)
+        | Expr::BagCardinality(e)
+        | Expr::Always(e)
+        | Expr::Eventually(e)
+        | Expr::EnabledOp(e)
+        | Expr::RecordAccess(e, _)
+        | Expr::TupleAccess(e, _)
+        | Expr::ChooseUnbounded(_, e)
+        | Expr::Lambda(_, e)
+        | Expr::LabeledAction(_, e) => visit(e),
+        Expr::And(l, r)
+        | Expr::Or(l, r)
+        | Expr::Implies(l, r)
+        | Expr::Equiv(l, r)
+        | Expr::Eq(l, r)
+        | Expr::Neq(l, r)
+        | Expr::Lt(l, r)
+        | Expr::Le(l, r)
+        | Expr::Gt(l, r)
+        | Expr::Ge(l, r)
+        | Expr::Add(l, r)
+        | Expr::Sub(l, r)
+        | Expr::Mul(l, r)
+        | Expr::Div(l, r)
+        | Expr::Mod(l, r)
+        | Expr::Exp(l, r)
+        | Expr::BitwiseAnd(l, r)
+        | Expr::ActionCompose(l, r)
+        | Expr::In(l, r)
+        | Expr::NotIn(l, r)
+        | Expr::Union(l, r)
+        | Expr::Intersect(l, r)
+        | Expr::SetMinus(l, r)
+        | Expr::Subset(l, r)
+        | Expr::Concat(l, r)
+        | Expr::Append(l, r)
+        | Expr::SetRange(l, r)
+        | Expr::FnApp(l, r)
+        | Expr::FnMerge(l, r)
+        | Expr::SingleFn(l, r)
+        | Expr::FunctionSet(l, r)
+        | Expr::Print(l, r)
+        | Expr::Assert(l, r)
+        | Expr::TLCSet(l, r)
+        | Expr::SortSeq(l, r)
+        | Expr::SelectSeq(l, r)
+        | Expr::BagIn(l, r)
+        | Expr::BagAdd(l, r)
+        | Expr::BagSub(l, r)
+        | Expr::BagOfAll(l, r)
+        | Expr::CopiesIn(l, r)
+        | Expr::SqSubseteq(l, r)
+        | Expr::LeadsTo(l, r)
+        | Expr::CustomOp(_, l, r)
+        | Expr::WeakFairness(l, r)
+        | Expr::StrongFairness(l, r)
+        | Expr::BoxAction(l, r)
+        | Expr::DiamondAction(l, r)
+        | Expr::Let(_, l, r)
+        | Expr::Forall(_, l, r)
+        | Expr::Exists(_, l, r)
+        | Expr::Choose(_, l, r)
+        | Expr::FnDef(_, l, r)
+        | Expr::SetFilter(_, l, r)
+        | Expr::SetMap(_, l, r) => {
+            visit(l);
+            visit(r);
+        }
+        Expr::If(a, b, c) | Expr::SubSeq(a, b, c) => {
+            visit(a);
+            visit(b);
+            visit(c);
+        }
+        Expr::SetEnum(elems)
+        | Expr::TupleLit(elems)
+        | Expr::Cartesian(elems)
+        | Expr::FnCall(_, elems)
+        | Expr::TLCExt(_, elems)
+        | Expr::Community(_, elems) => elems.iter().for_each(visit),
+        Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
+            fields.iter().for_each(|(_, field)| visit(field));
+        }
+        Expr::MatchesTuple(value, _, _, later) => {
+            visit(value);
+            later.iter().for_each(|set| visit(set));
+        }
+        Expr::Except(base, updates) => {
+            visit(base);
+            for (path, value) in updates {
+                path.iter().for_each(&mut *visit);
+                visit(value);
+            }
+        }
+        Expr::QualifiedCall(instance, _, args) => {
+            visit(instance);
+            args.iter().for_each(visit);
+        }
+        Expr::Case(branches) => {
+            for (condition, value) in branches {
+                visit(condition);
+                visit(value);
+            }
+        }
+        Expr::InstanceEnabled(bindings, action) => {
+            bindings.iter().for_each(|(_, value)| visit(value));
+            visit(action);
+        }
+    }
+}
+
+/// The names `expr` itself refers to, as a value or as the operator of a call, without
+/// those in the expressions it is made of.
+pub(crate) fn names_of(expr: &Expr) -> &[Arc<str>] {
+    match expr {
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+            std::slice::from_ref(name)
+        }
+        Expr::Unchanged(names) => names,
+        _ => &[],
+    }
 }
 
 /// Whether `visit` holds for some subexpression of `expr` as written, without

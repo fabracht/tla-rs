@@ -11096,7 +11096,14 @@ fn test_should_error_trailing_module_commented_out() {
 /// stands for, as `ExtendedStepWrapped` does with the operators of a module it extends.
 /// `InfixStepChain` and `ExtendedStepChain` prime it through several such names. In
 /// `ExtendedStepDoubling` each of 22 wrappers names the parameter of the one before
-/// twice, so what is primed must not be written out in full. `InfixSameName` has two
+/// twice, so what is primed must not be written out in full. `ExtendedStepLarge` primes
+/// a sum of 4,096 terms, which must not keep its current value for its size. `InfixStepLong`
+/// has 200 wrappers and takes minutes if each is analysed again for every one around it.
+/// `ExtendedStepFunction` reads the variable through functions, one of them recursive,
+/// that a `LET` or a parameter names, `ExtendedStepLetOperator` through the `LET`
+/// operators of an extended module, and `InfixStepShadowed` primes a parameter whose name
+/// a function has outside. The variable in `InfixStepVariable` is all that an extended
+/// module declares. `InfixSameName` has two
 /// `LET` operators of one name, of which one primes its parameter. In
 /// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
 /// inference engine overflows its stack on mutually recursive actions, with named
@@ -11124,6 +11131,12 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixStepChain", 3),
         ("ExtendedStepChain", 3),
         ("ExtendedStepDoubling", 4),
+        ("ExtendedStepFunction", 2),
+        ("ExtendedStepLarge", 3),
+        ("ExtendedStepLetOperator", 2),
+        ("InfixStepLong", 3),
+        ("InfixStepShadowed", 4),
+        ("InfixStepVariable", 3),
         ("InfixSameName", 3),
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
@@ -11143,6 +11156,36 @@ fn test_should_pass_infix_operator_steps() {
                 "{name} inference={use_inference_engine}: expected {states} distinct states, \
                  got: {result:?}"
             );
+        }
+    }
+}
+
+/// An action whose body starts with a `LET` keeps its name in the trace when the name the
+/// `LET` binds is replaced by what it stands for, instead of taking the one of the
+/// operator called inside. In `NextLetName` the `LET` is around calls in `Next` itself,
+/// which name the steps, on the default engine only. TLC names the same actions.
+#[test]
+fn test_should_violate_let_action_name() {
+    let cases: [(&str, &[&str]); 2] = [
+        ("LetActionName", &["Named", "Infix", "Plain"]),
+        ("NextLetName", &["Up", "Up"]),
+    ];
+    for (name, expected) in cases {
+        let path = format!("test_cases/should_violate/let_action_name/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            if inference && name == "NextLetName" {
+                continue;
+            }
+            let CheckResult::InvariantViolation(counterexample, _) = &result else {
+                panic!("{name} inference={inference}: expected a violation, got: {result:?}");
+            };
+            let actions: Vec<&str> = counterexample
+                .actions
+                .iter()
+                .flatten()
+                .map(|action| action.as_ref())
+                .collect();
+            assert_eq!(actions, expected, "{name} inference={inference}");
         }
     }
 }

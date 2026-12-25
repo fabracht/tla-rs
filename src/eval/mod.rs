@@ -71,13 +71,15 @@ pub use self::state::{
     next_states_with_guards, state_to_env,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
     contains_prime_ref, defines_temporal, evaluation_is_observable, expr_contains, expr_references,
-    format_expr_brief, hides_temporal_operator, mentions, mentions_enabled, names_in,
-    parameterized_let_op, primes_parameter, primes_through_lets, reaches_temporal, reads_variables,
-    references_state, references_state_through, refers_through_definitions, uses_name,
-    uses_run_dependent_builtin, uses_search_data, visit_subexpressions,
+    for_each_part, format_expr_brief, hides_temporal_operator, mentions, mentions_enabled,
+    names_in, names_of, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
+    references_state, references_state_through, refers_through_definitions,
+    uses_run_dependent_builtin, uses_search_data,
 };
 pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};

@@ -929,15 +929,25 @@ fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value
     Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
 }
 
+/// `name'`. A bound name of a function defined outside, as in `LET f[i \in S] == x IN
+/// LET f == 1 IN f'`, which the call of an operator with a parameter `f` becomes, is the
+/// value it is bound to.
 fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let primed = crate::intern::primed_name(name);
     if let Some(val) = env.get(&primed) {
         return Ok(val.clone());
     }
+    let bound_value = env
+        .get(name)
+        .filter(|_| super::global_state::is_rigid_name(name))
+        .cloned();
     if let Some((params, body)) = defs.get(name)
         && params.is_empty()
     {
         if let Some(definition) = FunctionDefinition::of(body) {
+            if let Some(value) = bound_value {
+                return Ok(value);
+            }
             if is_rigid_function(&definition, defs) {
                 return function_value(Some(name), &definition, env, defs);
             }
@@ -948,12 +958,7 @@ fn prime_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Val
         let shown = crate::substitution::PrimedName { name, body };
         return in_next_state(&shown, env, |env| eval(body, env, defs));
     }
-    if let Some(value) = env.get(name)
-        && super::global_state::is_rigid_name(name)
-    {
-        return Ok(value.clone());
-    }
-    Err(EvalError::undefined_var_with_env(primed, env, defs))
+    bound_value.ok_or_else(|| EvalError::undefined_var_with_env(primed, env, defs))
 }
 
 fn and_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
