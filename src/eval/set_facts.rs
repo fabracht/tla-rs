@@ -569,10 +569,10 @@ fn summary(set: &Arc<Members>) -> Rc<Option<Summary>> {
     if let Some(summary) = facts.summary {
         return summary;
     }
-    let summary = match facts.larger_set(set) {
-        Some(whole) => among(summary(&whole), set),
-        None => Rc::new(Summary::of(set)),
-    };
+    let summary = facts
+        .larger_set(set)
+        .and_then(|whole| among(summary(&whole), set))
+        .unwrap_or_else(|| Rc::new(Summary::of(set)));
     keep(
         set,
         Facts {
@@ -583,17 +583,16 @@ fn summary(set: &Arc<Members>) -> Rc<Option<Summary>> {
     summary
 }
 
-/// The summary of the set `part` of the members `summary` is about. Where they have
-/// too little in common, none of `part` is looked for.
-fn among(summary: Rc<Option<Summary>>, part: &Members) -> Rc<Option<Summary>> {
-    match summary.as_ref() {
-        Some(known) if known.others.iter().any(|other| !part.contains(other)) => {
-            let mut fewer = known.clone();
-            fewer.others.retain(|other| part.contains(other));
-            Rc::new(Some(fewer))
-        }
-        _ => summary,
+/// The summary of the set `part` of the members `summary` is about, or `None` where
+/// those have too little in common, as those of `part` may have more.
+fn among(summary: Rc<Option<Summary>>, part: &Members) -> Option<Rc<Option<Summary>>> {
+    let known = summary.as_ref().as_ref()?;
+    if known.others.iter().all(|other| part.contains(other)) {
+        return Some(summary);
     }
+    let mut fewer = known.clone();
+    fewer.others.retain(|other| part.contains(other));
+    Some(Rc::new(Some(fewer)))
 }
 
 /// Whether `value` can be compared with every member of `set`, as far as the kinds of
@@ -702,15 +701,12 @@ pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
 
 /// `part`, some of the members of `whole`, with what is known about all of them.
 pub(crate) fn subset(whole: &Arc<Members>, part: Members) -> Value {
-    if part.len() == whole.len() {
-        return Value::Set(whole.clone());
-    }
     let part = Arc::new(part);
     if part.len() > FEW_MEMBERS {
         let facts = known(whole).unwrap_or_default();
         let largest = facts.larger_set(&part).unwrap_or_else(|| whole.clone());
         let facts = Facts {
-            summary: facts.summary.map(|summary| among(summary, &part)),
+            summary: facts.summary.and_then(|summary| among(summary, &part)),
             whole: Some(Arc::downgrade(&largest)),
             ..facts
         };

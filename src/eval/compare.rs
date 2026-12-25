@@ -370,6 +370,8 @@ pub(crate) fn not_in_interval(value: &Value, lo: i64, hi: i64) -> EvalError {
 /// `describe` the error is an empty message, so a search over many pairs formats
 /// only the one it reports.
 fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
+    #[cfg(test)]
+    tests::count_a_comparison();
     let shown = |value: &Value| match value {
         Value::Bool(true) => "TRUE".to_string(),
         Value::Bool(false) => "FALSE".to_string(),
@@ -488,6 +490,8 @@ pub(crate) fn cannot_compare(member: &Value, value: &Value) -> bool {
 /// Whether two values are seen to be unequal from atoms of one kind that differ, from
 /// the lengths of tuples or the fields of records, or from sets of atoms of one kind.
 fn holds_a_difference(left: &Value, right: &Value) -> bool {
+    #[cfg(test)]
+    tests::count_a_comparison();
     match (left, right) {
         (Value::Bool(l), Value::Bool(r)) => l != r,
         (Value::Int(l), Value::Int(r)) => l != r,
@@ -512,7 +516,9 @@ fn holds_a_difference(left: &Value, right: &Value) -> bool {
                 Ordering::Equal => atom_kind(l).is_some() && atom_kind(l) == atom_kind(r) && l != r,
                 Ordering::Greater => atom_kind(l).is_some(),
             };
-            atoms || is_not_among(l.first(), r) || is_not_among(r.first(), l)
+            atoms
+                || is_not_among(l.first(), r)
+                || (l.len() > 1 || r.len() > 1) && is_not_among(r.first(), l)
         }
         _ => false,
     }
@@ -672,14 +678,9 @@ fn members_all_differ(set: &BTreeSet<Value>) -> bool {
     })
 }
 
-/// Whether the first member of `set` that is not in `other` is known to differ from
-/// every member of it.
-fn first_difference_is_comparable(set: &BTreeSet<Value>, other: &Arc<BTreeSet<Value>>) -> bool {
-    set.difference(other)
-        .next()
-        .is_some_and(|member| incomparable_member(member, other).is_none())
-}
-
+/// The members of one set that the other lacks are each compared with the members of
+/// the other, first one from each set, as mostly that settles it. A member met as the
+/// one that another cannot be compared with settles nothing, and is not tried itself.
 fn sets_mismatch(
     left: &Arc<BTreeSet<Value>>,
     right: &Arc<BTreeSet<Value>>,
@@ -693,35 +694,40 @@ fn sets_mismatch(
         Ordering::Equal => None,
         Ordering::Greater => Some(left),
     };
-    let all_are_different = |set: &Arc<BTreeSet<Value>>| match set.len() <= FEW_MEMBERS {
-        true => members_all_differ(set),
-        false => all_differ(set),
-    };
-    if larger.is_some_and(|set| atom_kind(set).is_some() || all_differ_once_asked(set))
-        || first_difference_is_comparable(left, right)
-        || first_difference_is_comparable(right, left)
-    {
+    if larger.is_some_and(|set| atom_kind(set).is_some() || all_differ_once_asked(set)) {
         return None;
     }
-    if larger.is_some_and(all_are_different) {
-        return None;
-    }
-    let has_comparable_difference = |set: &BTreeSet<Value>, other: &Arc<BTreeSet<Value>>| {
-        set.difference(other)
-            .any(|member| incomparable_member(member, other).is_none())
+    let (mut left_only, mut right_only) = (left.difference(right), right.difference(left));
+    let (mut first, mut met) = (None, BTreeSet::new());
+    let mut settles = |member, other| {
+        if met.contains(&std::ptr::from_ref::<Value>(member)) {
+            return false;
+        }
+        let Some(incomparable) = incomparable_member(member, other) else {
+            return true;
+        };
+        first.get_or_insert((member, incomparable));
+        met.insert(std::ptr::from_ref(incomparable));
+        false
     };
-    if has_comparable_difference(left, right)
-        || has_comparable_difference(right, left)
+    if left_only
+        .next()
+        .is_some_and(|member| settles(member, right))
+        || right_only
+            .next()
+            .is_some_and(|member| settles(member, left))
+        || larger.is_some_and(|set| set.len() > FEW_MEMBERS && all_differ(set))
+        || left_only.any(|member| settles(member, right))
+        || right_only.any(|member| settles(member, left))
         || larger.is_some_and(|set| members_all_differ(set))
     {
         return None;
     }
-    match left.difference(right).next() {
-        Some(member) => mismatch(member, incomparable_member(member, right)?, describe),
-        None => {
-            let member = right.difference(left).next()?;
-            mismatch(incomparable_member(member, left)?, member, describe)
-        }
+    let (member, other) = first?;
+    match describe {
+        false => Some(String::new()),
+        true if left.contains(member) => mismatch(member, other, true),
+        true => mismatch(other, member, true),
     }
 }
 
@@ -748,7 +754,11 @@ fn every_difference_mismatches<'a>(
         mismatch(l, r, false)?;
         first.get_or_insert((l, r));
     }
-    first.and_then(|(l, r)| mismatch(l, r, describe))
+    let (left, right) = first?;
+    match describe {
+        true => mismatch(left, right, true),
+        false => Some(String::new()),
+    }
 }
 
 /// The domain of a function, sorted, each element with its value.
@@ -799,6 +809,91 @@ fn functions_mismatch(left: &Value, right: &Value, describe: bool) -> Option<Str
 mod tests {
     use super::*;
     use crate::eval::infinite_sets::{difference, intersection, union};
+
+    thread_local! {
+        static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count_a_comparison() {
+        COMPARISONS.with(|count| count.set(count.get() + 1));
+    }
+
+    fn comparisons_of(body: impl FnOnce()) -> usize {
+        let before = COMPARISONS.with(Cell::get);
+        body();
+        COMPARISONS.with(Cell::get) - before
+    }
+
+    fn pair(first: Value, second: Value) -> Value {
+        Value::tuple(vec![first, second])
+    }
+
+    fn set_of(member: Value) -> Value {
+        Value::set(BTreeSet::from([member]))
+    }
+
+    fn text(text: &str) -> Value {
+        Value::Str(text.into())
+    }
+
+    /// `{{{1}}} = {{{"a"}}}` depends on `1 = "a"`, which every level asks about again:
+    /// to look for a difference and to report that there is none.
+    #[test]
+    fn nested_sets_are_compared_a_few_times_for_each_level() {
+        let record = |value: Value| {
+            Value::Record(Arc::new(BTreeMap::from([
+                ("f".into(), set_of(value.clone())),
+                ("g".into(), value),
+            ])))
+        };
+        let nested = |around: &dyn Fn(Value) -> Value, atom: Value| {
+            (0..12).fold(atom, |value, _| around(value))
+        };
+        let (set, tuple) = (set_of, |value| set_of(Value::tuple(vec![value])));
+        for around in [&set as &dyn Fn(Value) -> Value, &tuple] {
+            let (left, right) = (nested(around, Value::Int(1)), nested(around, text("a")));
+            let compared = comparisons_of(|| assert!(values_equal(&left, &right).is_err()));
+            assert!(compared < 2_500, "{compared} comparisons");
+            let (left, right) = (pair(left, Value::Int(1)), pair(right, Value::Int(2)));
+            let compared = comparisons_of(|| assert!(!values_equal(&left, &right).unwrap()));
+            assert!(compared < 2_500, "{compared} comparisons");
+        }
+        let twice = |atom| (0..5).fold(atom, |value, _| record(value));
+        let (left, right) = (twice(Value::Int(1)), twice(text("a")));
+        let compared = comparisons_of(|| assert!(values_equal(&left, &right).is_err()));
+        assert!(compared < 1000, "{compared} comparisons");
+    }
+
+    /// Five members unlike the others leave a set with too little in common for a
+    /// summary. The set without them has enough, and so have the sets grown from it.
+    #[test]
+    fn a_set_without_its_odd_members_is_not_searched_for_each_value() {
+        type Member = fn(i64) -> Value;
+        let shapes: [(Member, Member); 2] = [
+            (
+                |n| set_of(pair(Value::Int(n), text("s"))),
+                |n| set_of(pair(Value::Int(n), Value::Int(0))),
+            ),
+            (
+                |n| pair(set_of(Value::Int(n)), text("s")),
+                |n| pair(set_of(Value::Int(n)), Value::Int(0)),
+            ),
+        ];
+        for (odd, usual) in shapes {
+            let odd_members: BTreeSet<Value> = (1..=5).map(odd).collect();
+            let members = (6..=305).map(usual).chain(odd_members.iter().cloned());
+            let whole = Value::set(members.collect());
+            let asked = |set: &Value, n: i64| value_contains(set, &usual(n));
+            assert!(asked(&whole, 1).is_err() && asked(&whole, 2).is_err());
+            let mut set = difference(whole, Value::set(odd_members)).unwrap();
+            assert!(!asked(&set, 1).unwrap() && !asked(&set, 2).unwrap());
+            for n in 1000..1010 {
+                set = union(set, set_of(usual(n))).unwrap();
+                let compared = comparisons_of(|| assert!(!asked(&set, n % 5).unwrap()));
+                assert!(compared < 100, "{compared} comparisons");
+            }
+        }
+    }
 
     fn choices() -> Vec<Value> {
         vec![
@@ -1010,7 +1105,6 @@ mod tests {
         let atoms = choices();
         let numbers = [Value::Int(0), Value::Int(1), Value::Model("m".into())];
         let nested: Vec<Value> = built_from(&atoms).into_iter().step_by(11).collect();
-        let text = |text: &str| Value::Str(text.into());
         let tags = [text("req"), text("old"), text("ack"), Value::Int(1)];
         let contents = [Value::Int(1), Value::Int(2), text("x"), text("y")];
         let messages = tags.iter().flat_map(|tag| {
