@@ -172,7 +172,6 @@ fn a_map_or_function_over_an_element_that_is_no_tuple_is_an_error() {
         ("MapOfTwo", "<<1, 2, 3>>", "<<_, _>>"),
         ("MapFunction", "(2 :> 0 @@ 3 :> 0)", "<<_, _>>"),
         ("FunctionLonger", "<<1, 2, 3>>", "<<_, _>>"),
-        ("FunctionDomain", "<<1, 2, 3>>", "<<_, _>>"),
         ("FunctionOfTwo", "<<<<1, 2, 3>>, 1>>", "<<<<_, _>>, _>>"),
     ] {
         for use_inference_engine in ENGINES {

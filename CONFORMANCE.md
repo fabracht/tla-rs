@@ -206,7 +206,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   TLC reports at startup that it is equal to `FALSE`, and a violation for the equivalent
   `1 > 2 /\ x = x`. Both answers tell the user the same thing.
 
-Five kept differences have no corpus case:
+Six kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
@@ -249,6 +249,18 @@ Five kept differences have no corpus case:
   such as `1 = "a"`, except where several comparisons are FALSE only taken together. Both
   look at each alone, so `{1, 2} \subseteq {"a"}` and `<<1, 2>> = <<"a", "a">>` are errors in
   both, although 1 and 2 cannot both equal `"a"` and each is FALSE whatever `1 = "a"` is.
+- `DOMAIN [n \in S |-> e]` and `DOMAIN f` of a function definition are `S`, also when `e`
+  fails for some `n`: that is the definition of the function constructor, whatever `e` is.
+  TLC agrees for a recursive function definition and where it keeps `S` unlisted (a
+  `SUBSET`, a product, a function or record set, `Nat`). Over other sets it builds the
+  function first and reports the error of the value, so which functions raise it is a
+  matter of how TLC stores them. Read literally, case 1 above would follow TLC's error;
+  the maintainer decided otherwise, because `DOMAIN` does not need the values (#660).
+  The same holds for a member that a tuple of bound names does not match:
+  `DOMAIN [<<p, q>> \in {5} |-> 0]` is `{5}`.
+  Where the function comes from another expression, such as an `IF`, an `EXCEPT` or a
+  definition reached through a named instance (`DOMAIN I!f`), tla-rs builds it and
+  reports the error too. Fixtures: `test_cases/should_pass/domain_without_values`.
 - In a module `M` instanced with `r <- 0`, `LET J == INSTANCE N WITH w <- r IN ENABLED J!A`
   asks whether some next value of `M`'s own variable `r` makes `J!A` true. The meaning of the
   `LET` is that of its body in `M`, with the definitions the `INSTANCE` makes there (section
