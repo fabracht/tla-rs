@@ -15,6 +15,7 @@ mod helpers;
 mod infinite_sets;
 mod init;
 mod recursive;
+mod set_facts;
 mod state;
 mod walk;
 

@@ -1281,6 +1281,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::FunctionSet(..)
         | Expr::RecordAccess(..)
         | Expr::TupleAccess(..)
+        | Expr::MatchesTuple(..)
         | Expr::Append(..)
         | Expr::Concat(..)
         | Expr::SelectSeq(..)
