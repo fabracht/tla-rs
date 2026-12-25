@@ -307,19 +307,32 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
     }
 }
 
-pub(crate) fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+    let (depth, inner) = inside_let_chain(expr);
+    match_operator_body(depth, inner, defs).or_else(|| infer_action_name(inner, defs))
+}
+
+/// The operator of `defs` that the `LET`s of `expr` are a call of, which the parser
+/// writes as one `LET` for each parameter around the operator's body.
+pub(crate) fn called_operator(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+    let (depth, inner) = inside_let_chain(expr);
+    match_operator_body(depth, inner, defs).filter(|_| depth > 0)
+}
+
+fn inside_let_chain(expr: &Expr) -> (usize, &Expr) {
     let mut inner = expr;
     let mut depth = 0usize;
     while let Expr::Let(_, _, body) = inner {
         inner = body;
         depth += 1;
     }
-    for (name, (params, body)) in defs {
-        if params.len() == depth && body.as_ref() == inner {
-            return Some(name.clone());
-        }
-    }
-    infer_action_name(inner, defs)
+    (depth, inner)
+}
+
+fn match_operator_body(depth: usize, inner: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+    defs.iter()
+        .find(|(_, (params, body))| params.len() == depth && body.as_ref() == inner)
+        .map(|(name, _)| name.clone())
 }
 
 /// `\\E x \\in S : A \\/ B` is `(\\E x \\in S : A) \\/ (\\E x \\in S : B)`. Splitting it
@@ -773,7 +786,15 @@ fn infix_primes(name: &Arc<str>, defs: &Definitions) -> bool {
 /// primes its argument expression, so such an operator is called by substitution:
 /// a value bound to the parameter has lost the expression to prime.
 pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    primes_any(body, params, defs, false, &RefCell::new(BTreeSet::new()))
+    let followed = RefCell::new(BTreeSet::new());
+    primes_any(body, params, defs, Followable::Calls, &followed)
+}
+
+/// [`primes_parameter`], also through the `LET` names bound to an expression of a
+/// parameter, as in `LET c == a IN Set(c, b)`.
+pub(crate) fn primes_through_lets(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
+    let followed = RefCell::new(BTreeSet::new());
+    primes_any(body, params, defs, Followable::Lets, &followed)
 }
 
 /// [`primes_parameter`] with the instances of the run known: one of `params`
@@ -785,7 +806,8 @@ pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definiti
 /// argument; one that reaches nothing primed is bound to the argument's value
 /// (`I!Has(Cardinality(a), i)` with `Has(n, i) == i <= n`).
 pub(crate) fn reaches_primed(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    primes_any(body, params, defs, true, &RefCell::new(BTreeSet::new()))
+    let followed = RefCell::new(BTreeSet::new());
+    primes_any(body, params, defs, Followable::Instances, &followed)
 }
 
 /// Whether a `LET` binding `name` to `binding` in `body` must be substituted
@@ -854,6 +876,15 @@ enum Followed {
     LetName(usize, Arc<str>),
 }
 
+/// What a parameter is followed through: the operators it is passed to, `LET` names
+/// too, or the operators of instances as well.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Followable {
+    Calls,
+    Lets,
+    Instances,
+}
+
 /// Whether `body` primes one of `params` itself or through the names it passes
 /// them to. `followed` holds the names followed so far for one question: one that
 /// is met again was found to reach nothing, or is being looked at, so each is
@@ -862,7 +893,7 @@ fn primes_any(
     body: &Expr,
     params: &[Arc<str>],
     defs: &Definitions,
-    through_instances: bool,
+    through: Followable,
     followed: &RefCell<BTreeSet<Followed>>,
 ) -> bool {
     let is_param = |name: &Arc<str>| params.contains(name);
@@ -874,13 +905,7 @@ fn primes_any(
     };
     let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
         followed.borrow_mut().insert(name)
-            && primes_any(
-                body,
-                std::slice::from_ref(param),
-                defs,
-                through_instances,
-                followed,
-            )
+            && primes_any(body, std::slice::from_ref(param), defs, through, followed)
     };
     let passes_to_reaching =
         |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
@@ -911,7 +936,7 @@ fn primes_any(
             }
             _ => false,
         },
-        Expr::Let(name, binding, let_body) if through_instances => {
+        Expr::Let(name, binding, let_body) if through >= Followable::Lets => {
             mentions(binding)
                 && follow(
                     Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
@@ -919,7 +944,7 @@ fn primes_any(
                     let_body,
                 )
         }
-        Expr::QualifiedCall(instance, op, args) if through_instances => {
+        Expr::QualifiedCall(instance, op, args) if through == Followable::Instances => {
             let instance_args = match instance.as_ref() {
                 Expr::FnCall(_, instance_args) => instance_args.as_slice(),
                 _ => &[],

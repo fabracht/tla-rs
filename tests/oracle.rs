@@ -11094,9 +11094,13 @@ fn test_should_error_trailing_module_commented_out() {
 /// for guards, so nothing is collected from its large `\\E`. `InfixWrapped` and
 /// `InfixFairWrapped` prime what the parameter of a named operator or a `LET` name
 /// stands for, as `ExtendedStepWrapped` does with the operators of a module it extends.
-/// In `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The inference engine
-/// overflows its stack on mutually recursive actions, with named operators too, so
-/// `InfixMutual` runs on the default engine only.
+/// `InfixStepChain` and `ExtendedStepChain` prime it through several such names. In
+/// `ExtendedStepDoubling` each of 22 wrappers names the parameter of the one before
+/// twice, so what is primed must not be written out in full. `InfixSameName` has two
+/// `LET` operators of one name, of which one primes its parameter. In
+/// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
+/// inference engine overflows its stack on mutually recursive actions, with named
+/// operators too, so `InfixMutual` runs on the default engine only.
 #[test]
 fn test_should_pass_infix_operator_steps() {
     for (name, states) in [
@@ -11117,6 +11121,10 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixFairWrapped", 3),
         ("ExtendedStepWrapped", 2),
         ("InitRecursiveGuard", 2),
+        ("InfixStepChain", 3),
+        ("ExtendedStepChain", 3),
+        ("ExtendedStepDoubling", 4),
+        ("InfixSameName", 3),
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
         for use_inference_engine in [false, true] {

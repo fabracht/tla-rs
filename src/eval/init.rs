@@ -558,9 +558,9 @@ impl Collector<'_> {
 
 /// Whether `expr` alone fixes the values `var` can take in an `Init`: an
 /// `=` with `var` whose other side evaluates, an `\in` with `var` whose set
-/// evaluates to a set, a conjunction with such a conjunct, or a disjunction or
-/// `\E` whose every case fixes them. The candidates of the other conjuncts of a
-/// conjunction are then not needed.
+/// evaluates to a set, a conjunction with such a conjunct, a disjunction or
+/// `\E` whose every case fixes them, or a call of an operator that does. The
+/// candidates of the other conjuncts of a conjunction are then not needed.
 fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions) -> bool {
     let is_var = |e: &Expr| matches!(e, Expr::Var(name) if name == var);
     match expr {
@@ -582,7 +582,38 @@ fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions
             restore_env(env, vec![(bound.clone(), outer)]);
             fixes
         }
+        Expr::Let(name, binding, body) if super::ast_utils::is_operator_argument(binding, defs) => {
+            let passed = [(name.clone(), binding.as_ref().clone())];
+            let body = crate::substitution::substitute_expr(body, &passed);
+            fixes_variable(&body, var, env, defs)
+        }
+        Expr::Let(name, binding, body)
+            if super::ast_utils::let_definition(binding).is_none() && name != var =>
+        {
+            let Ok(value) = eval(binding, env, defs) else {
+                return false;
+            };
+            let outer = env.insert(name.clone(), value);
+            let fixes = fixes_variable(body, var, env, defs);
+            restore_env(env, vec![(name.clone(), outer)]);
+            fixes
+        }
         Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
+        Expr::CustomOp(name, left, right) => {
+            fixes_variable(&infix_call(name, left, right), var, env, defs)
+        }
+        Expr::FnCall(name, args) => match defs.get(name) {
+            Some((params, body))
+                if params.len() == args.len()
+                    && !super::ast_utils::calls_itself(name, body, defs) =>
+            {
+                let bindings: Vec<(Arc<str>, Expr)> =
+                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                let applied = crate::substitution::substitute_expr(body, &bindings);
+                fixes_variable(&applied, var, env, defs)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
