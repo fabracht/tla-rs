@@ -396,12 +396,32 @@ fn is_lazy_filter_domain(
     defs: &Definitions,
     entered: &mut BTreeMap<Arc<str>, bool>,
 ) -> bool {
+    let mut through = |name: &Arc<str>, written: &Expr| {
+        let entry: Arc<str> = format!("filter {name}").into();
+        if let Some(lazy) = entered.get(&entry) {
+            return *lazy;
+        }
+        entered.insert(entry.clone(), false);
+        let lazy = is_lazy_filter_domain(written, env, defs, entered);
+        entered.insert(entry, lazy);
+        lazy
+    };
     match domain {
         Expr::Intersect(left, right) => {
             is_lazy_filter_domain(left, env, defs, entered)
                 && is_lazy_filter_domain(right, env, defs, entered)
         }
         Expr::SetMinus(left, _) => is_lazy_filter_domain(left, env, defs, entered),
+        Expr::Cartesian(_) => true,
+        Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
+            Some((params, body)) if params.is_empty() => through(name, body),
+            _ => false,
+        },
+        Expr::Domain(function) => match written_domain(function, env, defs) {
+            Some((Some(name), written)) => through(&format!("DOMAIN {name}").into(), written),
+            Some((None, written)) => is_lazy_filter_domain(written, env, defs, entered),
+            None => false,
+        },
         _ => is_symbolic_through(domain, env, defs, entered),
     }
 }
@@ -455,6 +475,28 @@ fn in_set_filter(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
+    if let Expr::If(cond, then, otherwise) = domain {
+        let taken = match operand(eval_bool(cond, env, defs))? {
+            true => then,
+            false => otherwise,
+        };
+        return in_set_filter(val, filter, (var, taken, predicate), env, defs);
+    }
+    if let Expr::Domain(function) = domain
+        && let Some(membership) = with_written_domain(function, env, defs, |written, env| {
+            in_set_filter(val, filter, (var, written, predicate), env, defs)
+        })
+    {
+        return membership;
+    }
+    if let Expr::Var(name) = domain
+        && !env.contains_key(name)
+        && let Some((params, written)) = defs.get(name)
+        && params.is_empty()
+        && is_lazy_domain(written, env, defs)
+    {
+        return in_set_filter(val, filter, (var, written, predicate), env, defs);
+    }
     if !is_lazy_domain(domain, env, defs) {
         let built = constant_value(filter, env, defs, |env| {
             match filter_domain(domain, env, defs)? {

@@ -10547,7 +10547,9 @@ fn test_should_error_fairness_reached_let() {
 /// `\in`, also when every value fails (#660): over a finite set, over `Nat` or a filter
 /// of it reached in several ways, over a `SUBSET`, of a recursive definition, and when
 /// the failure is a deferred `LET` definition only the values read. TLC reports the
-/// error of a value over a finite set that is not a `SUBSET`, and agrees on the others.
+/// error of a value where it builds the function, and agrees on the others. A filter
+/// over the product that a function of two arguments has as its `DOMAIN` tests only the
+/// element asked for (`FilterOverProduct`), as over a product written directly.
 #[test]
 fn test_should_pass_domain_without_values() {
     for name in [
@@ -10561,6 +10563,7 @@ fn test_should_pass_domain_without_values() {
         "DomainOverReachedNat",
         "DomainOverSubset",
         "DomainOverSubstitutedConstant",
+        "FilterOverProduct",
     ] {
         let path = format!("test_cases/should_pass/domain_without_values/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
@@ -10572,13 +10575,17 @@ fn test_should_pass_domain_without_values() {
     }
 }
 
-/// The domain itself is evaluated in full: a filter over `DOMAIN f` raises the error of
-/// its predicate at every element, a failing domain is an error also when no element is
-/// tested against it, and a domain that depends on itself is an error. TLC reports each.
+/// `DOMAIN f` behaves as the set it is: a filter over it raises the error of its
+/// predicate at every element of an interval, of the listed branch of an `IF` and of an
+/// intersection with one listed side, a failing listed domain is an error also when no
+/// element is tested against it, and so is a domain that depends on itself. TLC reports
+/// each.
 #[test]
 fn test_should_error_domain_without_values() {
     for (name, expected) in [
         ("FilterOverDomain", "division by zero"),
+        ("FilterOverBranch", "division by zero"),
+        ("FilterOverIntersection", "division by zero"),
         ("FailingDomain", "division by zero"),
         (
             "DomainOfItself",
