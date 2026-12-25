@@ -11223,6 +11223,20 @@ fn test_should_violate_let_action_name() {
     }
 }
 
+/// A `LET` definition without parameters that uses a later operator as an action fails
+/// (#705), and the error shows the operator as the module writes it.
+#[test]
+fn test_should_error_infix_used_before_its_definition() {
+    let path = Path::new("test_cases/should_error/infix_operator_steps/InfixForward.tla");
+    match check_spec_file(path) {
+        CheckResult::NextError(error, ..) => assert!(
+            error.to_string().ends_with("undefined custom operator: ++"),
+            "got: {error}"
+        ),
+        other => panic!("expected an error, got: {other:?}"),
+    }
+}
+
 /// `(0 ** 0)'` under `ENABLED`, whose operator reads a variable that is not assigned
 /// yet, is an error as `F(0, 0)'` is and as in TLC, not a verdict (#638).
 #[test]
