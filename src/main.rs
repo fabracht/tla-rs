@@ -177,6 +177,44 @@ fn extract_stats(result: &CheckResult) -> Option<&CheckStats> {
     }
 }
 
+/// What a run of a sweep found wrong, in a line for each: its row in the table shows
+/// the statistics only.
+fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
+    let violation = match result {
+        CheckResult::InvariantViolation(counterexample, _) => {
+            let name = spec
+                .invariant_names
+                .get(counterexample.violated_invariant)
+                .and_then(|name| name.as_deref())
+                .unwrap_or("(unnamed)");
+            Some(format!("Invariant {name} is violated"))
+        }
+        CheckResult::PropertyViolation(violation, _) => {
+            Some(format!("Property {} is violated", violation.property))
+        }
+        CheckResult::LivenessViolation(violation, _) => Some(format!(
+            "Liveness property {} is violated",
+            violation.property
+        )),
+        CheckResult::RefinementViolation(violation, _) => {
+            Some(format!("The refinement of {} is violated", violation.alias))
+        }
+        CheckResult::Deadlock(..) => Some("Deadlock detected".to_string()),
+        CheckResult::LivenessError(error, _) => Some(format!(
+            "Checking liveness failed: {}",
+            format_eval_error(&error.error)
+        )),
+        CheckResult::PostconditionFailure(failure, _) => Some(failure.describe()),
+        _ => None,
+    };
+    let postcondition =
+        extract_stats(result).and_then(|stats| stats.postcondition_failure.as_ref());
+    violation
+        .into_iter()
+        .chain(postcondition.map(PostconditionFailure::describe))
+        .collect()
+}
+
 fn print_more_states_hint(limit: usize, action: &str) {
     println!("To continue exploration:");
     println!("  --max-states {}   {action}", limit.saturating_mul(2));
@@ -280,14 +318,11 @@ fn run_sweep(
             }
             println!();
 
-            let failure = match result {
-                CheckResult::PostconditionFailure(failure, _) => Some(failure),
-                _ => stats.postcondition_failure.as_ref(),
-            };
-            if let Some(failure) = failure {
-                println!("  {}", failure.describe());
+            let failures = sweep_failures(result, spec);
+            for failure in &failures {
+                println!("  {failure}");
             }
-            if stats.violation_count > 0 || failure.is_some() {
+            if stats.violation_count > 0 || !failures.is_empty() {
                 any_error = true;
             }
         } else {

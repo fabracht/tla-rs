@@ -262,3 +262,39 @@ fn a_search_does_not_see_the_statistics_of_the_one_before() {
     );
     assert_eq!(run.status, Some(0), "{}{}", run.stdout, run.stderr);
 }
+
+/// Each value of a sweep whose run finds a violation fails the sweep and is named.
+#[test]
+fn a_sweep_fails_on_a_violation() {
+    let behavior = "INIT Init\nNEXT Next";
+    for (name, directives, failure) in [
+        (
+            "sweep_invariant",
+            format!("{behavior}\nCHECK_DEADLOCK FALSE\nINVARIANT Small"),
+            "Invariant Small is violated",
+        ),
+        ("sweep_deadlock", behavior.to_string(), "Deadlock detected"),
+        (
+            "sweep_liveness",
+            "SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\nPROPERTY Reaches9".to_string(),
+            "Liveness property Reaches9 is violated",
+        ),
+    ] {
+        let run = check(name, &directives, &["--sweep", "Limit=4;5"]);
+        assert_eq!(run.status, Some(1), "{name}: {}", run.stdout);
+        assert_eq!(run.stdout.matches(failure).count(), 2, "{}", run.stdout);
+    }
+}
+
+#[test]
+fn a_sweep_fails_on_a_violated_refinement() {
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .args(["test_cases/postcondition/Refines.tla", "--sweep", "N=3;5"])
+        .args(["--check-refinement", "Abstract"])
+        .output()
+        .expect("tla runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    let named = stdout.matches("The refinement of Abstract is violated");
+    assert_eq!(named.count(), 1, "{stdout}");
+}

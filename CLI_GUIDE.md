@@ -206,7 +206,7 @@ tla spec.tla --allow-deadlock --continue \
   --count-satisfying InvSafety --verbose
 ```
 
-`--sweep` varies a constant across multiple values and produces a comparison table, useful for sensitivity analysis:
+`--sweep` varies a constant across multiple values and produces a comparison table, useful for sensitivity analysis. A value whose run finds a violation is named with it below its row, and the exit status is then 1:
 
 ```bash
 tla spec.tla --sweep 'N=2;3;4;5' --count-satisfying Inv --allow-deadlock
