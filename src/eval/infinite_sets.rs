@@ -28,12 +28,13 @@ use super::error::{EvalError, Result};
 use super::helpers::{
     MembershipOf, cartesian_product_records, combine, fn_as_tuple, is_membership_error,
 };
+use super::set_facts;
 use crate::ast::{AsFunction, Env, Expr, State, Value};
 use crate::checker::format_value;
 use crate::integer_set::IntegerSet;
 use crate::lazy_value::{
-    Closure, LazyFunction, LazySet, has_an_element, is_infinite_set, lazy_part, one_level,
-    unlisted_part, without_noting,
+    Closure, LazyFunction, LazySet, has_an_element, is_infinite_set, lazy_part, noted_by,
+    one_level, unlisted_part, without_noting,
 };
 
 /// The most functions `[S -> T]` lists: a set of more would take the memory of the
@@ -55,7 +56,7 @@ fn is_set(value: &Value) -> bool {
     matches!(value, Value::Set(_)) || is_infinite(value)
 }
 
-fn is_empty(value: &Value) -> bool {
+pub(crate) fn is_empty(value: &Value) -> bool {
     matches!(value, Value::Set(elements) if elements.is_empty())
 }
 
@@ -246,11 +247,7 @@ fn exact_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
 pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
-        (Value::Set(left), Value::Set(right)) => {
-            let mut elements = Arc::unwrap_or_clone(left);
-            elements.extend(Arc::unwrap_or_clone(right));
-            Ok(Value::set(elements))
-        }
+        (Value::Set(left), Value::Set(right)) => Ok(set_facts::union(left, right)),
         (set, empty) | (empty, set) if is_empty(&empty) => Ok(set),
         (left, right) => Ok(match exact_pair(&left, &right) {
             Some((left, right)) => left.union(&right).into_value(),
@@ -272,7 +269,15 @@ pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
 pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
-        (Value::Set(left), Value::Set(right)) => Ok(Value::set(left.as_ref() & right.as_ref())),
+        (Value::Set(left), Value::Set(right)) => {
+            let part = left.as_ref() & right.as_ref();
+            let smaller = if left.len() < right.len() {
+                &left
+            } else {
+                &right
+            };
+            Ok(set_facts::subset(smaller, part))
+        }
         (Value::Set(listed), other) | (other, Value::Set(listed)) => {
             members_that_are(listed, &other, true)
         }
@@ -287,7 +292,10 @@ pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
 pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
-        (Value::Set(left), Value::Set(right)) => Ok(Value::set(left.as_ref() - right.as_ref())),
+        (Value::Set(left), Value::Set(right)) => {
+            let part = left.as_ref() - right.as_ref();
+            Ok(set_facts::subset(&left, part))
+        }
         (Value::Set(listed), other) => members_that_are(listed, &other, false),
         (left, empty) if is_empty(&empty) => Ok(left),
         (left, right) => Ok(match exact_pair(&left, &right) {
@@ -300,12 +308,12 @@ pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
 /// The elements of `listed` whose membership in `set` is `kept`.
 fn members_that_are(listed: Arc<BTreeSet<Value>>, set: &Value, kept: bool) -> Result<Value> {
     let mut result = BTreeSet::new();
-    for element in Arc::unwrap_or_clone(listed) {
-        if value_contains(set, &element)? == kept {
-            result.insert(element);
+    for element in listed.iter() {
+        if value_contains(set, element)? == kept {
+            result.insert(element.clone());
         }
     }
-    Ok(Value::set(result))
+    Ok(set_facts::subset(&listed, result))
 }
 
 /// The union of the sets `sets`, in order.
@@ -749,7 +757,7 @@ fn witnesses_contain(set: &LazySet, value: &Value) -> Result<bool> {
     let whole = set.clone().into_value();
     match witnesses(&whole) {
         found if found.is_empty() => Ok(false),
-        found => set_contains(&found, value),
+        found => set_contains(&Arc::new(found), value),
     }
 }
 
@@ -819,7 +827,7 @@ fn has_a_key_beyond_updates(function: &LazyFunction) -> bool {
 }
 
 /// The images of `1..length` under `function`, when that is its domain.
-fn as_sequence(function: &LazyFunction, length: usize) -> Result<Option<Vec<Value>>> {
+pub(crate) fn as_sequence(function: &LazyFunction, length: usize) -> Result<Option<Vec<Value>>> {
     let indices: Vec<Value> = (1i64..).take(length).map(Value::Int).collect();
     match sets_equal(
         &function.domain,
@@ -1109,12 +1117,16 @@ fn is_nonempty(set: &Value) -> bool {
 fn is_part(left: &Value, right: &Value) -> Result<bool> {
     match left {
         Value::Set(elements) => {
-            for element in elements.iter() {
-                if !value_contains(right, element)? {
-                    return Ok(false);
-                }
+            if let Value::Set(others) = right
+                && noted_by(|| elements.is_subset(others)) == (true, None)
+            {
+                return Ok(true);
             }
-            Ok(true)
+            every_part_contained(
+                elements
+                    .iter()
+                    .map(|element| value_contains(right, element)),
+            )
         }
         _ => included(left, right),
     }
@@ -1132,12 +1144,11 @@ pub(crate) fn is_subset(left: &Value, right: &Value) -> Result<bool> {
     if (is_infinite_set(left) && matches!(right, Value::Set(_))) || not_included(left, right)? {
         return Ok(false);
     }
-    for element in witnesses(left) {
-        if !value_contains(right, &element)? {
-            return Ok(false);
-        }
+    let found = witnesses(left);
+    match every_part_contained(found.iter().map(|element| value_contains(right, element)))? {
+        true => Err(undecided_about("an inclusion", &[left, right])),
+        false => Ok(false),
     }
-    Err(undecided_about("an inclusion", &[left, right]))
 }
 
 /// `left = right` for two sets.
@@ -1168,14 +1179,14 @@ pub(crate) fn sets_equal(left: &Value, right: &Value) -> Result<bool> {
         true => [(right, left), (left, right)],
         false => [(left, right), (right, left)],
     };
-    for (source, other) in sides {
-        for element in witnesses(source) {
-            if !value_contains(other, &element)? {
-                return Ok(false);
-            }
-        }
+    let found = sides.into_iter().flat_map(|(source, other)| {
+        let contained = move |element: Value| value_contains(other, &element);
+        witnesses(source).into_iter().map(contained)
+    });
+    match every_part_contained(found)? {
+        true => Err(undecided_about("an equality", &[left, right])),
+        false => Ok(false),
     }
-    Err(undecided_about("an equality", &[left, right]))
 }
 
 /// `left = right` for two functions of which one is lazy.
@@ -1196,12 +1207,16 @@ pub(crate) fn functions_equal(left: &Value, right: &Value) -> Result<bool> {
             Value::LazyFn(function) => function.updates.keys().cloned().collect(),
             _ => Vec::new(),
         });
-    for key in updated.chain(witnesses(&left_domain)) {
-        let image =
-            |function: &Value| super::helpers::apply_fn_value(function.clone(), key.clone());
-        if !values_equal(&image(left)?, &image(right)?)? {
-            return Ok(false);
-        }
+    let image = |function: &Value, key: &Value| {
+        super::helpers::apply_fn_value(function.clone(), key.clone())
+    };
+    let same_images = every_part_contained(
+        updated
+            .chain(witnesses(&left_domain))
+            .map(|key| values_equal(&image(left, &key)?, &image(right, &key)?)),
+    )?;
+    if !same_images {
+        return Ok(false);
     }
     if let (Value::LazyFn(left), Value::LazyFn(right)) = (left, right)
         && let (Some(left_image), Some(right_image)) = (constant_image(left), constant_image(right))

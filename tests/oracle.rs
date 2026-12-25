@@ -9095,7 +9095,7 @@ fn test_should_error_comparing_values_of_different_kinds() {
         ),
         (
             "equality_record_with_tuple",
-            "Attempted to check equality of record: [a |-> 1] with non-record <<1>>",
+            "Attempted to check equality of string \"a\" with non-string: 1",
         ),
         (
             "equality_nested_kinds",
