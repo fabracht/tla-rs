@@ -125,7 +125,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 
 | File | Responsibility |
 |------|----------------|
-| `mod.rs` | `SCHEMA_VERSION` (currently `"2"`) |
+| `mod.rs` | `SCHEMA_VERSION` (currently `"3"`) |
 | `schema.rs` | `serde`/`schemars` input and output types for every tool |
 | `runner.rs` | Synchronous tool implementations on top of the library |
 

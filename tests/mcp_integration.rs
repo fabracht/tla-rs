@@ -28,7 +28,7 @@ fn validate_spec_returns_summary_for_valid_spec() {
         liveness_engine: None,
     };
     let out = runner::validate_spec(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     assert!(matches!(out.status, ValidationStatus::Ok));
     let spec = out.spec.expect("spec summary present on Ok");
     assert_eq!(spec.vars, vec!["x".to_string()]);
@@ -109,7 +109,7 @@ fn list_invariants_returns_invariant_names() {
         liveness_engine: None,
     };
     let out = runner::list_invariants(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     assert!(matches!(out.status, ValidationStatus::Ok));
     assert_eq!(out.invariants.len(), 1);
     assert_eq!(out.invariants[0].name.as_deref(), Some("InvBounded"));
@@ -134,7 +134,7 @@ fn check_spec_returns_invariant_violation_with_trace() {
         config_path: None,
     };
     let out = runner::check_spec(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     match out.outcome {
         CheckOutcome::InvariantViolation {
             invariant,
@@ -634,7 +634,7 @@ fn replay_scenario_returns_step_by_step_trace() {
         liveness_engine: None,
     };
     let out = runner::replay_scenario(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     assert!(
         matches!(out.status, ScenarioStatus::Ok),
         "expected ok, got {:?}",

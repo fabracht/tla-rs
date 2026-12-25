@@ -89,8 +89,9 @@ Supported directives:
 - `CONSTRAINT`/`CONSTRAINTS`: states outside the constraint are still checked against invariants, as in TLC, but not explored further
 - `ACTION_CONSTRAINT`/`ACTION_CONSTRAINTS`: a transition that falsifies the constraint (an action, so it may use primed variables) is not taken; its successor is still checked against invariants, as in TLC, but not explored from that transition
 - `VIEW`: states with the same view value are treated as one state
+- `POSTCONDITION`/`POSTCONDITIONS`: conditions on the whole search, such as `TLCGet("distinct") = 4`, evaluated in order once it ends, also after a violation, but not after a limit; the first that is FALSE or fails gives exit status 10 when nothing else failed
 
-`ALIAS` and `POSTCONDITION` are parsed but ignored with a warning such as `ALIAS 'A' is not yet supported, ignoring`.
+`ALIAS` is parsed but ignored with the warning `ALIAS 'A' is not yet supported, ignoring`.
 
 CLI flags override cfg values.
 
