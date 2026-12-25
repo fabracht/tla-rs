@@ -1955,7 +1955,7 @@ fn custom_op_value(
         if params.len() != 2 {
             return Err(EvalError::domain_error(format!(
                 "infix operator {} is defined with {} parameters, expected 2",
-                crate::ast::infix_display(crate::ast::definition_display(name)),
+                crate::ast::infix_display(&crate::ast::definition_display(name)),
                 params.len()
             )));
         }

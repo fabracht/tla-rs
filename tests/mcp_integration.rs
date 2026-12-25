@@ -650,6 +650,69 @@ fn replay_scenario_returns_step_by_step_trace() {
     assert_eq!(last.vars.get("x").unwrap().display, "2");
 }
 
+/// A step through a `LOCAL` instance of an extended module has the name of the instance
+/// and its action in the trace, the statistics and a scenario.
+#[test]
+fn a_step_through_a_local_instance_is_named_as_written() {
+    let dir = unique_temp_dir("local_instance_actions");
+    for (file, text) in [
+        (
+            "Channel.tla",
+            "---- MODULE Channel ----\nEXTENDS Naturals\nVARIABLE q\nSend == q < 5 /\\ q' = q + 1\n\
+             Reset == q = 5 /\\ q' = 0\nStep == Send \\/ Reset\n====\n",
+        ),
+        (
+            "User.tla",
+            "---- MODULE User ----\nEXTENDS Naturals\nVARIABLE v\nLOCAL Ch == INSTANCE Channel WITH q <- v\n\
+             Init == v = 0\nNext == Ch!Step \\/ (v = 9 /\\ v' = 1)\nLow == v < 3\n====\n",
+        ),
+        ("Root.tla", "---- MODULE Root ----\nEXTENDS User\n====\n"),
+        ("Root.cfg", "INIT Init\nNEXT Next\nINVARIANT Low\n"),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let spec_path = dir.join("Root.tla").to_string_lossy().into_owned();
+    let checked = runner::check_spec(&CheckSpecInput {
+        spec_path: spec_path.clone(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        constants: BTreeMap::new(),
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    });
+    let replayed = runner::replay_scenario(&ReplayScenarioInput {
+        spec_path,
+        scenario: "action: Ch.Send\naction: Ch.Send\n".to_string(),
+        constants: BTreeMap::new(),
+        config_path: None,
+        liveness_engine: None,
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+
+    match checked.outcome {
+        CheckOutcome::InvariantViolation { actions, stats, .. } => {
+            let taken: Vec<&str> = actions.iter().flatten().map(AsRef::as_ref).collect();
+            assert_eq!(taken, ["Ch.Send"; 3]);
+            let counted = json!(stats);
+            assert_eq!(counted["actions"][0]["name"], json!("Ch.Send"));
+        }
+        other => panic!("expected invariant_violation, got {other:?}"),
+    }
+    assert!(
+        matches!(replayed.status, ScenarioStatus::Ok),
+        "expected ok, got {:?}",
+        replayed.status
+    );
+}
+
 #[test]
 fn replay_scenario_reports_failure_with_available_actions() {
     let input = ReplayScenarioInput {

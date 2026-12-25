@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -814,8 +815,10 @@ pub fn instance_display(alias: &str) -> String {
         .split('!')
         .map(|part| part.strip_suffix(USED_SUFFIX).unwrap_or(part))
         .map(|part| part.split(['@', '#']).next().unwrap_or(part))
-        .map(without_local_mark)
-        .map(crate::substitution::InstanceAbstraction::written_key)
+        .map(|part| {
+            let part = without_local_mark(part);
+            crate::substitution::InstanceAbstraction::written_key(&part).to_string()
+        })
         .collect::<Vec<_>>()
         .join("!")
 }
@@ -834,16 +837,22 @@ pub(crate) fn is_local_key(name: &str) -> bool {
     name.contains(LOCAL_MARK)
 }
 
-/// `name` as its module writes it when it is a [`local_key`], or else `name`.
-fn without_local_mark(name: &str) -> &str {
-    name.split_once(LOCAL_MARK)
-        .map_or(name, |(written, _)| written)
+/// `name` with each [`local_key`] in it, such as the instance of an
+/// [`instance_key`], as its module writes it.
+fn without_local_mark(name: &str) -> Cow<'_, str> {
+    let Some((written, rest)) = name.split_once(LOCAL_MARK) else {
+        return Cow::Borrowed(name);
+    };
+    match rest.find(['.', '!']) {
+        Some(end) => Cow::Owned(format!("{written}{}", without_local_mark(&rest[end..]))),
+        None => Cow::Borrowed(written),
+    }
 }
 
 /// The name the definition under `key` is written by: `key` without the
 /// instance of an [`instance_key`] and without the suffix of an abstract copy
 /// ([`crate::substitution::InstanceAbstraction::abstract_key`]).
-pub fn definition_display(key: &str) -> &str {
+pub fn definition_display(key: &str) -> Cow<'_, str> {
     let key = crate::substitution::InstanceAbstraction::written_key(key);
     let name = match key.split_once('.') {
         Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
@@ -2435,10 +2444,10 @@ impl Normalizer<'_> {
 
 /// The name a binder or an operator a `LET` declares has in the module, before a
 /// substitution gave it another.
-pub(crate) fn written_name(name: &str) -> &str {
-    match without_local_mark(name) {
-        written if written.len() < name.len() => written,
-        name => name.split_once('$').map_or(name, |(written, _)| written),
+pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
+    match is_local_key(name) {
+        true => without_local_mark(name),
+        false => Cow::Borrowed(name.split_once('$').map_or(name, |(written, _)| written)),
     }
 }
 

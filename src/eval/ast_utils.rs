@@ -221,7 +221,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!(
                 "{} {} {}",
                 grouped(l, Binding::Operator),
-                crate::ast::infix_display(crate::ast::definition_display(symbol)),
+                crate::ast::infix_display(&crate::ast::definition_display(symbol)),
                 grouped(r, Binding::Operator)
             )
         }
