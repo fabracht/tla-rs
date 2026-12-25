@@ -18,7 +18,8 @@ use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
     generate_initial_states, generate_next_states, loads_tlcext, make_primed_names,
-    observed_next_states, reads_variables, set_checker_level, track_trace, update_checker_stats,
+    observed_next_states, reads_variables, set_checker_level, set_initial_states, track_trace,
+    update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -1378,10 +1379,11 @@ fn check_prepared(
         eprintln!("  Symmetry reduction enabled for: {}", sources.join(", "));
     }
 
+    set_initial_states(0);
     update_checker_stats(EvalCheckerStats {
         distinct: 0,
         level: 0,
-        diameter: 0,
+        diameter: 1,
         queue: 0,
         duration: 0,
         generated: 0,
@@ -1780,6 +1782,7 @@ fn check_prepared(
         if !is_new {
             continue;
         }
+        set_initial_states(states.len());
         update_checker_stats(EvalCheckerStats {
             distinct: states.len() as i64,
             level: 1,

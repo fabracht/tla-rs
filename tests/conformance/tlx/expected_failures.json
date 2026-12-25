@@ -819,13 +819,6 @@
   "flaky": true
  },
  {
-  "id": "T1",
-  "tlc": "pass 37",
-  "observed": "error",
-  "group": "TLCGet key or TLCGet in a temporal property not supported",
-  "reason": "TLCGet key or TLCGet in a temporal property not supported: invariant_error: TLCGet: unknown key \"stats\""
- },
- {
   "id": "T2",
   "tlc": "pass 6",
   "observed": "error",

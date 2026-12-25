@@ -71,6 +71,7 @@ thread_local! {
     pub(super) static RNG: RefCell<fastrand::Rng> = const { RefCell::new(fastrand::Rng::with_seed(0)) };
     /// The `TLCSet` registers, keyed by a nonnegative integer or an `"s:"` name.
     pub(super) static TLC_STATE: RefCell<BTreeMap<Value, Value>> = const { RefCell::new(BTreeMap::new()) };
+    static INITIAL_STATES: Cell<i64> = const { Cell::new(0) };
     pub(super) static CHECKER_STATS: RefCell<CheckerStats> = const { RefCell::new(CheckerStats::new()) };
     pub(super) static RESOLVED_INSTANCES: RefCell<ResolvedInstances> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static PARAMETERIZED_INSTANCES: RefCell<ParameterizedInstances> = const { RefCell::new(BTreeMap::new()) };
@@ -402,6 +403,30 @@ pub(crate) fn set_checks_deadlock(on: bool) {
 /// `TLCGet("config")`: the fields of TLC's record that do not depend on its
 /// installation or run (`install`, `seed` and `fingerprint` are left out), for
 /// tla-rs's single-worker breadth-first search.
+/// How many distinct initial states the search has found, for `TLCGet("stats")`.
+pub fn set_initial_states(count: usize) {
+    INITIAL_STATES.with(|c| c.set(count as i64));
+}
+
+/// The value of `TLCGet("stats")` in TLC's breadth-first mode with one worker.
+pub(super) fn tlc_stats_record(stats: &CheckerStats) -> Value {
+    let fields = [
+        ("diameter", stats.diameter),
+        ("distinct", stats.distinct),
+        ("duration", stats.duration),
+        ("generated", stats.generated),
+        ("initial", INITIAL_STATES.with(|c| c.get())),
+        ("queue", stats.queue),
+        ("worker", 0),
+    ];
+    Value::record(
+        fields
+            .into_iter()
+            .map(|(name, count)| (Arc::from(name), Value::Int(count)))
+            .collect(),
+    )
+}
+
 pub(crate) fn tlc_config_record() -> Value {
     Value::record(BTreeMap::from([
         (Arc::from("mode"), Value::Str(Arc::from("bfs"))),

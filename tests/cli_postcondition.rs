@@ -36,7 +36,7 @@ fn check_only(postcondition: &str) -> Run {
 
 #[test]
 fn a_postcondition_reads_what_the_search_leaves_behind() {
-    for postcondition in ["AllFound", "Statistics", "Register"] {
+    for postcondition in ["AllFound", "Statistics", "StatisticsRecord", "Register"] {
         let run = check_only(postcondition);
         assert_eq!(run.status, Some(0), "{postcondition}: {}", run.stdout);
         assert!(run.stdout.contains("No errors found"), "{}", run.stdout);

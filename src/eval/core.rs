@@ -10,7 +10,7 @@ use super::global_state::PROFILING_STATS;
 use super::global_state::{
     CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, current_trace,
     effects_silenced, is_named_register, note_effect, note_register_read, note_stats_read,
-    tlc_config_record, tlc_get_or_default,
+    tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
     Sequence, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
@@ -2149,6 +2149,7 @@ fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
             note_stats_read();
             let stats = stats.borrow();
             match s.as_ref() {
+                "stats" => Ok(tlc_stats_record(&stats)),
                 "distinct" => Ok(Value::Int(stats.distinct)),
                 "level" => Ok(Value::Int(stats.level)),
                 "diameter" => Ok(Value::Int(stats.diameter)),

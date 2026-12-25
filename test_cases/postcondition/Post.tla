@@ -13,6 +13,7 @@ Reaches9 == <>(x = 9)
 
 AllFound == TLCGet("distinct") = Limit
 Statistics == <<TLCGet("generated"), TLCGet("distinct"), TLCGet("queue"), TLCGet("diameter"), TLCGet("level")>> = <<4, 4, 0, 4, 0>>
+StatisticsRecord == TLCGet("stats") = [distinct |-> 4, generated |-> 4, initial |-> 1, queue |-> 0, diameter |-> 4, worker |-> 0, duration |-> TLCGet("duration")]
 Register == TLCGet(1) = 3
 TooFew == TLCGet("distinct") = 9
 NotBoolean == TLCGet("distinct")
