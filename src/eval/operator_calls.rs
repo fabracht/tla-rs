@@ -1,13 +1,14 @@
 use crate::ast::Expr;
 use crate::lazy_value::without_noting;
+use crate::scopes::{Fingerprint, fingerprint_of};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// How many calls are kept: a search repeats the few that its operators passed as arguments
-/// give, and each is looked for among all of them.
-const KEPT_CALLS: usize = 32;
+/// How many calls are kept: a search repeats those that its operators passed as arguments
+/// give, a recursive one a call for each level.
+const KEPT_CALLS: usize = 256;
 
 struct Call {
     body: Arc<Expr>,
@@ -16,7 +17,7 @@ struct Call {
 }
 
 thread_local! {
-    static CALLS: RefCell<VecDeque<Call>> = const { RefCell::new(VecDeque::new()) };
+    static CALLS: RefCell<HashMap<Fingerprint, Call>> = RefCell::new(HashMap::new());
 }
 
 /// [`crate::substitution::applied`] for the call of the operator `params` `body` with `args`,
@@ -24,32 +25,41 @@ thread_local! {
 /// result depends only on the text of both. What an instance a `LET` declares reads does not,
 /// so a run that has one keeps no calls.
 pub(super) fn applied_call(body: &Arc<Expr>, params: &[Arc<str>], args: &[Expr]) -> Rc<Expr> {
-    if let Some(applied) = CALLS.with(|calls| {
+    if crate::substitution::has_let_instance() {
+        return Rc::new(crate::substitution::applied(body, &bound(params, args)));
+    }
+    let key = without_noting(|| fingerprint_of(&(Arc::as_ptr(body), args)));
+    let known = CALLS.with(|calls| {
         let calls = calls.borrow();
-        let known = calls.iter().find(|call| {
+        let call = calls.get(&key).filter(|call| {
             Arc::ptr_eq(&call.body, body)
                 && without_noting(|| call.subs.iter().map(|(_, arg)| arg).eq(args))
         });
-        known.map(|call| call.applied.clone())
-    }) {
-        return applied;
-    }
-    let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args.iter().cloned()).collect();
-    let applied = Rc::new(crate::substitution::applied(body, &subs));
-    if !crate::substitution::has_let_instance() {
+        call.map(|call| call.applied.clone())
+    });
+    known.unwrap_or_else(|| {
+        let subs = bound(params, args);
+        let applied = Rc::new(crate::substitution::applied(body, &subs));
         CALLS.with(|calls| {
             let mut calls = calls.borrow_mut();
             if calls.len() == KEPT_CALLS {
-                calls.pop_back();
+                calls.clear();
             }
-            calls.push_front(Call {
-                body: body.clone(),
-                subs,
-                applied: applied.clone(),
-            });
+            calls.insert(
+                key,
+                Call {
+                    body: body.clone(),
+                    subs,
+                    applied: applied.clone(),
+                },
+            );
         });
-    }
-    applied
+        applied
+    })
+}
+
+fn bound(params: &[Arc<str>], args: &[Expr]) -> Vec<(Arc<str>, Expr)> {
+    params.iter().cloned().zip(args.iter().cloned()).collect()
 }
 
 /// Drops the calls of the run in progress.

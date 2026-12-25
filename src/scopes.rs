@@ -28,7 +28,7 @@ use crate::substitution::{
 };
 
 /// Stands for a text, in 128 bits.
-type Fingerprint = (u64, u64);
+pub(crate) type Fingerprint = (u64, u64);
 
 /// Hashes the words of a text into the two halves of a [`Fingerprint`], each folding the
 /// product of the word and what came before it with a constant of its own.
@@ -77,7 +77,7 @@ impl Hasher for TextHasher {
     }
 }
 
-fn fingerprint_of(text: &impl Hash) -> Fingerprint {
+pub(crate) fn fingerprint_of(text: &impl Hash) -> Fingerprint {
     let mut hasher = TextHasher::default();
     text.hash(&mut hasher);
     (hasher.0, hasher.1)
