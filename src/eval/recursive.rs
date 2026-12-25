@@ -69,11 +69,18 @@ pub(super) struct KeptFunction {
 
 impl KeptFunction {
     /// The value kept at `key`.
-    fn known_at(&self, key: &Value) -> Option<Value> {
+    pub(super) fn known_at(&self, key: &Value) -> Option<Value> {
         let points = self.points.borrow();
         is_small_argument(key)
             .then(|| points.get(key).cloned())
             .flatten()
+    }
+
+    /// Keeps `value` at `key` when both are small.
+    pub(super) fn keep_at(&self, key: &Value, value: &Value) {
+        if is_small_argument(key) && is_small_value(value) {
+            self.points.borrow_mut().insert(key.clone(), value.clone());
+        }
     }
 
     /// Forgets the points once there are more than `limit`.

@@ -4,7 +4,7 @@ use super::compare::{
     MembersKind, every_part_contained, not_a_member_kind, not_in_interval, operand, set_contains,
     set_values_equal, value_contains,
 };
-use super::constant_expressions::constant_value;
+use super::constant_expressions::{constant_value, in_constant_filter};
 use super::core::{eval, with_written_domain, written_domain};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{
@@ -430,23 +430,72 @@ fn is_lazy_domain(domain: &Expr, env: &Env, defs: &Definitions) -> bool {
     is_lazy_filter_domain(domain, env, defs, &mut BTreeMap::new())
 }
 
-/// The value of a filter domain that is not kept symbolic, reduced as TLC reduces
-/// it: of `A \cap B` only a side it enumerates is built, each element tested for
+/// Whether `{x \in S : P}` is to be built from the elements of `S`, given the `domain`
+/// `S` as written: whether TLC lists it, looking through a definition, `DOMAIN f` and the
+/// branch an `IF` takes to the set it stands for.
+fn is_listed_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
+    match domain {
+        Expr::If(cond, then, otherwise) => {
+            if !is_lazy_domain(domain, env, defs) {
+                return Ok(true);
+            }
+            let taken = branch_taken(cond, then, otherwise, env, defs)?;
+            is_listed_domain(taken, env, defs)
+        }
+        Expr::Intersect(left, right) => {
+            Ok(is_listed_domain(left, env, defs)? || is_listed_domain(right, env, defs)?)
+        }
+        Expr::SetMinus(left, _) => is_listed_domain(left, env, defs),
+        Expr::Domain(function) => with_written_domain(function, env, defs, |written, env| {
+            is_listed_domain(written, env, defs)
+        })
+        .unwrap_or(Ok(true)),
+        Expr::Var(name) => match defs.get(name) {
+            Some((params, written)) if params.is_empty() && !env.contains_key(name) => {
+                is_listed_domain(written, env, defs)
+            }
+            _ => Ok(!is_symbolic_set_expr(domain, env, defs)),
+        },
+        Expr::Cartesian(_) => Ok(false),
+        _ => Ok(!is_symbolic_set_expr(domain, env, defs)),
+    }
+}
+
+fn branch_taken<'a>(
+    cond: &Expr,
+    then: &'a Expr,
+    otherwise: &'a Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<&'a Expr> {
+    Ok(if operand(eval_bool(cond, env, defs))? {
+        then
+    } else {
+        otherwise
+    })
+}
+
+/// The value of a filter domain that is listed ([`is_listed_domain`]), reduced as TLC
+/// reduces it: of `A \cap B` only a side it enumerates is built, each element tested for
 /// membership in the other side, and of `A \ B` the elements of `A` are tested
 /// against `B`, so a symbolic side such as `Nat` or `Seq(S)` is never built.
 fn filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let (source, other, kept) = match domain {
         Expr::Intersect(left, right) => {
-            if !is_lazy_domain(right, env, defs) {
+            if is_listed_domain(right, env, defs)? {
                 (right, left, true)
             } else {
                 (left, right, true)
             }
         }
         Expr::SetMinus(left, right) => (left, right, false),
+        Expr::If(cond, then, otherwise) => {
+            let taken = branch_taken(cond, then, otherwise, env, defs)?;
+            return filter_domain(taken, env, defs);
+        }
         _ => return eval(domain, env, defs),
     };
-    if !is_lazy_domain(other, env, defs) {
+    if is_listed_domain(other, env, defs)? {
         return eval(domain, env, defs);
     }
     match filter_domain(source, env, defs)? {
@@ -463,11 +512,11 @@ fn filter_domain(domain: &Expr, env: &mut Env, defs: &Definitions) -> Result<Val
     }
 }
 
-/// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it can
-/// enumerate, or reduces to one ([`filter_domain`]), evaluating `P` on every
-/// element; for a set it keeps symbolic (`Nat`, `SUBSET T`, `[D -> R]`, `Seq(T)`, a
-/// record set), as written or as the value of `S`, it tests `val \in S`, then `P`
-/// with `x` bound to `val`, so the set is not built.
+/// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it lists
+/// ([`is_listed_domain`]), evaluating `P` on every element; for a set it keeps symbolic
+/// (`Nat`, `SUBSET T`, `[D -> R]`, `Seq(T)`, a record set, a product), as written or as
+/// the value of `S`, it tests `val \in S`, then `P` with `x` bound to `val`, so the set
+/// is not built.
 fn in_set_filter(
     val: &Value,
     filter: &Expr,
@@ -475,29 +524,7 @@ fn in_set_filter(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    if let Expr::If(cond, then, otherwise) = domain {
-        let taken = match operand(eval_bool(cond, env, defs))? {
-            true => then,
-            false => otherwise,
-        };
-        return in_set_filter(val, filter, (var, taken, predicate), env, defs);
-    }
-    if let Expr::Domain(function) = domain
-        && let Some(membership) = with_written_domain(function, env, defs, |written, env| {
-            in_set_filter(val, filter, (var, written, predicate), env, defs)
-        })
-    {
-        return membership;
-    }
-    if let Expr::Var(name) = domain
-        && !env.contains_key(name)
-        && let Some((params, written)) = defs.get(name)
-        && params.is_empty()
-        && is_lazy_domain(written, env, defs)
-    {
-        return in_set_filter(val, filter, (var, written, predicate), env, defs);
-    }
-    if !is_lazy_domain(domain, env, defs) {
+    if is_listed_domain(domain, env, defs)? {
         let built = constant_value(filter, env, defs, |env| {
             match filter_domain(domain, env, defs)? {
                 Value::Set(elements) => listed_filter(var, elements, predicate, env, defs),
@@ -508,9 +535,24 @@ fn in_set_filter(
         })?;
         return value_contains(&built, val);
     }
-    if !in_set_symbolic(val, domain, env, defs)? {
-        return Ok(false);
+    let holds = |env: &mut Env| {
+        Ok(in_set_symbolic(val, domain, env, defs)? && holds_at(val, var, predicate, env, defs)?)
+    };
+    if is_symbolic_set_expr(domain, env, defs) {
+        holds(env)
+    } else {
+        in_constant_filter(filter, val, env, defs, holds)
     }
+}
+
+/// `predicate` with `var` bound to `val`.
+fn holds_at(
+    val: &Value,
+    var: &Arc<str>,
+    predicate: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
     let prev = env.insert(var.clone(), val.clone());
     let holds = eval_bool(predicate, env, defs);
     match prev {
@@ -614,10 +656,14 @@ pub(crate) fn in_set_symbolic(
                 Err(not_a_member_or_undecided(val, MembersKind::Records))
             }
         }
-        Expr::SetRange(lo, hi) if !matches!(val, Value::Int(_) | Value::Model(_)) => {
+        Expr::SetRange(lo, hi) => {
             let lo = operand(eval_int(lo, env, defs))?;
             let hi = operand(eval_int(hi, env, defs))?;
-            Err(not_in_interval(val, lo, hi))
+            match val {
+                Value::Int(number) => Ok((lo..=hi).contains(number)),
+                Value::Model(_) => Ok(false),
+                _ => Err(not_in_interval(val, lo, hi)),
+            }
         }
         Expr::Union(l, r) if set_op_is_symbolic(l, r, env, defs) => {
             let (left, right) = membership_in_both(val, l, r, env, defs)?;
@@ -641,11 +687,7 @@ pub(crate) fn in_set_symbolic(
             None => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::If(cond, then, otherwise) => {
-            let taken = if operand(eval_bool(cond, env, defs))? {
-                then
-            } else {
-                otherwise
-            };
+            let taken = branch_taken(cond, then, otherwise, env, defs)?;
             in_set_symbolic(val, taken, env, defs)
         }
         Expr::Domain(function) => with_written_domain(function, env, defs, |domain, env| {

@@ -10550,6 +10550,8 @@ fn test_should_error_fairness_reached_let() {
 /// error of a value where it builds the function, and agrees on the others. A filter
 /// over the product that a function of two arguments has as its `DOMAIN` tests only the
 /// element asked for (`FilterOverProduct`), as over a product written directly.
+/// The predicate of a filter over `DOMAIN f` may use `DOMAIN f` itself, directly or
+/// through an operator or another function (`FilterReadingDomain`).
 #[test]
 fn test_should_pass_domain_without_values() {
     for name in [
@@ -10564,6 +10566,7 @@ fn test_should_pass_domain_without_values() {
         "DomainOverSubset",
         "DomainOverSubstitutedConstant",
         "FilterOverProduct",
+        "FilterReadingDomain",
     ] {
         let path = format!("test_cases/should_pass/domain_without_values/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {

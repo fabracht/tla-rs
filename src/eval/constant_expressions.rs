@@ -38,7 +38,7 @@ use std::sync::Arc;
 use super::Definitions;
 use super::ast_utils::{definition, expr_references, visit_subexpressions};
 use super::bounded_integers::enumerations_ever;
-use super::compare::mismatch_is_false;
+use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::KeptFunction;
@@ -373,7 +373,11 @@ pub(super) fn constant_value(
     defs: &Definitions,
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
-    match lookup(expr, env, defs) {
+    let found = match lookup(expr, env, defs) {
+        Lookup::Known(Known::Function(_)) if matches!(expr, Expr::SetFilter(..)) => Lookup::Keep,
+        found => found,
+    };
+    match found {
         Lookup::Known(Known::Value(value)) => Ok(value),
         Lookup::Keep if !mismatch_is_false() => {
             let kept_before = kept_so_far();
@@ -391,6 +395,43 @@ pub(super) fn constant_value(
         }
         _ => evaluate(env),
     }
+}
+
+/// Whether `element` is in the set `filter`, of which `holds` tests that one element.
+/// The answers for a constant filter are kept as the values of a function are, so that
+/// its predicate is evaluated once for each element it is asked for, and at no other.
+pub(super) fn in_constant_filter(
+    filter: &Expr,
+    element: &Value,
+    env: &mut Env,
+    defs: &Definitions,
+    holds: impl FnOnce(&mut Env) -> Result<bool>,
+) -> Result<bool> {
+    if mismatch_is_false() {
+        return holds(env);
+    }
+    let answers = match lookup(filter, env, defs) {
+        Lookup::Known(Known::Value(set)) => return value_contains(&set, element),
+        Lookup::Known(Known::Function(answers)) => answers,
+        Lookup::Keep => {
+            let answers = Rc::<KeptFunction>::default();
+            keep(filter, Known::Function(answers.clone()), kept_so_far());
+            answers
+        }
+        Lookup::Evaluate => return holds(env),
+    };
+    if let Some(Value::Bool(answer)) = answers.known_at(element) {
+        return Ok(answer);
+    }
+    answers.keep_at_most(KEPT_POINTS);
+    let enumerations = enumerations_ever();
+    let answer = holds(env)?;
+    if enumerations_ever() != enumerations {
+        never_keep(filter);
+    } else if !is_undecided_noted() {
+        answers.keep_at(element, &Value::Bool(answer));
+    }
+    Ok(answer)
 }
 
 /// `apply` run with what is kept of the function the definition `expr` stands for:

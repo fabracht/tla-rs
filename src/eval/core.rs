@@ -1762,8 +1762,10 @@ impl Drop for DomainInUse {
 }
 
 /// `apply` to the [`written_domain`] of `f`; `None` when `f` has none, or when that
-/// domain is in use already. The function is then to be built, which ends in an
-/// error when its domain depends on itself, as in `f == [n \in DOMAIN f |-> 0]`.
+/// domain is in use already, because it depends on itself, as in
+/// `f == [n \in DOMAIN f |-> 0]`. The function is then to be built, which ends in an
+/// error. `apply` evaluates nothing but the domain: a filter over it may read `DOMAIN f`
+/// in its predicate.
 pub(crate) fn with_written_domain<T>(
     f: &Expr,
     env: &mut Env,
