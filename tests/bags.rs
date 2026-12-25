@@ -54,6 +54,19 @@ fn an_element_that_cannot_be_compared_with_those_of_a_bag_is_an_error() {
 }
 
 #[test]
+fn functions_merge_only_when_the_elements_of_their_domains_can_be_compared() {
+    assert_errors(
+        "merge",
+        &[
+            r#"(1 :> 2) @@ ("a" :> 1)"#,
+            r#"<<1, 2>> @@ [a |-> 1]"#,
+            r#"(<<1, 3>> :> 2) @@ (<<"a", 3>> :> 1)"#,
+        ],
+        "Attempted to c",
+    );
+}
+
+#[test]
 fn a_count_that_is_no_integer_cannot_be_added_or_compared() {
     assert_errors(
         "no_integer",

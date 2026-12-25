@@ -17,6 +17,7 @@ InvZeroIsKept == ([a |-> 1] (+) [b |-> 0]) = [a |-> 1, b |-> 0]
 InvZeroIsDropped == ([a |-> 1, b |-> 0] (-) EmptyBag) = [a |-> 1]
 InvIncluded == ~([a |-> 0] \sqsubseteq EmptyBag) /\ EmptyBag \sqsubseteq [a |-> 1]
 InvOutside == ~(SetToBag({1, 5}) \sqsubseteq SetToBag({1}))
+InvMerged == (<<1, 2>> @@ <<3, 4, 5>>) = <<1, 2, 5>> /\ (<<>> @@ [a |-> 1]) = [a |-> 1]
 InvEmpty == ~BagIn(x, EmptyBag) /\ BagUnion({}) = EmptyBag /\ SubBag(EmptyBag) = {EmptyBag}
 InvLargeCounts == BagCardinality([a |-> 9223372036854775806, b |-> 1]) = 9223372036854775807
 ====

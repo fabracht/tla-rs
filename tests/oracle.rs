@@ -11086,3 +11086,157 @@ fn test_should_error_trailing_module_commented_out() {
         );
     }
 }
+
+/// An application of a user-defined infix operator is the call it is: its value in the
+/// next state (#728), the variables its body assigns in `Init`, `Next` and `ENABLED`,
+/// also through a parameter (#479), in an action passed as an argument (#482), a `LET`,
+/// an instance or a recursive operator, and its fairness. TLC finds these numbers of
+/// distinct states. `InfixInitArgument` passes the conjuncts of `Init` as arguments, to
+/// named operators too. `InfixLetChain` has 24 operators in a `LET`, each using the one
+/// before twice, whose bodies must not be read again at every use, and `InfixLiveChain`
+/// 23 such definitions in a temporal property. The parameters in `InfixInitGuard` stand
+/// for guards, so nothing is collected from its large `\\E`. `InfixWrapped` and
+/// `InfixFairWrapped` prime what the parameter of a named operator or a `LET` name
+/// stands for, as `ExtendedStepWrapped` does with the operators of a module it extends.
+/// `InfixStepChain` and `ExtendedStepChain` prime it through several such names. In
+/// `ExtendedStepDoubling` each of 22 wrappers names the parameter of the one before
+/// twice, so what is primed must not be written out in full. `ExtendedStepLarge` primes
+/// a sum of 4,096 terms, which must not keep its current value for its size. `InfixStepLong`
+/// has 200 wrappers and takes minutes if each is analysed again for every one around it.
+/// `ExtendedStepFunction` reads the variable through functions, one of them recursive,
+/// that a `LET` or a parameter names, `ExtendedStepLetOperator` through the `LET`
+/// operators of an extended module, and `InfixStepShadowed` primes a parameter whose name
+/// a function has outside. The variable in `InfixStepVariable` is all that an extended
+/// module declares. In `ExtendedStepCapture` and `InfixStepCapture` the operators that
+/// prime an argument bind names that the argument reads through `LET` operators and
+/// functions, in every kind of binder, and none may take the place of the caller's.
+/// `InfixStepOperand` does the same with an argument that is not primed, and in
+/// `InfixStepMutual` the argument is a call of mutually recursive `LET` operators.
+/// `ExtendedStepLetParameter` primes a parameter through a `LET` operator that reads it,
+/// and the operators of `StepRepeatedParameter` use theirs often enough to have its values
+/// in both states, which `StepUnneededArgument` must not look for: its argument has no value
+/// where the operator does not use it. `InfixStepRecursiveFunction` primes an operator that
+/// reads a recursive function, which has values in the current state as well. `InfixSameName`
+/// has two `LET` operators of one name, of which one primes its parameter. In
+/// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
+/// inference engine overflows its stack on mutually recursive actions, with named
+/// operators too, so `InfixMutual` runs on the default engine only.
+#[test]
+fn test_should_pass_infix_operator_steps() {
+    for (name, states) in [
+        ("InfixAction", 4),
+        ("InfixFair", 3),
+        ("InfixGuardPrimed", 4),
+        ("InfixInLet", 3),
+        ("InfixInit", 2),
+        ("InfixInitArgument", 4),
+        ("InfixInitGuard", 1),
+        ("InfixLetChain", 2),
+        ("InfixLetNested", 3),
+        ("InfixLiveChain", 3),
+        ("InfixInstanced", 3),
+        ("InfixMutual", 3),
+        ("InfixPrimed", 3),
+        ("InfixWrapped", 6),
+        ("InfixFairWrapped", 3),
+        ("ExtendedStepWrapped", 2),
+        ("InitRecursiveGuard", 2),
+        ("InfixStepChain", 3),
+        ("ExtendedStepChain", 3),
+        ("ExtendedStepDoubling", 4),
+        ("ExtendedStepFunction", 2),
+        ("ExtendedStepLarge", 3),
+        ("ExtendedStepLetOperator", 2),
+        ("InfixStepLong", 3),
+        ("InfixStepShadowed", 4),
+        ("InfixStepVariable", 3),
+        ("InfixSameName", 3),
+        ("ExtendedStepCapture", 12),
+        ("InfixStepCapture", 5),
+        ("InfixStepOperand", 8),
+        ("InfixStepMutual", 2),
+        ("ExtendedStepLetParameter", 2),
+        ("StepRepeatedParameter", 4),
+        ("StepUnneededArgument", 4),
+        ("InfixStepRecursiveFunction", 7),
+    ] {
+        let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
+        for use_inference_engine in [false, true] {
+            if use_inference_engine && name == "InfixMutual" {
+                continue;
+            }
+            let config = CheckerConfig {
+                use_inference_engine,
+                allow_deadlock: true,
+                check_liveness: name == "InfixLiveChain",
+                ..Default::default()
+            };
+            let result = check_loaded(Path::new(&path), config);
+            assert!(
+                matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == states),
+                "{name} inference={use_inference_engine}: expected {states} distinct states, \
+                 got: {result:?}"
+            );
+        }
+    }
+}
+
+/// `Never` primes an argument that reads the caller's `q` under a `\A q` of its own, so the
+/// property is violated by the first step to 1. It held when the caller's name was taken by
+/// that binder.
+#[test]
+fn test_should_violate_captured_step_property() {
+    let path = "test_cases/should_violate/infix_operator_steps/StepCaptureProperty.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::PropertyViolation(..)),
+            "inference={inference}: expected a violation, got: {result:?}"
+        );
+    }
+}
+
+/// An action whose body starts with a `LET` keeps its name in the trace when the name the
+/// `LET` binds is replaced by what it stands for, instead of taking the one of the
+/// operator called inside. In `NextLetName` the `LET` is around calls in `Next` itself,
+/// which name the steps, on the default engine only. TLC names the same actions.
+#[test]
+fn test_should_violate_let_action_name() {
+    let cases: [(&str, &[&str]); 2] = [
+        ("LetActionName", &["Named", "Infix", "Plain"]),
+        ("NextLetName", &["Up", "Up"]),
+    ];
+    for (name, expected) in cases {
+        let path = format!("test_cases/should_violate/let_action_name/{name}.tla");
+        for (inference, result) in check_on_both_engines(&path) {
+            if inference && name == "NextLetName" {
+                continue;
+            }
+            let CheckResult::InvariantViolation(counterexample, _) = &result else {
+                panic!("{name} inference={inference}: expected a violation, got: {result:?}");
+            };
+            let actions: Vec<&str> = counterexample
+                .actions
+                .iter()
+                .flatten()
+                .map(|action| action.as_ref())
+                .collect();
+            assert_eq!(actions, expected, "{name} inference={inference}");
+        }
+    }
+}
+
+/// `(0 ** 0)'` under `ENABLED`, whose operator reads a variable that is not assigned
+/// yet, is an error as `F(0, 0)'` is and as in TLC, not a verdict (#638).
+#[test]
+fn test_should_error_infix_primed_unassigned() {
+    let path = "test_cases/should_error/infix_operator_steps/InfixPrimedUnassigned.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(error, ..) => assert!(
+                error.to_string().contains("(0 ** 0)'"),
+                "inference={inference}: expected (0 ** 0)' to fail, got: {error}"
+            ),
+            other => panic!("inference={inference}: expected an error, got: {other:?}"),
+        }
+    }
+}

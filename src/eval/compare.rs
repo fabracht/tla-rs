@@ -260,15 +260,17 @@ pub(crate) fn entry_at<'a>(
             false => None,
         });
     }
-    if found.is_some() || mismatch_is_false() {
-        return Ok(found);
+    if found.is_none() {
+        miss_is_comparable(entries, key)?;
     }
-    let atom = match (entries.first_key_value(), entries.last_key_value()) {
-        (Some((first, _)), Some((last, _))) => atom_kind_between(first, last),
-        _ => return Ok(None),
-    };
-    if atom.is_some_and(|atom| kinds_incomparable(kind(key), atom) == Some(false)) {
-        return Ok(None);
+    Ok(found)
+}
+
+/// TLC's error when `key`, which is not in the domain of `entries`, cannot be compared with
+/// an element of it.
+fn miss_is_comparable(entries: &BTreeMap<Value, Value>, key: &Value) -> Result<()> {
+    if mismatch_is_false() || key_kind(entries).is_some_and(|atom| compares_with(kind(key), atom)) {
+        return Ok(());
     }
     let incomparable = entries
         .keys()
@@ -276,7 +278,28 @@ pub(crate) fn entry_at<'a>(
         .and_then(|other| mismatch(other, key, true));
     match incomparable {
         Some(message) => Err(EvalError::incomparable(message)),
-        None => Ok(None),
+        None => Ok(()),
+    }
+}
+
+/// `atom_kind` of the domain of `entries`.
+fn key_kind(entries: &BTreeMap<Value, Value>) -> Option<Kind> {
+    let ((first, _), (last, _)) = (entries.first_key_value()?, entries.last_key_value()?);
+    atom_kind_between(first, last)
+}
+
+fn compares_with(kind: Kind, atom: Kind) -> bool {
+    kinds_incomparable(kind, atom) == Some(false)
+}
+
+/// Whether the elements of both domains are atoms of kinds that can be compared.
+pub(crate) fn have_comparable_atoms(
+    left: &BTreeMap<Value, Value>,
+    right: &BTreeMap<Value, Value>,
+) -> bool {
+    match (key_kind(left), key_kind(right)) {
+        (Some(left), Some(right)) => compares_with(left, right),
+        _ => left.is_empty() || right.is_empty(),
     }
 }
 
@@ -290,12 +313,19 @@ pub(crate) fn entries_at<'a>(
             .map(|key| entries.get(key))
             .collect::<Vec<Option<&Value>>>()
     });
-    let misses = found.iter().filter(|value| value.is_none()).count();
-    if undecided.is_some() || misses <= FEW_MEMBERS {
+    if undecided.is_some() {
         return keys.keys().map(|key| entry_at(entries, key)).collect();
     }
+    let mut missed = keys.keys().zip(&found).filter(|(_, value)| value.is_none());
+    let misses = missed.clone().count();
+    if misses == 0 || have_comparable_atoms(entries, keys) {
+        return Ok(found);
+    }
+    if misses <= FEW_MEMBERS || misses * entries.len() <= MANY_COMPARISONS {
+        missed.try_for_each(|(key, _)| miss_is_comparable(entries, key))?;
+        return Ok(found);
+    }
     let domain = |function: &BTreeMap<Value, Value>| Arc::new(function.keys().cloned().collect());
-    let missed = keys.keys().zip(&found).filter(|(_, value)| value.is_none());
     misses_are_comparable(
         &domain(keys),
         &domain(entries),

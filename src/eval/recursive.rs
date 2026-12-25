@@ -249,6 +249,23 @@ impl Drop for ActiveFunction {
     }
 }
 
+struct RestoreActiveFunctions(Vec<Rc<RecursiveFunction>>);
+
+impl Drop for RestoreActiveFunctions {
+    fn drop(&mut self) {
+        ACTIVE_FUNCTIONS.set(std::mem::take(&mut self.0));
+    }
+}
+
+/// `evaluate` run in the next state, where a function has none of the values that its
+/// active evaluation computed in this one.
+pub(crate) fn without_active_functions<T>(evaluate: impl FnOnce() -> T) -> T {
+    let restore = RestoreActiveFunctions(ACTIVE_FUNCTIONS.take());
+    let result = evaluate();
+    drop(restore);
+    result
+}
+
 fn active_function(
     name: &Arc<str>,
     definition: &FunctionDefinition,

@@ -701,14 +701,6 @@
   "reason": "evaluation error where TLC passes: invariant_error: type mismatch: expected Set, got Sequence"
  },
  {
-  "id": "SM5",
-  "tlc": "error",
-  "observed": "pass 2",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 284
- },
- {
   "id": "SN10",
   "tlc": "error",
   "observed": "violation property",
