@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::Definitions;
+use super::ast_utils::infix_call;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
@@ -345,10 +346,10 @@ impl Collector<'_> {
                     None => None,
                 };
                 self.pending_error = outer.or(left_pending).or(kept);
-                if !fixes_variable(r, var, env, defs) {
+                if left.is_err() && !fixes_variable(r, var, env, defs) {
                     left?;
                 }
-                if !fixes_variable(l, var, env, defs) {
+                if right.is_err() && !fixes_variable(l, var, env, defs) {
                     right?;
                 }
             }
@@ -485,6 +486,9 @@ impl Collector<'_> {
                     collected?;
                 }
             }
+            Expr::CustomOp(name, left, right) => {
+                self.collect(&infix_call(name, left, right), env, defs, reached)?;
+            }
             Expr::FnCall(name, args) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
@@ -554,8 +558,9 @@ impl Collector<'_> {
 
 /// Whether `expr` alone fixes the values `var` can take in an `Init`: an
 /// `=` with `var` whose other side evaluates, an `\in` with `var` whose set
-/// evaluates to a set, or a conjunction with such a conjunct. The candidates of
-/// the other conjuncts of a conjunction are then not needed.
+/// evaluates to a set, a conjunction with such a conjunct, a disjunction or
+/// `\E` whose every case fixes them, or a call of an operator that does. The
+/// candidates of the other conjuncts of a conjunction are then not needed.
 fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions) -> bool {
     let is_var = |e: &Expr| matches!(e, Expr::Var(name) if name == var);
     match expr {
@@ -564,7 +569,51 @@ fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions
         }
         Expr::In(elem, set) => is_var(elem) && eval_set_within_bound(set, env, defs).is_ok(),
         Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
+        Expr::Or(l, r) => fixes_variable(l, var, env, defs) && fixes_variable(r, var, env, defs),
+        Expr::Exists(bound, domain, body) => {
+            let Ok(domain) = eval_set_within_bound(domain, env, defs) else {
+                return false;
+            };
+            let outer = env.get(bound).cloned();
+            let fixes = domain.into_iter().all(|value| {
+                env.insert(bound.clone(), value);
+                fixes_variable(body, var, env, defs)
+            });
+            restore_env(env, vec![(bound.clone(), outer)]);
+            fixes
+        }
+        Expr::Let(name, binding, body) if super::ast_utils::is_operator_argument(binding, defs) => {
+            let passed = [(name.clone(), binding.as_ref().clone())];
+            let body = crate::substitution::substitute_expr(body, &passed);
+            fixes_variable(&body, var, env, defs)
+        }
+        Expr::Let(name, binding, body)
+            if super::ast_utils::let_definition(binding).is_none() && name != var =>
+        {
+            let Ok(value) = eval(binding, env, defs) else {
+                return false;
+            };
+            let outer = env.insert(name.clone(), value);
+            let fixes = fixes_variable(body, var, env, defs);
+            restore_env(env, vec![(name.clone(), outer)]);
+            fixes
+        }
         Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
+        Expr::CustomOp(name, left, right) => {
+            fixes_variable(&infix_call(name, left, right), var, env, defs)
+        }
+        Expr::FnCall(name, args) => match defs.get(name) {
+            Some((params, body))
+                if params.len() == args.len()
+                    && !super::ast_utils::calls_itself(name, body, defs) =>
+            {
+                let bindings: Vec<(Arc<str>, Expr)> =
+                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                let applied = crate::substitution::substitute_expr(body, &bindings);
+                fixes_variable(&applied, var, env, defs)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -579,7 +628,15 @@ fn grows_when_substituted(args: &[Expr], env: &mut Env, defs: &Definitions) -> b
 /// An operator being looked through by `may_assign`: its name, its definition
 /// (the body's address, so that `LET` operators of one name in different scopes
 /// differ) and the names its body reads as the variable.
-type Visit = (Arc<str>, usize, Vec<Arc<str>>);
+type Visit = (Arc<str>, usize, Vec<Alias>);
+
+/// A name bound to an expression that mentions the variable, and whether that
+/// expression can assign it: `x = 1` can, `x < 1` cannot.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Alias {
+    name: Arc<str>,
+    assigns: bool,
+}
 
 /// Whether collecting `expr` can add a candidate for `var`: an `=` or `\in` with
 /// `var`, or a name bound to an expression that mentions it (`aliases`), on a
@@ -588,37 +645,57 @@ type Visit = (Arc<str>, usize, Vec<Arc<str>>);
 /// caller's aliases other than its parameters, since it reads the names around
 /// it; any other operator reads only its parameters. A binding, `LET` or
 /// parameter, of an alias's name to an expression that does not mention `var`
-/// hides it. An instance call is taken to be able to.
+/// hides it. A name bound to an expression that can assign the variable can be the
+/// whole conjunct that does (`a /\ b` with `x = 1` passed for `a`). An operator passed
+/// as an argument can when its body can, its own parameters standing for the variable
+/// too. An instance call is taken to be able to.
 fn may_assign(
     expr: &Expr,
     var: &Arc<str>,
-    aliases: &[Arc<str>],
+    aliases: &[Alias],
     let_ops: &[usize],
     defs: &Definitions,
     visiting: &mut Vec<Visit>,
 ) -> bool {
-    let is_target =
-        |e: &Expr| matches!(e, Expr::Var(name) if name == var || aliases.contains(name));
+    let is_target = |e: &Expr| matches!(e, Expr::Var(name) if name == var || aliases.iter().any(|alias| alias.name == *name));
     let mentions_target = |e: &Expr| {
-        let mut names = aliases.to_vec();
+        let mut names: Vec<Arc<str>> = aliases.iter().map(|alias| alias.name.clone()).collect();
         names.push(var.clone());
         super::ast_utils::references_state(e, &names, defs)
     };
     let recurse =
         |e: &Expr, visiting: &mut Vec<Visit>| may_assign(e, var, aliases, let_ops, defs, visiting);
-    let mut enter = |name: &Arc<str>, body: &Arc<Expr>, names: Vec<Arc<str>>| {
-        let address = Arc::as_ptr(body) as usize;
-        let key = (name.clone(), address, names);
-        if visiting.contains(&key) {
-            return false;
-        }
-        let names = key.2.clone();
-        visiting.push(key);
-        let body = body.clone();
-        let assigns = may_assign(&body, var, &names, let_ops, defs, visiting);
-        visiting.pop();
-        assigns
+    let operator_assigns = |params: &[Arc<str>], body: &Expr, visiting: &mut Vec<Visit>| {
+        let names: Vec<Alias> = aliases
+            .iter()
+            .filter(|alias| !params.contains(&alias.name))
+            .cloned()
+            .chain(params.iter().map(|param| Alias {
+                name: param.clone(),
+                assigns: false,
+            }))
+            .collect();
+        may_assign(body, var, &names, let_ops, defs, visiting)
     };
+    let can_assign = |e: &Expr, visiting: &mut Vec<Visit>| match e {
+        Expr::Lambda(params, body) => operator_assigns(params, body, visiting),
+        Expr::QualifiedCall(_, _, args) if args.is_empty() => true,
+        _ => super::ast_utils::is_operator_argument(e, defs) || recurse(e, visiting),
+    };
+    let enter =
+        |name: &Arc<str>, body: &Arc<Expr>, names: Vec<Alias>, visiting: &mut Vec<Visit>| {
+            let address = Arc::as_ptr(body) as usize;
+            let key = (name.clone(), address, names);
+            if visiting.contains(&key) {
+                return false;
+            }
+            let names = key.2.clone();
+            visiting.push(key);
+            let body = body.clone();
+            let assigns = may_assign(&body, var, &names, let_ops, defs, visiting);
+            visiting.pop();
+            assigns
+        };
     match expr {
         Expr::Eq(l, r) => is_target(l) || is_target(r),
         Expr::In(elem, _) => is_target(elem),
@@ -639,17 +716,27 @@ fn may_assign(
                 may_assign(body, var, aliases, &scoped_ops, &local_defs, visiting)
             }
             None => {
-                let mut scoped: Vec<Arc<str>> = aliases
+                let mut scoped: Vec<Alias> = aliases
                     .iter()
-                    .filter(|name| *name != bound)
+                    .filter(|alias| alias.name != *bound)
                     .cloned()
                     .collect();
                 if mentions_target(binding) {
-                    scoped.push(bound.clone());
+                    scoped.push(Alias {
+                        name: bound.clone(),
+                        assigns: can_assign(binding, visiting),
+                    });
                 }
                 may_assign(body, var, &scoped, let_ops, defs, visiting)
             }
         },
+        Expr::Var(name) | Expr::FnCall(name, _)
+            if aliases
+                .iter()
+                .any(|alias| alias.assigns && alias.name == *name) =>
+        {
+            true
+        }
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() => {
                 let inherited = if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
@@ -657,35 +744,38 @@ fn may_assign(
                 } else {
                     Vec::new()
                 };
-                enter(name, body, inherited)
+                enter(name, body, inherited, visiting)
             }
             _ => false,
         },
         Expr::FnCall(name, args) => match defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
-                let mut forwarded: Vec<Arc<str>> =
-                    if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
-                        aliases
-                            .iter()
-                            .filter(|alias| !params.contains(alias))
-                            .cloned()
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                let mut forwarded: Vec<Alias> = if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
+                    aliases
+                        .iter()
+                        .filter(|alias| !params.contains(&alias.name))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 forwarded.extend(
                     params
                         .iter()
                         .zip(args.iter())
                         .filter(|(_, arg)| mentions_target(arg))
-                        .map(|(param, _)| param.clone()),
+                        .map(|(param, arg)| Alias {
+                            name: param.clone(),
+                            assigns: can_assign(arg, visiting),
+                        }),
                 );
                 forwarded.sort();
                 forwarded.dedup();
-                enter(name, body, forwarded)
+                enter(name, body, forwarded, visiting)
             }
             _ => false,
         },
+        Expr::CustomOp(name, left, right) => recurse(&infix_call(name, left, right), visiting),
         Expr::QualifiedCall(..) => true,
         _ => false,
     }

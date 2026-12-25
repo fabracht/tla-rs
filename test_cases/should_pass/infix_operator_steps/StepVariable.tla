@@ -1,0 +1,3 @@
+---- MODULE StepVariable ----
+VARIABLE x
+====

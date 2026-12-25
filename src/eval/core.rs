@@ -20,7 +20,7 @@ use super::helpers::{
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
 use super::infinite_sets::{self, is_infinite, undecided};
-use super::operator_calls::applied_call;
+use super::operator_calls::{applied_call, repeated_parameters};
 use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
@@ -216,7 +216,9 @@ fn primed_argument_read_by_enabled(
 /// `body` evaluated with `params` replaced by `args` as expressions rather than
 /// bound to their values: for an argument that is an operator, or that refers to a
 /// primed variable without a value yet. One that uses an instance a `LET` declares is given
-/// as its value ([`super::walk::arguments_of_call`]).
+/// as its value ([`super::walk::arguments_of_call`]). One for a parameter that `body` uses
+/// often is evaluated once in each state instead, unless an `ENABLED` in `body` has next
+/// states of its own.
 fn eval_substituted(
     body: &Arc<Expr>,
     params: &[Arc<str>],
@@ -225,7 +227,95 @@ fn eval_substituted(
     defs: &Definitions,
 ) -> Result<Value> {
     let args = super::walk::arguments_of_call(params, body, args, env, (defs, defs));
-    eval(&applied_call(body, params, &args), env, defs)
+    match ArgumentVariables::of(params, body, &args, env, (defs, defs)) {
+        Some(variables) => {
+            let applied = applied_call(body, params, &variables.args);
+            variables.inside(env, |env| eval(&applied, env, defs))
+        }
+        None => eval(&applied_call(body, params, &args), env, defs),
+    }
+}
+
+/// The arguments of a call of which some, written out for a parameter that is used often,
+/// would multiply with every operator they go through. Each of these is evaluated once in the
+/// current state and once in the next one instead, and is a name with these values, which the
+/// evaluator takes for one more variable.
+pub(super) struct ArgumentVariables {
+    pub args: Vec<Expr>,
+    /// The state variables and these names.
+    vars: Vec<Arc<str>>,
+    values: Vec<(Arc<str>, Value)>,
+}
+
+impl ArgumentVariables {
+    /// `None` when no argument of the call of `body` is one, as where the next state is not
+    /// known, or where the call [`super::ast_utils::needs_written_arguments`]. `args` are read
+    /// with the first definitions and `body` with the second.
+    pub(super) fn of(
+        params: &[Arc<str>],
+        body: &Arc<Expr>,
+        args: &[Expr],
+        env: &mut Env,
+        (defs, body_defs): (&Definitions, &Definitions),
+    ) -> Option<Self> {
+        let repeated = repeated_parameters(body, params);
+        if !repeated.contains(&true)
+            || crate::substitution::has_let_instance()
+            || super::ast_utils::needs_written_arguments(body, body_defs)
+            || args
+                .iter()
+                .any(|arg| super::ast_utils::needs_written_arguments(arg, defs))
+        {
+            return None;
+        }
+        let mut variables = Self {
+            args: args.to_vec(),
+            vars: super::global_state::state_vars_in_scope()?,
+            values: Vec::new(),
+        };
+        for (place, _) in repeated.iter().enumerate().filter(|(_, is)| **is) {
+            if let Some((value, next)) = values_in_both_states(&args[place], env, defs) {
+                let name =
+                    crate::substitution::name_as_variable(&params[place], variables.vars.len());
+                variables.args[place] = Expr::Var(name.clone());
+                variables.vars.push(name.clone());
+                let primed = crate::intern::primed_name(&name);
+                variables.values.extend([(name, value), (primed, next)]);
+            }
+        }
+        (!variables.values.is_empty()).then_some(variables)
+    }
+
+    /// `evaluate` run where the names have their values.
+    pub(super) fn inside<T>(self, env: &mut Env, evaluate: impl FnOnce(&mut Env) -> T) -> T {
+        let mut names = Vec::with_capacity(self.values.len());
+        for (name, value) in self.values {
+            names.push(name.clone());
+            env.insert(name, value);
+        }
+        let result = super::global_state::with_state_vars(&self.vars, || evaluate(env));
+        for name in &names {
+            env.remove(name);
+        }
+        result
+    }
+}
+
+/// The values of the argument `arg` in the current state and in the next one, for a name that
+/// is primed like a variable. `None` for a name or a literal, which are as short written out,
+/// for an operator, for one that [`super::operator_calls::may_be_costly`] where the body does
+/// not reach it, and where one of the values is not known.
+fn values_in_both_states(arg: &Expr, env: &mut Env, defs: &Definitions) -> Option<(Value, Value)> {
+    let is_written = matches!(arg, Expr::Var(_) | Expr::Lit(_))
+        || super::ast_utils::is_operator_reference(arg, env, defs)
+        || super::ast_utils::holds_prime(arg, defs)
+        || super::operator_calls::may_be_costly(arg, defs);
+    if is_written {
+        return None;
+    }
+    let value = eval(arg, env, defs).ok()?;
+    let next = in_next_state(&"the argument", env, |env| eval(arg, env, defs)).ok()?;
+    Some((value, next))
 }
 
 /// The value of the argument `arg` of a call when it uses an instance a `LET` declares: the
@@ -573,7 +663,7 @@ fn in_next_state(
             }
         }
     }
-    let result = evaluate(env);
+    let result = super::recursive::without_active_functions(|| evaluate(env));
     super::global_state::leave_next_state();
     for (key, value) in saved {
         match value {
@@ -2825,14 +2915,17 @@ fn enabled_op_value(action: &Expr, env: &mut Env, defs: &Definitions) -> Result<
     action_enabled(action, &current, &vars, env, defs)
 }
 
-/// The state variables `ENABLED` reads, or an error outside a check.
+/// The state variables `ENABLED` reads, without the names of [`ArgumentVariables`], or an
+/// error outside a check.
 fn enabled_state_vars() -> Result<Vec<Arc<str>>> {
-    super::global_state::state_vars_in_scope().ok_or_else(|| {
+    let mut vars = super::global_state::state_vars_in_scope().ok_or_else(|| {
         EvalError::domain_error(
             "ENABLED can be evaluated only in an invariant, a PROPERTY, or a liveness \
              check, not while generating states",
         )
-    })
+    })?;
+    vars.retain(|var| !crate::substitution::is_named_as_variable(var));
+    Ok(vars)
 }
 
 /// The values `env` gives `vars`.
