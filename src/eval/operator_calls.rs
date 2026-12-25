@@ -1,6 +1,6 @@
 use crate::ast::Expr;
 use crate::lazy_value::without_noting;
-use crate::scopes::{Fingerprint, fingerprint_of};
+use crate::scopes::outline_of_call;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -17,7 +17,7 @@ struct Call {
 }
 
 thread_local! {
-    static CALLS: RefCell<HashMap<Fingerprint, Call>> = RefCell::new(HashMap::new());
+    static CALLS: RefCell<HashMap<u64, Call>> = RefCell::new(HashMap::new());
 }
 
 /// [`crate::substitution::applied`] for the call of the operator `params` `body` with `args`,
@@ -28,7 +28,7 @@ pub(super) fn applied_call(body: &Arc<Expr>, params: &[Arc<str>], args: &[Expr])
     if crate::substitution::has_let_instance() {
         return Rc::new(crate::substitution::applied(body, &bound(params, args)));
     }
-    let key = without_noting(|| fingerprint_of(&(Arc::as_ptr(body), args)));
+    let key = outline_of_call(body, args);
     let known = CALLS.with(|calls| {
         let calls = calls.borrow();
         let call = calls.get(&key).filter(|call| {
@@ -91,6 +91,22 @@ mod tests {
             let arg = Expr::Lit(above_in_nat(least));
             applied_call(&body, std::slice::from_ref(&param), &[arg]);
             assert!(!is_undecided_noted());
+        }
+        forget_calls();
+    }
+
+    /// Two sets of the same size have the same outline, and only the comparison of the
+    /// arguments tells their calls apart.
+    #[test]
+    fn arguments_with_the_same_outline_give_their_own_calls() {
+        let param: Arc<str> = Arc::from("p");
+        let body = Arc::new(Expr::Var(param.clone()));
+        let set_of = |member| Expr::Lit(Value::set([Value::Int(member)].into()));
+        let outline = |member| outline_of_call(&body, &[set_of(member)]);
+        assert_eq!(outline(1), outline(2));
+        for member in [1, 2, 1] {
+            let applied = applied_call(&body, std::slice::from_ref(&param), &[set_of(member)]);
+            assert_eq!(*applied, set_of(member));
         }
         forget_calls();
     }

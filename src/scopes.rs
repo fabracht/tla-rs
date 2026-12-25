@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ast::{Expr, FairnessConstraint, InstanceDecl, SafetyProperty, Spec};
+use crate::ast::{Expr, FairnessConstraint, InstanceDecl, SafetyProperty, Spec, Value};
 use crate::eval::{
     Definitions, STACK_GROWTH, STACK_RED_ZONE, let_definition, mentions, names_let_instance,
     visit_subexpressions,
@@ -28,7 +28,7 @@ use crate::substitution::{
 };
 
 /// Stands for a text, in 128 bits.
-pub(crate) type Fingerprint = (u64, u64);
+type Fingerprint = (u64, u64);
 
 /// Hashes the words of a text into the two halves of a [`Fingerprint`], each folding the
 /// product of the word and what came before it with a constant of its own.
@@ -77,10 +77,101 @@ impl Hasher for TextHasher {
     }
 }
 
-pub(crate) fn fingerprint_of(text: &impl Hash) -> Fingerprint {
+fn fingerprint_of(text: &impl Hash) -> Fingerprint {
     let mut hasher = TextHasher::default();
     text.hash(&mut hasher);
     (hasher.0, hasher.1)
+}
+
+/// A number for the call of the operator `body` with `args`, to look it up by: the same for
+/// equal arguments, and mostly another for others. A set, function, record or tuple among them
+/// counts by its size, since reading a large one costs more than the call.
+pub(crate) fn outline_of_call(body: &Arc<Expr>, args: &[Expr]) -> u64 {
+    let mut hasher = OutlineHasher::default();
+    Arc::as_ptr(body).hash(&mut hasher);
+    args.iter().for_each(|arg| outline(arg, &mut hasher));
+    hasher.finish()
+}
+
+fn outline(expr: &Expr, hasher: &mut OutlineHasher) {
+    std::mem::discriminant(expr).hash(hasher);
+    match expr {
+        Expr::Lit(Value::Set(elements)) => elements.len().hash(hasher),
+        Expr::Lit(Value::Fn(map)) => map.len().hash(hasher),
+        Expr::Lit(Value::Record(fields)) => fields.len().hash(hasher),
+        Expr::Lit(Value::Tuple(elements)) => elements.len().hash(hasher),
+        Expr::Lit(value) => value.hash(hasher),
+        Expr::Var(name) | Expr::Prime(name) => name.hash(hasher),
+        Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
+            for (name, value) in fields {
+                name.hash(hasher);
+                outline(value, hasher);
+            }
+        }
+        Expr::Case(branches) => {
+            for (condition, value) in branches {
+                outline(condition, hasher);
+                outline(value, hasher);
+            }
+        }
+        Expr::Except(function, updates) => {
+            outline(function, hasher);
+            for (path, value) in updates {
+                path.iter().for_each(|key| outline(key, hasher));
+                outline(value, hasher);
+            }
+        }
+        Expr::TupleAccess(tuple, index) => {
+            index.hash(hasher);
+            outline(tuple, hasher);
+        }
+        _ => {
+            let Some(parts) = Parts::of(expr) else {
+                return;
+            };
+            parts.names.iter().for_each(|name| name.hash(hasher));
+            stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+                for part in parts.first.into_iter().flatten() {
+                    outline(part, hasher);
+                }
+                for part in parts.others {
+                    outline(part, hasher);
+                }
+            });
+        }
+    }
+}
+
+/// Folds the words of a text into one number, for a table whose entries are compared in full.
+#[derive(Default)]
+struct OutlineHasher(u64);
+
+impl Hasher for OutlineHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let product = u128::from(self.0.rotate_left(29) ^ value ^ 0x243F_6A88_85A3_08D3)
+            * u128::from(0x9E37_79B9_7F4A_7C15_u64);
+        self.0 = (product >> 64) as u64 ^ product as u64;
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
 }
 
 /// The fingerprints of what the binders of one text are around, by address. Each is made of
@@ -245,7 +336,18 @@ impl<'a> Parts<'a> {
             | Expr::Concat(first, second)
             | Expr::LeadsTo(first, second)
             | Expr::BoxAction(first, second)
-            | Expr::DiamondAction(first, second) => {
+            | Expr::DiamondAction(first, second)
+            | Expr::Exp(first, second)
+            | Expr::BitwiseAnd(first, second)
+            | Expr::ActionCompose(first, second)
+            | Expr::SelectSeq(first, second)
+            | Expr::SortSeq(first, second)
+            | Expr::BagIn(first, second)
+            | Expr::BagAdd(first, second)
+            | Expr::BagSub(first, second)
+            | Expr::SqSubseteq(first, second)
+            | Expr::BagOfAll(first, second)
+            | Expr::CopiesIn(first, second) => {
                 Self::new(&[], [Some(first), Some(second), None], &[])
             }
             Expr::Not(part)
@@ -259,8 +361,20 @@ impl<'a> Parts<'a> {
             | Expr::Tail(part)
             | Expr::Always(part)
             | Expr::Eventually(part)
-            | Expr::EnabledOp(part) => Self::new(&[], [Some(part), None, None], &[]),
-            Expr::If(condition, first, second) => {
+            | Expr::EnabledOp(part)
+            | Expr::IsFiniteSet(part)
+            | Expr::SeqSet(part)
+            | Expr::TransitiveClosure(part)
+            | Expr::ReflexiveTransitiveClosure(part)
+            | Expr::Permutations(part)
+            | Expr::TLCEval(part)
+            | Expr::IsABag(part)
+            | Expr::BagToSet(part)
+            | Expr::SetToBag(part)
+            | Expr::BagUnion(part)
+            | Expr::SubBag(part)
+            | Expr::BagCardinality(part) => Self::new(&[], [Some(part), None, None], &[]),
+            Expr::If(condition, first, second) | Expr::SubSeq(condition, first, second) => {
                 Self::new(&[], [Some(condition), Some(first), Some(second)], &[])
             }
             Expr::SetEnum(parts) | Expr::TupleLit(parts) | Expr::Cartesian(parts) => {
