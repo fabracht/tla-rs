@@ -105,3 +105,20 @@ fn a_value_of_another_kind_is_no_member_of_an_empty_set() {
         }
     }
 }
+
+/// An interval that TLC would not list is not listed either: the value is reported as no
+/// integer at once.
+#[test]
+fn a_large_set_is_not_built_to_find_that_it_is_not_empty() {
+    for engine in ["walker", "inference"] {
+        for invariant in ["LargeIntersection", "LargeDefinition", "LargeRest"] {
+            let (status, printed) =
+                output_of("EmptySets", &format!("INVARIANT {invariant}"), engine);
+            assert_eq!(status, Some(75), "{engine} {invariant}: {printed}");
+            assert!(
+                printed.contains("Attempted to check if the value: \"b\" is"),
+                "{engine} {invariant}: {printed}"
+            );
+        }
+    }
+}

@@ -14,6 +14,10 @@ Listed == IF PrintT("listed") THEN {1, "c"} ELSE {}
 UnionOperand == "b" \in ((Listed \ Nat) \cup {"b"})
 DifferenceOperand == 1 \notin ({} \ (Listed \cap Nat))
 RecordPart == [f |-> "b", g |-> 1] \notin [f : Listed \ Nat, g : {2}]
+Large == 0..2000000000
+LargeIntersection == "b" \notin (Nat \cap (0..2000000000))
+LargeDefinition == "b" \notin (Large \cap Nat)
+LargeRest == "b" \notin ((0..2000000000) \ Nat)
 NotEmptyInterval == "a" \notin 0..x
 NotEmptyDifference == "b" \notin ({1, -1} \ Nat)
 NotEmptyIntersection == "b" \notin ({1} \cap Nat)
