@@ -17,6 +17,9 @@ use crate::ast::{Env, Expr, State, Value};
 
 pub struct InitialStates {
     pub states: Vec<State>,
+    /// For each of `states`, how many `Init` had generated before it, equal ones
+    /// included.
+    pub first_generated_at: Vec<usize>,
     pub generated: usize,
 }
 
@@ -61,6 +64,7 @@ pub fn generate_initial_states(
 
     Ok(InitialStates {
         generated: results.len(),
+        first_generated_at: (0..results.len()).collect(),
         states: results,
     })
 }

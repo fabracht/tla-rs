@@ -168,7 +168,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Any` | Special constant where `v \in Any` for all v |
 | `TLCEval(v)` | Force eager evaluation (no-op in tla-rs) |
 
-**TLCGet String Keys:** `"distinct"`, `"level"`, `"diameter"`, `"queue"`, `"duration"`, `"generated"`, and `"config"`, a record with TLC's `mode` (`"bfs"`), `worker` (`1`) and `deadlock` (whether the run checks for deadlock); TLC's `install`, `seed` and `fingerprint` fields, which depend on its installation and run, are absent. Any other key, including `"stats"`, `"action"` and `"spec"`, which TLC supports, fails with `TLCGet: unknown key`. `TLCGet` in a temporal property is rejected before the search (`liveness_property_error`).
+**TLCGet String Keys:** `"distinct"`, `"level"`, `"diameter"`, `"queue"`, `"duration"`, `"generated"`, `"stats"`, a record of these but `"level"`, with `initial` (the initial states generated, equal ones included) and `worker` (0), and `"config"`, a record with TLC's `mode` (`"bfs"`), `worker` (`1`) and `deadlock` (whether the run checks for deadlock); TLC's `install`, `seed` and `fingerprint` fields, which depend on its installation and run, are absent. Any other key, including `"action"` and `"spec"`, which TLC supports, fails with `TLCGet: unknown key`. `TLCGet` in a temporal property is rejected before the search (`liveness_property_error`).
 
 ### Bags Operators
 | ASCII | Unicode | Description |
@@ -427,9 +427,10 @@ Current behavior where tla-rs and TLC disagree on the same input. For the operat
 | A set whose members TLC cannot order, such as `{[a \|-> 1], <<2>>}` | Built and compared like any other set | Error when it orders the members: "Attempted to compare integer with non-integer: "a"" |
 | `Nat = {1}`, `Int = S` | FALSE (unequal sets) | Error: comparing `Nat` or `Int` with a set that is not overridden |
 | `TLA_ENGINE=inference`: a comparison or membership test of values of different kinds in `Init` or `Next`, such as `Init == x = 0 /\ x # "a"`, `Init == y = "a" /\ y = <<1>>`, `Init == x = 0 /\ (1 = "a") = FALSE` or `Init == x = 0 /\ ~("a" \in Nat)`, and the elements of `S` in `S \cap T` and `S \ T` in `Init`, such as `Init == x = 0 /\ {x} \ {"a"} = {0}` | FALSE, wherever it appears in `Init` or `Next` (directly, through an operator parameter or a LET), since the engine tests every candidate value against the whole predicate and cannot tell an assignment from a comparison: the first, third and fourth `Init` pass silently, the second has no initial state. An error from evaluating an operand, such as the set `F["a"]` in `3 \in F["a"]` with `DOMAIN F = {1, 2}`, is still raised. Invariants and the default engine raise the error | Error: equality of a value with one of another kind |
-| `TLCGet("stats")`, `"action"`, `"spec"` | Error: unknown key | Supported |
+| `TLCGet("action")`, `TLCGet("spec")` | Error: unknown key | Supported |
 | `JavaTime` | Error | Current time |
-| cfg `ALIAS`, `POSTCONDITION` | Ignored, with the warning "not yet supported, ignoring" | Supported |
+| cfg `ALIAS` | Ignored, with the warning "not yet supported, ignoring" | Supported |
+| cfg `POSTCONDITION`, `POSTCONDITIONS` | Evaluated in order after a search that ends or finds a violation, up to the first that is FALSE or fails, with the final `TLCGet` statistics and `TLCSet` registers (`"level"` is 0) and no state in scope. One that is undefined, takes parameters or is a constant expression is an error before the search, `ENABLED` in one is an error, and none is evaluated when `Init` has no states | The same, but the first three are errors only after the search, `ENABLED` is evaluated in a state without values, and postconditions are evaluated with no initial states too |
 | Liveness under `SYMMETRY` | Checked on the graph expanded by the symmetry group (TLC's verdict without `SYMMETRY`) | Unsound for liveness (TLC warns) |
 
 ---

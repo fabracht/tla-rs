@@ -5,7 +5,7 @@ use crate::ast::{
     AsFunction, Classification, Env, Expr, InstanceDefinitions, LivenessProperty, PropertyPart,
     SafetyProperty, Spec, Value,
 };
-use crate::checker::{CheckerConfig, LivenessEngine};
+use crate::checker::{CheckerConfig, LivenessEngine, Postcondition};
 
 #[derive(Debug)]
 pub struct TlcConfig {
@@ -25,6 +25,7 @@ pub struct TlcConfig {
     pub symbolic_integers: Option<bool>,
     pub constraints: Vec<Arc<str>>,
     pub action_constraints: Vec<Arc<str>>,
+    pub postconditions: Vec<Arc<str>>,
 }
 
 impl TlcConfig {
@@ -46,6 +47,7 @@ impl TlcConfig {
             symbolic_integers: None,
             constraints: Vec::new(),
             action_constraints: Vec::new(),
+            postconditions: Vec::new(),
         }
     }
 }
@@ -267,6 +269,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     | "VIEW"
                     | "ALIAS"
                     | "POSTCONDITION"
+                    | "POSTCONDITIONS"
             );
             if is_keyword {
                 tokens.push(Token::Keyword(word));
@@ -612,7 +615,14 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                     let name = expect_ident(&tokens, &mut pos)?;
                     cfg.view = Some(Arc::from(name.as_str()));
                 }
-                "ALIAS" | "POSTCONDITION" => {
+                "POSTCONDITION" | "POSTCONDITIONS" => {
+                    pos += 1;
+                    while pos < tokens.len() && !is_keyword(&tokens[pos]) {
+                        let name = expect_ident(&tokens, &mut pos)?;
+                        cfg.postconditions.push(Arc::from(name.as_str()));
+                    }
+                }
+                "ALIAS" => {
                     let directive = kw.clone();
                     pos += 1;
                     let name = expect_ident(&tokens, &mut pos)?;
@@ -712,6 +722,7 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
         .chain(tagged("CONSTRAINT", &cfg.constraints))
         .chain(tagged("ACTION_CONSTRAINT", &cfg.action_constraints))
         .chain(tagged("VIEW", cfg.view.as_slice()))
+        .chain(tagged("POSTCONDITION", &cfg.postconditions))
         .chain(tagged("SYMMETRY", cfg.symmetry.as_slice()))
         .chain(
             cfg.substitutions
@@ -1414,14 +1425,15 @@ impl<'a> ModuleView<'a> {
 pub enum ConfigError {
     UnparsedDefinition(String),
     Invalid(String),
+    Postcondition(String),
 }
 
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigError::UnparsedDefinition(message) | ConfigError::Invalid(message) => {
-                write!(f, "{message}")
-            }
+            ConfigError::UnparsedDefinition(message)
+            | ConfigError::Invalid(message)
+            | ConfigError::Postcondition(message) => write!(f, "{message}"),
         }
     }
 }
@@ -1507,7 +1519,7 @@ pub fn apply_config_checked(
     if let Some(error) = unparsed_directive(cfg, spec) {
         return Err(ConfigError::UnparsedDefinition(error));
     }
-    apply_parsed_config(
+    let warnings = apply_parsed_config(
         cfg,
         spec,
         domains,
@@ -1516,7 +1528,33 @@ pub fn apply_config_checked(
         cli_symmetry,
         cli_allow_deadlock,
     )
-    .map_err(ConfigError::Invalid)
+    .map_err(ConfigError::Invalid)?;
+    let searches = !spec.vars.is_empty()
+        || cfg.specification.is_some()
+        || cfg.init.is_some()
+        || cfg.next.is_some();
+    checker_config.postconditions = cfg
+        .postconditions
+        .iter()
+        .filter(|_| searches)
+        .map(|name| postcondition(spec, name))
+        .collect::<Result<_, _>>()?;
+    Ok(warnings)
+}
+
+fn postcondition(spec: &Spec, name: &Arc<str>) -> Result<Postcondition, ConfigError> {
+    match cfg_definition(&spec.definitions, &spec.theorem_names, name) {
+        Some((params, expr)) if params.is_empty() => Ok(Postcondition {
+            name: name.clone(),
+            expr: (**expr).clone(),
+        }),
+        Some(_) => Err(ConfigError::Postcondition(format!(
+            "POSTCONDITION definition '{name}' must have zero parameters"
+        ))),
+        None => Err(ConfigError::Postcondition(format!(
+            "POSTCONDITION definition '{name}' not found in spec"
+        ))),
+    }
 }
 
 fn apply_parsed_config(
@@ -2617,7 +2655,14 @@ mod tests {
             .iter()
             .map(|(directive, name)| (directive.as_str(), name.as_ref()))
             .collect();
-        assert_eq!(unsupported, [("ALIAS", "Show"), ("POSTCONDITION", "Done")]);
+        assert_eq!(unsupported, [("ALIAS", "Show")]);
+        assert_eq!(cfg.postconditions, [Arc::from("Done")]);
+    }
+
+    #[test]
+    fn postconditions_accumulate_in_order() {
+        let cfg = parse_cfg("POSTCONDITION A B\nNEXT Next\nPOSTCONDITIONS C").unwrap();
+        assert_eq!(cfg.postconditions, ["A", "B", "C"].map(Arc::<str>::from));
     }
 
     #[test]
