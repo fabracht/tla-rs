@@ -1,15 +1,20 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{
-    CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, Selection, Spec,
-    TlcExtOperator, UnparsedDefinition,
+    CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition,
 };
 use crate::lexer::{NestedModuleBound, Token};
-use crate::span::Span;
+use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
-use super::lexing::Parser;
+use super::lexing::{Enclosing, Parser};
 use super::subexpression::DefinitionBody;
+
+/// How deep modules may nest: each level is parsed, resolved and dropped by
+/// recursion.
+const MAX_MODULE_NESTING: usize = 256;
 
 enum Definition {
     Operator {
@@ -50,32 +55,170 @@ impl Parser {
         }
     }
 
-    /// Enters and leaves the nested modules whose bounds the parser has passed:
-    /// entering one records whether `/` is in scope around it, leaving it puts
-    /// that back, so a definition of `/` in it does not reach the module after it.
-    fn pass_module_bounds(&mut self) {
-        let at = self.current_span().start;
-        while let Some(&bound) = self.nested_module_bounds.get(self.passed_module_bounds) {
-            match bound {
-                NestedModuleBound::Open(offset) if at >= offset => {
-                    self.enclosing_slash_scopes
-                        .push(self.user_infix_ops.contains("/"));
-                }
-                NestedModuleBound::Close(offset) if at >= offset => {
-                    match self.enclosing_slash_scopes.pop() {
-                        Some(true) => {
-                            self.user_infix_ops.insert("/".into());
-                        }
-                        Some(false) => {
-                            self.user_infix_ops.remove("/");
-                        }
-                        None => {}
-                    }
-                }
-                _ => return,
-            }
-            self.passed_module_bounds += 1;
+    /// Parses the nested modules that open before the current token, each as a
+    /// module of its own, and moves past them.
+    fn pass_nested_modules(&mut self) -> Result<()> {
+        while let Some(NestedModuleBound::Open(name, open)) = self
+            .nested_module_bounds
+            .get(self.passed_module_bounds)
+            .cloned()
+            .filter(|_| *self.peek() != Token::Eof)
+            && self.current_span().start >= open
+        {
+            self.parse_nested_module(name)?;
         }
+        Ok(())
+    }
+
+    /// Parses the module `name` that opens at the next bound, seeing what is
+    /// declared before it, and leaves out of this module what it declares.
+    fn parse_nested_module(&mut self, name: Arc<str>) -> Result<()> {
+        if self.enclosing.modules.len() >= MAX_MODULE_NESTING {
+            return Err(ParseError::new(format!(
+                "module `{name}` is nested in more than {MAX_MODULE_NESTING} modules, which tla-rs does not support"
+            ))
+            .with_span(self.current_span()));
+        }
+        let first = self.passed_module_bounds + 1;
+        let mut depth = 1usize;
+        let close = self.nested_module_bounds[first..]
+            .iter()
+            .position(|bound| {
+                match bound {
+                    NestedModuleBound::Open(..) => depth += 1,
+                    NestedModuleBound::Close(_) => depth -= 1,
+                }
+                depth == 0
+            })
+            .map_or(self.nested_module_bounds.len(), |at| first + at);
+        let end = match self.nested_module_bounds.get(close) {
+            Some(NestedModuleBound::Close(offset)) => self
+                .tokens
+                .iter()
+                .position(|token| token.value == Token::Eof || token.span.start >= *offset),
+            _ => None,
+        }
+        .unwrap_or(self.tokens.len().saturating_sub(1));
+
+        let outer = self.module_name.clone().unwrap_or_default();
+        let path: Arc<str> = format!("{outer}!{name}").into();
+        let mut nested = self.nested_parser(path.clone(), first..close, end);
+        let spec = stacker::maybe_grow(
+            crate::eval::STACK_RED_ZONE,
+            crate::eval::STACK_GROWTH,
+            || nested.parse_spec(),
+        )?;
+        self.warnings = nested.warnings;
+        self.first_definition_error = nested.first_definition_error;
+        self.fresh_counter = nested.fresh_counter;
+        self.named_levels = nested.named_levels;
+        self.integer_slash = nested.integer_slash;
+        self.slash_defined = nested.slash_defined;
+        self.nested_modules.insert(name.clone(), Arc::new(spec));
+        self.nested_paths.insert(name, path);
+        self.passed_module_bounds = close + 1;
+        self.pos = end;
+        Ok(())
+    }
+
+    /// The parser of the nested module at `path`, whose tokens go from the
+    /// current one to `end` and whose own nested modules are those of `bounds`:
+    /// it starts with the names in scope here.
+    fn nested_parser(&self, path: Arc<str>, bounds: std::ops::Range<usize>, end: usize) -> Parser {
+        let mut tokens = self.tokens[..end].to_vec();
+        let end_span = tokens.last().map_or(Span::empty(), |token| token.span);
+        tokens.push(Spanned::new(Token::Eof, end_span));
+        let enclosing = Enclosing {
+            modules: self
+                .enclosing
+                .modules
+                .iter()
+                .chain(&self.module_name)
+                .cloned()
+                .collect(),
+            extends: self
+                .enclosing
+                .extends
+                .iter()
+                .chain(&self.extends)
+                .cloned()
+                .collect(),
+            instances: self
+                .enclosing
+                .instances
+                .iter()
+                .chain(&self.instances)
+                .cloned()
+                .collect(),
+            definitions: self
+                .definitions
+                .keys()
+                .chain(self.fn_definitions.keys())
+                .cloned()
+                .collect(),
+            theorem_names: self.theorem_names.clone(),
+            declared: self
+                .variables
+                .iter()
+                .chain(&self.constants)
+                .cloned()
+                .collect(),
+        };
+        Parser {
+            tokens,
+            module_name: Some(path),
+            nested_module_bounds: self.nested_module_bounds[bounds].to_vec(),
+            passed_module_bounds: 0,
+            nested_modules: BTreeMap::new(),
+            enclosing,
+            extends: Vec::new(),
+            instances: Vec::new(),
+            assumes: Vec::new(),
+            assume_sites: Vec::new(),
+            specification_names: Vec::new(),
+            local_infix_ops: BTreeSet::new(),
+            local_definitions: BTreeSet::new(),
+            defined_infix_ops: BTreeSet::new(),
+            selection_requests: BTreeMap::new(),
+            definition_sites: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Leaves out of a nested module the definitions of the modules around it,
+    /// and declares their names as constants of it: an instance of the module
+    /// then takes them from where it is declared, by the implicit substitution.
+    /// Returns every name the module sees of those around it.
+    fn declare_enclosing_names(&mut self) -> BTreeSet<Arc<str>> {
+        let inherited = std::mem::take(&mut self.enclosing.definitions);
+        let own = |name: &Arc<str>| !inherited.contains(name);
+        self.definitions.retain(|name, _| own(name));
+        self.fn_definitions.retain(|name, _| own(name));
+        self.operator_arities.retain(|name, _| own(name));
+        self.written_conjuncts.retain(|name, _| own(name));
+        let theorems = std::mem::take(&mut self.enclosing.theorem_names);
+        self.theorem_names.retain(|name| !theorems.contains(name));
+        let instances = self
+            .enclosing
+            .instances
+            .iter()
+            .filter_map(|instance| instance.alias.clone());
+        let mut captured = std::mem::take(&mut self.enclosing.declared);
+        for name in inherited.into_iter().chain(instances) {
+            if self.constants.contains(&name) || self.variables.contains(&name) {
+                captured.insert(crate::ast::infix_key(&name));
+            } else {
+                self.constants.push(name.clone());
+                captured.insert(name);
+            }
+        }
+        captured
+    }
+
+    /// The module an `INSTANCE` or `EXTENDS` of `name` refers to here: the path
+    /// of a nested module, else the module file `name`.
+    pub(super) fn module_reference(&self, name: Arc<str>) -> Arc<str> {
+        self.nested_paths.get(&name).cloned().unwrap_or(name)
     }
 
     pub fn parse_spec(&mut self) -> Result<Spec> {
@@ -84,12 +227,15 @@ impl Parser {
         let mut invariants = Vec::new();
         let mut invariant_names = Vec::new();
 
-        while *self.peek() != Token::Eof {
+        loop {
+            self.pass_nested_modules()?;
+            if *self.peek() == Token::Eof {
+                break;
+            }
             self.list_col_stack.clear();
             self.let_scope.clear();
             self.let_instances.clear();
             self.let_arities.clear();
-            self.pass_module_bounds();
             match self.peek() {
                 Token::Module => {
                     self.advance();
@@ -105,18 +251,20 @@ impl Parser {
                     {
                         self.user_infix_ops.insert("/".into());
                     }
+                    let modules: Vec<Arc<str>> = modules
+                        .into_iter()
+                        .map(|module| self.module_reference(module))
+                        .collect();
                     self.extends.extend(modules);
                 }
                 Token::Variables => {
                     self.advance();
                     let declared = self.parse_declared_names(true)?;
-                    self.forget_theorems(&declared);
                     self.variables.extend(declared);
                 }
                 Token::Constants => {
                     self.advance();
                     let declared = self.parse_declared_names(false)?;
-                    self.forget_theorems(&declared);
                     self.constants.extend(declared);
                 }
                 Token::Assume | Token::Axiom => {
@@ -199,10 +347,11 @@ impl Parser {
                             local: true,
                             ..inst
                         });
-                    } else if let Token::Ident(_) = self.peek() {
-                        if let Some(symbol) = Self::infix_op_name(self.peek_n(1)) {
-                            self.local_infix_ops.insert(symbol);
-                        }
+                    } else if let Token::Ident(name) = self.peek().clone() {
+                        match Self::infix_op_name(self.peek_n(1)) {
+                            Some(symbol) => self.local_infix_ops.insert(symbol),
+                            None => self.local_definitions.insert(name),
+                        };
                         self.skip_to_next_definition();
                     }
                 }
@@ -257,6 +406,20 @@ impl Parser {
                     if self.theorem_names.remove(&name) {
                         self.definitions.remove(&name);
                     }
+                    let defined = match &definition {
+                        Definition::Infix { symbol, .. } => symbol,
+                        _ => &name,
+                    };
+                    if self.enclosing.definitions.contains(defined)
+                        && !self.enclosing.theorem_names.contains(defined)
+                    {
+                        return Err(ParseError::new(format!(
+                            "multiple definitions of `{defined}`: a module around this one defines it"
+                        ))
+                        .with_span(name_span));
+                    }
+                    self.definition_sites
+                        .insert(defined.clone(), self.source.line_char_col(name_span.start));
                     if matches!(&definition, Definition::Infix { symbol, .. } if symbol.as_ref() == "/")
                     {
                         self.slash_defined = true;
@@ -271,7 +434,10 @@ impl Parser {
                             self.defined_infix_ops.insert(symbol.clone());
                             self.fn_definitions.insert(symbol, (params, body));
                         }
-                        Definition::Instance(inst) => self.instances.push(inst),
+                        Definition::Instance(inst) => self.instances.push(InstanceDecl {
+                            local: self.local_definitions.contains(&name),
+                            ..inst
+                        }),
                         Definition::Function(body) => {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
                             self.function_names.insert(name.clone());
@@ -373,6 +539,8 @@ impl Parser {
             self.instances = instances;
         }
 
+        let captured = self.declare_enclosing_names();
+
         let mut all_defs: crate::eval::Definitions = self
             .fn_definitions
             .iter()
@@ -382,29 +550,28 @@ impl Parser {
             all_defs.insert(name.clone(), (vec![], std::sync::Arc::new(expr.clone())));
         }
 
-        let extends = self
-            .extends
-            .iter()
-            .filter(|module| !self.nested_module_names.contains(*module))
-            .cloned()
-            .collect();
-        let instances = self
-            .instances
-            .iter()
-            .filter(|instance| !self.nested_module_names.contains(&instance.module_name))
-            .cloned()
-            .collect();
+        let nested = (!self.enclosing.modules.is_empty())
+            .then(|| self.module_name.clone())
+            .flatten()
+            .map(|path| {
+                Box::new(NestedScope {
+                    path,
+                    extends: self.enclosing.extends.clone(),
+                    instances: self.enclosing.instances.clone(),
+                    captured,
+                })
+            });
 
         let temporal = self.behavior_conjuncts();
 
         let mut spec = Spec {
             vars: self.variables.clone(),
             constants: self.constants.clone(),
-            extends,
+            extends: self.extends.clone(),
             definitions: all_defs,
             assumes: self.assumes.clone(),
             assume_sites: self.assume_sites.clone(),
-            instances,
+            instances: self.instances.clone(),
             init,
             next,
             invariants,
@@ -420,6 +587,7 @@ impl Parser {
             theorem_names: self.theorem_names.clone(),
             infix_symbols: self.user_infix_ops.clone(),
             local_infix_symbols: self.local_infix_ops.clone(),
+            local_definitions: self.local_definitions.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),
@@ -430,6 +598,9 @@ impl Parser {
                 .collect(),
             selections: self.selection_requests.clone(),
             specification_init: None,
+            definition_sites: self.definition_sites.clone(),
+            nested,
+            nested_modules: self.nested_modules.clone(),
             slash_uses: crate::ast::SlashUses {
                 integer_division: self.integer_slash,
                 defined: self.slash_defined,
@@ -469,17 +640,6 @@ impl Parser {
                 self.definitions.insert(name, body);
             } else {
                 self.fn_definitions.insert(name, (params, body));
-            }
-        }
-    }
-
-    /// Drops the theorems named like `declared`, constants or variables a module
-    /// declares: a theorem of an inline submodule is not in scope in its enclosing
-    /// module, where the declared name refers to the constant or variable.
-    fn forget_theorems(&mut self, declared: &[Arc<str>]) {
-        for name in declared {
-            if self.theorem_names.remove(name) {
-                self.definitions.remove(name);
             }
         }
     }
@@ -1022,7 +1182,6 @@ impl Parser {
                 name: name.clone(),
                 formula,
                 from_specification: true,
-                unsupported: None,
             })
             .collect();
         self.warnings.extend(

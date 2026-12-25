@@ -1103,6 +1103,46 @@ pub(crate) fn visit_names(expr: &Expr, visit: &dyn Fn(&Arc<str>)) {
     }
 }
 
+/// Whether `expr` names an instance a `LET` declares, or calls an operator of
+/// one.
+pub(crate) fn names_let_instance(expr: &Expr) -> bool {
+    match expr {
+        Expr::Var(name) | Expr::FnCall(name, _) => crate::ast::is_let_instance_alias(name),
+        Expr::QualifiedCall(instance, ..) => names_let_instance(instance),
+        _ => false,
+    }
+}
+
+/// Whether `expr` uses `name`, as a value, primed or not, as an operator or as the
+/// instance a path starts from. A use of a bound variable of that name counts too.
+pub(crate) fn uses_name(expr: &Expr, name: &Arc<str>) -> bool {
+    let infix = name.strip_prefix('\\');
+    refers_through_defs(
+        expr,
+        &Definitions::new(),
+        &mut Visits::default(),
+        &|e| match e {
+            Expr::Var(used) | Expr::Prime(used) | Expr::FnCall(used, _) => used == name,
+            Expr::Unchanged(vars) => vars.contains(name),
+            Expr::CustomOp(symbol, ..) => symbol == name || infix == Some(symbol),
+            Expr::QualifiedCall(instance, ..) => uses_name(instance, name),
+            _ => false,
+        },
+        WRITTEN_ALONE,
+    )
+}
+
+/// The parts of an expression as written, without the definitions it uses.
+const WRITTEN_ALONE: Walk = Walk {
+    substitutes_operators: false,
+    lets: LetScope::Opaque,
+    unknown_calls_match: false,
+    operator_parameters_match: false,
+    skips_enabled: false,
+    skips_deferred: false,
+    follows_definitions: true,
+};
+
 /// The names `collect` adds for each part of `expr`.
 fn collected_names(
     expr: &Expr,
@@ -1117,15 +1157,7 @@ fn collected_names(
             collect(e, &mut names.borrow_mut());
             false
         },
-        Walk {
-            substitutes_operators: false,
-            lets: LetScope::Opaque,
-            unknown_calls_match: false,
-            operator_parameters_match: false,
-            skips_enabled: false,
-            skips_deferred: false,
-            follows_definitions: true,
-        },
+        WRITTEN_ALONE,
     );
     names.into_inner()
 }
@@ -1349,43 +1381,6 @@ pub(crate) fn names_read(expr: &Expr, defs: &Definitions) -> Option<BTreeSet<Arc
         {
             return None;
         }
-    }
-}
-
-/// Whether `expr`, or a definition of `defs` it uses, as an identifier or an
-/// infix operator, refers to an instance a `LET` declares
-/// ([`crate::ast::is_let_instance_alias`]).
-pub(crate) fn refers_to_let_instance(expr: &Expr, defs: &Definitions) -> bool {
-    let entered = RefCell::new(BTreeSet::new());
-    refers_to_let_instance_from(expr, defs, &entered)
-}
-
-fn refers_to_let_instance_from(
-    expr: &Expr,
-    defs: &Definitions,
-    entered: &RefCell<BTreeSet<Arc<str>>>,
-) -> bool {
-    refers_through_definitions(expr, defs, &|e| {
-        names_let_instance(e)
-            || match e {
-                Expr::CustomOp(name, ..) => match defs.get(name) {
-                    Some((_, body)) if entered.borrow_mut().insert(name.clone()) => {
-                        refers_to_let_instance_from(body, defs, entered)
-                    }
-                    _ => false,
-                },
-                _ => false,
-            }
-    })
-}
-
-/// Whether `expr` names an instance a `LET` declares, or calls an operator of
-/// one.
-pub(crate) fn names_let_instance(expr: &Expr) -> bool {
-    match expr {
-        Expr::Var(name) | Expr::FnCall(name, _) => crate::ast::is_let_instance_alias(name),
-        Expr::QualifiedCall(instance, ..) => names_let_instance(instance),
-        _ => false,
     }
 }
 

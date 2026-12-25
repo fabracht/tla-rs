@@ -942,6 +942,7 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))] quiet: bool,
 ) -> Result<(Env, Definitions), PrepareSpecError> {
     crate::eval::set_checks_deadlock(checks_deadlock);
+    crate::eval::clear_resolved_instances();
     let user_constants = domains.clone();
     let mut domains = Env::new();
     stdlib::load_builtins(&mut domains);
@@ -974,6 +975,13 @@ pub fn prepare_spec(
                 &mut ancestors,
             )?;
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let resolves_modules = spec_path.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let resolves_modules = false;
+    if !resolves_modules {
+        extended_defs.extend(spec.nested_imports());
     }
     for (name, def) in &spec.definitions {
         extended_defs.insert(name.clone(), def.clone());
@@ -1014,6 +1022,7 @@ pub fn prepare_spec(
                         !alias
                             .split('!')
                             .any(crate::substitution::InstanceAbstraction::is_abstract_key)
+                            && !crate::ast::is_used_alias(alias)
                     })
                     .count();
                 if total > 0 && !quiet {
@@ -3672,15 +3681,6 @@ fn check_liveness_properties(
         tableau_properties,
         symmetry,
     } = ctx;
-    if let Some((name, message)) = spec
-        .liveness_properties
-        .iter()
-        .find_map(|property| Some((&property.name, property.unsupported.as_ref()?)))
-    {
-        return Err(LivenessError::property(name)(EvalError::domain_error(
-            message.clone(),
-        )));
-    }
     let time_exceeded = || match config.max_seconds {
         Some(max_secs) => elapsed_secs() as u64 >= max_secs,
         None => false,
@@ -3923,7 +3923,6 @@ fn tableau_properties(
     let instances = loaded_instances();
     spec.liveness_properties
         .iter()
-        .filter(|property| property.unsupported.is_none())
         .filter_map(|property| {
             if property.from_specification {
                 crate::ast::without_fairness(&property.formula).map(|formula| (property, formula))
@@ -4057,15 +4056,10 @@ struct Assumption<'a> {
 }
 
 /// The instances [`prepare_spec`] resolved, as the expansion of temporal operators
-/// reads them. Whether they rename variables was checked when the cfg was applied.
+/// reads them.
 fn loaded_instances() -> crate::ast::InstanceDefinitions {
     let (resolved, parameterized) = crate::eval::loaded_instances();
     crate::ast::InstanceDefinitions {
-        renaming_variables: resolved
-            .keys()
-            .chain(parameterized.keys())
-            .cloned()
-            .collect(),
         resolved,
         parameterized,
         ..Default::default()
@@ -5138,11 +5132,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5244,11 +5242,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5297,11 +5299,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5356,11 +5362,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         }
@@ -5475,11 +5485,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5524,11 +5538,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5566,11 +5584,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5625,11 +5647,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5682,11 +5708,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5752,11 +5782,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5803,11 +5837,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5856,11 +5894,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5927,11 +5969,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };
@@ -5987,11 +6033,15 @@ mod tests {
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
             local_infix_symbols: Default::default(),
+            local_definitions: Default::default(),
             defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
             selections: Default::default(),
+            definition_sites: Default::default(),
+            nested: None,
+            nested_modules: Default::default(),
             specification_init: None,
             slash_uses: Default::default(),
         };

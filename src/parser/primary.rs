@@ -1435,7 +1435,9 @@ impl Parser {
         alias: Option<Arc<str>>,
         params: Vec<Arc<str>>,
     ) -> Result<InstanceDecl> {
-        let module_name = self.expect_ident()?;
+        let site = self.source.line_char_col(self.current_span().start);
+        let name = self.expect_ident()?;
+        let module_name = self.module_reference(name);
         let mut substitutions = Vec::new();
         if *self.peek() == Token::With {
             self.advance();
@@ -1462,6 +1464,7 @@ impl Parser {
             module_name,
             substitutions,
             local: false,
+            site,
         })
     }
 

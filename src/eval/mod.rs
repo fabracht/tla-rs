@@ -76,8 +76,8 @@ pub(crate) use self::ast_utils::{
     hides_temporal_operator, highest_level_inside, instance_reads, let_definition,
     let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
     parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
-    references_state_through, refers_through_definitions, refers_to_let_instance,
-    uses_run_dependent_builtin, visit_names, visit_subexpressions,
+    references_state_through, refers_through_definitions, uses_name, uses_run_dependent_builtin,
+    visit_names, visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::{
     Fingerprint, fingerprint_of, keep_constant_expressions,
