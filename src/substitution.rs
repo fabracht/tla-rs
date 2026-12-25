@@ -227,6 +227,18 @@ fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -
     result
 }
 
+/// `subs` without those that replace one of `names`, which a binder hides in its body.
+fn apart_from<'a>(subs: &'a [Argument], names: &[Arc<str>]) -> std::borrow::Cow<'a, [Argument]> {
+    match subs.iter().any(|(target, _)| names.contains(target)) {
+        true => subs
+            .iter()
+            .filter(|(target, _)| !names.contains(target))
+            .cloned()
+            .collect(),
+        false => std::borrow::Cow::Borrowed(subs),
+    }
+}
+
 /// `subs`, none of which replaces one of `names`, with each of `names` replaced by the
 /// name at its place in `new`.
 fn with_names(
@@ -299,10 +311,9 @@ pub(crate) fn called(
         .fold(crate::eval::highest_level_inside(body), usize::max)
         .max(CALL_LEVELS);
     let is_read = |(param, _): &(Arc<str>, Expr)| is_read_by_instance(param, body);
-    if names_instance(body)
-        || !subs
-            .iter()
-            .any(|entry| is_read(entry) || is_only_bound(entry))
+    if !subs
+        .iter()
+        .any(|entry| is_read(entry) || is_only_bound(entry))
     {
         return (with_distinct_binders(&[], body, subs, level).1, Vec::new());
     }
@@ -672,15 +683,13 @@ fn renamed_definitions(
 
 /// The body `body` of a `LAMBDA` applied to the arguments `subs`. When it uses an instance a
 /// `LET` declares, which can read the parameters apart from `body`, each gets a new name that
-/// a `LET` around the result binds to its argument. A `body` that is itself an instance, the
-/// `L(x)` of `L(x)!Op`, is no value and gets no `LET`.
+/// a `LET` around the result binds to its argument.
 fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     let is_read = |(param, _): &(Arc<str>, Expr)| is_read_by_instance(param, body);
     let is_only_bound = |entry: &(Arc<str>, Expr)| is_only_bound(entry, body);
-    if names_instance(body)
-        || !subs
-            .iter()
-            .any(|entry| is_read(entry) || is_only_bound(entry))
+    if !subs
+        .iter()
+        .any(|entry| is_read(entry) || is_only_bound(entry))
     {
         return substitute_expr(body, subs);
     }
@@ -731,10 +740,14 @@ fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 }
 
 /// `with`, the `WITH` expression of an instance with parameters, for the arguments `subs`. An
-/// instance that `with` declares in turn reads those apart from the text ([`reduced`]).
+/// instance that `with` declares in turn reads those apart from the text ([`reduced`]). A
+/// `with` that stands for an instance is no value and gets no `LET`.
 pub(crate) fn with_arguments(with: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
-    let names_nested = matches!(with, Expr::Lambda(_, nested) if names_instance(nested));
-    match uses_let_instance(with) && !names_nested {
+    let reference = match with {
+        Expr::Lambda(_, reference) => reference,
+        _ => with,
+    };
+    match uses_let_instance(with) && !names_instance(reference) {
         true => reduced(with, subs),
         false => substitute_expr(with, subs),
     }
@@ -1057,17 +1070,13 @@ fn substitute_operator_body(
     body: &Expr,
     subs: &[(Arc<str>, Expr)],
 ) -> (Vec<Arc<str>>, Expr) {
-    let free: Vec<(Arc<str>, Expr)> = subs
-        .iter()
-        .filter(|(target, _)| !params.contains(target))
-        .cloned()
-        .collect();
+    let free = apart_from(subs, params);
     if let Some(new) = names_for(params, &[body]) {
         let subs = with_names(&free, params, &new);
         let body = inside_binders(params, &new, || substitute_expr(body, &subs));
         return (new, body);
     }
-    let mut body = body.clone();
+    let mut body = std::borrow::Cow::Borrowed(body);
     let mut renamed = Vec::with_capacity(params.len());
     for param in params {
         if !free.iter().any(|(_, repl)| mentions(repl, param)) {
@@ -1079,7 +1088,8 @@ fn substitute_operator_body(
                 || params.contains(cand)
                 || free.iter().any(|(p, r)| p == cand || mentions(r, cand))
         });
-        body = substitute_expr(&body, &[(param.clone(), Expr::Var(fresh.clone()))]);
+        let renames = [(param.clone(), Expr::Var(fresh.clone()))];
+        body = std::borrow::Cow::Owned(substitute_expr(&body, &renames));
         renamed.push(fresh);
     }
     (renamed, substitute_expr(&body, &free))
@@ -1932,7 +1942,7 @@ pub fn substitute_expr(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 fn substitute_instance(instance: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     let alias = match instance {
         Expr::Var(alias) | Expr::FnCall(alias, _) if names_instance(instance) => alias,
-        _ => return substitute_expr(instance, subs),
+        _ => return replaced_instance(instance, subs),
     };
     let alias = renamed_instance(alias, subs);
     let (base, renames) = instance_renames(&alias);
@@ -1941,11 +1951,26 @@ fn substitute_instance(instance: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::FnCall(_, args) => Expr::FnCall(base.into(), args.clone()),
         _ => Expr::Var(base.into()),
     };
-    match substitute_expr(&declared, subs) {
+    match replaced_instance(&declared, subs) {
         Expr::Var(alias) => Expr::Var(renamed_alias(&alias, &renames)),
         Expr::FnCall(alias, args) => Expr::FnCall(renamed_alias(&alias, &renames), args),
         other => other,
     }
+}
+
+/// `instance`, the `I` or `P(args)` of `I!Op`, with `subs`. A `LAMBDA` for `P` stands for an
+/// instance, which is no value, so its arguments are put in place and not bound by a `LET`.
+fn replaced_instance(instance: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+    if let Expr::FnCall(alias, args) = instance
+        && let Some((_, Expr::Lambda(params, reference))) =
+            subs.iter().find(|(name, _)| name == alias)
+        && params.len() == args.len()
+    {
+        let args = args.iter().map(|arg| substitute_expr(arg, subs));
+        let args: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args).collect();
+        return substitute_expr(reference, &args);
+    }
+    substitute_expr(instance, subs)
 }
 
 fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
@@ -2055,7 +2080,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(r, subs)),
         ),
         Expr::SetFilter(var, domain, pred) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, npred) = substitute_bound(var, pred, &filtered_subs);
             Expr::SetFilter(
                 nvar,
@@ -2064,7 +2089,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             )
         }
         Expr::SetMap(var, domain, body) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::SetMap(
                 nvar,
@@ -2097,7 +2122,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::BigUnion(e) => Expr::BigUnion(Box::new(substitute_expr(e, subs))),
 
         Expr::Exists(var, domain, body) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::Exists(
                 nvar,
@@ -2106,7 +2131,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             )
         }
         Expr::Forall(var, domain, body) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::Forall(
                 nvar,
@@ -2115,7 +2140,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             )
         }
         Expr::Choose(var, domain, body) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::Choose(
                 nvar,
@@ -2124,7 +2149,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             )
         }
         Expr::ChooseUnbounded(var, body) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::ChooseUnbounded(nvar, Box::new(nbody))
         }
@@ -2134,7 +2159,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             Box::new(substitute_expr(arg, subs)),
         ),
         Expr::FnDef(var, domain, body) => {
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             let (nvar, nbody) = substitute_bound(var, body, &filtered_subs);
             Expr::FnDef(
                 nvar,
@@ -2314,7 +2339,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             if crate::eval::parameterized_let_op(binding).is_some() {
                 return substitute_let_operator((var, binding, body), subs, &[]);
             }
-            let filtered_subs: Vec<_> = subs.iter().filter(|(p, _)| p != var).cloned().collect();
+            let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             if matches!(**binding, Expr::FnDef(..)) {
                 let inside = Expr::TupleLit(vec![(**binding).clone(), (**body).clone()]);
                 if let (nvar, Expr::TupleLit(parts)) =
@@ -2335,7 +2360,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 }
             }
             if matches!(binding, Expr::Lambda(_, _)) {
-                let mut with_operator = filtered_subs;
+                let mut with_operator = filtered_subs.into_owned();
                 with_operator.push((var.clone(), binding));
                 return with_bound(std::slice::from_ref(var), || {
                     substitute_expr(body, &with_operator)

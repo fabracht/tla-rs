@@ -218,6 +218,29 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
     }
 }
 
+/// [`format_expr_brief`] for the operand of a `!`, with a record and the `LET`s it starts with,
+/// apart from those of the parameters of a call that give one the argument of its own name.
+pub(super) fn format_selected(expr: &Expr) -> String {
+    match expr {
+        Expr::Let(name, binding, body) => {
+            let name = crate::ast::written_name(name);
+            let binding = format_expr_brief(binding);
+            match binding == name {
+                true => format_selected(body),
+                false => format!("LET {name} == {binding} IN {}", format_selected(body)),
+            }
+        }
+        Expr::RecordLit(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| format!("{name} |-> {}", format_expr_brief(value)))
+                .collect();
+            format!("[{}]", fields.join(", "))
+        }
+        _ => format_expr_brief(expr),
+    }
+}
+
 /// `expr` as an operand, in parentheses when it is itself an infix or open-ended form.
 fn format_operand(expr: &Expr) -> String {
     let formatted = format_expr_brief(expr);
@@ -1117,6 +1140,7 @@ pub(crate) fn names_let_instance(expr: &Expr) -> bool {
 
 /// Whether `expr` uses `name`, as a value, primed or not, as an operator or as the
 /// instance a path starts from. A use of a bound variable of that name counts too.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn uses_name(expr: &Expr, name: &Arc<str>) -> bool {
     let infix = name.strip_prefix('\\');
     refers_through_defs(

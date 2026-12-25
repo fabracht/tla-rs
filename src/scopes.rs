@@ -13,61 +13,130 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::{Expr, FairnessConstraint, InstanceDecl, SafetyProperty, Spec};
 use crate::eval::{
-    Definitions, Fingerprint, fingerprint_of, let_definition, mentions, names_in,
-    names_let_instance, visit_subexpressions,
+    Definitions, STACK_GROWTH, STACK_RED_ZONE, let_definition, mentions, names_let_instance,
+    visit_subexpressions,
 };
 use crate::substitution::{
     SharedDefinitions, declared_instance, is_exchangeable, is_owned, name_without_level,
     names_given_to_instance, owned_name, owning, separated,
 };
 
-/// The fingerprints of the `LET`s, quantifiers, conjunctions and disjunctions of one text, by
-/// address, so that one of a text nested in others is not computed again for each of those:
-/// each is made of those of its parts.
+/// Stands for a text, in 128 bits.
+type Fingerprint = (u64, u64);
+
+/// Hashes the words of a text into the two halves of a [`Fingerprint`], each folding the
+/// product of the word and what came before it with a constant of its own.
+struct TextHasher(u64, u64);
+
+impl Default for TextHasher {
+    fn default() -> Self {
+        Self(0x243F_6A88_85A3_08D3, 0x1319_8A2E_0370_7344)
+    }
+}
+
+impl Hasher for TextHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+        self.write_u64(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let folded = |state: u64, constant: u64| {
+            let product = u128::from(state ^ value) * u128::from(constant);
+            (product >> 64) as u64 ^ product as u64
+        };
+        let first = folded(self.0, 0x9E37_79B9_7F4A_7C15);
+        let second = folded(self.1.rotate_left(29), 0xC2B2_AE3D_27D4_EB4F);
+        (self.0, self.1) = (first.wrapping_add(self.1), second.wrapping_add(self.0));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+fn fingerprint_of(text: &impl Hash) -> Fingerprint {
+    let mut hasher = TextHasher::default();
+    text.hash(&mut hasher);
+    (hasher.0, hasher.1)
+}
+
+/// The fingerprints of what the binders of one text are around, by address. Each is made of
+/// those of its parts, so that a text nested in others is read once and not again for each.
 #[derive(Default)]
 struct Texts(HashMap<*const Expr, Fingerprint>);
 
 impl Texts {
-    /// Of the text `expr`, which must outlive the use of the result.
-    fn of(expr: &Expr) -> Self {
+    /// Of what the binders of the `shared` names are around in the operator `params` `body`,
+    /// which must outlive the use of the result.
+    fn of(shared: &BTreeSet<Arc<str>>, params: &[Arc<str>], body: &Expr) -> Self {
         let texts = RefCell::new(Self::default());
-        visit_nodes(expr, &|part| {
-            if parts_of(part).is_some() {
-                texts.borrow_mut().add(part);
+        visit_binders(params, body, &|names, inside| {
+            if names.iter().any(|name| shared.contains(name)) {
+                texts.borrow_mut().around(inside);
             }
         });
         texts.into_inner()
+    }
+
+    /// The fingerprints of `inside`, what a binder is around, found once for each part.
+    fn around(&mut self, inside: &[&Expr]) -> Vec<Fingerprint> {
+        let mut known = |part: &Expr| {
+            let fingerprint = self.add(part);
+            self.0.insert(std::ptr::from_ref(part), fingerprint);
+            fingerprint
+        };
+        inside.iter().map(|part| known(part)).collect()
     }
 
     fn add(&mut self, expr: &Expr) -> Fingerprint {
         if let Some(fingerprint) = self.0.get(&std::ptr::from_ref(expr)) {
             return *fingerprint;
         }
-        let fingerprint = match parts_of(expr) {
-            Some((name, parts)) => {
-                combined(expr, name, parts.into_iter().map(|part| self.add(part)))
-            }
-            None => return fingerprint_of(&[expr]),
-        };
-        self.0.insert(std::ptr::from_ref(expr), fingerprint);
-        fingerprint
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+            let Some(parts) = Parts::of(expr) else {
+                return fingerprint_of(expr);
+            };
+            let binds = binds(expr);
+            parts.fingerprint(expr, |part| {
+                let fingerprint = self.add(part);
+                if binds {
+                    self.0.insert(std::ptr::from_ref(part), fingerprint);
+                }
+                fingerprint
+            })
+        })
     }
 
     fn fingerprint(&self, expr: &Expr) -> Fingerprint {
         if let Some(fingerprint) = self.0.get(&std::ptr::from_ref(expr)) {
             return *fingerprint;
         }
-        match parts_of(expr) {
-            Some((name, parts)) => {
-                let parts = parts.into_iter().map(|part| self.fingerprint(part));
-                combined(expr, name, parts)
-            }
-            None => fingerprint_of(&[expr]),
+        match Parts::of(expr) {
+            Some(parts) => parts.fingerprint(expr, |part| self.fingerprint(part)),
+            None => fingerprint_of(expr),
         }
     }
 
@@ -76,25 +145,131 @@ impl Texts {
     }
 }
 
-/// The name that `expr` binds and its parts, for the kinds of expression that [`Texts`]
-/// makes the fingerprint of from those of the parts.
-fn parts_of(expr: &Expr) -> Option<(Option<&Arc<str>>, Vec<&Expr>)> {
-    match expr {
-        Expr::Let(name, first, second)
-        | Expr::Forall(name, first, second)
-        | Expr::Exists(name, first, second) => Some((Some(name), vec![first, second])),
-        Expr::And(first, second) | Expr::Or(first, second) => Some((None, vec![first, second])),
-        _ => None,
-    }
+/// Whether `expr` is a binder, or the `LET` that holds the parameters of an operator.
+fn binds(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Let(..)
+            | Expr::Forall(..)
+            | Expr::Exists(..)
+            | Expr::Choose(..)
+            | Expr::ChooseUnbounded(..)
+            | Expr::FnDef(..)
+            | Expr::SetFilter(..)
+            | Expr::SetMap(..)
+            | Expr::Lambda(..)
+    )
 }
 
-fn combined(
-    expr: &Expr,
-    name: Option<&Arc<str>>,
-    parts: impl Iterator<Item = Fingerprint>,
-) -> Fingerprint {
-    let parts: Vec<Fingerprint> = parts.collect();
-    fingerprint_of(&(std::mem::discriminant(expr), name, parts))
+/// The names that an expression has itself and the expressions it is made of, for the kinds
+/// that [`Texts`] makes the fingerprint of from those of the parts.
+struct Parts<'a> {
+    names: &'a [Arc<str>],
+    first: [Option<&'a Expr>; 3],
+    others: &'a [Expr],
+}
+
+impl<'a> Parts<'a> {
+    fn new(names: &'a [Arc<str>], first: [Option<&'a Expr>; 3], others: &'a [Expr]) -> Self {
+        Self {
+            names,
+            first,
+            others,
+        }
+    }
+
+    /// The fingerprint of `expr`, which these are the parts of, `of_part` giving theirs.
+    fn fingerprint(
+        self,
+        expr: &Expr,
+        mut of_part: impl FnMut(&'a Expr) -> Fingerprint,
+    ) -> Fingerprint {
+        let mut hasher = TextHasher::default();
+        std::mem::discriminant(expr).hash(&mut hasher);
+        self.names.hash(&mut hasher);
+        self.others.len().hash(&mut hasher);
+        for part in self.first.into_iter().flatten().chain(self.others) {
+            of_part(part).hash(&mut hasher);
+        }
+        (hasher.0, hasher.1)
+    }
+
+    fn of(expr: &'a Expr) -> Option<Self> {
+        let one = std::slice::from_ref::<Arc<str>>;
+        let parts = match expr {
+            Expr::Let(name, first, second)
+            | Expr::Forall(name, first, second)
+            | Expr::Exists(name, first, second)
+            | Expr::Choose(name, first, second)
+            | Expr::FnDef(name, first, second)
+            | Expr::SetFilter(name, first, second)
+            | Expr::SetMap(name, first, second)
+            | Expr::CustomOp(name, first, second) => {
+                Self::new(one(name), [Some(first), Some(second), None], &[])
+            }
+            Expr::ChooseUnbounded(name, part)
+            | Expr::LabeledAction(name, part)
+            | Expr::RecordAccess(part, name) => Self::new(one(name), [Some(part), None, None], &[]),
+            Expr::Lambda(params, body) => Self::new(params, [Some(body), None, None], &[]),
+            Expr::FnCall(name, args) => Self::new(one(name), [None; 3], args),
+            Expr::QualifiedCall(instance, name, args) => {
+                Self::new(one(name), [Some(instance), None, None], args)
+            }
+            Expr::And(first, second)
+            | Expr::Or(first, second)
+            | Expr::Implies(first, second)
+            | Expr::Equiv(first, second)
+            | Expr::Eq(first, second)
+            | Expr::Neq(first, second)
+            | Expr::In(first, second)
+            | Expr::NotIn(first, second)
+            | Expr::Add(first, second)
+            | Expr::Sub(first, second)
+            | Expr::Mul(first, second)
+            | Expr::Div(first, second)
+            | Expr::Mod(first, second)
+            | Expr::Lt(first, second)
+            | Expr::Le(first, second)
+            | Expr::Gt(first, second)
+            | Expr::Ge(first, second)
+            | Expr::SetRange(first, second)
+            | Expr::Union(first, second)
+            | Expr::Intersect(first, second)
+            | Expr::SetMinus(first, second)
+            | Expr::Subset(first, second)
+            | Expr::FnApp(first, second)
+            | Expr::FnMerge(first, second)
+            | Expr::SingleFn(first, second)
+            | Expr::FunctionSet(first, second)
+            | Expr::Append(first, second)
+            | Expr::Concat(first, second)
+            | Expr::LeadsTo(first, second)
+            | Expr::BoxAction(first, second)
+            | Expr::DiamondAction(first, second) => {
+                Self::new(&[], [Some(first), Some(second), None], &[])
+            }
+            Expr::Not(part)
+            | Expr::Neg(part)
+            | Expr::Powerset(part)
+            | Expr::Cardinality(part)
+            | Expr::BigUnion(part)
+            | Expr::Domain(part)
+            | Expr::Len(part)
+            | Expr::Head(part)
+            | Expr::Tail(part)
+            | Expr::Always(part)
+            | Expr::Eventually(part)
+            | Expr::EnabledOp(part) => Self::new(&[], [Some(part), None, None], &[]),
+            Expr::If(condition, first, second) => {
+                Self::new(&[], [Some(condition), Some(first), Some(second)], &[])
+            }
+            Expr::SetEnum(parts) | Expr::TupleLit(parts) | Expr::Cartesian(parts) => {
+                Self::new(&[], [None; 3], parts)
+            }
+            _ => return None,
+        };
+        Some(parts)
+    }
 }
 
 /// The new name of each binder, by its name and, for one kept apart from others of that
@@ -199,7 +374,7 @@ impl Separation {
             return None;
         }
         if !self.shared.is_empty() {
-            self.texts.replace(Texts::of(body));
+            self.texts.replace(Texts::of(&self.shared, params, body));
         }
         let separate = separated(params, body, self.clone());
         self.texts.take();
@@ -260,7 +435,7 @@ impl InstanceScopes {
     }
 
     fn owned(&self, name: &Arc<str>, inside: &[&Expr]) -> Arc<str> {
-        let around = inside.iter().map(fingerprint_of).collect();
+        let around = inside.iter().map(|part| fingerprint_of(*part)).collect();
         self.given
             .borrow_mut()
             .entry((name.clone(), around))
@@ -465,6 +640,21 @@ fn add_name(names: &mut BTreeSet<Arc<str>>, name: &Arc<str>) {
     }
 }
 
+/// Adds to `names` those that `expr` uses as a value or as an operator, `params` apart.
+fn add_names_read(names: &mut BTreeSet<Arc<str>>, expr: &Expr, params: &[Arc<str>]) {
+    let names = RefCell::new(names);
+    let add = |name: &Arc<str>| {
+        if !params.contains(name) {
+            add_name(&mut names.borrow_mut(), name);
+        }
+    };
+    visit_nodes(expr, &|part| match part {
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => add(name),
+        Expr::Unchanged(names) => names.iter().for_each(add),
+        _ => {}
+    });
+}
+
 /// The names that the binders of some operators bind, and those that a step primes.
 #[derive(Default)]
 struct Bindings {
@@ -570,18 +760,15 @@ impl LetReads {
                 && name.as_ref() != "_params"
             {
                 let mut found = found.borrow_mut();
-                let mut names = names_in(binding);
                 match let_definition(binding) {
                     Some((params, _)) => {
-                        names.retain(|name| !params.contains(name));
-                        names.insert(name.clone());
-                        found.by_definitions.append(&mut names);
+                        add_name(&mut found.by_definitions, name);
+                        add_names_read(&mut found.by_definitions, binding, &params);
                     }
-                    None => found
-                        .values
-                        .entry(name.clone())
-                        .or_default()
-                        .append(&mut names),
+                    None => {
+                        let read = found.values.entry(name.clone()).or_default();
+                        add_names_read(read, binding, &[]);
+                    }
                 }
             }
         });
@@ -602,37 +789,40 @@ impl LetReads {
     }
 }
 
-/// The different texts that the binders of each of `candidates` are around, no more than
-/// the two that tell it is the name of several.
+/// What the binders of each of `candidates` are around, to tell the names of several.
 struct BinderTexts<'a> {
     candidates: &'a BTreeSet<Arc<str>>,
-    texts: BTreeMap<Arc<str>, BTreeSet<Vec<Fingerprint>>>,
+    first: BTreeMap<Arc<str>, Vec<Fingerprint>>,
+    shared: BTreeSet<Arc<str>>,
 }
 
 impl BinderTexts<'_> {
     fn add(&mut self, params: &[Arc<str>], body: &Expr) {
-        let of_body = Texts::of(body);
+        if self.shared.len() == self.candidates.len() {
+            return;
+        }
+        let of_body = RefCell::new(Texts::default());
         let texts = RefCell::new(self);
         visit_binders(params, body, &|names, inside| {
-            texts.borrow_mut().bound(names, inside, &of_body);
+            let mut texts = texts.borrow_mut();
+            for name in names {
+                if texts.candidates.contains(name) && !texts.shared.contains(name) {
+                    texts.bound(name, of_body.borrow_mut().around(inside));
+                }
+            }
         });
     }
 
-    fn bound(&mut self, names: &[Arc<str>], inside: &[&Expr], of_body: &Texts) {
-        for name in names.iter().filter(|name| self.candidates.contains(*name)) {
-            let texts = self.texts.entry(name.clone()).or_default();
-            if texts.len() < 2 {
-                texts.insert(of_body.inside(inside));
+    fn bound(&mut self, name: &Arc<str>, inside: Vec<Fingerprint>) {
+        match self.first.get(name) {
+            Some(first) if *first != inside => {
+                self.shared.insert(name.clone());
+            }
+            Some(_) => {}
+            None => {
+                self.first.insert(name.clone(), inside);
             }
         }
-    }
-
-    fn shared(self) -> BTreeSet<Arc<str>> {
-        self.texts
-            .into_iter()
-            .filter(|(_, texts)| texts.len() > 1)
-            .map(|(name, _)| name)
-            .collect()
     }
 }
 
@@ -658,12 +848,13 @@ pub(crate) fn separate_names(spec: &mut Spec) {
     let candidates = reads.reached_by_definitions();
     let mut binders = BinderTexts {
         candidates: &candidates,
-        texts: BTreeMap::new(),
+        first: BTreeMap::new(),
+        shared: BTreeSet::new(),
     };
     if bindings.has_let_definition {
         visit_operators(spec, &mut |params, body| binders.add(params, body));
     }
-    let mut shared = binders.shared();
+    let mut shared = binders.shared;
     shared.extend(bindings.primed_values());
     let taken: BTreeSet<Arc<str>> = global_names(spec, &spec.definitions).cloned().collect();
     let is_renamed = |name: &Arc<str>| taken.contains(name) || shared.contains(name);

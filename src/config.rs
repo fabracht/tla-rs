@@ -778,7 +778,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
-    let root = crate::parser::parse(source)
+    let (root, _) = crate::parser::parse_root(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
     let root = match spec_path {
@@ -927,13 +927,13 @@ pub fn override_operators(
         .values()
         .flatten()
         .any(|replaced| !replaced.names_for_root);
-    let (mut overridden, _) = crate::parser::parse_with_overrides(source, &overrides)
+    let (mut overridden, _) = crate::parser::parse_root_with_overrides(source, &overrides)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     overridden.operator_overrides = overrides;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut overridden, spec_path)?,
-        _ => {}
+        _ => crate::scopes::separate_names(&mut overridden),
     }
     for (name, value) in valued {
         let literal = Arc::new(Expr::Lit(value));
@@ -995,13 +995,13 @@ fn restore_named_definitions(
             (name.clone(), replacements)
         })
         .collect();
-    let (mut written, _) = crate::parser::parse_with_overrides(source, &uses_only)
+    let (mut written, _) = crate::parser::parse_root_with_overrides(source, &uses_only)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     written.operator_overrides = uses_only;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut written, spec_path)?,
-        _ => {}
+        _ => crate::scopes::separate_names(&mut written),
     }
     for name in restored {
         if let Some(definition) = written.definitions.get(&name) {

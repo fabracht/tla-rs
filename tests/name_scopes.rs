@@ -1144,3 +1144,100 @@ fn a_let_instance_in_an_action_reads_a_definition_its_module_extends() {
         2,
     );
 }
+
+/// The argument of an instance, which holds a binder or a `LET`, reaches a second instance
+/// with parameters through the `WITH` of the first (TLC: 8 states each).
+#[test]
+fn an_argument_with_a_binder_reaches_the_instance_inside_an_instance() {
+    let inner = "EXTENDS Naturals\nCONSTANT d\nV(n) == n + d";
+    let middle = "EXTENDS Naturals\nCONSTANT c\nI(b) == INSTANCE ReachedInner WITH d <- b\n\
+                  A == I(c)!V(1)";
+    let adds_one = "LET M == INSTANCE ReachedInner WITH d <- 1 IN M!V(c)";
+    let adds_the_parameter = "LET M == INSTANCE ReachedInner WITH d <- c IN M!V(1)";
+    for (name, with, next) in [
+        (
+            "ReachedFilter",
+            adds_one,
+            "J(Cardinality({a \\in 0..x : a >= 0}))!A",
+        ),
+        (
+            "ReachedChoose",
+            adds_one,
+            "J(CHOOSE a \\in {x + 1} : TRUE)!A",
+        ),
+        (
+            "ReachedOperator",
+            adds_one,
+            "J(LET K(a) == a + 1 IN K(x))!A",
+        ),
+        ("ReachedValue", adds_one, "J(LET a == x + 1 IN a)!A"),
+        (
+            "ReachedLambda",
+            adds_one,
+            "App(LAMBDA a : LET K(b) == b + a IN K(1))",
+        ),
+        (
+            "ReachedParameter",
+            adds_the_parameter,
+            "J(LET K(a) == a + 1 IN K(x))!A",
+        ),
+    ] {
+        assert_states(
+            name,
+            &format!(
+                "EXTENDS Naturals, FiniteSets\nVARIABLE x\n\
+                 J(c) == INSTANCE ReachedMiddle WITH c <- ({with})\nApp(F(_)) == J(F(x))!A\n\
+                 Init == x = 1\nNext == x < 20 /\\ x' = {next}"
+            ),
+            &[("ReachedInner", inner), ("ReachedMiddle", middle)],
+            BEHAVIOR,
+            8,
+        );
+    }
+}
+
+/// The same through a copy of the outer instance, which reads the `e` of the `LAMBDA` around
+/// it: `K(c)` of the middle module gets its argument in place (TLC: 3 states).
+#[test]
+fn an_argument_reaches_the_instance_inside_a_let_instance() {
+    assert_states(
+        "CopiedReference",
+        "EXTENDS Naturals\nVARIABLE x\nApp(F(_)) == F(x)\nInit == x = 0\n\
+         Next == x < 60 /\\ x' = App(LAMBDA e : \
+         LET K(q) == INSTANCE CopiedMiddle WITH c <- x + e IN K(e)!Ho(1))",
+        &[
+            (
+                "CopiedInner",
+                "EXTENDS Naturals\nCONSTANT c\nVal(d) == d + 10 * c",
+            ),
+            (
+                "CopiedMiddle",
+                "EXTENDS Naturals\nCONSTANT c\n\
+                 Hq(b) == LET K(e) == INSTANCE CopiedInner WITH c <- b + c IN K(c)!Val(1)\n\
+                 Ho(b) == LET q == Hq(b) IN q + 1",
+            ),
+        ],
+        BEHAVIOR,
+        3,
+    );
+}
+
+/// The operand of a selector that has no value here is shown as the module writes it.
+#[test]
+fn a_selector_error_shows_the_names_written() {
+    for engine in ["walker", "inference"] {
+        let (_, output) = run(
+            "SelectorNames",
+            engine,
+            "EXTENDS Naturals\nVARIABLE x\nG(a) == LET b == a + 1 IN b * 2\nInit == x = 0\n\
+             Next == x' = x\nInv == \\A a \\in {x} : G(a)!:!b = 1\nb == 40",
+            &[],
+            "INIT Init\nNEXT Next\nINVARIANT Inv",
+        );
+        assert!(
+            output.contains("got LET b == a + 1 IN b * 2\n"),
+            "{engine}\n{output}"
+        );
+        assert!(!output.contains('$'), "{engine}\n{output}");
+    }
+}

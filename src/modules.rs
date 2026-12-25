@@ -860,6 +860,7 @@ impl ModuleRegistry {
             module.selections.entry(selection.clone()).or_insert((0, 0));
         }
         merge_module_declarations(module, base_path, &source_path)?;
+        crate::scopes::separate_names(module);
         self.record_written(name, base_path, &source_path)
     }
 
@@ -905,6 +906,7 @@ impl ModuleRegistry {
         self.declare_enclosing_imports(&mut written, base_path);
         written.operator_overrides = uses_only;
         merge_module_declarations(&mut written, base_path, source_path)?;
+        crate::scopes::separate_names(&mut written);
         let mut modules = SpecModules::unlisted(base_path);
         let mut definitions = WrittenDefinitions::default();
         for (defined, (params, body)) in written.definitions {
@@ -1019,26 +1021,11 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
-    let written = declared_counts(spec);
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
     define_unselectable(spec);
-    if declared_counts(spec) != written {
-        crate::scopes::separate_names(spec);
-    }
+    crate::scopes::separate_names(spec);
     spec.forget_behavior_without_variables();
     Ok(())
-}
-
-/// How many definitions, variables, constants and instances `spec` declares. Merging the
-/// modules it extends only adds to them, so when it leaves the numbers as they were, the
-/// names the parser separated are still apart.
-fn declared_counts(spec: &Spec) -> [usize; 4] {
-    [
-        spec.definitions.len(),
-        spec.vars.len(),
-        spec.constants.len(),
-        spec.instances.len(),
-    ]
 }
 
 /// Defines each subexpression name the spec uses that does not select one, as
@@ -1094,14 +1081,11 @@ pub fn merge_root_declarations(
     spec_path: &Path,
     warnings: Vec<crate::span::Spanned<String>>,
 ) -> (Vec<crate::span::Spanned<String>>, Result<(), String>) {
-    let written = declared_counts(spec);
     let (reparse_warnings, merged) =
         sharing_module_parses(|| merge_reparsing(spec, spec_path, spec_path));
     if merged.is_ok() {
         define_unselectable(spec);
-        if declared_counts(spec) != written {
-            crate::scopes::separate_names(spec);
-        }
+        crate::scopes::separate_names(spec);
     }
     let slash_defined = spec.infix_symbols.contains("/");
     let warnings = reparse_warnings

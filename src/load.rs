@@ -6,7 +6,7 @@ use crate::Source;
 use crate::ast::{Env, Spec, Value};
 use crate::checker::{CheckerConfig, LivenessEngine};
 use crate::config::{apply_config, legacy_temporal_warning, override_operators, parse_cfg};
-use crate::parser::parse_with_warnings;
+use crate::parser::parse_root;
 use crate::span::{Span, Spanned};
 
 pub struct Prepared {
@@ -56,11 +56,10 @@ pub fn prepare_from_path_with_engine(
         .map_err(|e| PrepareError::Io(format!("failed to read {}: {}", spec_path.display(), e)))?;
     let source = Source::new(spec_path.display().to_string(), contents.clone());
 
-    let (mut spec, parse_warnings) =
-        parse_with_warnings(&contents).map_err(|err| PrepareError::Parse {
-            message: err.message.clone(),
-            span: err.span,
-        })?;
+    let (mut spec, parse_warnings) = parse_root(&contents).map_err(|err| PrepareError::Parse {
+        message: err.message.clone(),
+        span: err.span,
+    })?;
     let module_parses = crate::modules::SharedModuleParses::begin();
     let (mut warnings, merged) =
         crate::modules::merge_root_declarations(&mut spec, spec_path, parse_warnings);

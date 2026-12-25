@@ -13,7 +13,7 @@ use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
-use crate::parser::{parse_expr, parse_with_warnings};
+use crate::parser::{parse_expr, parse_root};
 use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
 
 use super::SCHEMA_VERSION;
@@ -70,7 +70,7 @@ pub fn prepare(
         .map_err(|e| StructuredError::io(format!("failed to read {}: {}", spec_path, e)))?;
     let source = Source::new(spec_path.to_string(), contents.clone());
 
-    let (mut spec, parser_warnings) = parse_with_warnings(&contents).map_err(|err| {
+    let (mut spec, parser_warnings) = parse_root(&contents).map_err(|err| {
         let span = err
             .span
             .and_then(|s| (!s.is_empty()).then(|| SourceSpan::from_span(s, &source)));

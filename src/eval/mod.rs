@@ -14,6 +14,7 @@ mod global_state;
 mod helpers;
 mod infinite_sets;
 mod init;
+mod operator_calls;
 mod recursive;
 mod set_facts;
 mod state;
@@ -71,18 +72,18 @@ pub use self::state::{
     next_states_with_guards, state_to_env,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref,
     defines_temporal, evaluation_is_observable, expr_contains, expr_references, format_expr_brief,
     hides_temporal_operator, highest_level_inside, instance_reads, let_definition,
     let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
     parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
-    references_state_through, refers_through_definitions, uses_name, uses_run_dependent_builtin,
+    references_state_through, refers_through_definitions, uses_run_dependent_builtin,
     uses_search_data, visit_names, visit_subexpressions,
 };
-pub(crate) use self::constant_expressions::{
-    Fingerprint, fingerprint_of, keep_constant_expressions,
-};
+pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
 pub(crate) use self::global_state::copy_let_instance;
 #[cfg(not(target_arch = "wasm32"))]

@@ -503,6 +503,7 @@ pub fn set_checker_level(level: i64) {
 
 pub fn set_resolved_instances(instances: ResolvedInstances) {
     super::constant_expressions::forget_constant_expressions();
+    super::operator_calls::forget_calls();
     RESOLVED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
 }
 
@@ -595,6 +596,7 @@ pub(crate) fn definitions_of_instances() -> Vec<Arc<Expr>> {
 
 pub fn clear_resolved_instances() {
     super::constant_expressions::forget_constant_expressions();
+    super::operator_calls::forget_calls();
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());

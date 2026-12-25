@@ -1025,9 +1025,19 @@ pub fn prepare_spec(
     if !resolves_modules {
         extended_defs.extend(spec.nested_imports());
     }
-    for (name, def) in &spec.definitions {
-        extended_defs.insert(name.clone(), def.clone());
+    let is_merged = extended_defs
+        .keys()
+        .all(|name| spec.definitions.contains_key(name));
+    if !is_merged {
+        extended_defs.extend(spec.definitions.clone());
+        let mut merged = Spec {
+            definitions: std::mem::take(&mut extended_defs),
+            ..spec.clone()
+        };
+        crate::scopes::separate_names(&mut merged);
+        extended_defs = merged.definitions;
     }
+    extended_defs.extend(spec.definitions.clone());
     let mut defs = extended_defs;
 
     crate::config::bind_model_value_names(&mut domains, spec, &defs);

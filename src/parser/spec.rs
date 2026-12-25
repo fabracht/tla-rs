@@ -557,7 +557,7 @@ impl Parser {
 
         let temporal = self.behavior_conjuncts();
 
-        let mut spec = Spec {
+        Ok(Spec {
             vars: self.variables.clone(),
             constants: self.constants.clone(),
             extends: self.extends.clone(),
@@ -598,9 +598,7 @@ impl Parser {
                 integer_division: self.integer_slash,
                 defined: self.slash_defined,
             },
-        };
-        crate::scopes::separate_names(&mut spec);
-        Ok(spec)
+        })
     }
 
     /// Defines each requested subexpression name whose base the module defines,

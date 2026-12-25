@@ -20,6 +20,7 @@ use super::helpers::{
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
 use super::infinite_sets::{self, is_infinite, undecided};
+use super::operator_calls::applied_call;
 use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
@@ -217,15 +218,14 @@ fn primed_argument_read_by_enabled(
 /// primed variable without a value yet. One that uses an instance a `LET` declares is given
 /// as its value ([`super::walk::arguments_of_call`]).
 fn eval_substituted(
-    body: &Expr,
+    body: &Arc<Expr>,
     params: &[Arc<str>],
     args: &[Expr],
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
     let args = super::walk::arguments_of_call(params, body, args, env, (defs, defs));
-    let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args.iter().cloned()).collect();
-    eval(&crate::substitution::applied(body, &subs), env, defs)
+    eval(&applied_call(body, params, &args), env, defs)
 }
 
 /// The value of the argument `arg` of a call when it uses an instance a `LET` declares: the
@@ -315,7 +315,7 @@ pub(crate) fn with_unevaluated<T>(
 /// ([`deferred_argument`]), so its error is raised only where the body uses it, as
 /// in TLC; the others are bound to their values, each evaluated once.
 fn eval_call<A: std::borrow::Borrow<Expr>>(
-    body: &Expr,
+    body: &Arc<Expr>,
     params: &[Arc<str>],
     args: &[A],
     env: &mut Env,
@@ -323,7 +323,7 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
     body_defs: &Definitions,
     in_instance: bool,
 ) -> Result<Value> {
-    if let Expr::TLCExt(TlcExtOperator::Defer, _) = body {
+    if let Expr::TLCExt(TlcExtOperator::Defer, _) = body.as_ref() {
         return Ok(Value::Bool(true));
     }
     let mut arg_vals = Vec::with_capacity(params.len());
@@ -349,7 +349,7 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
     let deferred_defs;
     let mut prevs = Vec::with_capacity(params.len());
     let (body, body_defs, errors) = if deferred.is_empty() {
-        (body, body_defs, Vec::new())
+        (body.as_ref(), body_defs, Vec::new())
     } else {
         let DeferredBody {
             body,
@@ -1023,8 +1023,8 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
             }
             Expr::Unparsed(unparsed) => Err(EvalError::unparsed(unparsed)),
             _ => Err(EvalError::domain_error(format!(
-                "qualified call requires instance name or parameterized instance call, got {:?}",
-                instance_expr
+                "qualified call requires instance name or parameterized instance call, got {}",
+                super::ast_utils::format_selected(instance_expr)
             ))),
         },
 
