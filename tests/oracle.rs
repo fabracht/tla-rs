@@ -11065,7 +11065,7 @@ fn test_should_error_trailing_module_commented_out() {
 
 /// An application of a user-defined infix operator is the call it is: its value in the
 /// next state (#728), the variables its body assigns in `Init`, `Next` and `ENABLED`,
-/// also through a parameter (#479), a `LET`, an instance or a recursive operator, and
+/// also through a parameter (#479), in an action passed as an argument (#482), a `LET`, an instance or a recursive operator, and
 /// its fairness. TLC finds these numbers of distinct states. The inference engine
 /// overflows its stack on mutually recursive actions, with named operators too, so
 /// `InfixMutual` runs on the default engine only.
