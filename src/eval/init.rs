@@ -342,10 +342,10 @@ impl Collector<'_> {
                     None => None,
                 };
                 self.pending_error = outer.or(left_pending).or(kept);
-                if !fixes_variable(r, var, env, defs) {
+                if left.is_err() && !fixes_variable(r, var, env, defs) {
                     left?;
                 }
-                if !fixes_variable(l, var, env, defs) {
+                if right.is_err() && !fixes_variable(l, var, env, defs) {
                     right?;
                 }
             }
@@ -558,8 +558,9 @@ impl Collector<'_> {
 
 /// Whether `expr` alone fixes the values `var` can take in an `Init`: an
 /// `=` with `var` whose other side evaluates, an `\in` with `var` whose set
-/// evaluates to a set, or a conjunction with such a conjunct. The candidates of
-/// the other conjuncts of a conjunction are then not needed.
+/// evaluates to a set, a conjunction with such a conjunct, or a disjunction or
+/// `\E` whose every case fixes them. The candidates of the other conjuncts of a
+/// conjunction are then not needed.
 fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions) -> bool {
     let is_var = |e: &Expr| matches!(e, Expr::Var(name) if name == var);
     match expr {
@@ -568,6 +569,19 @@ fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions
         }
         Expr::In(elem, set) => is_var(elem) && eval_set_within_bound(set, env, defs).is_ok(),
         Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
+        Expr::Or(l, r) => fixes_variable(l, var, env, defs) && fixes_variable(r, var, env, defs),
+        Expr::Exists(bound, domain, body) => {
+            let Ok(domain) = eval_set_within_bound(domain, env, defs) else {
+                return false;
+            };
+            let outer = env.get(bound).cloned();
+            let fixes = domain.into_iter().all(|value| {
+                env.insert(bound.clone(), value);
+                fixes_variable(body, var, env, defs)
+            });
+            restore_env(env, vec![(bound.clone(), outer)]);
+            fixes
+        }
         Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
         _ => false,
     }
@@ -601,8 +615,9 @@ struct Alias {
 /// it; any other operator reads only its parameters. A binding, `LET` or
 /// parameter, of an alias's name to an expression that does not mention `var`
 /// hides it. A name bound to an expression that can assign the variable can be the
-/// whole conjunct that does (`a /\ b` with `x = 1` passed for `a`). An instance call
-/// is taken to be able to.
+/// whole conjunct that does (`a /\ b` with `x = 1` passed for `a`). An operator passed
+/// as an argument can when its body can, its own parameters standing for the variable
+/// too. An instance call is taken to be able to.
 fn may_assign(
     expr: &Expr,
     var: &Arc<str>,
@@ -619,8 +634,22 @@ fn may_assign(
     };
     let recurse =
         |e: &Expr, visiting: &mut Vec<Visit>| may_assign(e, var, aliases, let_ops, defs, visiting);
-    let can_assign = |e: &Expr, visiting: &mut Vec<Visit>| {
-        super::ast_utils::is_operator_argument(e, defs) || recurse(e, visiting)
+    let operator_assigns = |params: &[Arc<str>], body: &Expr, visiting: &mut Vec<Visit>| {
+        let names: Vec<Alias> = aliases
+            .iter()
+            .filter(|alias| !params.contains(&alias.name))
+            .cloned()
+            .chain(params.iter().map(|param| Alias {
+                name: param.clone(),
+                assigns: false,
+            }))
+            .collect();
+        may_assign(body, var, &names, let_ops, defs, visiting)
+    };
+    let can_assign = |e: &Expr, visiting: &mut Vec<Visit>| match e {
+        Expr::Lambda(params, body) => operator_assigns(params, body, visiting),
+        Expr::QualifiedCall(_, _, args) if args.is_empty() => true,
+        _ => super::ast_utils::is_operator_argument(e, defs) || recurse(e, visiting),
     };
     let enter =
         |name: &Arc<str>, body: &Arc<Expr>, names: Vec<Alias>, visiting: &mut Vec<Visit>| {

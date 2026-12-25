@@ -161,11 +161,12 @@ pub fn parse_module(
     parser.operator_overrides = overrides.clone();
     parser.user_infix_ops.extend(symbols.iter().cloned());
     parser.requested_selections = selections.clone();
-    let spec = parser.parse_spec()?;
+    let mut spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
     if let Some(unclosed) = parser.unclosed_module.take() {
         return Err(parser.first_definition_error.take().unwrap_or(unclosed));
     }
+    crate::primed_bindings::substitute_in_spec(&mut spec);
     Ok((spec, warnings))
 }
 

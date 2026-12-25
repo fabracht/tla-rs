@@ -1708,6 +1708,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 let nbody = substitute_expr(&nbody, &[(nvar, Expr::Var(fresh.clone()))]);
                 return Expr::Let(fresh, Box::new(binding), Box::new(nbody));
             }
+            if crate::primed_bindings::is_primed_binding(&nvar, &nbody) {
+                return substitute_expr(&nbody, &[(nvar, binding)]);
+            }
             Expr::Let(nvar, Box::new(binding), Box::new(nbody))
         }
         Expr::Case(branches) => Expr::Case(

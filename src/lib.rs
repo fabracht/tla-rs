@@ -25,6 +25,7 @@ pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod modules;
 pub mod parser;
+mod primed_bindings;
 pub mod refinement;
 pub mod scc;
 pub mod scenario;

@@ -11071,7 +11071,10 @@ fn test_should_error_trailing_module_commented_out() {
 /// named operators too. `InfixLetChain` has 24 operators in a `LET`, each using the one
 /// before twice, whose bodies must not be read again at every use, and `InfixLiveChain`
 /// 23 such definitions in a temporal property. The parameters in `InfixInitGuard` stand
-/// for guards, so nothing is collected from its large `\\E`. The inference engine
+/// for guards, so nothing is collected from its large `\\E`. `InfixWrapped` and
+/// `InfixFairWrapped` prime what the parameter of a named operator or a `LET` name
+/// stands for, as `ExtendedStepWrapped` does with the operators of a module it extends.
+/// In `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The inference engine
 /// overflows its stack on mutually recursive actions, with named operators too, so
 /// `InfixMutual` runs on the default engine only.
 #[test]
@@ -11090,6 +11093,10 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixInstanced", 3),
         ("InfixMutual", 3),
         ("InfixPrimed", 3),
+        ("InfixWrapped", 6),
+        ("InfixFairWrapped", 3),
+        ("ExtendedStepWrapped", 2),
+        ("InitRecursiveGuard", 2),
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
         for use_inference_engine in [false, true] {
