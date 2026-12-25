@@ -47,6 +47,11 @@ ListThenLeft ==    /\ NoMember
 LiteralInside == NoMember /\ [][Next]_x
                  /\ (FALSE /\ ENABLED /\ Next
                                        /\ TRUE)
+BesideLabel == NoMember /\ ConstantFalse /\ [][Next]_x /\ both :: /\ Holds
+                                                               /\ Holds
+BesideInequality == NoMember /\ ConstantFalse /\ [][Next]_x /\ TRUE # /\ Holds
+                                                                      /\ ConstantFalse
+OneDisjunct == NoMember /\ (\/ FALSE) /\ [][Next]_x
 WithDisjuncts == x = 0 /\ TRUE /\ [][Next]_x
                  /\ \/ WF_x(Next)
                     \/ SF_x(Next)

@@ -763,8 +763,9 @@ impl Parser {
     /// conjunction with such a name in it. TLC names a conjunct of a
     /// `SPECIFICATION` so, and the parser inlines the definitions those names
     /// stand for. A body that is no conjunction is its one conjunct. `None` when
-    /// the conjuncts cannot be told from the tokens: a bulleted list continued by `\land` at their column and then `/\`
-    /// right of it, or `/\` outside brackets next to a looser operator.
+    /// the conjuncts cannot be told from the tokens: a bulleted list continued by
+    /// `\land` at the column of its bullets and then `/\` right of it, or `/\` outside
+    /// brackets next to a looser operator.
     fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<WrittenConjunct>> {
         let closing = self.closing_brackets(start, end)?;
         let brackets = Brackets { start, closing };
@@ -811,7 +812,8 @@ impl Parser {
                     | Token::Choose
                     | Token::Let
                     | Token::If
-                    | Token::Case,
+                    | Token::Case
+                    | Token::LabelSep,
                     None,
                 ) => break,
                 (
@@ -820,7 +822,6 @@ impl Parser {
                     | Token::Implies
                     | Token::Equiv
                     | Token::LeadsTo
-                    | Token::Colon
                     | Token::ActionCompose,
                     None,
                 ) => loose = true,
@@ -870,6 +871,9 @@ impl Parser {
                         | Token::Implies
                         | Token::Equiv
                         | Token::Eq
+                        | Token::Neq
+                        | Token::In
+                        | Token::NotIn
                         | Token::Not
                         | Token::Always
                         | Token::Eventually
