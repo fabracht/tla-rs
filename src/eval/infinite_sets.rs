@@ -20,8 +20,8 @@ use super::ast_utils::{expr_references, names_read};
 use super::bounded_integers::{Listing, integers};
 use super::combinatorics::{AllowedSizes, allowed_sizes, subset_count, subsets_of_sizes};
 use super::compare::{
-    MembersKind, every_part_contained, not_a_member_kind, set_contains, value_contains,
-    values_equal,
+    MembersKind, every_part_contained, misses_are_comparable, not_a_member_kind, set_contains,
+    value_contains, values_equal,
 };
 use super::core::eval;
 use super::error::{EvalError, Result};
@@ -244,6 +244,17 @@ fn exact_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
     Some((IntegerSet::of(left)?, IntegerSet::of(right)?))
 }
 
+/// [`exact_pair`] for an operator that tests the elements of one set as `\in` the
+/// other: only when each member that is not an integer is a model value, which differs
+/// from every other value. `1 \in Nat \ {"a"}` compares `1` with `"a"`, which is found
+/// only when the element is asked about.
+fn exactly_tested_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
+    exact_pair(left, right).filter(|(left, right)| {
+        let mut others = left.others().iter().chain(right.others().iter());
+        others.all(|other| matches!(other, Value::Model(_)))
+    })
+}
+
 pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
@@ -265,12 +276,20 @@ pub(crate) fn union(left: Value, right: Value) -> Result<Value> {
     }
 }
 
-/// `left \cap right`, listed when one of the sets is.
+/// `left \cap right`, listed when one of the sets is: the elements of `left` that are in
+/// `right`, each tested as `\in` tests it.
 pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
         (Value::Set(left), Value::Set(right)) => {
-            let part = left.as_ref() & right.as_ref();
+            let (part, undecided) = noted_by(|| left.as_ref() & right.as_ref());
+            if undecided.is_some() {
+                return members_that_are(left, &Value::Set(right), true);
+            }
+            if part.len() < left.len() {
+                let missed = left.iter().filter(|value| !part.contains(value));
+                misses_are_comparable(&left, &right, missed, left.len() - part.len())?;
+            }
             let smaller = if left.len() < right.len() {
                 &left
             } else {
@@ -281,24 +300,28 @@ pub(crate) fn intersection(left: Value, right: Value) -> Result<Value> {
         (Value::Set(listed), other) | (other, Value::Set(listed)) => {
             members_that_are(listed, &other, true)
         }
-        (left, right) => Ok(match exact_pair(&left, &right) {
+        (left, right) => Ok(match exactly_tested_pair(&left, &right) {
             Some((left, right)) => left.intersection(&right).into_value(),
             None => LazySet::Intersection(left, right).into_value(),
         }),
     }
 }
 
-/// `left \ right`, listed when `left` is.
+/// `left \ right`, listed when `left` is, its elements tested in the same way.
 pub(crate) fn difference(left: Value, right: Value) -> Result<Value> {
     sets_or_error(&left, &right)?;
     match (left, right) {
         (Value::Set(left), Value::Set(right)) => {
-            let part = left.as_ref() - right.as_ref();
+            let (part, undecided) = noted_by(|| left.as_ref() - right.as_ref());
+            if undecided.is_some() {
+                return members_that_are(left, &Value::Set(right), false);
+            }
+            misses_are_comparable(&left, &right, &part, part.len())?;
             Ok(set_facts::subset(&left, part))
         }
         (Value::Set(listed), other) => members_that_are(listed, &other, false),
         (left, empty) if is_empty(&empty) => Ok(left),
-        (left, right) => Ok(match exact_pair(&left, &right) {
+        (left, right) => Ok(match exactly_tested_pair(&left, &right) {
             Some((left, right)) => left.difference(&right).into_value(),
             None => LazySet::Difference(left, right).into_value(),
         }),

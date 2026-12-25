@@ -199,7 +199,7 @@ fn enter_call(
         Err(_) => {
             let bindings: Vec<(Arc<str>, Expr)> =
                 params.iter().cloned().zip(args.iter().cloned()).collect();
-            CallBody::Substituted(crate::substitution::substitute_expr(body, &bindings))
+            CallBody::Substituted(crate::substitution::applied(body, &bindings))
         }
     }
 }
@@ -359,7 +359,7 @@ impl Collector<'_> {
             }
             Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs, reached)?,
             Expr::QualifiedCall(instance_expr, op, args) => {
-                use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+                use super::global_state::RESOLVED_INSTANCES;
 
                 let instance_call = match instance_expr.as_ref() {
                     Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|inst_ref| {
@@ -379,16 +379,11 @@ impl Collector<'_> {
                         })
                     }),
                     Expr::FnCall(instance_name, instance_args) => {
-                        PARAMETERIZED_INSTANCES.with(|inst_ref| {
-                            let instances = inst_ref.borrow();
-                            let param_inst = instances.get(instance_name)?;
-                            if instance_args.len() != param_inst.params.len() {
-                                return None;
-                            }
-                            let instance_defs = super::resolve_parameterized_defs_symbolic(
-                                param_inst,
-                                instance_args.to_vec(),
-                            );
+                        let instance_defs = super::global_state::parameterized_definitions(
+                            instance_name,
+                            instance_args.clone(),
+                        );
+                        instance_defs.and_then(|instance_defs| {
                             let scoped = crate::ast::instance_key(instance_name, op);
                             let (params, body) = instance_defs.get(&scoped)?;
                             (params.len() == args.len()).then(|| {
@@ -502,6 +497,7 @@ impl Collector<'_> {
                     let params = params.clone();
                     let body = body.clone();
                     let recursive = super::ast_utils::calls_itself(name, &body, defs);
+                    let written = crate::ast::written_name(name);
                     let depth = self.expanding.iter().filter(|open| *open == name).count();
                     let entered = enter_call(&params, args, &body, env, defs);
                     let collected = match entered {
@@ -512,7 +508,7 @@ impl Collector<'_> {
                         {
                             restore_env(env, saved);
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` does not settle while variables it reads are not yet assigned"
+                                "cannot collect the initial values of {var}: recursive `{written}` does not settle while variables it reads are not yet assigned"
                             )))
                         }
                         CallBody::Bound(saved) => {
@@ -529,7 +525,7 @@ impl Collector<'_> {
                             if recursive && grows_when_substituted(args, env, defs) =>
                         {
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` is called with an argument that depends on variables not yet assigned and is not a name"
+                                "cannot collect the initial values of {var}: recursive `{written}` is called with an argument that depends on variables not yet assigned and is not a name"
                             )))
                         }
                         CallBody::Substituted(_)
@@ -538,7 +534,7 @@ impl Collector<'_> {
                                     || self.calls >= MAX_INIT_RECURSIVE_CALLS) =>
                         {
                             Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{name}` does not settle while variables it reads are not yet assigned"
+                                "cannot collect the initial values of {var}: recursive `{written}` does not settle while variables it reads are not yet assigned"
                             )))
                         }
                         CallBody::Substituted(applied) => {

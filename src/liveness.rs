@@ -107,12 +107,9 @@ fn disjunct_matches(
         Expr::Exists(var, domain, body) => {
             let mut env = constants.clone();
             match crate::eval::eval_set_within_bound(domain, &mut env, defs) {
-                Ok(elements) => elements.into_iter().any(|element| {
-                    inner(&crate::substitution::substitute_expr(
-                        body,
-                        &[(var.clone(), Expr::Lit(element))],
-                    ))
-                }),
+                Ok(elements) => elements
+                    .into_iter()
+                    .any(|element| inner(&crate::ast::with_value(var, element, body))),
                 Err(_) => false,
             }
         }

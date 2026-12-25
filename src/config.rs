@@ -1,9 +1,10 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{
     AsFunction, Classification, Env, Expr, InstanceDefinitions, LivenessProperty, PropertyPart,
-    SafetyProperty, Spec, Value,
+    SafetyProperty, Spec, Value, WrittenConjunct,
 };
 use crate::checker::{CheckerConfig, LivenessEngine, Postcondition};
 
@@ -927,13 +928,13 @@ pub fn override_operators(
         .values()
         .flatten()
         .any(|replaced| !replaced.names_for_root);
-    let (mut overridden, _) = crate::parser::parse_with_overrides(source, &overrides)
+    let (mut overridden, _) = crate::parser::parse_root_with_overrides(source, &overrides)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     overridden.operator_overrides = overrides;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut overridden, spec_path)?,
-        _ => {}
+        _ => crate::scopes::separate_names(&mut overridden),
     }
     for (name, value) in valued {
         let literal = Arc::new(Expr::Lit(value));
@@ -945,6 +946,7 @@ pub fn override_operators(
             None if crate::parser::builtin_arity(&name).is_some() => Vec::new(),
             None => continue,
         };
+        overridden.written_conjuncts.remove(&name);
         overridden
             .definitions
             .insert(value_definition_name(&name), (params, literal));
@@ -995,13 +997,13 @@ fn restore_named_definitions(
             (name.clone(), replacements)
         })
         .collect();
-    let (mut written, _) = crate::parser::parse_with_overrides(source, &uses_only)
+    let (mut written, _) = crate::parser::parse_root_with_overrides(source, &uses_only)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     written.operator_overrides = uses_only;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut written, spec_path)?,
-        _ => {}
+        _ => crate::scopes::separate_names(&mut written),
     }
     for name in restored {
         if let Some(definition) = written.definitions.get(&name) {
@@ -1581,6 +1583,12 @@ fn apply_parsed_config(
         if cli_constants.iter().any(|(n, _)| n == name) {
             continue;
         }
+        if spec.vars.contains(name) {
+            warnings.push(format!(
+                "the cfg gives a value to '{name}', which is a variable, so it is ignored"
+            ));
+            continue;
+        }
         domains.insert(name.clone(), val.clone());
     }
 
@@ -1881,38 +1889,141 @@ fn is_written_value(expr: &Expr) -> bool {
 
 /// The conjuncts of `body`, the definition `name` of a `SPECIFICATION` or one
 /// it names, its temporal definitions inlined, that form its initial
-/// predicate, each with the name it is written as (`Spec::written_conjuncts`):
+/// predicate, each with the name TLC reports it by (`Spec::written_conjuncts`):
 /// one written as the name of a definition with a temporal operator stands for
 /// that definition's conjuncts, as TLC reads a `SPECIFICATION`. Where the
-/// written conjuncts are not known, the parts without a temporal operator are
-/// one conjunct, without a name.
+/// written conjuncts are not known, as for the operator of an instance, those that are
+/// a name or a literal once inlined have it. `replaced` are the conjuncts read so far whose
+/// name the cfg replaces: one of them again adds nothing to the conjunction, and names the
+/// cfg replaces by one another would never end.
 fn named_init_conjuncts(
-    name: Option<&Arc<str>>,
+    name: &Arc<str>,
     body: &Expr,
-    written: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
-    definitions: &crate::ast::DefinitionMap,
+    spec: &Spec,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
 ) -> Vec<(Option<Arc<str>>, Expr)> {
-    let unnamed = |expr: &Expr| {
-        crate::ast::specification_conjuncts(expr, definitions)
-            .init
-            .map(|init| (None, init))
-    };
-    let names = name.and_then(|name| written.get(name));
-    let leaves = names.and_then(|names| conjunction_leaves(body, names.len()));
-    match names.zip(leaves) {
-        Some((names, leaves)) => names
-            .iter()
-            .zip(leaves)
-            .flat_map(|(name, leaf)| match name {
-                Some(_) if crate::ast::has_temporal_operator(leaf) => {
-                    named_init_conjuncts(name.as_ref(), leaf, written, definitions)
-                }
-                Some(name) => vec![(Some(name.clone()), leaf.clone())],
-                None => unnamed(leaf).into_iter().collect(),
-            })
-            .collect(),
-        None => unnamed(body).into_iter().collect(),
+    let known = spec
+        .written_conjuncts
+        .get(name)
+        .and_then(|conjuncts| init_conjuncts_as_written(conjuncts, body, spec, replaced));
+    known.unwrap_or_else(|| inlined_init_conjuncts(body, spec, replaced))
+}
+
+/// [`named_init_conjuncts`] of a `body` whose written conjuncts are not known.
+fn inlined_init_conjuncts(
+    body: &Expr,
+    spec: &Spec,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
+) -> Vec<(Option<Arc<str>>, Expr)> {
+    crate::ast::specification_conjuncts(body, &spec.definitions)
+        .init
+        .iter()
+        .flat_map(crate::checker::init_conjuncts)
+        .flat_map(|(name, conjunct)| match name {
+            Some(name) => conjuncts_named(&name, conjunct, spec, replaced),
+            None => vec![(None, conjunct.clone())],
+        })
+        .collect()
+}
+
+/// [`named_init_conjuncts`] of a `body` whose conjuncts are written as `conjuncts`, or
+/// `None` when it does not have them or they are not known.
+fn init_conjuncts_as_written(
+    conjuncts: &[WrittenConjunct],
+    body: &Expr,
+    spec: &Spec,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
+) -> Option<Vec<(Option<Arc<str>>, Expr)>> {
+    if conjuncts.is_empty() {
+        return None;
     }
+    let leaves = conjunction_leaves(body, conjuncts.len())?;
+    let of_each = conjuncts
+        .iter()
+        .zip(leaves)
+        .flat_map(|(conjunct, leaf)| match conjunct {
+            WrittenConjunct::Name(name) => conjuncts_named(name, leaf, spec, replaced),
+            WrittenConjunct::Conjunction(inner) => {
+                init_conjuncts_as_written(inner, leaf, spec, replaced)
+                    .unwrap_or_else(|| inlined_init_conjuncts(leaf, spec, replaced))
+            }
+            WrittenConjunct::Other => {
+                let init = crate::ast::specification_conjuncts(leaf, &spec.definitions).init;
+                init.into_iter().map(|init| (None, init)).collect()
+            }
+        })
+        .collect();
+    Some(of_each)
+}
+
+/// [`named_init_conjuncts`] of the conjunct `leaf` written as `name`. Where the cfg
+/// replaces `name` by a definition, TLC reads what that one is written as: a name, `TRUE`
+/// or `FALSE` is reported by it, a conjunction has conjuncts of its own, and any other
+/// expression is evaluated in the search, as is all of a definition that reads a variable.
+/// A value the cfg gives is reported by `name`.
+fn conjuncts_named(
+    name: &Arc<str>,
+    leaf: &Expr,
+    spec: &Spec,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
+) -> Vec<(Option<Arc<str>>, Expr)> {
+    let replacement = definition_replacing(name, leaf, spec);
+    if replacement.is_some() {
+        let conjunct = (name.clone(), leaf.clone());
+        if replaced.borrow().contains(&conjunct) {
+            return Vec::new();
+        }
+        replaced.borrow_mut().push(conjunct);
+    }
+    if crate::ast::has_temporal_operator(leaf) {
+        return named_init_conjuncts(replacement.unwrap_or(name), leaf, spec, replaced);
+    }
+    let Some(replacement) = replacement else {
+        return vec![(Some(name.clone()), leaf.clone())];
+    };
+    let names_variable =
+        |part: &Expr| matches!(part, Expr::Var(variable) if spec.vars.contains(variable));
+    if crate::eval::refers_through_definitions(leaf, &spec.definitions, &names_variable) {
+        return vec![(None, leaf.clone())];
+    }
+    let definition = spec.definitions.get(replacement).map(|(_, body)| body);
+    match (spec.written_conjuncts.get(replacement), definition) {
+        (Some(conjuncts), Some(definition)) => {
+            let body = match leaf {
+                Expr::Var(_) => definition,
+                inlined => inlined,
+            };
+            init_conjuncts_as_written(conjuncts, body, spec, replaced)
+                .unwrap_or_else(|| vec![(None, leaf.clone())])
+        }
+        (None, Some(definition)) if matches!(definition.as_ref(), Expr::Lit(_)) => {
+            vec![(Some(name.clone()), leaf.clone())]
+        }
+        _ => vec![(None, leaf.clone())],
+    }
+}
+
+/// The definition the cfg replaces `name` by where it is written for `leaf`. A
+/// replacement that is only for a module the spec extends (`name <- [M] Def`) has left
+/// the definition of `name` as it was, so it applies where `leaf` is not that one.
+fn definition_replacing<'a>(name: &Arc<str>, leaf: &Expr, spec: &'a Spec) -> Option<&'a Arc<str>> {
+    let constant = spec
+        .constant_substitutions
+        .iter()
+        .find(|(replaced, _)| replaced == name)
+        .map(|(_, definition)| definition);
+    constant.or_else(|| {
+        let replaced = spec.operator_overrides.get(name)?;
+        let is_unchanged = spec
+            .definitions
+            .get(name)
+            .is_some_and(|(_, body)| body.as_ref() == leaf);
+        replaced
+            .iter()
+            .find(|replaced| replaced.names_for_root)
+            .or_else(|| replaced.first().filter(|_| !is_unchanged))
+            .map(|replaced| &replaced.target)
+    })
 }
 
 /// The `count` conjuncts of `body` as the parser joins written conjuncts, each
@@ -2052,6 +2163,25 @@ fn referenced_definition(expr: &Arc<Expr>, definitions: &crate::ast::DefinitionM
         }
     }
     body
+}
+
+/// The definition whose body [`referenced_definition`] finds for the definition `name`.
+fn referenced_name(name: &Arc<str>, definitions: &crate::ast::DefinitionMap) -> Arc<str> {
+    let mut referenced = name;
+    for _ in 0..definitions.len() {
+        let body = definitions.get(referenced).map(|(_, body)| body.as_ref());
+        match body {
+            Some(Expr::Var(next))
+                if definitions
+                    .get(next)
+                    .is_some_and(|(params, _)| params.is_empty()) =>
+            {
+                referenced = next
+            }
+            _ => break,
+        }
+    }
+    referenced.clone()
 }
 
 /// The instances of `spec` when `expr` calls an operator of one, and none otherwise.
@@ -2266,7 +2396,7 @@ fn resolve_specification(
         match cfg_definition(&spec.definitions, &spec.theorem_names, spec_name.as_ref()) {
             Some((params, expr)) if params.is_empty() => (
                 referenced_definition(expr, &spec.definitions),
-                (!matches!(expr.as_ref(), Expr::Var(_))).then_some(spec_name),
+                referenced_name(spec_name, &spec.definitions),
             ),
             Some(_) => {
                 return Err(format!(
@@ -2305,14 +2435,12 @@ fn resolve_specification(
             Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
-        spec.specification_init = spec.vars.is_empty().then(|| {
-            named_init_conjuncts(
-                written_name,
-                &inlined,
-                &spec.written_conjuncts,
-                &spec.definitions,
-            )
-        });
+        spec.specification_init = Some(named_init_conjuncts(
+            &written_name,
+            &inlined,
+            spec,
+            &RefCell::default(),
+        ));
         spec.next = Some(next_expr);
         spec.fairness = conjuncts.fairness;
         spec.quantified_fairness = conjuncts.quantified_fairness;

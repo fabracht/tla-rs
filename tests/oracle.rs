@@ -2624,13 +2624,12 @@ fn test_official_queens() {
 }
 
 #[test]
-fn test_should_error_no_initial_states() {
-    let path = Path::new("test_cases/should_error/no_initial_states.tla");
+fn test_should_pass_no_initial_states() {
+    let path = Path::new("test_cases/should_pass/no_initial_states.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(result, CheckResult::NoInitialStates),
-        "no_initial_states.tla should produce NoInitialStates, got: {:?}",
-        result
+        matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 0),
+        "no_initial_states.tla has no behavior, so it should pass with 0 states, got: {result:?}",
     );
 }
 
@@ -10442,20 +10441,14 @@ fn test_should_pass_primed_instance_call() {
 
 /// `y' = 2` where `\E y \in {1, 2}` binds `y` is no assignment of the variable
 /// behind a definition `y == x`, so `x' = 3 - y` decides `x'` and `Inv`
-/// (`x # 2`) is never violated. TLC: no error, 4 distinct states; tla-rs
-/// evaluates `y'` as the definition primed and stops with an error before `x'`
-/// is assigned, a known difference (#588). Default engine only: the inference
-/// engine reports the violation.
+/// (`x # 2`) is never violated. TLC: no error, 4 distinct states (#588).
 #[test]
 fn test_primed_bound_name_is_no_definition() {
-    if inference_engine_selected() {
-        return;
-    }
-    let result = check_spec_file(Path::new(
-        "test_cases/should_error/primed_bound_definition.tla",
+    let result = check_spec_file_allow_deadlock(Path::new(
+        "test_cases/should_pass/primed_bound_definition.tla",
     ));
     assert!(
-        matches!(&result, CheckResult::NextError(..)),
+        matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 4),
         "TLC finds 4 states, never Inv violated; got: {result:?}"
     );
 }

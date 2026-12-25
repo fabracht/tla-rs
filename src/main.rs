@@ -14,7 +14,8 @@ use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE,
     PostconditionFailure, PrepareSpecError, PropertyViolationKind, check, check_result_to_json,
     eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
-    format_trace_with_diffs, prepare_spec, unchecked_predicate_warning, write_trace_json,
+    format_trace_with_diffs, no_behavior_warning, prepare_spec, unchecked_predicate_warning,
+    write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, legacy_temporal_warning, override_operators, parse_cfg,
@@ -27,7 +28,7 @@ use tla_checker::exit_status::ExitStatus;
 use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
-use tla_checker::parser::parse_with_warnings;
+use tla_checker::parser::parse_root;
 use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario};
 
 fn is_likely_subcommand(arg: &str) -> bool {
@@ -239,7 +240,10 @@ fn run_sweep(
 
         println!("  {}={} ...", sweep_name, label);
         let result = check(spec, &domains, config);
-        for message in tla_checker::eval::bounded_integer_warnings() {
+        for message in tla_checker::eval::bounded_integer_warnings()
+            .into_iter()
+            .chain(no_behavior_warning(spec, &result))
+        {
             eprintln!("    Warning: {message}");
         }
 
@@ -918,7 +922,7 @@ fn main() -> ExitCode {
     let source = Source::new(spec_path.as_str(), input.as_str());
     let colors = ColorConfig::detect();
 
-    let (mut spec, parse_warnings) = match parse_with_warnings(&input) {
+    let (mut spec, parse_warnings) = match parse_root(&input) {
         Ok(parsed) => parsed,
         Err(e) => {
             let mut diag = Diagnostic::error(&e.message);
@@ -1270,7 +1274,10 @@ fn main() -> ExitCode {
 
     let result = check(&spec, &domains, &config);
     drop(module_parses);
-    for message in tla_checker::eval::bounded_integer_warnings() {
+    for message in tla_checker::eval::bounded_integer_warnings()
+        .into_iter()
+        .chain(no_behavior_warning(&spec, &result))
+    {
         eprintln!("Warning: {message}");
     }
 

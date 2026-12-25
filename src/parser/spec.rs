@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
-    Selection, Spec, TlcExtOperator, UnparsedDefinition,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct,
 };
 use crate::lexer::{NestedModuleBound, Token};
 use crate::span::{Span, Spanned};
@@ -16,6 +16,19 @@ use super::subexpression::DefinitionBody;
 /// recursion.
 const MAX_MODULE_NESTING: usize = 256;
 
+/// Where the brackets opened by the tokens of a definition body, which begins at `start`,
+/// are closed.
+struct Brackets {
+    start: usize,
+    closing: Vec<Option<usize>>,
+}
+
+impl Brackets {
+    fn closing(&self, open: usize) -> Option<usize> {
+        self.closing.get(open - self.start).copied().flatten()
+    }
+}
+
 enum Definition {
     Operator {
         params: Option<Vec<Arc<str>>>,
@@ -23,7 +36,7 @@ enum Definition {
     },
     Infix {
         symbol: Arc<str>,
-        rhs: Arc<str>,
+        params: Vec<Arc<str>>,
         body: Expr,
     },
     Instance(InstanceDecl),
@@ -278,7 +291,9 @@ impl Parser {
                         _ => None,
                     };
                     let (line, column) = self.source.line_col(self.current_span().start);
+                    let declared = self.instances.len();
                     let expr = self.parse_expr()?;
+                    let (_, expr) = self.own_scopes(Vec::new(), expr, declared);
                     if let Some(name) = named
                         && !self.constants.contains(&name)
                         && !self.variables.contains(&name)
@@ -307,11 +322,13 @@ impl Parser {
                         let start = self.pos;
                         let warnings = self.warnings.len();
                         let integer_slash = self.integer_slash;
+                        let declared = self.instances.len();
                         match self.parse_expr() {
                             Ok(expr)
                                 if self.at_unit_start()
                                     || matches!(self.peek(), Token::Ident(word) if word.as_ref() == "PROOF") =>
                             {
+                                let (_, expr) = self.own_scopes(Vec::new(), expr, declared);
                                 self.theorem_names.insert(name.clone());
                                 self.definitions.insert(name, expr);
                                 if !self.at_unit_start() {
@@ -336,7 +353,9 @@ impl Parser {
                     self.advance();
                     if *self.peek() == Token::Instance {
                         self.advance();
+                        let declared = self.instances.len();
                         let inst = self.parse_instance(None, Vec::new())?;
+                        let inst = self.own_scopes_of_instance(inst, declared);
                         self.instances.push(InstanceDecl {
                             local: true,
                             ..inst
@@ -351,7 +370,9 @@ impl Parser {
                 }
                 Token::Instance => {
                     self.advance();
+                    let declared = self.instances.len();
                     let inst = self.parse_instance(None, Vec::new())?;
+                    let inst = self.own_scopes_of_instance(inst, declared);
                     self.instances.push(inst);
                 }
                 Token::ProofStep
@@ -380,8 +401,11 @@ impl Parser {
                         _ => None,
                     };
                     let column = self.column_of(name_span.start);
+                    let declared = self.instances.len();
                     let definition = match &infix {
-                        Some((symbol, _)) => self.parse_infix_definition(symbol.clone(), column),
+                        Some((symbol, _)) => {
+                            self.parse_infix_definition(name.clone(), symbol.clone(), column)
+                        }
                         None => self.parse_definition(&name, column),
                     };
                     let definition = match definition {
@@ -391,6 +415,7 @@ impl Parser {
                             self.recover_definition(&name, name_pos, name_span, infix, error)
                         }
                     };
+                    let definition = self.owning_scopes(definition, declared);
                     if self.theorem_names.remove(&name) {
                         self.definitions.remove(&name);
                     }
@@ -413,10 +438,14 @@ impl Parser {
                         self.slash_defined = true;
                     }
                     match definition {
-                        Definition::Infix { symbol, rhs, body } => {
+                        Definition::Infix {
+                            symbol,
+                            params,
+                            body,
+                        } => {
                             self.user_infix_ops.insert(symbol.clone());
                             self.defined_infix_ops.insert(symbol.clone());
-                            self.fn_definitions.insert(symbol, (vec![name, rhs], body));
+                            self.fn_definitions.insert(symbol, (params, body));
                         }
                         Definition::Instance(inst) => self.instances.push(InstanceDecl {
                             local: self.local_definitions.contains(&name),
@@ -490,17 +519,14 @@ impl Parser {
         }
 
         if !self.operator_overrides.is_empty() {
-            let rename = |expr: &Expr| self.rename_overridden(expr, &[]);
+            let rename = |expr: &Expr| self.rename_overridden(&[], expr).1;
             init = init.as_ref().map(rename);
             next = next.as_ref().map(rename);
             invariants = invariants.iter().map(rename).collect();
             let fn_definitions = self
                 .fn_definitions
                 .iter()
-                .map(|(name, (params, body))| {
-                    let body = self.rename_overridden(body, params);
-                    (name.clone(), (params.clone(), body))
-                })
+                .map(|(name, (params, body))| (name.clone(), self.rename_overridden(params, body)))
                 .collect();
             let definitions = self
                 .definitions
@@ -511,14 +537,7 @@ impl Parser {
             let instances = self
                 .instances
                 .iter()
-                .map(|instance| InstanceDecl {
-                    substitutions: instance
-                        .substitutions
-                        .iter()
-                        .map(|(param, expr)| (param.clone(), rename(expr)))
-                        .collect(),
-                    ..instance.clone()
-                })
+                .map(|instance| self.rename_overridden_in_instance(instance))
                 .collect();
             self.fn_definitions = fn_definitions;
             self.definitions = definitions;
@@ -629,12 +648,94 @@ impl Parser {
         }
     }
 
-    fn parse_infix_definition(&mut self, symbol: Arc<str>, column: u32) -> Result<Definition> {
+    fn parse_infix_definition(
+        &mut self,
+        lhs: Arc<str>,
+        symbol: Arc<str>,
+        column: u32,
+    ) -> Result<Definition> {
         self.advance();
         let rhs = self.expect_ident()?;
         self.expect(Token::EqEq)?;
         let body = self.parse_definition_body(column)?;
-        Ok(Definition::Infix { symbol, rhs, body })
+        let params = vec![lhs, rhs];
+        Ok(Definition::Infix {
+            symbol,
+            params,
+            body,
+        })
+    }
+
+    /// `definition` with [`Self::own_scopes`] for the instances from `declared` on.
+    fn owning_scopes(&mut self, definition: Definition, declared: usize) -> Definition {
+        match definition {
+            Definition::Infix {
+                symbol,
+                params,
+                body,
+            } => {
+                let (params, body) = self.own_scopes(params, body, declared);
+                Definition::Infix {
+                    symbol,
+                    params,
+                    body,
+                }
+            }
+            Definition::Function(body) => {
+                Definition::Function(self.own_scopes(Vec::new(), body, declared).1)
+            }
+            Definition::Operator { params, body } => {
+                let is_constant = params.is_none();
+                let written = params.unwrap_or_default();
+                let (params, body) = self.own_scopes(written, body, declared);
+                let params = (!is_constant).then_some(params);
+                Definition::Operator { params, body }
+            }
+            Definition::Instance(instance) => {
+                Definition::Instance(self.own_scopes_of_instance(instance, declared))
+            }
+        }
+    }
+
+    /// `instance` with [`Self::own_scopes`] for its parameters and its `WITH` expressions.
+    fn own_scopes_of_instance(&mut self, instance: InstanceDecl, declared: usize) -> InstanceDecl {
+        if self.instances.len() == declared {
+            return instance;
+        }
+        let module = self.module_name.clone().unwrap_or_default();
+        let nothing = (&[][..], &Expr::TupleLit(Vec::new()));
+        let mut scoped = self.instances.split_off(declared);
+        scoped.push(instance);
+        let (_, _, mut scoped, next) =
+            crate::scopes::own_instance_scopes(&module, self.owned_names, nothing, &scoped);
+        self.owned_names = next;
+        let instance = scoped.remove(scoped.len() - 1);
+        self.instances.append(&mut scoped);
+        instance
+    }
+
+    /// The operator `params` `body` with a name of its own for each binder that an instance
+    /// its `LET`s declare, one from `declared` on, can read
+    /// ([`crate::scopes::own_instance_scopes`]).
+    pub(super) fn own_scopes(
+        &mut self,
+        params: Vec<Arc<str>>,
+        body: Expr,
+        declared: usize,
+    ) -> (Vec<Arc<str>>, Expr) {
+        if self.instances.len() == declared {
+            return (params, body);
+        }
+        let module = self.module_name.clone().unwrap_or_default();
+        let (params, body, instances, next) = crate::scopes::own_instance_scopes(
+            &module,
+            self.owned_names,
+            (&params, &body),
+            &self.instances[declared..],
+        );
+        self.instances.splice(declared.., instances);
+        self.owned_names = next;
+        (params, body)
     }
 
     /// The definition a cfg `name <- target` substitution puts in place of `name`.
@@ -708,7 +809,7 @@ impl Parser {
             let arguments = self.written_argument_count(start, self.pos, &body);
             self.operator_arities.insert(name.clone(), arguments);
             match self.written_conjunct_names(start, self.pos) {
-                Some(names) if names.iter().any(Option::is_some) => {
+                Some(names) if names.iter().any(|name| *name != WrittenConjunct::Other) => {
                     self.written_conjuncts.insert(name.clone(), names)
                 }
                 _ => self.written_conjuncts.remove(name),
@@ -744,57 +845,71 @@ impl Parser {
         }
     }
 
-    /// The names the top-level conjuncts of the definition body held by the
-    /// tokens from `start` to `end` are written as, in order: a conjunct written
-    /// as a name (of a definition or a constant), possibly in parentheses, or as
-    /// `TRUE` or `FALSE`, has it, any other `None`. TLC names a conjunct of a
+    /// How the conjuncts of the definition body held by the tokens from `start` to
+    /// `end` are written, in order: as a name (of a definition, a constant or an
+    /// instance's operator), possibly in parentheses, as `TRUE` or `FALSE`, or as a
+    /// conjunction with such a name in it. TLC names a conjunct of a
     /// `SPECIFICATION` so, and the parser inlines the definitions those names
     /// stand for. A body that is no conjunction is its one conjunct. `None` when
-    /// the conjuncts cannot be told from the tokens: a bulleted list with a token
-    /// left of its bullets, or continued by `\land` at their column and then `/\`
-    /// right of it, or `/\` outside brackets next to a looser operator,
-    /// a binder or a keyword expression.
-    fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<Option<Arc<str>>>> {
-        let (start, end) = self.without_enclosing_parens(start, end);
+    /// the conjuncts cannot be told from the tokens: a bulleted list continued by
+    /// `\land` at the column of its bullets and then `/\` right of it, or `/\` outside
+    /// brackets next to a looser operator.
+    fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<WrittenConjunct>> {
+        let closing = self.closing_brackets(start, end)?;
+        let brackets = Brackets { start, closing };
+        self.conjunct_names_within(start, end, &brackets)
+    }
+
+    fn conjunct_names_within(
+        &self,
+        start: usize,
+        end: usize,
+        brackets: &Brackets,
+    ) -> Option<Vec<WrittenConjunct>> {
+        let (start, end) = self.within_parens(start, end, brackets);
         let column = |index: usize| self.column_of(self.tokens[index].span.start);
-        let bullet = (self.tokens.get(start)?.value == Token::And).then(|| column(start));
+        let is_whole_list = || {
+            let after = self.list_end(start, end);
+            after == end
+                || self.tokens[after].value == Token::Land && column(after) == column(start)
+        };
+        let bullet =
+            (self.tokens.get(start)?.value == Token::And && is_whole_list()).then(|| column(start));
         let mut separators = Vec::new();
         let mut loose = false;
         let mut continued = false;
-        let mut depth = 0usize;
-        for (index, token) in self.tokens.iter().enumerate().take(end).skip(start) {
-            let outside = depth == 0;
-            match token.value {
-                Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
-                Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
-                    depth = depth.checked_sub(1)?
-                }
-                _ => {}
-            }
-            if !outside {
+        let mut next = start;
+        while next < end {
+            let index = next;
+            next = brackets.closing(index).unwrap_or(index) + 1;
+            if bullet.is_none() && self.starts_list(start, index) {
+                next = self.list_end(index, end);
                 continue;
             }
-            match (&token.value, bullet) {
+            match (&self.tokens[index].value, bullet) {
                 (Token::And | Token::Land, Some(bullet)) if column(index) == bullet => {
-                    continued |= token.value == Token::Land;
+                    continued |= self.tokens[index].value == Token::Land;
                     separators.push(index);
                 }
                 (Token::And | Token::Land, Some(_)) if continued => return None,
                 (_, Some(bullet)) if column(index) <= bullet => return None,
                 (Token::And | Token::Land, None) => separators.push(index),
                 (
-                    Token::Or
-                    | Token::Lor
-                    | Token::Implies
-                    | Token::Equiv
-                    | Token::LeadsTo
-                    | Token::Forall
+                    Token::Forall
                     | Token::Exists
                     | Token::Choose
                     | Token::Let
                     | Token::If
                     | Token::Case
-                    | Token::Colon
+                    | Token::LabelSep,
+                    None,
+                ) => break,
+                (
+                    Token::Or
+                    | Token::Lor
+                    | Token::Implies
+                    | Token::Equiv
+                    | Token::LeadsTo
                     | Token::ActionCompose,
                     None,
                 ) => loose = true,
@@ -814,20 +929,114 @@ impl Parser {
             Some(_) => separators.iter().skip(1).copied().chain([end]).collect(),
             None => separators.iter().copied().chain([end]).collect::<Vec<_>>(),
         };
+        let is_whole = bullet.is_none() && separators.is_empty();
         item_starts
             .into_iter()
             .zip(item_ends)
             .map(|(from, to)| {
-                let (from, to) = self.without_enclosing_parens(from, to);
-                match (to.checked_sub(from)?, &self.tokens[from].value) {
-                    (1, Token::Ident(name)) => Some(Some(name.clone())),
-                    (1, Token::True) => Some(Some(Arc::from("TRUE"))),
-                    (1, Token::False) => Some(Some(Arc::from("FALSE"))),
-                    (0, _) => None,
-                    _ => Some(None),
+                let (from, to) = self.within_parens(from, to, brackets);
+                match self.written_name(from, to) {
+                    Some(name) => Some(WrittenConjunct::Name(name)),
+                    None if from >= to => None,
+                    None if is_whole => Some(WrittenConjunct::Other),
+                    None => Some(self.nested_conjunct(from, to, brackets)),
                 }
             })
             .collect()
+    }
+
+    /// Whether the `/\` or `\/` at `index` is the first bullet of a list in the expression
+    /// that begins at `start`: nothing, or an operator that wants an operand, is before it.
+    fn starts_list(&self, start: usize, index: usize) -> bool {
+        matches!(self.tokens[index].value, Token::And | Token::Or)
+            && (index == start
+                || matches!(
+                    self.tokens[index - 1].value,
+                    Token::And
+                        | Token::Land
+                        | Token::Or
+                        | Token::Lor
+                        | Token::Implies
+                        | Token::Equiv
+                        | Token::Eq
+                        | Token::Neq
+                        | Token::In
+                        | Token::NotIn
+                        | Token::CustomOp(_)
+                        | Token::Not
+                        | Token::Always
+                        | Token::Eventually
+                        | Token::Enabled
+                ))
+    }
+
+    /// The conjunct held by the tokens from `start` to `end`, which is no name.
+    fn nested_conjunct(&self, start: usize, end: usize, brackets: &Brackets) -> WrittenConjunct {
+        match self.conjunct_names_within(start, end, brackets) {
+            Some(names) if names.iter().any(|name| *name != WrittenConjunct::Other) => {
+                WrittenConjunct::Conjunction(names)
+            }
+            Some(_) => WrittenConjunct::Other,
+            None => WrittenConjunct::Conjunction(Vec::new()),
+        }
+    }
+
+    /// The name, `TRUE` or `FALSE` the tokens from `start` to `end` are, if they are one.
+    fn written_name(&self, start: usize, end: usize) -> Option<Arc<str>> {
+        let (last, instances) = self.tokens.get(start..end)?.split_last()?;
+        let qualifier = instances
+            .chunks(2)
+            .map(|part| match part {
+                [
+                    Spanned {
+                        value: Token::Ident(instance),
+                        ..
+                    },
+                    Spanned {
+                        value: Token::Bang, ..
+                    },
+                ] => Some(format!("{instance}!")),
+                _ => None,
+            })
+            .collect::<Option<String>>()?;
+        match &last.value {
+            Token::Ident(name) if qualifier.is_empty() => Some(name.clone()),
+            Token::Ident(name) => Some(format!("{qualifier}{name}").into()),
+            Token::True if qualifier.is_empty() => Some(Arc::from("TRUE")),
+            Token::False if qualifier.is_empty() => Some(Arc::from("FALSE")),
+            _ => None,
+        }
+    }
+
+    /// `start` and `end` without the parentheses around all tokens between them.
+    fn within_parens(&self, start: usize, end: usize, brackets: &Brackets) -> (usize, usize) {
+        let mut bounds = (start, end);
+        while bounds.1 > bounds.0 + 1
+            && self.tokens[bounds.0].value == Token::LParen
+            && brackets.closing(bounds.0) == Some(bounds.1 - 1)
+        {
+            bounds = (bounds.0 + 1, bounds.1 - 1);
+        }
+        bounds
+    }
+
+    /// For each token from `start` to `end`, the position of the bracket closing it when
+    /// it opens one, or `None` when the brackets do not match up.
+    fn closing_brackets(&self, start: usize, end: usize) -> Option<Vec<Option<usize>>> {
+        let mut closing = vec![None; end.checked_sub(start)?];
+        let mut open = Vec::new();
+        for (offset, token) in self.tokens.get(start..end)?.iter().enumerate() {
+            match token.value {
+                Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => {
+                    open.push(offset)
+                }
+                Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
+                    closing[open.pop()?] = Some(start + offset)
+                }
+                _ => {}
+            }
+        }
+        Some(closing)
     }
 
     fn without_enclosing_parens(&self, start: usize, end: usize) -> (usize, usize) {
@@ -1007,7 +1216,12 @@ impl Parser {
                 let shown: Arc<str> = crate::ast::infix_display(&symbol).into();
                 let label = format!("infix operator '{shown}'");
                 let body = self.unparsed(&shown, &label, name_span, error);
-                Definition::Infix { symbol, rhs, body }
+                let params = vec![name.clone(), rhs];
+                Definition::Infix {
+                    symbol,
+                    params,
+                    body,
+                }
             }
             None => {
                 let label = format!("operator '{name}'");

@@ -38,7 +38,7 @@ const MIXER: u64 = 0x9E37_79B9_7F4A_7C15;
 const LAST_SHAPES: usize = 8;
 
 /// The most positions and fields one summary describes.
-const DESCRIBED_PARTS: usize = 256;
+const DESCRIBED_PARTS: usize = 1024;
 
 /// Values every two of which `=` can compare, or a model value, which it compares
 /// with anything: two that differ do so in a part both have, or in their domains,
@@ -496,6 +496,45 @@ impl Summary {
     }
 }
 
+/// The members of two sets that may not be comparable with each other: every other
+/// member of one can be compared with every other member of the other.
+pub(crate) struct Unlike<'a> {
+    set: &'a Members,
+    /// The members of the first set that may not be comparable with the rest of it, in
+    /// order.
+    odd: Vec<&'a Value>,
+    /// The members of `set` that may not be comparable with that rest.
+    apart: Vec<&'a Value>,
+}
+
+impl<'a> Unlike<'a> {
+    pub(crate) fn between(whole: &'a Members, set: &'a Members) -> Self {
+        let (mut shape, mut room) = (Shape::Any, usize::MAX);
+        let odd = whole
+            .iter()
+            .filter(|member| !shape.admits(member, &mut room))
+            .collect();
+        let apart = set
+            .iter()
+            .filter(|member| shape.fit(member) == Fit::Unknown)
+            .collect();
+        Unlike { set, odd, apart }
+    }
+
+    /// The members of the second set to compare with `value`, a member of the first.
+    pub(crate) fn members_for(&self, value: &Value) -> impl Iterator<Item = &'a Value> {
+        let all = self.odd.binary_search(&value).is_ok();
+        let (every, some) = match all {
+            true => (Some(self.set.iter()), None),
+            false => (None, Some(self.apart.clone())),
+        };
+        every
+            .into_iter()
+            .flatten()
+            .chain(some.into_iter().flatten())
+    }
+}
+
 /// `shape`, or the one of the last few that is equal to it, as the sets of a run
 /// mostly have the same few shapes.
 fn met_before(shape: Rc<Shape>) -> Rc<Shape> {
@@ -605,12 +644,17 @@ pub(crate) fn all_comparable(set: &Arc<Members>, value: &Value) -> bool {
         .is_some_and(|summary| summary.accepts(value))
 }
 
+/// Whether `set` was asked about before.
+pub(crate) fn is_asked_about(set: &Arc<Members>) -> bool {
+    known(set).is_some_and(|facts| facts.asked || facts.summary.is_some())
+}
+
 /// Whether `set` was asked about before, which it is from now on.
-fn was_asked(set: &Arc<Members>) -> bool {
-    let facts = known(set).unwrap_or_default();
-    let before = facts.asked || facts.summary.is_some();
+pub(crate) fn was_asked(set: &Arc<Members>) -> bool {
+    let before = is_asked_about(set);
     if !before {
         let asked = true;
+        let facts = known(set).unwrap_or_default();
         keep(set, Facts { asked, ..facts });
     }
     before
@@ -734,20 +778,22 @@ impl Facts {
     }
 
     /// The facts about a set these are about with the members `added`. A summary they
-    /// do not fit in is made anew when it is asked for.
+    /// do not fit in is made anew when the set was asked about.
     fn with(self, added: &Members) -> Facts {
+        let had_summary = self.summary.is_some();
+        let summary = self.summary.and_then(|summary| match summary.as_ref() {
+            Some(known) if known.shape.fit_all(added) != Fit::Same => {
+                known.with(added).map(|grown| Rc::new(Some(grown)))
+            }
+            _ => Some(summary),
+        });
         Facts {
-            summary: self.summary.and_then(|summary| match summary.as_ref() {
-                Some(known) if known.shape.fit_all(added) != Fit::Same => {
-                    known.with(added).map(|grown| Rc::new(Some(grown)))
-                }
-                _ => Some(summary),
-            }),
+            asked: self.asked && (summary.is_some() || !had_summary),
+            summary,
             pattern: self
                 .pattern
                 .filter(|pattern| added.iter().all(|member| is_tuple_of(member, pattern))),
             whole: None,
-            asked: self.asked,
         }
     }
 }

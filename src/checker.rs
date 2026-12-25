@@ -392,8 +392,8 @@ pub enum PrepareSpecError {
     ConstantSubstitution(String),
     /// The spec defines no initial predicate and the cfg names none.
     MissingInit,
-    /// A condition of a module without variables that TLC evaluates once, as a
-    /// constant (an invariant, say), is not TRUE.
+    /// A condition that TLC evaluates once, as a constant, is not TRUE: a conjunct of
+    /// the `SPECIFICATION`, or, in a module without variables, an invariant, say.
     FalseConstant(String),
     /// The cfg `POSTCONDITION` of this name is a constant expression.
     ConstantPostcondition(Arc<str>),
@@ -477,7 +477,7 @@ fn constant_text(value: &Value) -> String {
 /// The conjuncts of `init`, an initial predicate whose written conjuncts are
 /// not known, each with its name when it is a constant (`Expr::Var`) or `TRUE`
 /// or `FALSE`.
-fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
+pub(crate) fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
     match init {
         Expr::Lit(value @ Value::Bool(_)) => vec![(Some(Arc::from(constant_text(value))), init)],
         Expr::Var(name) => vec![(Some(name.clone()), init)],
@@ -489,14 +489,14 @@ fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
     }
 }
 
-/// The initial predicate of `spec`, a module without variables, once TLC has
-/// read its `SPECIFICATION`: a conjunct written as a name (of a definition or
-/// a constant) or as `TRUE` or `FALSE` (`Spec::specification_init`) is
-/// evaluated as a constant and dropped when TRUE (FALSE makes the spec
-/// trivially false, another value is not a spec); a conjunct that fails to
-/// evaluate, and every other one, is kept for the search to evaluate. `None`
-/// when no conjunct is kept: the run then has no initial state.
-fn constant_module_init(
+/// The initial predicate of `spec` once TLC has read its `SPECIFICATION`: a conjunct
+/// that reads no variable and is written as a name (of a definition or a constant) or as
+/// `TRUE` or `FALSE` (`Spec::specification_init`) is evaluated as a constant and dropped
+/// when TRUE (FALSE makes the spec trivially false, another value is not a spec). A
+/// conjunct that fails to evaluate, one that reads what the search leaves behind
+/// (`TLCGet`) and every other one is kept for the search. `None` when no conjunct is
+/// kept: the run then has no initial state.
+fn init_without_constants(
     spec: &Spec,
     domains: &Env,
     defs: &Definitions,
@@ -505,15 +505,14 @@ fn constant_module_init(
     let conjuncts: Vec<(Option<Arc<str>>, &Expr)> = match &spec.specification_init {
         Some(written) => written
             .iter()
-            .flat_map(|(name, conjunct)| match name {
-                Some(_) => vec![(name.clone(), conjunct)],
-                None => init_conjuncts(conjunct),
-            })
+            .map(|(name, conjunct)| (name.clone(), conjunct))
             .collect(),
         None => spec.init.iter().flat_map(init_conjuncts).collect(),
     };
     for (name, conjunct) in conjuncts {
-        let Some(name) = name else {
+        let is_constant = !reads_variables(conjunct, &spec.vars, defs)
+            && !crate::eval::uses_search_data(conjunct, defs);
+        let Some(name) = name.filter(|_| is_constant) else {
             kept.push(conjunct.clone());
             continue;
         };
@@ -540,7 +539,7 @@ fn constant_module_init(
 
 /// Checks the conditions of `spec`, a module without variables, as TLC does
 /// once its ASSUMEs hold, and returns the initial predicate left to search
-/// ([`constant_module_init`]). TLC evaluates each condition that is a constant
+/// ([`init_without_constants`]). TLC evaluates each condition that is a constant
 /// while it reads the cfg: a FALSE one is an error naming it, as is an
 /// invariant equal to another value. An invariant or the state-predicate part
 /// of a `PROPERTY` that is not a constant (it uses `ENABLED`, say) or fails to
@@ -557,7 +556,7 @@ fn check_constant_module(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<Option<Expr>, PrepareSpecError> {
-    let init = constant_module_init(spec, domains, defs)?;
+    let init = init_without_constants(spec, domains, defs)?;
     let evaluate = |expr: &Expr| {
         (!reads_variables(expr, &spec.vars, defs))
             .then(|| eval(expr, &mut domains.clone(), defs).ok())
@@ -1025,9 +1024,19 @@ pub fn prepare_spec(
     if !resolves_modules {
         extended_defs.extend(spec.nested_imports());
     }
-    for (name, def) in &spec.definitions {
-        extended_defs.insert(name.clone(), def.clone());
+    let is_merged = extended_defs
+        .keys()
+        .all(|name| spec.definitions.contains_key(name));
+    if !is_merged {
+        extended_defs.extend(spec.definitions.clone());
+        let mut merged = Spec {
+            definitions: std::mem::take(&mut extended_defs),
+            ..spec.clone()
+        };
+        crate::scopes::separate_names(&mut merged);
+        extended_defs = merged.definitions;
     }
+    extended_defs.extend(spec.definitions.clone());
     let mut defs = extended_defs;
 
     crate::config::bind_model_value_names(&mut domains, spec, &defs);
@@ -1050,7 +1059,13 @@ pub fn prepare_spec(
         && let Some(spec_path) = spec_path
     {
         match resolve_spec_instances(spec, spec_path, quiet)? {
-            Ok((static_instances, param_instances, instance_vars)) => {
+            Ok((mut static_instances, mut param_instances, instance_vars)) => {
+                crate::scopes::separate_instances(
+                    spec,
+                    &defs,
+                    &mut static_instances,
+                    &mut param_instances,
+                );
                 let total = static_instances
                     .keys()
                     .chain(param_instances.keys())
@@ -1067,6 +1082,7 @@ pub fn prepare_spec(
                 set_resolved_instances(static_instances);
                 set_parameterized_instances(param_instances);
                 crate::eval::set_resolved_instance_vars(instance_vars);
+                crate::scopes::load_renamed_instances(spec, &defs);
             }
             Err(e) => {
                 if !quiet {
@@ -1217,7 +1233,7 @@ fn constant_postcondition<'a>(
     defs: &Definitions,
 ) -> Option<&'a Postcondition> {
     config.postconditions.iter().find(|postcondition| {
-        !crate::eval::reads_variables(&postcondition.expr, &spec.vars, defs)
+        !reads_variables(&postcondition.expr, &spec.vars, defs)
             && !crate::eval::uses_search_data(&postcondition.expr, defs)
             && matches!(
                 eval(&postcondition.expr, &mut constants.clone(), defs),
@@ -1433,7 +1449,14 @@ fn check_prepared(
     }
 
     if initial.is_empty() && !spec.vars.is_empty() {
-        return CheckResult::NoInitialStates;
+        if spec.specification_init.is_some()
+            && let Err(error) = init_without_constants(spec, &domains, &defs)
+        {
+            return CheckResult::PrepareError(error);
+        }
+        if !has_no_behavior(init_expr, spec, &domains, &defs, config) {
+            return CheckResult::NoInitialStates;
+        }
     }
 
     if !config.quiet {
@@ -2660,8 +2683,7 @@ fn expand_action_property(
     match formula {
         Expr::Forall(var, domain, body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
-                let subs = [(var.clone(), Expr::Lit(element))];
-                let concrete = crate::substitution::substitute_expr(body, &subs);
+                let concrete = crate::ast::with_value(var, element, body);
                 expand_action_property(name, &concrete, vars, domains, defs, out)?;
             }
             Ok(())
@@ -4290,8 +4312,7 @@ fn split_assumption(
                     .into_iter()
                     .rev()
                 {
-                    let subs = [(var.clone(), Expr::Lit(element))];
-                    pending.push(expand(&crate::substitution::substitute_expr(&body, &subs))?);
+                    pending.push(expand(&crate::ast::with_value(&var, element, &body))?);
                 }
             }
             Expr::Exists(ref var, ref domain, ref body)
@@ -4299,8 +4320,8 @@ fn split_assumption(
             {
                 match quantifier_elements(domain, &spec.vars, domains, defs)?.as_slice() {
                     [only] => {
-                        let subs = [(var.clone(), Expr::Lit(only.clone()))];
-                        pending.push(expand(&crate::substitution::substitute_expr(body, &subs))?);
+                        let instance = crate::ast::with_value(var, only.clone(), body);
+                        pending.push(expand(&instance)?);
                     }
                     _ => left_over.push(formula),
                 }
@@ -4320,8 +4341,7 @@ fn expand_fairness(
     let mut pending = spec.quantified_fairness.clone();
     while let Some((var, domain, body)) = pending.pop() {
         for element in quantifier_elements(&domain, &spec.vars, domains, defs)? {
-            let subs = [(var.clone(), Expr::Lit(element))];
-            let concrete = crate::substitution::substitute_expr(&body, &subs);
+            let concrete = crate::ast::with_value(&var, element, &body);
             crate::ast::collect_temporal(
                 &concrete,
                 &mut fairness,
@@ -4348,8 +4368,7 @@ fn expand_liveness(
     match formula {
         Expr::Forall(var, domain, body) if crate::ast::has_temporal_operator(body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
-                let subs = [(var.clone(), Expr::Lit(element))];
-                let concrete = crate::substitution::substitute_expr(body, &subs);
+                let concrete = crate::ast::with_value(var, element, body);
                 let mut instances = Vec::new();
                 crate::ast::collect_temporal(
                     &concrete,
@@ -4800,6 +4819,36 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
     spec.definitions
         .iter()
         .any(|(other, (_, body))| other != name && uses(body))
+}
+
+/// Whether an `init` for which no state was found has none, so that every property
+/// holds. It may have some when the inference engine, which can miss states, looked
+/// for them, when `Nat` or `Int` was enumerated up to a bound, or when a variable was
+/// given a value as if it were a constant. An `init` that is a
+/// constant is refused, as in TLC.
+fn has_no_behavior(
+    init: &Expr,
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+    config: &CheckerConfig,
+) -> bool {
+    !config.use_inference_engine
+        && (reads_variables(init, &spec.vars, defs) || crate::eval::uses_search_data(init, defs))
+        && crate::eval::bounded_integer_warnings().is_empty()
+        && !spec.vars.iter().any(|var| domains.contains_key(var))
+}
+
+pub fn no_behavior_warning(spec: &Spec, result: &CheckResult) -> Option<String> {
+    match result {
+        CheckResult::Ok(stats) | CheckResult::PostconditionFailure(_, stats)
+            if stats.states_generated == 0 && !spec.vars.is_empty() => Some(
+            "no state satisfies Init, so the specification has no behavior and every invariant \
+             and property holds"
+                .to_string(),
+        ),
+        _ => None,
+    }
 }
 
 pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Option<String> {

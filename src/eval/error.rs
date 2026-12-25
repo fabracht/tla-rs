@@ -124,15 +124,18 @@ impl EvalError {
         if let Some(held) = super::global_state::deferred_error(name.trim_end_matches('\'')) {
             return held;
         }
-        let candidates = env
+        let written = crate::ast::written_name(&name);
+        let candidates: Vec<&str> = env
             .keys()
-            .map(|s| s.as_ref())
-            .chain(defs.keys().map(|s| s.as_ref()))
+            .chain(defs.keys())
             .filter(|candidate| {
                 !crate::substitution::InstanceAbstraction::is_fresh_variable(candidate)
-            });
-        let suggestion = find_similar(&name, candidates, 2)
-            .map(|s| crate::substitution::InstanceAbstraction::written_variable(s).into());
+            })
+            .map(|candidate| crate::ast::written_name(candidate))
+            .filter(|candidate| *candidate != written)
+            .collect();
+        let suggestion = find_similar(written, candidates.into_iter(), 2)
+            .map(|found| crate::substitution::InstanceAbstraction::written_variable(found).into());
         Self::UndefinedVar {
             name,
             suggestion,
@@ -273,5 +276,28 @@ pub(crate) fn value_type_name(val: &Value) -> &'static str {
         Value::Fn(_) | Value::LazyFn(_) => "Function",
         Value::Record(_) => "Record",
         Value::Tuple(_) => "Sequence",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_kept_apart_from_another_is_suggested_as_written() {
+        let suggested = |name: &str| {
+            let bound = [(Arc::from("count$$0"), Value::Int(1))];
+            let error = EvalError::undefined_var_with_env(
+                Arc::from(name),
+                &bound.into_iter().collect(),
+                &Definitions::new(),
+            );
+            match error {
+                EvalError::UndefinedVar { suggestion, .. } => suggestion,
+                _ => None,
+            }
+        };
+        assert_eq!(suggested("cont").as_deref(), Some("count"));
+        assert_eq!(suggested("count"), None);
     }
 }

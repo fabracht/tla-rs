@@ -776,13 +776,11 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
     format!("{alias}.{name}").into()
 }
 
-/// Whether `alias` is the one the parser gives a `LET L == INSTANCE M`, and
-/// not that of an instance named inside the module such an instance makes.
+/// Whether `alias` is the one the parser gives a `LET L == INSTANCE M`, or that of an
+/// instance named inside the module such an instance makes (`L!J`), which reads what the
+/// `WITH` expressions of `L` read.
 pub fn is_let_instance_alias(alias: &str) -> bool {
-    alias
-        .rsplit('!')
-        .next()
-        .is_some_and(|last| last.contains('@'))
+    alias.contains('@')
 }
 
 const USED_SUFFIX: &str = "$used";
@@ -898,6 +896,18 @@ pub struct NestedScope {
     pub captured: BTreeSet<Arc<str>>,
 }
 
+/// How a conjunct of a definition is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WrittenConjunct {
+    /// As a name: of a definition, a constant or an instance's operator, or `TRUE` or
+    /// `FALSE`.
+    Name(Arc<str>),
+    /// As a conjunction of its own with a name in it, or without any conjunct when these
+    /// cannot be told from its layout.
+    Conjunction(Vec<WrittenConjunct>),
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct Spec {
     pub vars: Vec<Arc<str>>,
@@ -953,19 +963,18 @@ pub struct Spec {
     /// TLC applies no `SYMMETRY` whose count is at least its number of
     /// permutations. `None` for a body that is a `LET`, which applies no operator.
     pub operator_arities: BTreeMap<Arc<str>, Option<usize>>,
-    /// For each zero-parameter definition with a top-level conjunct written as a
-    /// name (`Init`, a constant, `TRUE`), the names its conjuncts are written as,
-    /// in order, `None` for one written otherwise: the parser inlines the
-    /// definitions those names stand for, and TLC reports a conjunct of a
-    /// `SPECIFICATION` by its name.
-    pub written_conjuncts: BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    /// For each zero-parameter definition with a conjunct written as a name
+    /// (`Init`, a constant, `TRUE`), how its conjuncts are written, in order: the
+    /// parser inlines the definitions those names stand for, and TLC reports a
+    /// conjunct of a `SPECIFICATION` by its name.
+    pub written_conjuncts: BTreeMap<Arc<str>, Vec<WrittenConjunct>>,
     /// The module's zero-parameter definitions whose names end in `Spec`, in order,
     /// as long as no cfg defines the behavior: one of them is then the behavior, which
     /// [`crate::config::read_module_specifications`] chooses.
     pub specification_names: Vec<Arc<str>>,
-    /// For a module without variables, the conjuncts of the initial predicate of
-    /// its cfg `SPECIFICATION`, each with the name it is written as, if any: TLC
-    /// evaluates a named one as a constant. `None` without a `SPECIFICATION`.
+    /// The conjuncts of the initial predicate of the cfg's `SPECIFICATION`, each
+    /// with the name it is written as, if any: TLC evaluates a named one that is a
+    /// constant before the search. `None` without a `SPECIFICATION`.
     pub specification_init: Option<Vec<(Option<Arc<str>>, Expr)>>,
     /// How the module uses and defines `/`, which decides across the modules of
     /// a spec whether a `/` without a definition is integer division or an error.
@@ -1950,8 +1959,7 @@ impl Normalizer<'_> {
         let joined = elements
             .iter()
             .filter_map(|element| {
-                let subs = [(var.clone(), Expr::Lit(element.clone()))];
-                let instance = crate::substitution::substitute_expr(body, &subs);
+                let instance = with_value(var, element.clone(), body);
                 self.expand_body(&operator, &instance, depth, &|depth| {
                     self.normalize(&instance, scope, level, depth)
                 })
@@ -2095,8 +2103,9 @@ impl Normalizer<'_> {
                         || crate::eval::reaches_temporal(binding, scope) =>
                     {
                         let subs = [(name.clone(), self.as_constant(binding, scope))];
-                        let body = crate::substitution::substitute_expr(body, &subs);
-                        self.normalize(&body, scope, level, depth)
+                        let applied = crate::substitution::substitute_expr(body, &subs);
+                        let normalized = self.normalize(&applied, scope, level, depth);
+                        bound_for_instances(normalized, body, &subs)
                     }
                     None => return expr.clone(),
                 };
@@ -2132,7 +2141,11 @@ impl Normalizer<'_> {
                 _ => None,
             };
             let error = alias
-                .and_then(|alias| self.instances.unresolved.get(alias))
+                .and_then(|alias| {
+                    self.instances
+                        .unresolved
+                        .get(crate::substitution::instance_without_renames(alias))
+                })
                 .or(self.instances.resolution_error.as_ref());
             if let Some(error) = error {
                 self.unsupported
@@ -2163,10 +2176,16 @@ impl Normalizer<'_> {
             .flatten()
             .collect();
         let arguments = self.arguments(params, args, scope);
-        let subs: Vec<_> = arguments.into_iter().chain(qualified).collect();
-        let body = crate::substitution::with_distinct_binders(&[], body, &subs, level).1;
-        let expand = |depth| self.normalize(&body, scope, level, depth);
-        self.expand_body(&key, &body, depth, &expand)
+        if passes_its_own_name(body, &arguments) {
+            return call.clone();
+        }
+        let subs: Vec<_> = arguments.iter().cloned().chain(qualified).collect();
+        let applied = crate::substitution::with_distinct_binders(&[], body, &subs, level).1;
+        let expand = |depth| {
+            let normalized = self.normalize(&applied, scope, level, depth);
+            bound_for_instances(normalized, body, &arguments)
+        };
+        self.expand_body(&key, &applied, depth, &expand)
             .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
             .unwrap_or_else(|| call.clone())
     }
@@ -2178,15 +2197,18 @@ impl Normalizer<'_> {
 
     fn instance_definitions(&self, instance: &Expr) -> Option<(Arc<str>, DefinitionMap)> {
         match instance {
-            Expr::Var(alias) => self
-                .instances
-                .resolved
-                .get(alias)
-                .map(|defs| (alias.clone(), defs.clone())),
-            Expr::FnCall(alias, args) => self.instances.parameterized.get(alias).map(|template| {
-                let defs = crate::eval::resolve_parameterized_defs_symbolic(template, args.clone());
-                (alias.clone(), defs)
-            }),
+            Expr::Var(alias) => {
+                let resolved = |alias: &str| self.instances.resolved.get(alias);
+                let defs = crate::substitution::instance_or_copy(alias, resolved)?;
+                Some((alias.clone(), defs))
+            }
+            Expr::FnCall(alias, args) => {
+                let templates = |alias: &str| self.instances.parameterized.get(alias);
+                let template = crate::substitution::template_or_copy(alias, templates)?;
+                let defs =
+                    crate::eval::resolve_parameterized_defs_symbolic(&template, args.clone());
+                Some((alias.clone(), defs))
+            }
             _ => None,
         }
     }
@@ -2213,6 +2235,9 @@ impl Normalizer<'_> {
             return call.clone();
         }
         let arguments = self.arguments(params, args, scope);
+        if passes_its_own_name(body, &arguments) {
+            return call.clone();
+        }
         let applied = crate::substitution::with_distinct_binders(&[], body, &arguments, level).1;
         let is_temporal = if crate::eval::calls_itself(name, body, scope) {
             crate::eval::defines_temporal(&applied, scope)
@@ -2224,7 +2249,10 @@ impl Normalizer<'_> {
         }
         let expand = |depth| match args.is_empty() && level == 0 {
             true => self.expanded(body, depth),
-            false => self.normalize(&applied, scope, level, depth),
+            false => {
+                let normalized = self.normalize(&applied, scope, level, depth);
+                bound_for_instances(normalized, body, &arguments)
+            }
         };
         self.expand_body(name, &applied, depth, &expand)
             .filter(|inlined| self.constants.is_some() || has_temporal_operator(inlined))
@@ -2412,6 +2440,47 @@ fn wrap_non_temporal(expr: Expr, wrap: &dyn Fn(Expr) -> Expr) -> Expr {
         Expr::StrongFairness(v, a) => Expr::StrongFairness(go(v), go(a)),
         other => other,
     }
+}
+
+/// `body` with `value` for `name`, also where an instance that a `LET` of `body` declares
+/// reads it.
+pub(crate) fn with_value(name: &Arc<str>, value: Value, body: &Expr) -> Expr {
+    let subs = [(name.clone(), Expr::Lit(value))];
+    let replaced = crate::substitution::substitute_expr(body, &subs);
+    bound_for_instances(replaced, body, &subs)
+}
+
+/// Whether one of `arguments`, for a parameter that an instance a `LET` of `body` declares
+/// can read, reads that parameter of another call: [`bound_for_instances`] would bind it to
+/// itself.
+fn passes_its_own_name(body: &Expr, arguments: &[(Arc<str>, Expr)]) -> bool {
+    arguments.iter().any(|(param, argument)| {
+        crate::substitution::is_read_by_instance(param, body)
+            && crate::eval::mentions(argument, param)
+    })
+}
+
+/// `formula`, made from `body` by replacing the names of `arguments`, with those names bound
+/// where an instance a `LET` of `body` declares reads them: replaced in what the operators of
+/// the instance brought into the text, and by a `LET` around each subformula without temporal
+/// operators that still uses such an instance.
+fn bound_for_instances(formula: Expr, body: &Expr, arguments: &[(Arc<str>, Expr)]) -> Expr {
+    let read: Vec<(Arc<str>, Expr)> = arguments
+        .iter()
+        .filter(|(param, _)| crate::substitution::is_read_by_instance(param, body))
+        .cloned()
+        .collect();
+    if read.is_empty() {
+        return formula;
+    }
+    let bind = |part: Expr| match crate::substitution::uses_let_instance(&part) {
+        true => read.iter().rev().fold(part, |inner, (param, argument)| {
+            let binding = crate::substitution::let_binding(argument);
+            Expr::Let(param.clone(), Box::new(binding), Box::new(inner))
+        }),
+        false => part,
+    };
+    wrap_non_temporal(crate::substitution::substitute_expr(&formula, &read), &bind)
 }
 
 fn always(inner: Expr) -> Expr {

@@ -13,7 +13,7 @@ use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
-use crate::parser::{parse_expr, parse_with_warnings};
+use crate::parser::{parse_expr, parse_root};
 use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
 
 use super::SCHEMA_VERSION;
@@ -70,7 +70,7 @@ pub fn prepare(
         .map_err(|e| StructuredError::io(format!("failed to read {}: {}", spec_path, e)))?;
     let source = Source::new(spec_path.to_string(), contents.clone());
 
-    let (mut spec, parser_warnings) = parse_with_warnings(&contents).map_err(|err| {
+    let (mut spec, parser_warnings) = parse_root(&contents).map_err(|err| {
         let span = err
             .span
             .and_then(|s| (!s.is_empty()).then(|| SourceSpan::from_span(s, &source)));
@@ -432,12 +432,14 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
 
     let result = check(&loaded.spec, &loaded.domains, &loaded.checker_config);
     let bounded_integer_warnings = crate::eval::bounded_integer_warnings();
+    let no_behavior_warning = crate::checker::no_behavior_warning(&loaded.spec, &result);
     let outcome = map_check_result(result, &loaded.spec, &loaded.source);
     let mut warnings = loaded.warnings;
     for message in predicate_warning
         .into_iter()
         .chain(legacy_warning)
         .chain(bounded_integer_warnings)
+        .chain(no_behavior_warning)
     {
         warnings.push(ParseWarning {
             message,

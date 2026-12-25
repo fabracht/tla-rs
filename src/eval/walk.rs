@@ -14,19 +14,19 @@
 //! The default engine; the legacy candidate-inference engine remains available
 //! for one release as an escape hatch (`TLA_ENGINE=inference`).
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{
-    collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition, reaches_primed,
+    collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition,
     references_state, refers_through_definitions,
 };
 use super::compare::values_equal;
 use super::core::{
-    Called, STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, settled, settled_arguments,
-    unchanged_parts,
+    STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts, value_of_let_instance,
 };
 use super::error::{EvalError, Result};
 use super::helpers::{
@@ -36,7 +36,9 @@ use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
 use crate::intern::primed_name;
-use crate::substitution::{angle_action_step, substitute_expr};
+use crate::substitution::{
+    angle_action_step, applied, is_read_by_instance, substitute_expr, uses_let_instance,
+};
 
 thread_local! {
     static USE_INFERENCE_ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -491,17 +493,18 @@ fn walk_inner(
         },
         Expr::FnCall(name, args) => match ctx.defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
-                let called = Called {
-                    params,
-                    body,
-                    defs: ctx.defs,
+                let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
+                let subs: Vec<(Arc<str>, Expr)> =
+                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                let bound = match params.iter().any(|param| is_read_by_instance(param, body))
+                    || args.iter().any(uses_let_instance)
+                {
+                    true => applied(body, &subs),
+                    false => substitute_expr(body, &subs),
                 };
-                let settled = walked_arguments(&called, args, env, ctx, run);
-                let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(settled).collect();
-                let bound = substitute_expr(body, &subs);
                 in_call(
                     Some(name),
-                    args,
+                    &args,
                     env,
                     run,
                     |env, run| match walks_primeless {
@@ -530,21 +533,23 @@ fn walk_inner(
                 if ctx.satisfied(run) {
                     break;
                 }
-                let shadowed = env.insert(var.clone(), val);
-                run.journal.push((var.clone(), shadowed));
-                let r = walk(body, cont, env, ctx, run);
-                let (name, prev) = run.journal.pop().expect("journal balanced");
-                restore(env, &name, prev);
-                r?;
+                walk_with_value(var, val, body, cont, env, ctx, run)?;
             }
             Ok(())
         }
 
         Expr::Forall(var, domain, body) => {
             let dom = eval_set_within_bound(domain, env, ctx.defs)?;
+            let is_read = is_read_by_instance(var, body);
             let items: Vec<Expr> = dom
                 .into_iter()
-                .map(|val| substitute_expr(body, &[(var.clone(), Expr::Lit(val))]))
+                .map(|val| {
+                    let subs = [(var.clone(), Expr::Lit(val))];
+                    match is_read {
+                        true => applied(body, &subs),
+                        false => substitute_expr(body, &subs),
+                    }
+                })
                 .collect();
             let mark = run.journal.len();
             advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
@@ -602,16 +607,30 @@ fn walk_inner(
                 run.local_operators.pop();
                 return walked;
             }
-            let binding = match run.local_operators.is_empty() {
-                true => (**binding).clone(),
-                false => {
-                    let is_local = |name: &Arc<str>| run.local_operators.contains(name);
-                    settled(binding, env, ctx.defs, &is_local, || {
-                        reaches_primed(body, std::slice::from_ref(name), ctx.defs)
-                    })
+            if let Some(operator) =
+                super::ast_utils::operator_read_by_instance(name, binding, body, env, ctx.defs)
+            {
+                let bound = Expr::Let(name.clone(), Box::new(operator), body.clone());
+                return walk(&bound, cont, env, ctx, run);
+            }
+            if is_read_by_instance(name, body) {
+                let value = match eval(binding, env, ctx.defs) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return walk_unevaluated(name, (binding, error), body, cont, env, ctx, run);
+                    }
+                };
+                if !super::ast_utils::let_reaches_primed(name, binding, body, ctx.defs) {
+                    return walk_with_value(name, value, body, cont, env, ctx, run);
                 }
-            };
-            let bound = substitute_expr(body, &[(name.clone(), binding)]);
+                let subs = [(name.clone(), (**binding).clone())];
+                let (body, read) = crate::substitution::called(body, &subs, &|_| false);
+                return match read.first() {
+                    Some((name, _)) => walk_with_value(name, value, &body, cont, env, ctx, run),
+                    None => walk(&body, cont, env, ctx, run),
+                };
+            }
+            let bound = substitute_expr(body, &[(name.clone(), (**binding).clone())]);
             walk(&bound, cont, env, ctx, run)
         }
 
@@ -621,6 +640,56 @@ fn walk_inner(
 
         _ => walk_bool(node, cont, env, ctx, run),
     }
+}
+
+/// `body` walked with `name` bound to `value`.
+fn walk_with_value(
+    name: &Arc<str>,
+    value: Value,
+    body: &Expr,
+    cont: &Cont<'_>,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<()> {
+    let shadowed = env.insert(name.clone(), value);
+    run.journal.push((name.clone(), shadowed));
+    let walked = walk(body, cont, env, ctx, run);
+    let (name, previous) = run.journal.pop().expect("journal balanced");
+    restore(env, &name, previous);
+    walked
+}
+
+/// The `body` of a `LET` walked with `name` replaced by its `binding`, which raised `error`,
+/// and with what an instance a `LET` declares reads as `name` as
+/// [`super::core::with_unevaluated`] gives it.
+fn walk_unevaluated(
+    name: &Arc<str>,
+    (binding, error): (&Expr, EvalError),
+    body: &Expr,
+    cont: &Cont<'_>,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<()> {
+    let shadowed = env.remove(name);
+    run.journal.push((name.clone(), shadowed));
+    let walked = super::core::with_unevaluated(name, binding, error, ctx.defs, |defs| {
+        let ctx = WalkCtx {
+            vars: ctx.vars,
+            state_keys: ctx.state_keys,
+            defs,
+            phase: ctx.phase,
+            require_total: ctx.require_total,
+            partial_successors: ctx.partial_successors,
+            side_effects: ctx.side_effects.clone(),
+        };
+        let bound = substitute_expr(body, &[(name.clone(), binding.clone())]);
+        walk(&bound, cont, env, &ctx, run)
+    });
+    let (name, previous) = run.journal.pop().expect("journal balanced");
+    restore(env, &name, previous);
+    walked
 }
 
 /// Whether every state variable of the phase is bound as a whole on this
@@ -793,7 +862,10 @@ fn walk_named(
     if run.action.is_some() {
         return walk(body, cont, env, ctx, run);
     }
-    run.action = Some(label);
+    run.action = Some(match label.contains('$') {
+        true => crate::ast::written_name(&label).into(),
+        false => label,
+    });
     let result = walk(body, cont, env, ctx, run);
     run.action = None;
     result
@@ -1193,22 +1265,6 @@ fn assign_or_constrain(
     }
 }
 
-/// [`settled_arguments`] of a call in an action, where the definitions of the `LET`s around
-/// it are known.
-fn walked_arguments(
-    called: &Called<'_>,
-    args: &[Expr],
-    env: &mut Env,
-    ctx: &WalkCtx<'_>,
-    run: &Run<'_>,
-) -> Vec<Expr> {
-    if run.local_operators.is_empty() {
-        return args.to_vec();
-    }
-    let is_local = |name: &Arc<str>| run.local_operators.contains(name);
-    settled_arguments(called, args, env, ctx.defs, &is_local)
-}
-
 /// Resolve an instance operator to `(merged defs, params, body)`, then
 /// substitute the call arguments and walk the body as an action.
 fn walk_qualified_call(
@@ -1220,7 +1276,7 @@ fn walk_qualified_call(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
-    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    use super::global_state::RESOLVED_INSTANCES;
 
     if let Some(error) = super::ast_utils::rejected_operator_argument(args) {
         return Err(error);
@@ -1234,20 +1290,13 @@ fn walk_qualified_call(
         }),
         Expr::FnCall(instance_name, instance_args) => {
             let inst_args = super::instance_arguments(instance_args, env, ctx.defs, Some(ctx.vars));
-            PARAMETERIZED_INSTANCES.with(|r| {
-                let instances = r.borrow();
-                let param_inst = instances.get(instance_name)?;
-                if instance_args.len() != param_inst.params.len() {
-                    return None;
-                }
-                let instance_defs =
-                    super::resolve_parameterized_defs_symbolic(param_inst, inst_args.clone());
-                let (params, body) =
-                    instance_defs.get(&crate::ast::instance_key(instance_name, op))?;
-                let params = params.clone();
-                let body = body.clone();
-                Some((instance_defs, params, body))
-            })
+            super::global_state::parameterized_definitions(instance_name, inst_args).and_then(
+                |instance_defs| {
+                    let key = crate::ast::instance_key(instance_name, op);
+                    let (params, body) = instance_defs.get(&key).cloned()?;
+                    Some((instance_defs, params, body))
+                },
+            )
         }
         _ => None,
     };
@@ -1267,14 +1316,22 @@ fn walk_qualified_call(
     }
 
     let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
-    let called = Called {
-        params: &params,
-        body: &body,
-        defs: &merged,
+    let args = arguments_of_call(&params, &body, args, env, (ctx.defs, &merged));
+    let args = args.as_ref();
+    let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
+    let carries_names = args.iter().any(|arg| {
+        super::ast_utils::is_operator_reference(arg, env, ctx.defs)
+            || uses_local_operator(arg, run)
+            || uses_let_instance(arg)
+    });
+    let is_read = subs
+        .iter()
+        .any(|(param, _)| is_read_by_instance(param, &body));
+    let bound_body = match carries_names || is_read {
+        true => applied(&body, &subs),
+        false => substitute_expr(&body, &subs),
     };
-    let settled = walked_arguments(&called, args, env, ctx, run);
-    let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(settled).collect();
-    let bound_body = substitute_expr(&body, &subs);
+
     let sub_ctx = WalkCtx {
         vars: ctx.vars,
         state_keys: ctx.state_keys,
@@ -1291,6 +1348,81 @@ fn walk_qualified_call(
     in_call(None, &arguments, env, run, |env, run| {
         walk(&bound_body, cont, env, &sub_ctx, run)
     })
+}
+
+/// Whether `arg` uses a `LET` operator defined around the call it is an argument of.
+fn uses_local_operator(arg: &Expr, run: &Run<'_>) -> bool {
+    run.local_operators
+        .iter()
+        .any(|operator| super::ast_utils::mentions(arg, operator))
+}
+
+/// `args` of a call of the operator `name`, each that uses a `LET` operator defined around
+/// the call replaced by its value when `name` calls itself: the call can be inside an
+/// earlier call of `name`, and the body defines the `LET` operator again, with other values
+/// of the names it reads. An argument whose parameter the body primes, or that has no value
+/// here, stays an expression.
+fn arguments_of_recursion<'a>(
+    name: &Arc<str>,
+    params: &[Arc<str>],
+    body: &Expr,
+    args: &'a [Expr],
+    env: &mut Env,
+    defs: &Definitions,
+    run: &Run<'_>,
+) -> Cow<'a, [Expr]> {
+    let uses_local = |arg: &Expr| uses_local_operator(arg, run);
+    let is_recursive =
+        args.iter().any(uses_local) && super::ast_utils::calls_itself(name, body, defs);
+    if !is_recursive {
+        return arguments_of_call(params, body, args, env, (defs, defs));
+    }
+    let valued = args.iter().zip(params).map(|(arg, param)| {
+        let is_expression = !uses_local(arg)
+            || super::ast_utils::is_operator_reference(arg, env, defs)
+            || contains_prime_ref(arg, defs)
+            || super::ast_utils::reaches_primed(body, std::slice::from_ref(param), defs);
+        match is_expression {
+            true => arg.clone(),
+            false => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+        }
+    });
+    Cow::Owned(valued.collect())
+}
+
+/// `args` of a call, each that uses an instance a `LET` declares replaced by its value
+/// ([`value_of_let_instance`]) unless `body`, or an operator among `args` that it passes the
+/// parameter to, primes its parameter. The arguments are read with the first definitions and
+/// `body` with the second.
+pub(super) fn arguments_of_call<'a>(
+    params: &[Arc<str>],
+    body: &Expr,
+    args: &'a [Expr],
+    env: &mut Env,
+    (defs, body_defs): (&Definitions, &Definitions),
+) -> Cow<'a, [Expr]> {
+    if !args.iter().any(uses_let_instance) {
+        return Cow::Borrowed(args);
+    }
+    let is_operator = |arg: &&Expr| super::ast_utils::is_operator_reference(arg, env, defs);
+    let operators: Vec<(Arc<str>, Expr)> = params
+        .iter()
+        .zip(args)
+        .filter(|(_, arg)| is_operator(arg))
+        .map(|(param, arg)| (param.clone(), arg.clone()))
+        .collect();
+    let body = match operators.is_empty() {
+        true => Cow::Borrowed(body),
+        false => Cow::Owned(substitute_expr(body, &operators)),
+    };
+    let valued = args.iter().zip(params).map(|(arg, param)| {
+        let is_primed =
+            || super::ast_utils::reaches_primed(&body, std::slice::from_ref(param), body_defs);
+        value_of_let_instance(arg, env, defs)
+            .filter(|_| !is_primed())
+            .unwrap_or_else(|| arg.clone())
+    });
+    Cow::Owned(valued.collect())
 }
 
 /// The journal entry that opens the body of a called definition: the names a

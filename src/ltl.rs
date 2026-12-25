@@ -173,8 +173,7 @@ impl Builder<'_, '_> {
                 let universal = matches!(expr, Expr::Forall(..));
                 let mut instances = Vec::new();
                 for element in (self.domain)(domain)? {
-                    let subs = [(var.clone(), Expr::Lit(element))];
-                    let concrete = crate::substitution::substitute_expr(body, &subs);
+                    let concrete = crate::ast::with_value(var, element, body);
                     instances.push(self.build(&concrete, positive)?);
                 }
                 Ok(dual(universal == positive, instances))

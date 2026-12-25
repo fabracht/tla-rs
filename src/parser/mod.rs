@@ -145,12 +145,30 @@ pub fn parse_with_infix_symbols(
     overrides: &OperatorOverrides,
     symbols: &BTreeSet<Arc<str>>,
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
-    parse_module(input, overrides, symbols, &BTreeSet::new())
+    let (mut spec, warnings) = parse_module(input, overrides, symbols, &BTreeSet::new())?;
+    crate::scopes::separate_names(&mut spec);
+    Ok((spec, warnings))
+}
+
+/// [`parse_with_warnings`] for a spec that
+/// [`crate::modules::merge_root_declarations`] completes, as [`parse_module`].
+pub fn parse_root(input: &str) -> Result<(Spec, Vec<Spanned<String>>)> {
+    parse_root_with_overrides(input, &OperatorOverrides::new())
+}
+
+/// [`parse_with_overrides`] for a spec that
+/// [`crate::modules::merge_extended_declarations`] completes, as [`parse_module`].
+pub fn parse_root_with_overrides(
+    input: &str,
+    overrides: &OperatorOverrides,
+) -> Result<(Spec, Vec<Spanned<String>>)> {
+    parse_module(input, overrides, &BTreeSet::new(), &BTreeSet::new())
 }
 
 /// [`parse_with_infix_symbols`] for a module that also defines each of the
 /// subexpression names in `selections` whose base it defines, as
-/// [`crate::ast::Selection::name`].
+/// [`crate::ast::Selection::name`]. The names of its binders are as written: they are kept
+/// apart from others when it is merged with the modules it extends, which declare some.
 pub fn parse_module(
     input: &str,
     overrides: &OperatorOverrides,
