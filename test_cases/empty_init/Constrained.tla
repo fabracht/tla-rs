@@ -37,6 +37,8 @@ Range == Cardinality((1..100000000) \ {5}) = 3
 CONSTANT Unending
 EveryUp == {n \in Nat : Up(n)}
 InUnending == N \in Unending
+UnendingLarge == Unending > 5
+LevelLarge == Level > 5
 Labeled == large :: N > 5
 Negative == x < 0
 CONSTANT Shown
