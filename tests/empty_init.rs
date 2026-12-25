@@ -102,6 +102,12 @@ fn a_false_constant_conjunct_of_the_specification_is_an_error() {
         ("UnderLabel", "ConstantFalse"),
         ("ThenList", "ConstantFalse"),
         ("InList", "ConstantFalse"),
+        ("ThenDisjuncts", "ConstantFalse"),
+        ("ListThenLeft", "ConstantFalse"),
+        ("LiteralInside", "FALSE"),
+        ("BesideLabel", "ConstantFalse"),
+        ("BesideInequality", "ConstantFalse"),
+        ("BesideInfix", "ConstantFalse"),
     ] {
         for engine in ["walker", "inference"] {
             let name = format!("{spec}_{engine}");
@@ -111,7 +117,7 @@ fn a_false_constant_conjunct_of_the_specification_is_an_error() {
             assert!(run.stderr.contains(&error), "{name}: {}", run.stderr);
         }
     }
-    for spec in ["Spec", "Running", "FalseInsideInit"] {
+    for spec in ["Spec", "Running", "FalseInsideInit", "OneDisjunct"] {
         let run = check_cfg(spec, "walker", &format!("SPECIFICATION {spec}"), &[]);
         assert_eq!(run.status, Some(0), "{spec}: {}", run.stderr);
         assert!(run.stderr.contains(WARNING), "{spec}: {}", run.stderr);
@@ -155,14 +161,34 @@ fn a_replaced_constant_is_reported_in_a_module_without_variables() {
         ("NamesFalse", Some(151)),
         ("Both", Some(151)),
         ("Exceeds", Some(0)),
+        ("Twice", Some(151)),
+        ("Mutual", Some(151)),
     ] {
         let name = format!("empty_init_constant_{replacement}.cfg");
         let cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let directives = format!("SPECIFICATION Spec\nCONSTANT C <- {replacement}\n");
+        let others: String = ('D'..='M')
+            .map(|constant| match replacement {
+                "Mutual" => format!("CONSTANT {constant} <- Mutual\n"),
+                _ => format!("CONSTANT {constant} = TRUE\n"),
+            })
+            .collect();
+        let directives = format!("SPECIFICATION Spec\nCONSTANT C <- {replacement}\n{others}");
         std::fs::write(&cfg, directives).unwrap();
         let run = run("test_cases/empty_init/Constants.tla", &cfg, "walker", &[]);
         assert_eq!(run.status, status, "{replacement}: {}", run.stderr);
     }
+}
+
+#[test]
+fn a_list_of_disjuncts_in_the_specification_leaves_its_states() {
+    let directives = "SPECIFICATION WithDisjuncts\nCHECK_DEADLOCK FALSE";
+    let run = check_cfg("with_disjuncts", "walker", directives, &[]);
+    assert_eq!(run.status, Some(0), "{}", run.stderr);
+    assert!(
+        run.stdout.contains("3 distinct states found"),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]

@@ -37,6 +37,27 @@ ThenList == NoMember /\ ConstantFalse /\ [][Next]_x
                /\ SF_x(Next)
 InList == NoMember /\ [][Next]_x /\ /\ Holds
                                   /\ ConstantFalse
+ThenDisjuncts == NoMember /\ ConstantFalse /\ [][Next]_x
+                 /\ \/ WF_x(Next)
+                    \/ SF_x(Next)
+ListThenLeft ==    /\ NoMember
+                   /\ ConstantFalse
+                /\ [][Next]_x
+                /\ TRUE
+LiteralInside == NoMember /\ [][Next]_x
+                 /\ (FALSE /\ ENABLED /\ Next
+                                       /\ TRUE)
+BesideLabel == NoMember /\ ConstantFalse /\ [][Next]_x /\ both :: /\ Holds
+                                                               /\ Holds
+BesideInequality == NoMember /\ ConstantFalse /\ [][Next]_x /\ TRUE # /\ Holds
+                                                                      /\ ConstantFalse
+a ## b == a = b
+BesideInfix == NoMember /\ ConstantFalse /\ [][Next]_x /\ TRUE ## /\ Holds
+                                                                  /\ ConstantFalse
+OneDisjunct == NoMember /\ (\/ FALSE) /\ [][Next]_x
+WithDisjuncts == x = 0 /\ TRUE /\ [][Next]_x
+                 /\ \/ WF_x(Next)
+                    \/ SF_x(Next)
 ByLevel == TLCGet("level") = 9
 Running == StartsAtFive /\ ByLevel /\ [][Next]_x
 OneState == TLCGet("distinct") = 1

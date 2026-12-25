@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1892,54 +1893,64 @@ fn is_written_value(expr: &Expr) -> bool {
 /// one written as the name of a definition with a temporal operator stands for
 /// that definition's conjuncts, as TLC reads a `SPECIFICATION`. Where the
 /// written conjuncts are not known, as for the operator of an instance, those that are
-/// a name or a literal once inlined have it. `names_left` bounds the names followed, which
-/// the cfg can replace by one another.
+/// a name or a literal once inlined have it. `replaced` are the conjuncts read so far whose
+/// name the cfg replaces: one of them again adds nothing to the conjunction, and names the
+/// cfg replaces by one another would never end.
 fn named_init_conjuncts(
     name: &Arc<str>,
     body: &Expr,
     spec: &Spec,
-    names_left: usize,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
 ) -> Vec<(Option<Arc<str>>, Expr)> {
     let known = spec
         .written_conjuncts
         .get(name)
-        .and_then(|conjuncts| init_conjuncts_as_written(conjuncts, body, spec, names_left));
-    known.unwrap_or_else(|| {
-        crate::ast::specification_conjuncts(body, &spec.definitions)
-            .init
-            .iter()
-            .flat_map(crate::checker::init_conjuncts)
-            .flat_map(|(name, conjunct)| match name {
-                Some(name) => conjuncts_named(&name, conjunct, spec, names_left),
-                None => vec![(None, conjunct.clone())],
-            })
-            .collect()
-    })
+        .and_then(|conjuncts| init_conjuncts_as_written(conjuncts, body, spec, replaced));
+    known.unwrap_or_else(|| inlined_init_conjuncts(body, spec, replaced))
+}
+
+/// [`named_init_conjuncts`] of a `body` whose written conjuncts are not known.
+fn inlined_init_conjuncts(
+    body: &Expr,
+    spec: &Spec,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
+) -> Vec<(Option<Arc<str>>, Expr)> {
+    crate::ast::specification_conjuncts(body, &spec.definitions)
+        .init
+        .iter()
+        .flat_map(crate::checker::init_conjuncts)
+        .flat_map(|(name, conjunct)| match name {
+            Some(name) => conjuncts_named(&name, conjunct, spec, replaced),
+            None => vec![(None, conjunct.clone())],
+        })
+        .collect()
 }
 
 /// [`named_init_conjuncts`] of a `body` whose conjuncts are written as `conjuncts`, or
-/// `None` when it does not have them.
+/// `None` when it does not have them or they are not known.
 fn init_conjuncts_as_written(
     conjuncts: &[WrittenConjunct],
     body: &Expr,
     spec: &Spec,
-    names_left: usize,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
 ) -> Option<Vec<(Option<Arc<str>>, Expr)>> {
-    let without_names = |leaf: &Expr| -> Vec<(Option<Arc<str>>, Expr)> {
-        let init = crate::ast::specification_conjuncts(leaf, &spec.definitions).init;
-        init.into_iter().map(|init| (None, init)).collect()
-    };
+    if conjuncts.is_empty() {
+        return None;
+    }
     let leaves = conjunction_leaves(body, conjuncts.len())?;
     let of_each = conjuncts
         .iter()
         .zip(leaves)
         .flat_map(|(conjunct, leaf)| match conjunct {
-            WrittenConjunct::Name(name) => conjuncts_named(name, leaf, spec, names_left),
+            WrittenConjunct::Name(name) => conjuncts_named(name, leaf, spec, replaced),
             WrittenConjunct::Conjunction(inner) => {
-                init_conjuncts_as_written(inner, leaf, spec, names_left)
-                    .unwrap_or_else(|| without_names(leaf))
+                init_conjuncts_as_written(inner, leaf, spec, replaced)
+                    .unwrap_or_else(|| inlined_init_conjuncts(leaf, spec, replaced))
             }
-            WrittenConjunct::Other => without_names(leaf),
+            WrittenConjunct::Other => {
+                let init = crate::ast::specification_conjuncts(leaf, &spec.definitions).init;
+                init.into_iter().map(|init| (None, init)).collect()
+            }
         })
         .collect();
     Some(of_each)
@@ -1954,14 +1965,18 @@ fn conjuncts_named(
     name: &Arc<str>,
     leaf: &Expr,
     spec: &Spec,
-    names_left: usize,
+    replaced: &RefCell<Vec<(Arc<str>, Expr)>>,
 ) -> Vec<(Option<Arc<str>>, Expr)> {
-    let Some(names_left) = names_left.checked_sub(1) else {
-        return vec![(None, leaf.clone())];
-    };
     let replacement = definition_replacing(name, leaf, spec);
+    if replacement.is_some() {
+        let conjunct = (name.clone(), leaf.clone());
+        if replaced.borrow().contains(&conjunct) {
+            return Vec::new();
+        }
+        replaced.borrow_mut().push(conjunct);
+    }
     if crate::ast::has_temporal_operator(leaf) {
-        return named_init_conjuncts(replacement.unwrap_or(name), leaf, spec, names_left);
+        return named_init_conjuncts(replacement.unwrap_or(name), leaf, spec, replaced);
     }
     let Some(replacement) = replacement else {
         return vec![(Some(name.clone()), leaf.clone())];
@@ -1978,7 +1993,7 @@ fn conjuncts_named(
                 Expr::Var(_) => definition,
                 inlined => inlined,
             };
-            init_conjuncts_as_written(conjuncts, body, spec, names_left)
+            init_conjuncts_as_written(conjuncts, body, spec, replaced)
                 .unwrap_or_else(|| vec![(None, leaf.clone())])
         }
         (None, Some(definition)) if matches!(definition.as_ref(), Expr::Lit(_)) => {
@@ -2420,8 +2435,12 @@ fn resolve_specification(
             Some(Expr::Lit(Value::Bool(_))) | None => None,
             init => init,
         };
-        let names = spec.definitions.len() + 1;
-        spec.specification_init = Some(named_init_conjuncts(&written_name, &inlined, spec, names));
+        spec.specification_init = Some(named_init_conjuncts(
+            &written_name,
+            &inlined,
+            spec,
+            &RefCell::default(),
+        ));
         spec.next = Some(next_expr);
         spec.fairness = conjuncts.fairness;
         spec.quantified_fairness = conjuncts.quantified_fairness;
