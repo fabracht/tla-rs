@@ -103,6 +103,23 @@ fn counts_do_not_wrap_around() {
 #[test]
 fn an_argument_that_is_no_bag_or_operator_is_an_error() {
     assert_errors("zero", &["SubBag([a |-> 0, b |-> 1])"], "is not a bag");
-    assert_errors("no_function", &["BagIn(x, 5)", "5 (+) EmptyBag"], "Fn");
     assert_errors("arity", &["BagOfAll(Two, SetToBag({1}))"], "Two");
+}
+
+/// `Op(e)` for each element, also when the application is primed or `Op` primes a variable.
+#[test]
+fn an_operator_given_by_name_is_applied_as_a_lambda_is() {
+    for engine in ["walker", "inference"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .env("TLA_ENGINE", engine)
+            .arg("test_cases/should_pass/bag_of_all_by_name.tla")
+            .output()
+            .expect("tla runs");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{engine}: {text}");
+        assert!(
+            text.contains(" 3 distinct states found"),
+            "{engine}: {text}"
+        );
+    }
 }

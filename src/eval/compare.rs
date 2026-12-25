@@ -293,14 +293,67 @@ fn compares_with(kind: Kind, atom: Kind) -> bool {
 }
 
 /// Whether the elements of both domains are atoms of kinds that can be compared.
-pub(crate) fn have_comparable_atoms(
-    left: &BTreeMap<Value, Value>,
-    right: &BTreeMap<Value, Value>,
-) -> bool {
+fn have_comparable_atoms(left: &BTreeMap<Value, Value>, right: &BTreeMap<Value, Value>) -> bool {
     match (key_kind(left), key_kind(right)) {
         (Some(left), Some(right)) => compares_with(left, right),
         _ => left.is_empty() || right.is_empty(),
     }
+}
+
+/// Whether the elements of both domains have the shape of the first one of `right`, so
+/// that any two of them can be compared.
+fn have_domains_of_one_shape(
+    left: &BTreeMap<Value, Value>,
+    right: &BTreeMap<Value, Value>,
+) -> bool {
+    let last = |entries: &BTreeMap<Value, Value>, shape: &Value| {
+        entries
+            .last_key_value()
+            .is_none_or(|(key, _)| has_shape_of(key, shape))
+    };
+    right.first_key_value().is_some_and(|(shape, _)| {
+        last(left, shape)
+            && last(right, shape)
+            && right
+                .keys()
+                .chain(left.keys())
+                .all(|key| has_shape_of(key, shape))
+    })
+}
+
+/// TLC's error when an element of one domain that is not in the other cannot be compared
+/// with an element of it. The elements of the smaller domain are looked up in
+/// the other one.
+pub(crate) fn domains_are_comparable(
+    left: &BTreeMap<Value, Value>,
+    right: &BTreeMap<Value, Value>,
+) -> Result<()> {
+    if have_comparable_atoms(left, right) {
+        return Ok(());
+    }
+    let (smaller, larger) = match left.len() < right.len() {
+        true => (left, right),
+        false => (right, left),
+    };
+    if smaller.len() > 1 && have_domains_of_one_shape(left, right) {
+        return Ok(());
+    }
+    entries_at(larger, smaller).map(|_| ())
+}
+
+/// Whether the elements of the domain are atoms of one kind or have one shape, so that any
+/// two of them can be compared.
+pub(crate) fn has_a_domain_of_one_shape(entries: &BTreeMap<Value, Value>) -> bool {
+    key_kind(entries).is_some() || have_domains_of_one_shape(entries, entries)
+}
+
+/// TLC's error when two elements of the domain of `entries` cannot be compared.
+pub(crate) fn domain_is_comparable(entries: &BTreeMap<Value, Value>) -> Result<()> {
+    if has_a_domain_of_one_shape(entries) {
+        return Ok(());
+    }
+    let domain = Arc::new(entries.keys().cloned().collect());
+    misses_are_comparable(&domain, &domain, entries.keys(), entries.len())
 }
 
 /// `entry_at` for every key of `keys`.
@@ -323,6 +376,9 @@ pub(crate) fn entries_at<'a>(
     }
     if misses <= FEW_MEMBERS || misses * entries.len() <= MANY_COMPARISONS {
         missed.try_for_each(|(key, _)| miss_is_comparable(entries, key))?;
+        return Ok(found);
+    }
+    if have_domains_of_one_shape(entries, keys) {
         return Ok(found);
     }
     let domain = |function: &BTreeMap<Value, Value>| Arc::new(function.keys().cloned().collect());

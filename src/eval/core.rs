@@ -4,8 +4,7 @@ use super::combinatorics::{
     allowed_sizes, at_most_the_empty_subset, permutations, subsets_of_sizes,
 };
 use super::compare::{
-    entries_at, every_part_contained, have_comparable_atoms, lenient_membership, matches_tuple,
-    operands_equal,
+    domains_are_comparable, every_part_contained, lenient_membership, matches_tuple, operands_equal,
 };
 use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
@@ -61,7 +60,7 @@ fn insertion_sort(
 }
 /// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
 /// built-in such as `SelectSeq` applies its operator argument.
-pub(super) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
+pub(crate) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
     match operator {
         Expr::Var(name) => Some(Expr::FnCall(name.clone(), args)),
         Expr::QualifiedCall(instance, name, instance_args) if instance_args.is_empty() => {
@@ -1919,9 +1918,7 @@ fn fn_merge_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) 
     let rv = eval(right, env, defs)?;
     match (function_map(&lv)?, function_map(&rv)?) {
         (Some(mut lf), Some(rf)) => {
-            if !have_comparable_atoms(&lf, &rf) {
-                entries_at(&lf, &rf)?;
-            }
+            domains_are_comparable(&lf, &rf)?;
             for (k, v) in rf {
                 lf.entry(k).or_insert(v);
             }

@@ -10,13 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Definitions;
 use super::combinatorics::enumerate_subbags;
 use super::compare::{
-    entries_at, entry_at, every_part_contained, lenient_membership, value_contains,
+    domain_is_comparable, entries_at, entry_at, every_part_contained, has_a_domain_of_one_shape,
+    lenient_membership, value_contains,
 };
-use super::core::{eval, operator_call};
+use super::core::eval;
 use super::error::{EvalError, Result};
 use super::helpers::{eval_fn, eval_set, function_map};
 use super::infinite_sets;
 use crate::ast::{AsFunction, Env, Expr, Value};
+use crate::lazy_value::noted_by;
 
 type Counts = BTreeMap<Value, Value>;
 
@@ -179,9 +181,10 @@ pub(super) fn bag_union(bags: &Expr, env: &mut Env, defs: &Definitions) -> Resul
     if let (1, Some(bag @ Value::LazyFn(_))) = (bags.len(), bags.first()) {
         return Ok(bag.clone());
     }
-    bags.into_iter()
-        .try_fold(Counts::new(), |counts, bag| match function_map(&bag)? {
-            Some(bag) => with_counts(counts, bag),
+    let bags = bags
+        .into_iter()
+        .map(|bag| match function_map(&bag)? {
+            Some(counts) => Ok(counts),
             None => Err(EvalError::TypeMismatch {
                 expected: "Bag (Fn)",
                 got: bag,
@@ -189,7 +192,30 @@ pub(super) fn bag_union(bags: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                 span: None,
             }),
         })
-        .map(Value::func)
+        .collect::<Result<Vec<_>>>()?;
+    let entries = bags.iter().flatten();
+    let (counts, undecided) = noted_by(|| gathered(entries, exact_count));
+    match counts {
+        Ok(counts) if undecided.is_none() && has_a_domain_of_one_shape(&counts) => {
+            Ok(Value::func(counts))
+        }
+        _ => union(bags).map(Value::func),
+    }
+}
+
+/// The count of an element that is in `counts` as it is written.
+fn exact_count(counts: &Counts, element: &Value) -> Result<Option<Value>> {
+    Ok(counts.get(element).cloned())
+}
+
+/// The sum of `bags`, each half added up alone: a bag that is added to a much larger one
+/// has its elements compared with all of those.
+fn union(mut bags: Vec<Counts>) -> Result<Counts> {
+    if bags.len() < 2 {
+        return Ok(bags.pop().unwrap_or_default());
+    }
+    let second = bags.split_off(bags.len() / 2);
+    with_counts(union(bags)?, union(second)?)
 }
 
 pub(super) fn sq_subseteq(
@@ -242,16 +268,13 @@ pub(super) fn sub_bag(bag: &Expr, env: &mut Env, defs: &Definitions) -> Result<V
     Ok(Value::set(bags))
 }
 
-/// `operator(element)` for the operator argument of `BagOfAll`: a `LAMBDA` or the name
-/// of an operator.
+/// The value of the `LAMBDA` `operator`, which the parser writes for the name of an
+/// operator too, at `element`.
 fn image(operator: &Expr, element: Value, env: &mut Env, defs: &Definitions) -> Result<Value> {
     let Expr::Lambda(params, body) = operator else {
-        let call = operator_call(operator, vec![Expr::Lit(element)]).ok_or_else(|| {
-            EvalError::domain_error(
-                "the first argument of BagOfAll must be an operator name or a LAMBDA expression",
-            )
-        })?;
-        return eval(&call, env, defs);
+        return Err(EvalError::domain_error(
+            "the first argument of BagOfAll must be an operator name or a LAMBDA expression",
+        ));
     };
     let [param] = params.as_slice() else {
         return Err(EvalError::domain_error(
@@ -267,21 +290,46 @@ fn image(operator: &Expr, element: Value, env: &mut Env, defs: &Definitions) -> 
     image
 }
 
+/// The bag with each element of `entries` as often as its counts there add up to; `before`
+/// finds the count an element has so far.
+fn gathered<'a>(
+    entries: impl IntoIterator<Item = (&'a Value, &'a Value)>,
+    before: impl Fn(&Counts, &Value) -> Result<Option<Value>>,
+) -> Result<Counts> {
+    entries
+        .into_iter()
+        .try_fold(Counts::new(), |mut counts, (element, count)| {
+            let total = match before(&counts, element)? {
+                Some(before) => Value::Int(sum(integer(&before)?, integer(count)?)?),
+                None => count.clone(),
+            };
+            counts.insert(element.clone(), total);
+            Ok(counts)
+        })
+}
+
 pub(super) fn bag_of_all(
     operator: &Expr,
     bag: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let mut counts = Counts::new();
-    for (element, count) in eval_fn(bag, env, defs)? {
-        let image = image(operator, element, env, defs)?;
-        let total = match entry_at(&counts, &image)? {
-            Some(before) => Value::Int(sum(integer(before)?, integer(&count)?)?),
-            None => count,
-        };
-        counts.insert(image, total);
-    }
+    let images = eval_fn(bag, env, defs)?
+        .into_iter()
+        .map(|(element, count)| Ok((image(operator, element, env, defs)?, count)))
+        .collect::<Result<Vec<_>>>()?;
+    let entries = || images.iter().map(|(image, count)| (image, count));
+    let (counts, undecided) = noted_by(|| gathered(entries(), exact_count));
+    let counts = match undecided {
+        Some(_) => gathered(entries(), |counts, image| {
+            Ok(entry_at(counts, image)?.cloned())
+        })?,
+        None => {
+            let counts = counts?;
+            domain_is_comparable(&counts)?;
+            counts
+        }
+    };
     Ok(Value::func(counts))
 }
 
