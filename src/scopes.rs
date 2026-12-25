@@ -83,9 +83,13 @@ fn fingerprint_of(text: &impl Hash) -> Fingerprint {
     (hasher.0, hasher.1)
 }
 
-/// A number for the call of the operator `body` with `args`, to look it up by: the same for
-/// equal arguments, and mostly another for others. A set, function, record or tuple among them
-/// counts by its size, since reading a large one costs more than the call.
+/// How many plain members a value has at most to count by them in [`outline_of_call`].
+const OUTLINED_MEMBERS: usize = 8;
+
+/// A number for the call of the operator `body` with `args`, to look it up by, mostly
+/// another for other arguments. A set, function, record or tuple among them counts by its
+/// members when they are few and plain, and by its address otherwise, since reading a large
+/// one costs more than the call: an equal one held elsewhere has another number.
 pub(crate) fn outline_of_call(body: &Arc<Expr>, args: &[Expr]) -> u64 {
     let mut hasher = OutlineHasher::default();
     Arc::as_ptr(body).hash(&mut hasher);
@@ -96,10 +100,16 @@ pub(crate) fn outline_of_call(body: &Arc<Expr>, args: &[Expr]) -> u64 {
 fn outline(expr: &Expr, hasher: &mut OutlineHasher) {
     std::mem::discriminant(expr).hash(hasher);
     match expr {
-        Expr::Lit(Value::Set(elements)) => elements.len().hash(hasher),
-        Expr::Lit(Value::Fn(map)) => map.len().hash(hasher),
-        Expr::Lit(Value::Record(fields)) => fields.len().hash(hasher),
-        Expr::Lit(Value::Tuple(elements)) => elements.len().hash(hasher),
+        Expr::Lit(Value::Set(elements)) => {
+            outline_members(Arc::as_ptr(elements), elements.iter(), hasher);
+        }
+        Expr::Lit(Value::Tuple(elements)) => {
+            outline_members(Arc::as_ptr(elements), elements.iter(), hasher);
+        }
+        Expr::Lit(Value::Fn(map)) => Arc::as_ptr(map).hash(hasher),
+        Expr::Lit(Value::Record(fields)) => {
+            outline_members(Arc::as_ptr(fields), fields.values(), hasher);
+        }
         Expr::Lit(value) => value.hash(hasher),
         Expr::Var(name) | Expr::Prime(name) => name.hash(hasher),
         Expr::RecordLit(fields) | Expr::RecordSet(fields) => {
@@ -139,6 +149,24 @@ fn outline(expr: &Expr, hasher: &mut OutlineHasher) {
                 }
             });
         }
+    }
+}
+
+fn outline_members<'a, T>(
+    address: *const T,
+    members: impl ExactSizeIterator<Item = &'a Value> + Clone,
+    hasher: &mut OutlineHasher,
+) {
+    let is_plain = |member: &Value| {
+        matches!(
+            member,
+            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)
+        )
+    };
+    if members.len() <= OUTLINED_MEMBERS && members.clone().all(is_plain) {
+        members.for_each(|member| member.hash(hasher));
+    } else {
+        address.hash(hasher);
     }
 }
 

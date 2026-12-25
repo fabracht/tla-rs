@@ -95,19 +95,27 @@ mod tests {
         forget_calls();
     }
 
-    /// Two sets of the same size have the same outline, and only the comparison of the
-    /// arguments tells their calls apart.
+    /// Large arguments that differ in one member take turns without pushing each other's
+    /// call out, and equal small ones find the same call.
     #[test]
-    fn arguments_with_the_same_outline_give_their_own_calls() {
+    fn calls_with_large_arguments_of_the_same_size_are_kept_side_by_side() {
         let param: Arc<str> = Arc::from("p");
         let body = Arc::new(Expr::Var(param.clone()));
-        let set_of = |member| Expr::Lit(Value::set([Value::Int(member)].into()));
-        let outline = |member| outline_of_call(&body, &[set_of(member)]);
-        assert_eq!(outline(1), outline(2));
-        for member in [1, 2, 1] {
-            let applied = applied_call(&body, std::slice::from_ref(&param), &[set_of(member)]);
-            assert_eq!(*applied, set_of(member));
-        }
+        let up_to = |last| Expr::Lit(Value::set((1..last).map(Value::Int).collect()));
+        let call = |arg: &Expr| {
+            applied_call(
+                &body,
+                std::slice::from_ref(&param),
+                std::slice::from_ref(arg),
+            )
+        };
+        let (first, second) = (up_to(100), up_to(101));
+        let (of_first, of_second) = (call(&first), call(&second));
+        assert_eq!((&*of_first, &*of_second), (&first, &second));
+        assert!(Rc::ptr_eq(&of_first, &call(&first)));
+        assert!(Rc::ptr_eq(&of_second, &call(&second)));
+        assert!(Rc::ptr_eq(&call(&up_to(3)), &call(&up_to(3))));
+        assert!(!Rc::ptr_eq(&call(&up_to(3)), &call(&up_to(4))));
         forget_calls();
     }
 }
