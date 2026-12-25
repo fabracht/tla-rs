@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Definitions;
 use super::combinatorics::enumerate_subbags;
 use super::compare::{
-    domain_is_comparable, entries_at, entry_at, every_part_contained, has_a_domain_of_one_shape,
+    domain_is_comparable, entries_at, entry_at, every_part_contained, has_a_comparable_domain,
     lenient_membership, value_contains,
 };
 use super::core::eval;
@@ -196,7 +196,7 @@ pub(super) fn bag_union(bags: &Expr, env: &mut Env, defs: &Definitions) -> Resul
     let entries = bags.iter().flatten();
     let (counts, undecided) = noted_by(|| gathered(entries, exact_count));
     match counts {
-        Ok(counts) if undecided.is_none() && has_a_domain_of_one_shape(&counts) => {
+        Ok(counts) if undecided.is_none() && has_a_comparable_domain(&counts) => {
             Ok(Value::func(counts))
         }
         _ => union(bags).map(Value::func),

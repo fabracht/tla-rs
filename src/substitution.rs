@@ -159,10 +159,14 @@ pub(crate) fn is_owned(name: &str) -> bool {
     name.contains(OWNED)
 }
 
-/// Whether the name of a binder is one a module writes, which can be exchanged for
-/// another, rather than one the parser or an instance gives a meaning.
+/// The parameter of the `LAMBDA` that the parser writes for an operator given by name, which
+/// no name of a module can be.
+pub(crate) const ELEMENT: &str = "$element";
+
+/// Whether the name of a binder is one a module writes, or [`ELEMENT`], which can be
+/// exchanged for another, rather than one the parser or an instance gives a meaning.
 pub(crate) fn is_exchangeable(name: &str) -> bool {
-    is_identifier(name) && !name.ends_with('$')
+    is_identifier(name) && !name.ends_with('$') || name.starts_with(ELEMENT)
 }
 
 /// The names to give the binders of `names`, which are in one scope around `inside`, when

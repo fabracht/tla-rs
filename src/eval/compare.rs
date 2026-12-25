@@ -300,25 +300,51 @@ fn have_comparable_atoms(left: &BTreeMap<Value, Value>, right: &BTreeMap<Value, 
     }
 }
 
-/// Whether the elements of both domains have the shape of the first one of `right`, so
-/// that any two of them can be compared.
-fn have_domains_of_one_shape(
+/// How many shapes the elements of a domain may have for [`have_comparable_shapes`].
+const FEW_SHAPES: usize = 8;
+
+/// Whether any two of `values` can be compared, seen from their shapes: there are only a
+/// few, and two values of different ones always differ. An element of another kind is
+/// often the last one of a domain, so it is best among the first of `values`.
+fn have_comparable_shapes<'a>(values: impl IntoIterator<Item = &'a Value>) -> bool {
+    let mut shapes: Vec<&Value> = Vec::new();
+    values.into_iter().all(|value| {
+        if shapes.iter().any(|shape| has_shape_of(value, shape)) {
+            return true;
+        }
+        let is_apart =
+            shapes.len() < FEW_SHAPES && shapes.iter().all(|shape| always_differ(value, shape));
+        if is_apart {
+            shapes.push(value);
+        }
+        is_apart
+    })
+}
+
+/// Whether two values differ in what is compared before any of their parts: the length of
+/// tuples, the fields of records, or that only one of two sets is empty.
+fn always_differ(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Tuple(left), Value::Tuple(right)) => left.len() != right.len(),
+        (Value::Record(left), Value::Record(right)) => !left.keys().eq(right.keys()),
+        (Value::Set(left), Value::Set(right)) => {
+            left.is_empty() && atom_kind(right).is_some()
+                || right.is_empty() && atom_kind(left).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// [`have_comparable_shapes`] of the elements of both domains.
+fn have_domains_of_comparable_shapes(
     left: &BTreeMap<Value, Value>,
     right: &BTreeMap<Value, Value>,
 ) -> bool {
-    let last = |entries: &BTreeMap<Value, Value>, shape: &Value| {
-        entries
-            .last_key_value()
-            .is_none_or(|(key, _)| has_shape_of(key, shape))
-    };
-    right.first_key_value().is_some_and(|(shape, _)| {
-        last(left, shape)
-            && last(right, shape)
-            && right
-                .keys()
-                .chain(left.keys())
-                .all(|key| has_shape_of(key, shape))
-    })
+    let lasts = [left, right]
+        .into_iter()
+        .filter_map(|entries| entries.last_key_value())
+        .map(|(key, _)| key);
+    have_comparable_shapes(lasts.chain(right.keys()).chain(left.keys()))
 }
 
 /// TLC's error when an element of one domain that is not in the other cannot be compared
@@ -335,21 +361,22 @@ pub(crate) fn domains_are_comparable(
         true => (left, right),
         false => (right, left),
     };
-    if smaller.len() > 1 && have_domains_of_one_shape(left, right) {
+    if smaller.len() > 1 && have_domains_of_comparable_shapes(left, right) {
         return Ok(());
     }
     entries_at(larger, smaller).map(|_| ())
 }
 
-/// Whether the elements of the domain are atoms of one kind or have one shape, so that any
-/// two of them can be compared.
-pub(crate) fn has_a_domain_of_one_shape(entries: &BTreeMap<Value, Value>) -> bool {
-    key_kind(entries).is_some() || have_domains_of_one_shape(entries, entries)
+/// Whether the elements of the domain are atoms of one kind or [`have_comparable_shapes`],
+/// so that any two of them can be compared.
+pub(crate) fn has_a_comparable_domain(entries: &BTreeMap<Value, Value>) -> bool {
+    key_kind(entries).is_some()
+        || have_comparable_shapes(entries.keys().next_back().into_iter().chain(entries.keys()))
 }
 
 /// TLC's error when two elements of the domain of `entries` cannot be compared.
 pub(crate) fn domain_is_comparable(entries: &BTreeMap<Value, Value>) -> Result<()> {
-    if has_a_domain_of_one_shape(entries) {
+    if has_a_comparable_domain(entries) {
         return Ok(());
     }
     let domain = Arc::new(entries.keys().cloned().collect());
@@ -378,7 +405,7 @@ pub(crate) fn entries_at<'a>(
         missed.try_for_each(|(key, _)| miss_is_comparable(entries, key))?;
         return Ok(found);
     }
-    if have_domains_of_one_shape(entries, keys) {
+    if have_domains_of_comparable_shapes(entries, keys) {
         return Ok(found);
     }
     let domain = |function: &BTreeMap<Value, Value>| Arc::new(function.keys().cloned().collect());
@@ -466,7 +493,7 @@ fn have_one_shape(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
 
 /// Whether `value` is built as `shape` is, down to atoms of the same kinds. The members of
 /// a set all have the shape of its first one, which an empty set does not have. Sets of more
-/// than a few members are not read.
+/// than a few members are not read, unless they hold atoms.
 fn has_shape_of(value: &Value, shape: &Value) -> bool {
     match (value, shape) {
         (Value::Int(_), Value::Int(_))
@@ -490,10 +517,15 @@ fn has_shape_of(value: &Value, shape: &Value) -> bool {
                     })
         }
         (Value::Set(members), Value::Set(shapes)) => {
-            members.len() <= FEW_MEMBERS
-                && shapes
-                    .first()
-                    .is_some_and(|shape| members.iter().all(|member| has_shape_of(member, shape)))
+            match (atom_kind(members), atom_kind(shapes)) {
+                (Some(atom), Some(shape)) => atom == shape,
+                _ => {
+                    members.len() <= FEW_MEMBERS
+                        && shapes.first().is_some_and(|shape| {
+                            members.iter().all(|member| has_shape_of(member, shape))
+                        })
+                }
+            }
         }
         _ => false,
     }

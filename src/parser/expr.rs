@@ -902,10 +902,9 @@ impl Parser {
     }
 
     /// `LAMBDA e : Op(e)` for the operator name `Op`, and any other expression as it is:
-    /// a prime over the application goes into a `LAMBDA`, but not into a name. No name of a
-    /// module can be that of the parameter.
+    /// a prime over the application goes into a `LAMBDA`, but not into a name.
     fn applied_to_an_element(operator: Expr) -> Expr {
-        let element: Arc<str> = "$element".into();
+        let element: Arc<str> = crate::substitution::ELEMENT.into();
         match crate::eval::operator_call(&operator, vec![Expr::Var(element.clone())]) {
             Some(call) => Expr::Lambda(vec![element], Box::new(call)),
             None => operator,

@@ -106,20 +106,27 @@ fn an_argument_that_is_no_bag_or_operator_is_an_error() {
     assert_errors("arity", &["BagOfAll(Two, SetToBag({1}))"], "Two");
 }
 
-/// `Op(e)` for each element, also when the application is primed or `Op` primes a variable.
+/// The exit code and the output of `tla` with `engine` for a specification that passes.
+fn check_passing(name: &str, engine: &str) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .env("TLA_ENGINE", engine)
+        .arg(format!("test_cases/should_pass/{name}.tla"))
+        .output()
+        .expect("tla runs");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    (output.status.code(), text)
+}
+
+/// `Op(e)` for each element, also when the application is primed or `Op` primes a variable,
+/// and when an element of one bag is used inside the operator for another.
 #[test]
 fn an_operator_given_by_name_is_applied_as_a_lambda_is() {
     for engine in ["walker", "inference"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
-            .env("TLA_ENGINE", engine)
-            .arg("test_cases/should_pass/bag_of_all_by_name.tla")
-            .output()
-            .expect("tla runs");
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(output.status.code(), Some(0), "{engine}: {text}");
-        assert!(
-            text.contains(" 3 distinct states found"),
-            "{engine}: {text}"
-        );
+        for (name, states) in [("bag_of_all_by_name", 3), ("bag_of_all_nested", 1)] {
+            let (code, text) = check_passing(name, engine);
+            assert_eq!(code, Some(0), "{name}, {engine}: {text}");
+            let found = format!(" {states} distinct states found");
+            assert!(text.contains(&found), "{name}, {engine}: {text}");
+        }
     }
 }
