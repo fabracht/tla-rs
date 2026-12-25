@@ -5774,6 +5774,20 @@ fn test_should_pass_infix_operator_of_a_nested_module() {
     assert_fixtures_pass("nested_modules", &[("NestedOperators", 1)]);
 }
 
+/// A nested module that declares the constant `_\oplus_` uses its own, not the
+/// `\oplus` that an `INSTANCE` written after it brings into the module around it.
+#[test]
+fn test_should_pass_infix_constant_of_a_nested_module() {
+    assert_fixtures_pass("nested_modules", &[("NestedInfixConstant", 1)]);
+}
+
+/// The parameter `Q` of `R(Q) == INSTANCE Inner` does not take the place of the
+/// root's instance `Q`, by which `##` is known in the module of `R`.
+#[test]
+fn test_should_pass_parameter_named_like_an_instance() {
+    assert_fixtures_pass("nested_modules", &[("ParameterNamedLikeInstance", 1)]);
+}
+
 /// A module sees the named instances of what it instances `LOCAL`, and theirs
 /// (`L!Deep!C`), whether it is extended, instanced or nested (#592).
 #[test]

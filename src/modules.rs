@@ -2365,6 +2365,10 @@ fn early_use_in<'a>(
             !module.definition_sites.contains_key(&link.name)
                 && !module.vars.contains(&link.name)
                 && !module.constants.contains(&link.name)
+                && !(link.infix
+                    && module
+                        .constants
+                        .contains(&crate::ast::infix_key(&link.name)))
                 && !declares_instance(&module.instances, &link.name)
         })
         .map(|link| {
@@ -3307,9 +3311,7 @@ fn scoped_instance(
             || renamings
                 .iter()
                 .chain(inherited)
-                .any(|(target, replacement)| {
-                    target == name || crate::eval::expr_references(replacement, name)
-                })
+                .any(|(target, replacement)| target == name || refers_to(replacement, name))
     };
     let params: Vec<Arc<str>> = nested
         .params
@@ -3354,6 +3356,13 @@ fn scoped_instance(
         local: false,
         ..nested
     }
+}
+
+/// Whether replacing `name` changes `expr`, which may use it as a value, as an
+/// operator or as the instance a path starts from.
+fn refers_to(expr: &Expr, name: &Arc<str>) -> bool {
+    let marker = Expr::Var(format!("{name}$").into());
+    substitute_expr(expr, &[(name.clone(), marker)]) != *expr
 }
 
 /// The constants, constant operators, `ASSUME`s and where each is written, of a
@@ -3584,12 +3593,8 @@ fn parameters_apart(
     let clashes = |name: &Arc<str>| {
         apart(name)
             || params.contains(name)
-            || substitutions
-                .iter()
-                .any(|(_, expr)| crate::eval::expr_references(expr, name))
-            || module_defs
-                .values()
-                .any(|(_, body)| crate::eval::expr_references(body, name))
+            || substitutions.iter().any(|(_, expr)| refers_to(expr, name))
+            || module_defs.values().any(|(_, body)| refers_to(body, name))
     };
     let renamed: Vec<Arc<str>> = params
         .iter()
