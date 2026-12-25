@@ -852,7 +852,8 @@ pub struct NestedScope {
     pub instances: Vec<InstanceDecl>,
     /// The names among the module's `vars` and `constants` that it does not
     /// declare but sees of the modules around it. A module that imports it gets
-    /// none of them from it.
+    /// none of them from it. An infix operator it sees whose name it declares for
+    /// itself, `\oplus` beside a constant `oplus`, is here by its [`infix_key`].
     pub captured: BTreeSet<Arc<str>>,
 }
 

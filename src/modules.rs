@@ -671,9 +671,12 @@ impl ModuleRegistry {
             .chain(around.definitions)
             .chain(paths.into_iter().map(|nested| nested.path))
         {
+            let declared = spec.vars.contains(&name) || spec.constants.contains(&name);
             if !hidden(&name, spec) {
                 spec.constants.push(name.clone());
                 captured.insert(name);
+            } else if declared && !spec.definitions.contains_key(&name) {
+                captured.insert(crate::ast::infix_key(&name));
             }
         }
         if let Some(scope) = &mut spec.nested {
@@ -3276,10 +3279,15 @@ fn definition_renamings(
 /// The names an instance of `module` replaces: those it declares, and the infix
 /// operators it takes from around it, by their [`crate::ast::infix_key`].
 fn replaced_names(module: &Spec) -> Vec<Arc<str>> {
-    let taken = captured_names(module)
+    let taken: BTreeSet<Arc<str>> = captured_names(module)
         .into_iter()
+        .map(|name| match name.strip_prefix('\\') {
+            Some(symbol) => symbol.into(),
+            None => name,
+        })
         .filter(|name| !module.defined_infix_symbols.contains(name))
-        .map(|name| crate::ast::infix_key(&name));
+        .map(|name| crate::ast::infix_key(&name))
+        .collect();
     declared_names(module).into_iter().chain(taken).collect()
 }
 
@@ -3311,7 +3319,9 @@ fn scoped_instance(
             || renamings
                 .iter()
                 .chain(inherited)
-                .any(|(target, replacement)| target == name || refers_to(replacement, name))
+                .any(|(target, replacement)| {
+                    target == name || crate::eval::uses_name(replacement, name)
+                })
     };
     let params: Vec<Arc<str>> = nested
         .params
@@ -3356,13 +3366,6 @@ fn scoped_instance(
         local: false,
         ..nested
     }
-}
-
-/// Whether replacing `name` changes `expr`, which may use it as a value, as an
-/// operator or as the instance a path starts from.
-fn refers_to(expr: &Expr, name: &Arc<str>) -> bool {
-    let marker = Expr::Var(format!("{name}$").into());
-    substitute_expr(expr, &[(name.clone(), marker)]) != *expr
 }
 
 /// The constants, constant operators, `ASSUME`s and where each is written, of a
@@ -3593,8 +3596,12 @@ fn parameters_apart(
     let clashes = |name: &Arc<str>| {
         apart(name)
             || params.contains(name)
-            || substitutions.iter().any(|(_, expr)| refers_to(expr, name))
-            || module_defs.values().any(|(_, body)| refers_to(body, name))
+            || substitutions
+                .iter()
+                .any(|(_, expr)| crate::eval::uses_name(expr, name))
+            || module_defs
+                .values()
+                .any(|(_, body)| crate::eval::uses_name(body, name))
     };
     let renamed: Vec<Arc<str>> = params
         .iter()

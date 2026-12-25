@@ -5781,6 +5781,13 @@ fn test_should_pass_infix_constant_of_a_nested_module() {
     assert_fixtures_pass("nested_modules", &[("NestedInfixConstant", 1)]);
 }
 
+/// A nested module that declares the constant `oplus` still takes the operator `\oplus`
+/// from the module around it, which writes, extends or instances it, and not the root's.
+#[test]
+fn test_should_pass_infix_operator_beside_a_constant_of_a_nested_module() {
+    assert_fixtures_pass("nested_modules", &[("InfixBesideConstant", 1)]);
+}
+
 /// The parameter `Q` of `R(Q) == INSTANCE Inner` does not take the place of the
 /// root's instance `Q`, by which `##` is known in the module of `R`.
 #[test]

@@ -205,7 +205,9 @@ impl Parser {
             .filter_map(|instance| instance.alias.clone());
         let mut captured = std::mem::take(&mut self.enclosing.declared);
         for name in inherited.into_iter().chain(instances) {
-            if !self.constants.contains(&name) && !self.variables.contains(&name) {
+            if self.constants.contains(&name) || self.variables.contains(&name) {
+                captured.insert(crate::ast::infix_key(&name));
+            } else {
                 self.constants.push(name.clone());
                 captured.insert(name);
             }
