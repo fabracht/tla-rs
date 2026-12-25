@@ -218,7 +218,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!(
                 "{} {} {}",
                 grouped(l, Binding::Operator),
-                crate::ast::infix_display(symbol),
+                crate::ast::infix_display(crate::ast::definition_display(symbol)),
                 grouped(r, Binding::Operator)
             )
         }
@@ -446,7 +446,7 @@ struct Walk {
     substitutes_operators: bool,
     skips_deferred: bool,
     follows_definitions: bool,
-    /// Whether `leaf` answers for the body of an infix operator itself.
+    /// Whether `leaf` answers for the body of a top-level infix operator itself.
     asks_primes: bool,
 }
 
@@ -455,11 +455,14 @@ struct Walk {
 /// operators passed to it, and the definitions it is resolved in, since a `LET`
 /// scope adds its own operators: two `LET` operators named alike are different
 /// keys. A call walked in full without a match is not walked again while the
-/// definitions it was resolved in are in scope.
+/// definitions it was resolved in are in scope. The body of an infix operator bound by a
+/// `LET` (its address in `bound_infix`) is walked once when the question is whether it
+/// primes, as its operands are never operators.
 #[derive(Default)]
 struct Visits {
     path: BTreeSet<Arc<str>>,
     explored: std::collections::BTreeMap<*const Definitions, BTreeSet<Arc<str>>>,
+    bound_infix: BTreeSet<usize>,
 }
 
 impl Visits {
@@ -681,7 +684,7 @@ pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = Visits::default();
     let is_prime = |e: &Expr| match e {
         Expr::Prime(_) | Expr::Unchanged(_) => true,
-        Expr::CustomOp(name, ..) => infix_primes(name, defs),
+        Expr::CustomOp(name, ..) if !is_bound_infix(name) => infix_primes(name, defs),
         _ => false,
     };
     refers_through_defs(
@@ -713,18 +716,21 @@ thread_local! {
     static PRIMING_INFIX: RefCell<PrimingInfix> = RefCell::new(PrimingInfix::default());
 }
 
-/// Whether the infix operator `name` primes a variable in its body. Remembered per
-/// body, as in [`operator_primes_parameter`]; one bound by a `LET` or a parameter has
-/// no body that lasts. An operator that reaches itself through a recursive one adds
+/// Whether `name` is that of an infix operator bound by a `LET` or a parameter, whose
+/// body does not last.
+fn is_bound_infix(name: &str) -> bool {
+    name.starts_with('\\')
+}
+
+/// Whether the top-level infix operator `name` primes a variable in its body. Remembered
+/// per body, as in [`operator_primes_parameter`]. An operator that reaches itself through a recursive one adds
 /// nothing where it is met again, and a negative answer that relied on this for an
 /// operator still being walked is not remembered.
 fn infix_primes(name: &Arc<str>, defs: &Definitions) -> bool {
-    let Some((_, body)) = defs.get(name) else {
+    let Some(definition) = definition(defs, name) else {
         return true;
     };
-    if name.starts_with('\\') {
-        return contains_prime_ref(body, defs);
-    }
+    let body = &definition.1;
     let key = Arc::as_ptr(body) as usize;
     let known = PRIMING_INFIX.with(|state| {
         let mut state = state.borrow_mut();
@@ -1821,9 +1827,14 @@ fn refers_through_defs(
         Expr::FnCall(name, args) => {
             refers_through_call(name, args.iter(), defs, visited, leaf, scope)
         }
-        Expr::CustomOp(_, l, r) if scope.asks_primes => {
+        Expr::CustomOp(name, l, r) if scope.asks_primes => {
             refers_through_defs(l, defs, visited, leaf, scope)
                 || refers_through_defs(r, defs, visited, leaf, scope)
+                || is_bound_infix(name)
+                    && defs.get(name).is_none_or(|(_, body)| {
+                        visited.bound_infix.insert(Arc::as_ptr(body) as usize)
+                            && refers_through_defs(body, defs, visited, leaf, scope)
+                    })
         }
         Expr::CustomOp(name, l, r) => {
             let args = [l.as_ref(), r.as_ref()];

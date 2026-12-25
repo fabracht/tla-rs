@@ -11065,8 +11065,11 @@ fn test_should_error_trailing_module_commented_out() {
 
 /// An application of a user-defined infix operator is the call it is: its value in the
 /// next state (#728), the variables its body assigns in `Init`, `Next` and `ENABLED`,
-/// also through a parameter (#479), in an action passed as an argument (#482), a `LET`, an instance or a recursive operator, and
-/// its fairness. TLC finds these numbers of distinct states. The inference engine
+/// also through a parameter (#479), in an action passed as an argument (#482), a `LET`,
+/// an instance or a recursive operator, and its fairness. TLC finds these numbers of
+/// distinct states. `InfixInitArgument` passes the conjuncts of `Init` as arguments, to
+/// named operators too. `InfixLetChain` has 24 operators in a `LET`, each using the one
+/// before twice, whose bodies must not be read again at every use. The inference engine
 /// overflows its stack on mutually recursive actions, with named operators too, so
 /// `InfixMutual` runs on the default engine only.
 #[test]
@@ -11077,6 +11080,8 @@ fn test_should_pass_infix_operator_steps() {
         ("InfixGuardPrimed", 4),
         ("InfixInLet", 3),
         ("InfixInit", 2),
+        ("InfixInitArgument", 4),
+        ("InfixLetChain", 2),
         ("InfixInstanced", 3),
         ("InfixMutual", 3),
         ("InfixPrimed", 3),

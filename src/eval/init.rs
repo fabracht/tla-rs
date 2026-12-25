@@ -592,7 +592,9 @@ type Visit = (Arc<str>, usize, Vec<Arc<str>>);
 /// caller's aliases other than its parameters, since it reads the names around
 /// it; any other operator reads only its parameters. A binding, `LET` or
 /// parameter, of an alias's name to an expression that does not mention `var`
-/// hides it. An instance call is taken to be able to.
+/// hides it. A name bound to such an expression, or a call of one, can be the whole
+/// conjunct that assigns (`a /\ b` with `x = 1` passed for `a`). An instance call is
+/// taken to be able to.
 fn may_assign(
     expr: &Expr,
     var: &Arc<str>,
@@ -654,6 +656,7 @@ fn may_assign(
                 may_assign(body, var, &scoped, let_ops, defs, visiting)
             }
         },
+        Expr::Var(name) | Expr::FnCall(name, _) if aliases.contains(name) => true,
         Expr::Var(name) => match defs.get(name) {
             Some((params, body)) if params.is_empty() => {
                 let inherited = if let_ops.contains(&(Arc::as_ptr(body) as usize)) {
