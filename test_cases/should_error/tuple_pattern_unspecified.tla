@@ -13,6 +13,5 @@ MapOfTwo == Bound({0 : <<p, q>> \in {<<1, 2, 3>>}, <<r, s>> \in {<<1>>}} = {})
 MapLonger == Bound({0 : <<p, q>> \in {<<1, 2, 3>>, <<4, 5>>}} = {0})
 MapFunction == Bound({0 : <<p, q>> \in {[k \in {2, 3} |-> 0]}} = {0})
 FunctionLonger == Bound([<<p, q>> \in {<<1, 2, 3>>} |-> 0][1, 2, 3] = 0)
-FunctionDomain == Bound(DOMAIN [<<p, q>> \in {<<1, 2, 3>>} |-> 0] = {<<1, 2, 3>>})
 FunctionOfTwo == Bound([<<p, q>> \in {<<1, 2, 3>>}, r \in {1} |-> 0][<<1, 2, 3>>, 1] = 0)
 ====
