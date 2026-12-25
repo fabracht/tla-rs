@@ -106,11 +106,11 @@ pub(crate) fn value_in_function_set(
             if !is_function_domain(&val_domain, domain_expr, env, defs)? {
                 return Ok(false);
             }
-            every_part_contained(
-                entries
-                    .values()
-                    .map(|v| in_set_symbolic(v, codomain_expr, env, defs)),
-            )
+            if entries.is_empty() {
+                return Ok(true);
+            }
+            let codomain = operand(TestedSet::new(codomain_expr, env, defs))?;
+            every_part_contained(entries.values().map(|v| codomain.contains(v, env, defs)))
         }
         AsFunction::Unlisted(_) => {
             let domain = operand(eval(domain_expr, env, defs))?;
@@ -256,13 +256,10 @@ pub(crate) enum ResolvedDomain {
 
 impl ResolvedDomain {
     pub(crate) fn resolve(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Self> {
-        if is_symbolic_set_expr(expr, env, defs) {
-            return Ok(ResolvedDomain::Symbolic);
-        }
-        match eval(expr, env, defs)? {
-            Value::Set(s) => Ok(ResolvedDomain::Concrete(s)),
-            set if is_infinite(&set) => Ok(ResolvedDomain::Infinite(set)),
-            other => Err(EvalError::type_mismatch("Set", other)),
+        match resolved(expr, env, defs)? {
+            TestedSet::Built(Value::Set(s)) => Ok(ResolvedDomain::Concrete(s)),
+            TestedSet::Built(set) => Ok(ResolvedDomain::Infinite(set)),
+            TestedSet::Reduced(_) | TestedSet::Written(_) => Ok(ResolvedDomain::Symbolic),
         }
     }
 
@@ -279,6 +276,17 @@ impl ResolvedDomain {
             ResolvedDomain::Infinite(domain) => value_contains(domain, val),
             ResolvedDomain::Symbolic => in_set_symbolic(val, expr, env, defs),
         }
+    }
+}
+
+/// The set `expr` for repeated membership tests, built unless its expression decides them.
+fn resolved<'a>(expr: &'a Expr, env: &mut Env, defs: &'a Definitions) -> Result<TestedSet<'a>> {
+    if is_symbolic_set_expr(expr, env, defs) {
+        return TestedSet::new(expr, env, defs);
+    }
+    match eval(expr, env, defs)? {
+        set if matches!(set, Value::Set(_)) || is_infinite(&set) => Ok(TestedSet::Built(set)),
+        other => Err(EvalError::type_mismatch("Set", other)),
     }
 }
 
@@ -431,90 +439,139 @@ fn is_lazy_filter_domain(
     }
 }
 
-fn is_lazy_domain(domain: &Expr, env: &Env, defs: &Definitions) -> bool {
-    is_lazy_filter_domain(domain, env, defs, &mut BTreeMap::new())
-}
-
-/// The domain `S` of a filter `{x \in S : P}`, with a definition, `DOMAIN f` and the
-/// branch an `IF` takes looked through to the set they stand for. A condition is
-/// evaluated once, when the domain is reduced.
-struct FilterDomain<'a> {
-    /// Whether the filter is to be built from the elements of `S`, because TLC lists it.
+/// A set that is, or is in, the domain `S` of a filter `{x \in S : P}`, with a definition,
+/// `DOMAIN f` and the branch an `IF` takes looked through to the set they stand for. The
+/// condition of such an `IF` is evaluated when the set is reduced, not for each value.
+pub(crate) struct ReducedSet<'a> {
+    /// Whether a filter over the set is built from its elements, because TLC lists it.
     is_listed: bool,
-    /// Whether no branch was chosen, so that `set` is the whole domain.
-    is_as_written: bool,
-    set: &'a Expr,
-    parts: DomainParts<'a>,
+    written: &'a Expr,
+    parts: SetParts<'a>,
 }
 
-enum DomainParts<'a> {
+enum SetParts<'a> {
     Whole,
-    Intersection(Box<FilterDomain<'a>>, Box<FilterDomain<'a>>),
-    Difference(Box<FilterDomain<'a>>, &'a Expr),
+    Intersection(Box<ReducedSet<'a>>, Box<ReducedSet<'a>>),
+    Difference(Box<ReducedSet<'a>>, Box<ReducedSet<'a>>),
+    Filter {
+        var: &'a Arc<str>,
+        domain: Box<ReducedSet<'a>>,
+        predicate: &'a Expr,
+        is_symbolic: bool,
+    },
 }
 
-impl<'a> FilterDomain<'a> {
-    fn reduce(domain: &'a Expr, env: &mut Env, defs: &'a Definitions) -> Result<Self> {
+/// The definitions looked through to reach a set, the last one first.
+struct Within<'b> {
+    definition: &'b Arc<str>,
+    outer: Option<&'b Within<'b>>,
+}
+
+impl Within<'_> {
+    fn holds(within: Option<&Self>, name: &Arc<str>) -> bool {
+        within.is_some_and(|within| within.definition == name || Within::holds(within.outer, name))
+    }
+}
+
+impl<'a> ReducedSet<'a> {
+    fn reduce(set: &'a Expr, env: &mut Env, defs: &'a Definitions) -> Result<Self> {
+        Self::reduce_within(set, None, env, defs)
+    }
+
+    /// [`Self::reduce`] of a set that the definitions of `within` lead to. A definition
+    /// that leads to itself has no value: nothing it is evaluated in changes on the way.
+    fn reduce_within(
+        set: &'a Expr,
+        within: Option<&Within>,
+        env: &mut Env,
+        defs: &'a Definitions,
+    ) -> Result<Self> {
         let whole = |is_listed| Self {
             is_listed,
-            is_as_written: true,
-            set: domain,
-            parts: DomainParts::Whole,
+            written: set,
+            parts: SetParts::Whole,
         };
-        match domain {
-            Expr::If(cond, then, otherwise) if is_lazy_domain(domain, env, defs) => {
+        match set {
+            Expr::If(cond, then, otherwise) => {
                 let taken = branch_taken(cond, then, otherwise, env, defs)?;
-                Ok(Self {
-                    is_as_written: false,
-                    ..Self::reduce(taken, env, defs)?
-                })
+                Self::reduce_within(taken, within, env, defs)
             }
             Expr::Intersect(left, right) => {
-                let left = Self::reduce(left, env, defs)?;
-                let right = Self::reduce(right, env, defs)?;
+                let left = Self::reduce_within(left, within, env, defs)?;
+                let right = Self::reduce_within(right, within, env, defs)?;
                 Ok(Self {
                     is_listed: left.is_listed || right.is_listed,
-                    is_as_written: left.is_as_written && right.is_as_written,
-                    set: domain,
-                    parts: DomainParts::Intersection(Box::new(left), Box::new(right)),
+                    written: set,
+                    parts: SetParts::Intersection(Box::new(left), Box::new(right)),
                 })
             }
             Expr::SetMinus(left, right) => {
-                let left = Self::reduce(left, env, defs)?;
+                let left = Self::reduce_within(left, within, env, defs)?;
+                let right = Self::reduce_within(right, within, env, defs)?;
                 Ok(Self {
                     is_listed: left.is_listed,
-                    is_as_written: left.is_as_written,
-                    set: domain,
-                    parts: DomainParts::Difference(Box::new(left), right),
+                    written: set,
+                    parts: SetParts::Difference(Box::new(left), Box::new(right)),
+                })
+            }
+            Expr::SetFilter(var, domain, predicate) => {
+                let is_symbolic = is_symbolic_set_expr(domain, env, defs);
+                let domain = Self::reduce_within(domain, within, env, defs)?;
+                Ok(Self {
+                    is_listed: domain.is_listed,
+                    written: set,
+                    parts: SetParts::Filter {
+                        var,
+                        domain: Box::new(domain),
+                        predicate,
+                        is_symbolic,
+                    },
                 })
             }
             Expr::Domain(function) => with_written_domain(function, env, defs, |written, env| {
-                Self::reduce(written, env, defs)
+                Self::reduce_within(written, within, env, defs)
             })
             .unwrap_or_else(|| Ok(whole(true))),
             Expr::Var(name) => match defs.get(name) {
                 Some((params, written)) if params.is_empty() && !env.contains_key(name) => {
-                    Self::reduce(written, env, defs)
+                    if Within::holds(within, name) {
+                        return Err(EvalError::domain_error(format!(
+                            "the set `{name}` depends on itself"
+                        )));
+                    }
+                    let within = Within {
+                        definition: name,
+                        outer: within,
+                    };
+                    Self::reduce_within(written, Some(&within), env, defs)
                 }
-                _ => Ok(whole(!is_symbolic_set_expr(domain, env, defs))),
+                _ => Ok(whole(!is_symbolic_set_expr(set, env, defs))),
             },
             Expr::Cartesian(_) => Ok(whole(false)),
-            _ => Ok(whole(!is_symbolic_set_expr(domain, env, defs))),
+            _ => Ok(whole(!is_symbolic_set_expr(set, env, defs))),
         }
     }
 
-    /// The value of the domain, reduced as TLC reduces it: of `A \cap B` only a side it
-    /// enumerates is built, each element tested for membership in the other side, and of
-    /// `A \ B` the elements of `A` are tested against `B`, so a symbolic side such as
-    /// `Nat` or `Seq(S)` is never built.
+    /// The value of the set, kept when it is constant.
     fn value(&self, env: &mut Env, defs: &Definitions) -> Result<Value> {
+        match self.parts {
+            SetParts::Whole => eval(self.written, env, defs),
+            _ => constant_value(self.written, env, defs, |env| self.built(env, defs)),
+        }
+    }
+
+    /// The set built as TLC builds it: of `A \cap B` only a side it enumerates is built,
+    /// each element tested for membership in the other side, and of `A \ B` the elements
+    /// of `A` are tested against `B`, so a symbolic side such as `Nat` or `Seq(S)` is
+    /// never built.
+    fn built(&self, env: &mut Env, defs: &Definitions) -> Result<Value> {
         match &self.parts {
-            DomainParts::Whole => eval(self.set, env, defs),
-            DomainParts::Intersection(left, right) if left.is_listed && right.is_listed => {
+            SetParts::Whole => eval(self.written, env, defs),
+            SetParts::Intersection(left, right) if left.is_listed && right.is_listed => {
                 let left = left.value(env, defs)?;
                 super::infinite_sets::intersection(left, right.value(env, defs)?)
             }
-            DomainParts::Intersection(left, right) => {
+            SetParts::Intersection(left, right) => {
                 let (source, other) = if right.is_listed {
                     (right, left)
                 } else {
@@ -525,20 +582,38 @@ impl<'a> FilterDomain<'a> {
                     source => super::infinite_sets::intersection(source, other.value(env, defs)?),
                 }
             }
-            DomainParts::Difference(left, right) => {
-                let left = left.value(env, defs)?;
-                let right = FilterDomain::reduce(right, env, defs)?;
-                match left {
-                    Value::Set(elements) if !right.is_listed => {
-                        right.members_that_are(elements, false, env, defs)
-                    }
-                    left => super::infinite_sets::difference(left, right.value(env, defs)?),
+            SetParts::Difference(left, right) => match left.value(env, defs)? {
+                Value::Set(elements) if !right.is_listed => {
+                    right.members_that_are(elements, false, env, defs)
                 }
-            }
+                left => super::infinite_sets::difference(left, right.value(env, defs)?),
+            },
+            SetParts::Filter {
+                var,
+                domain,
+                predicate,
+                ..
+            } => domain.filtered(var, predicate, env, defs),
         }
     }
 
-    /// The `elements` whose membership in the domain is `kept`.
+    /// The value of `{var \in S : predicate}` for this set `S`.
+    fn filtered(
+        &self,
+        var: &Arc<str>,
+        predicate: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+    ) -> Result<Value> {
+        match self.value(env, defs)? {
+            Value::Set(elements) => listed_filter(var, elements, predicate, env, defs),
+            infinite => Ok(super::infinite_sets::filter(
+                var, infinite, predicate, env, defs,
+            )),
+        }
+    }
+
+    /// The `elements` whose membership in the set is `kept`.
     fn members_that_are(
         &self,
         elements: Arc<BTreeSet<Value>>,
@@ -555,19 +630,86 @@ impl<'a> FilterDomain<'a> {
         Ok(Value::set(result))
     }
 
+    /// Whether `val` is in the set. TLC builds a filter over a set it lists, evaluating the
+    /// predicate on every element; over a set it keeps symbolic (`Nat`, `SUBSET T`,
+    /// `[D -> R]`, `Seq(T)`, a record set, a product) it tests `val` in that set, then the
+    /// predicate on `val`, so the set is not built.
     fn contains(&self, val: &Value, env: &mut Env, defs: &Definitions) -> Result<bool> {
         match &self.parts {
-            DomainParts::Intersection(left, right) if !self.is_as_written => {
+            SetParts::Whole => in_set_symbolic(val, self.written, env, defs),
+            SetParts::Intersection(left, right) => {
                 let left = operand_membership(|| left.contains(val, env, defs))?;
                 let right = operand_membership(|| right.contains(val, env, defs))?;
                 combine(MembershipOf::Intersect, left, right)
             }
-            DomainParts::Difference(left, right) if !self.is_as_written => {
+            SetParts::Difference(left, right) => {
                 let left = operand_membership(|| left.contains(val, env, defs))?;
-                let right = operand_membership(|| in_set_symbolic(val, right, env, defs))?;
+                let right = operand_membership(|| right.contains(val, env, defs))?;
                 combine(MembershipOf::SetMinus, left, right)
             }
-            _ => in_set_symbolic(val, self.set, env, defs),
+            SetParts::Filter { .. } if self.is_listed => {
+                value_contains(&self.value(env, defs)?, val)
+            }
+            SetParts::Filter {
+                var,
+                domain,
+                predicate,
+                is_symbolic,
+            } => {
+                let holds = |env: &mut Env| {
+                    Ok(domain.contains(val, env, defs)?
+                        && holds_at(val, var, predicate, env, defs)?)
+                };
+                if *is_symbolic {
+                    holds(env)
+                } else {
+                    in_constant_filter(self.written, val, env, defs, holds)
+                }
+            }
+        }
+    }
+}
+
+/// A set tested for membership of several values: a filter in it is reduced once, and
+/// built once when TLC builds it.
+pub(crate) enum TestedSet<'a> {
+    Built(Value),
+    Reduced(ReducedSet<'a>),
+    Written(&'a Expr),
+}
+
+impl<'a> TestedSet<'a> {
+    pub(crate) fn new(set: &'a Expr, env: &mut Env, defs: &'a Definitions) -> Result<Self> {
+        match set {
+            Expr::If(cond, then, otherwise) => {
+                let taken = branch_taken(cond, then, otherwise, env, defs)?;
+                Self::new(taken, env, defs)
+            }
+            Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
+                Some((params, body))
+                    if params.is_empty() && is_symbolic_set_expr(body, env, defs) =>
+                {
+                    Self::new(body, env, defs)
+                }
+                _ => Ok(Self::Written(set)),
+            },
+            Expr::SetFilter(..) => {
+                let reduced = ReducedSet::reduce(set, env, defs)?;
+                if reduced.is_listed {
+                    Ok(Self::Built(reduced.value(env, defs)?))
+                } else {
+                    Ok(Self::Reduced(reduced))
+                }
+            }
+            _ => Ok(Self::Written(set)),
+        }
+    }
+
+    pub(crate) fn contains(&self, val: &Value, env: &mut Env, defs: &Definitions) -> Result<bool> {
+        match self {
+            Self::Built(set) => value_contains(set, val),
+            Self::Reduced(set) => set.contains(val, env, defs),
+            Self::Written(set) => in_set_symbolic(val, set, env, defs),
         }
     }
 }
@@ -584,38 +726,6 @@ fn branch_taken<'a>(
     } else {
         otherwise
     })
-}
-
-/// `val \in {x \in S : P}`. TLC builds the filter when `S` is a set it lists
-/// ([`FilterDomain`]), evaluating `P` on every element; for a set it keeps symbolic
-/// (`Nat`, `SUBSET T`, `[D -> R]`, `Seq(T)`, a record set, a product), as written or as
-/// the value of `S`, it tests `val \in S`, then `P` with `x` bound to `val`, so the set
-/// is not built.
-fn in_set_filter(
-    val: &Value,
-    filter: &Expr,
-    (var, domain, predicate): (&Arc<str>, &Expr, &Expr),
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<bool> {
-    let reduced = FilterDomain::reduce(domain, env, defs)?;
-    if reduced.is_listed {
-        let built = constant_value(filter, env, defs, |env| match reduced.value(env, defs)? {
-            Value::Set(elements) => listed_filter(var, elements, predicate, env, defs),
-            infinite => Ok(super::infinite_sets::filter(
-                var, infinite, predicate, env, defs,
-            )),
-        })?;
-        return value_contains(&built, val);
-    }
-    let holds = |env: &mut Env| {
-        Ok(reduced.contains(val, env, defs)? && holds_at(val, var, predicate, env, defs)?)
-    };
-    if is_symbolic_set_expr(domain, env, defs) {
-        holds(env)
-    } else {
-        in_constant_filter(filter, val, env, defs, holds)
-    }
 }
 
 /// `predicate` with `var` bound to `val`.
@@ -682,11 +792,8 @@ pub(crate) fn in_set_symbolic(
             if is_infinite(val) {
                 is_subset(val, &operand(eval(inner, env, defs))?)
             } else if let Value::Set(s) = val {
-                let inner_domain = operand(ResolvedDomain::resolve(inner, env, defs))?;
-                every_part_contained(
-                    s.iter()
-                        .map(|member| inner_domain.contains(member, inner, env, defs)),
-                )
+                let inner = operand(resolved(inner, env, defs))?;
+                every_part_contained(s.iter().map(|member| inner.contains(member, env, defs)))
             } else {
                 Err(not_a_member_kind(val, MembersKind::Subsets))
             }
@@ -701,11 +808,8 @@ pub(crate) fn in_set_symbolic(
                 _ => None,
             };
             if let Some(seq) = seq {
-                let domain = operand(ResolvedDomain::resolve(domain_expr, env, defs))?;
-                every_part_contained(
-                    seq.iter()
-                        .map(|e| domain.contains(e, domain_expr, env, defs)),
-                )
+                let domain = operand(resolved(domain_expr, env, defs))?;
+                every_part_contained(seq.iter().map(|e| domain.contains(e, env, defs)))
             } else if let Value::Model(_) = val {
                 Ok(false)
             } else {
@@ -774,7 +878,21 @@ pub(crate) fn in_set_symbolic(
             _ => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::SetFilter(var, domain, predicate) => {
-            in_set_filter(val, set_expr, (var, domain, predicate), env, defs)
+            let reduced = ReducedSet::reduce(domain, env, defs)?;
+            if reduced.is_listed {
+                let built = constant_value(set_expr, env, defs, |env| {
+                    reduced.filtered(var, predicate, env, defs)
+                })?;
+                return value_contains(&built, val);
+            }
+            let holds = |env: &mut Env| {
+                Ok(reduced.contains(val, env, defs)? && holds_at(val, var, predicate, env, defs)?)
+            };
+            if is_symbolic_set_expr(domain, env, defs) {
+                holds(env)
+            } else {
+                in_constant_filter(set_expr, val, env, defs, holds)
+            }
         }
         Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
             Some(membership) => membership,

@@ -10882,8 +10882,8 @@ fn test_should_error_fairness_reached_let() {
 /// The predicate of a filter over `DOMAIN f` may use `DOMAIN f` itself, directly or
 /// through an operator or another function (`FilterReadingDomain`).
 /// A filter over an `IF` is one over the branch taken, a product included, and evaluates
-/// the condition once, so conditions that nest such filters do not multiply
-/// (`FilterOverBranch`).
+/// the condition once for a test, so conditions that nest such filters do not multiply
+/// (`FilterOverBranch`, `FilterOverListedBranches`).
 #[test]
 fn test_should_pass_domain_without_values() {
     for name in [
@@ -10898,6 +10898,7 @@ fn test_should_pass_domain_without_values() {
         "DomainOverSubset",
         "DomainOverSubstitutedConstant",
         "FilterOverBranch",
+        "FilterOverListedBranches",
         "FilterOverProduct",
         "FilterReadingDomain",
     ] {
@@ -10912,16 +10913,19 @@ fn test_should_pass_domain_without_values() {
 }
 
 /// `DOMAIN f` behaves as the set it is: a filter over it raises the error of its
-/// predicate at every element of an interval, of the listed branch of an `IF` and of an
-/// intersection with one listed side, a failing listed domain is an error also when no
-/// element is tested against it, and so is a domain that depends on itself. TLC reports
-/// each.
+/// predicate at every element of an interval, of the listed branch of an `IF`, also
+/// inside another filter, and of an intersection with one listed side, a failing listed
+/// domain is an error also when no element is tested against it, and so is a domain or a
+/// set that depends on itself. TLC reports each.
 #[test]
 fn test_should_error_domain_without_values() {
     for (name, expected) in [
         ("FilterOverDomain", "division by zero"),
         ("FilterOverBranch", "division by zero"),
+        ("FilterOverListedBranch", "division by zero"),
+        ("FilterOverFilteredBranch", "division by zero"),
         ("FilterOverIntersection", "division by zero"),
+        ("FilterOverItself", "the set `S` depends on itself"),
         ("FailingDomain", "division by zero"),
         (
             "DomainOfItself",

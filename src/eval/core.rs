@@ -13,7 +13,7 @@ use super::global_state::{
     tlc_config_record, tlc_get_or_default,
 };
 use super::helpers::{
-    Sequence, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
+    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
     eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
@@ -1335,8 +1335,12 @@ fn subset_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result
             )?)),
         };
     }
+    if ls.is_empty() {
+        return Ok(Value::Bool(true));
+    }
+    let set = TestedSet::new(r, env, defs)?;
     for elem in ls.iter() {
-        if !in_set_symbolic(elem, r, env, defs)? {
+        if !set.contains(elem, env, defs)? {
             return Ok(Value::Bool(false));
         }
     }
