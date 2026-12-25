@@ -267,13 +267,18 @@ pub(crate) fn misses_are_comparable<'a>(
     }
     let pairs = misses * set.len();
     let members = whole.len() + set.len();
+    let reads_both = pairs > MANY_COMPARISONS * members;
     let is_worth_reading = pairs > SOME_COMPARISONS * members;
     let is_comparable = pairs > ORDERED_MEMBERS
         && if set.len() <= FEW_MEMBERS || set.len() < whole.len() / MUCH_LARGER && was_asked(whole)
         {
             set.iter().all(|member| all_comparable(whole, member))
         } else if whole.len() < set.len() / MUCH_LARGER {
-            is_asked_about(set) && whole.iter().all(|value| all_comparable(set, value))
+            let is_known = match reads_both {
+                true => was_asked(set),
+                false => is_asked_about(set),
+            };
+            is_known && whole.iter().all(|value| all_comparable(set, value))
         } else {
             is_worth_reading && have_one_shape(whole, set)
                 || pairs > members && set.iter().all(|member| all_comparable(whole, member))
@@ -281,7 +286,7 @@ pub(crate) fn misses_are_comparable<'a>(
     if is_comparable {
         return Ok(());
     }
-    let message = if pairs > MANY_COMPARISONS * members {
+    let message = if reads_both {
         let unlike = Unlike::between(whole, set);
         missed.into_iter().find_map(|value| {
             unlike
