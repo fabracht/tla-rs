@@ -142,10 +142,6 @@ impl UsedNames {
 }
 
 impl Separation {
-    fn renames_some(&self) -> bool {
-        !(self.taken.is_empty() && self.shared.is_empty())
-    }
-
     fn concerns(&self, name: &Arc<str>) -> bool {
         is_exchangeable(name)
             && !is_owned(name)
@@ -439,19 +435,59 @@ fn visit_operators<'a>(spec: &'a Spec, visit: &mut dyn FnMut(&'a [Arc<str>], &'a
     }
 }
 
-/// What the binders and the `LET` definitions of some operators hold.
+/// Every name in some operators.
+#[derive(Default)]
+struct Names {
+    added: HashSet<*const Expr>,
+    names: HashSet<Arc<str>>,
+}
+
+impl Names {
+    fn add(&mut self, params: &[Arc<str>], body: &Expr) {
+        if !self.added.insert(std::ptr::from_ref(body)) {
+            return;
+        }
+        self.names.extend(params.iter().cloned());
+        let names = RefCell::new(&mut self.names);
+        let add = |name: &Arc<str>| {
+            let mut names = names.borrow_mut();
+            if !names.contains(name) {
+                names.insert(name.clone());
+            }
+        };
+        visit_nodes(body, &|node| crate::eval::visit_names(node, &add));
+    }
+}
+
+fn add_name(names: &mut BTreeSet<Arc<str>>, name: &Arc<str>) {
+    if !names.contains(name) {
+        names.insert(name.clone());
+    }
+}
+
+/// The names that the binders of some operators bind, and those that a step primes.
 #[derive(Default)]
 struct Bindings {
     /// The bodies already counted: a definition of an instance has two names, and those of
     /// the root are in the definitions of the run too.
     added: HashSet<*const Expr>,
-    names: HashSet<Arc<str>>,
-    /// The names the `LET` operators and functions read, and those they are defined by.
-    read_by_definitions: BTreeSet<Arc<str>>,
-    /// The names each `LET` value reads.
-    values: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
+    binders: BTreeSet<Arc<str>>,
+    /// The names of `LET` values.
+    values: BTreeSet<Arc<str>>,
+    /// Whether some `LET` is of an operator or a function.
+    has_let_definition: bool,
     /// The names in `x'` and `UNCHANGED x`.
     primed: BTreeSet<Arc<str>>,
+}
+
+/// What the `LET` definitions of some operators read.
+#[derive(Default)]
+struct LetReads {
+    added: HashSet<*const Expr>,
+    /// The names the `LET` operators and functions read, and those they are defined by.
+    by_definitions: BTreeSet<Arc<str>>,
+    /// The names each `LET` value reads.
+    values: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
 }
 
 /// Calls `bound` with each binder of the operator `params` `body`: its names, and what they
@@ -485,59 +521,75 @@ impl Bindings {
         if !self.added.insert(std::ptr::from_ref(body)) {
             return;
         }
-        let names = RefCell::new(&mut self.names);
-        let count = |name: &Arc<str>| {
-            let mut names = names.borrow_mut();
-            if !names.contains(name) {
-                names.insert(name.clone());
-            }
-        };
-        params.iter().for_each(count);
-        let read = RefCell::new(BTreeSet::new());
-        let values = RefCell::new(Vec::new());
-        let primed = RefCell::new(BTreeSet::new());
+        params
+            .iter()
+            .for_each(|param| add_name(&mut self.binders, param));
+        let found = RefCell::new(self);
         visit_nodes(body, &|node| {
-            crate::eval::visit_names(node, &count);
+            let mut found = found.borrow_mut();
             match node {
-                Expr::Prime(name) => {
-                    primed.borrow_mut().insert(name.clone());
+                Expr::Prime(name) => add_name(&mut found.primed, name),
+                Expr::Unchanged(names) => found.primed.extend(names.iter().cloned()),
+                Expr::Forall(name, ..)
+                | Expr::Exists(name, ..)
+                | Expr::Choose(name, ..)
+                | Expr::ChooseUnbounded(name, _)
+                | Expr::FnDef(name, ..)
+                | Expr::SetFilter(name, ..)
+                | Expr::SetMap(name, ..) => add_name(&mut found.binders, name),
+                Expr::Lambda(params, _) => found.binders.extend(params.iter().cloned()),
+                Expr::Let(name, binding, _) if name.as_ref() != "_params" => {
+                    add_name(&mut found.binders, name);
+                    match let_definition(binding) {
+                        Some((params, _)) => {
+                            found.has_let_definition = true;
+                            found.binders.extend(params);
+                        }
+                        None => add_name(&mut found.values, name),
+                    }
                 }
-                Expr::Unchanged(names) => primed.borrow_mut().extend(names.iter().cloned()),
                 _ => {}
             }
+        });
+    }
+
+    /// The names of `LET` values that some step primes, one of another binder then.
+    fn primed_values(&self) -> impl Iterator<Item = Arc<str>> {
+        self.values.intersection(&self.primed).cloned()
+    }
+}
+
+impl LetReads {
+    fn add(&mut self, body: &Expr) {
+        if !self.added.insert(std::ptr::from_ref(body)) {
+            return;
+        }
+        let found = RefCell::new(self);
+        visit_nodes(body, &|node| {
             if let Expr::Let(name, binding, _) = node
                 && name.as_ref() != "_params"
             {
+                let mut found = found.borrow_mut();
                 let mut names = names_in(binding);
                 match let_definition(binding) {
                     Some((params, _)) => {
                         names.retain(|name| !params.contains(name));
                         names.insert(name.clone());
-                        read.borrow_mut().append(&mut names);
+                        found.by_definitions.append(&mut names);
                     }
-                    None => values.borrow_mut().push((name.clone(), names)),
+                    None => found
+                        .values
+                        .entry(name.clone())
+                        .or_default()
+                        .append(&mut names),
                 }
             }
         });
-        self.primed.append(&mut primed.into_inner());
-        self.read_by_definitions.append(&mut read.into_inner());
-        for (name, mut names) in values.into_inner() {
-            self.values.entry(name).or_default().append(&mut names);
-        }
-    }
-
-    /// The names of `LET` values that some step primes, one of another binder then.
-    fn primed_values(&self) -> BTreeSet<Arc<str>> {
-        self.values
-            .keys()
-            .filter(|name| self.primed.contains(*name))
-            .cloned()
-            .collect()
     }
 
     /// The names a `LET` operator or function reads, itself or through `LET` values.
     fn reached_by_definitions(&self) -> BTreeSet<Arc<str>> {
-        let mut reached = self.read_by_definitions.clone();
+        let mut reached = self.by_definitions.clone();
         let mut pending: Vec<Arc<str>> = reached.iter().cloned().collect();
         while let Some(name) = pending.pop() {
             for read in self.values.get(&name).into_iter().flatten() {
@@ -599,18 +651,28 @@ fn global_names<'a>(
 pub(crate) fn separate_names(spec: &mut Spec) {
     let mut bindings = Bindings::default();
     visit_operators(spec, &mut |params, body| bindings.add(params, body));
-    let candidates = bindings.reached_by_definitions();
+    let mut reads = LetReads::default();
+    if bindings.has_let_definition {
+        visit_operators(spec, &mut |_, body| reads.add(body));
+    }
+    let candidates = reads.reached_by_definitions();
     let mut binders = BinderTexts {
         candidates: &candidates,
         texts: BTreeMap::new(),
     };
-    if !bindings.read_by_definitions.is_empty() {
+    if bindings.has_let_definition {
         visit_operators(spec, &mut |params, body| binders.add(params, body));
     }
     let mut shared = binders.shared();
     shared.extend(bindings.primed_values());
     let taken: BTreeSet<Arc<str>> = global_names(spec, &spec.definitions).cloned().collect();
-    let used = bindings.names.iter().chain(&taken).cloned().collect();
+    let is_renamed = |name: &Arc<str>| taken.contains(name) || shared.contains(name);
+    if !bindings.binders.iter().any(is_renamed) {
+        return;
+    }
+    let mut names = Names::default();
+    visit_operators(spec, &mut |params, body| names.add(params, body));
+    let used = names.names.iter().chain(&taken).cloned().collect();
     let separation = Rc::new(Separation {
         taken,
         shared,
@@ -618,9 +680,6 @@ pub(crate) fn separate_names(spec: &mut Spec) {
         texts: RefCell::default(),
         used: UsedNames::of(used),
     });
-    if !separation.renames_some() {
-        return;
-    }
     separation.separate_definitions(&mut spec.definitions);
     spec.init
         .iter_mut()
@@ -662,6 +721,27 @@ pub(crate) fn separate_names(spec: &mut Spec) {
     }
 }
 
+/// Calls `visit` with each operator of `definitions`, `spec` and its instances.
+#[cfg(not(target_arch = "wasm32"))]
+fn visit_all(
+    spec: &Spec,
+    definitions: &Definitions,
+    instances: &crate::eval::ResolvedInstances,
+    parameterized: &crate::eval::ParameterizedInstances,
+    visit: &mut dyn FnMut(&[Arc<str>], &Expr),
+) {
+    for (params, body) in definitions.values() {
+        visit(params, body);
+    }
+    visit_operators(spec, visit);
+    let of_instances = instances
+        .values()
+        .chain(parameterized.values().map(|instance| &instance.module_defs));
+    for (params, body) in of_instances.flat_map(BTreeMap::values) {
+        visit(params, body);
+    }
+}
+
 /// Gives another name to each binder of the instances of a spec that has the name of
 /// something in `definitions`, a variable or a constant of `spec`, of a name a `LET`
 /// operator or function of `spec` or of an instance reads, or of a `LET` value whose name
@@ -676,20 +756,42 @@ pub(crate) fn separate_instances(
     parameterized: &mut crate::eval::ParameterizedInstances,
 ) {
     let mut bindings = Bindings::default();
-    for (params, body) in definitions.values() {
-        bindings.add(params, body);
+    visit_all(
+        spec,
+        definitions,
+        instances,
+        parameterized,
+        &mut |params, body| {
+            bindings.add(params, body);
+        },
+    );
+    let mut reads = LetReads::default();
+    if bindings.has_let_definition {
+        visit_all(
+            spec,
+            definitions,
+            instances,
+            parameterized,
+            &mut |_, body| reads.add(body),
+        );
     }
-    visit_operators(spec, &mut |params, body| bindings.add(params, body));
-    let of_instances = instances
-        .values()
-        .chain(parameterized.values().map(|instance| &instance.module_defs));
-    for (params, body) in of_instances.flat_map(BTreeMap::values) {
-        bindings.add(params, body);
-    }
-    let mut taken = bindings.reached_by_definitions();
+    let mut taken = reads.reached_by_definitions();
     taken.extend(bindings.primed_values());
     taken.extend(global_names(spec, definitions).cloned());
-    let used = UsedNames::of(bindings.names.iter().chain(&taken).cloned().collect());
+    if !bindings.binders.iter().any(|name| taken.contains(name)) {
+        return;
+    }
+    let mut names = Names::default();
+    visit_all(
+        spec,
+        definitions,
+        instances,
+        parameterized,
+        &mut |params, body| {
+            names.add(params, body);
+        },
+    );
+    let used = UsedNames::of(names.names.iter().chain(&taken).cloned().collect());
     let of_instances = instances.values_mut().chain(
         parameterized
             .values_mut()

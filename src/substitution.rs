@@ -276,12 +276,15 @@ pub(crate) fn applied(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     })
 }
 
+/// A parameter and the argument for it.
+type Argument = (Arc<str>, Expr);
+
 /// [`applied`] without the `LET`s, and what they bind; `is_only_bound` tells which parameters
 /// are not replaced in the text.
 pub(crate) fn called(
     body: &Expr,
     subs: &[(Arc<str>, Expr)],
-    is_only_bound: &dyn Fn(&(Arc<str>, Expr)) -> bool,
+    is_only_bound: &dyn Fn(&Argument) -> bool,
 ) -> (Expr, Vec<(Arc<str>, Expr)>) {
     let level = subs
         .iter()
