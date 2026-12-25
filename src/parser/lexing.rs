@@ -45,6 +45,8 @@ pub struct Parser {
     pub(super) specification_names: Vec<(Arc<str>, crate::span::Span)>,
     pub(super) warnings: Vec<Spanned<String>>,
     pub(super) fresh_counter: u64,
+    /// How many binders have a name of [`Self::own_scopes`].
+    pub(super) owned_names: usize,
     /// The source text with its precomputed line-start index, so `line_of` and
     /// `column_of` resolve a byte offset by binary search instead of rescanning
     /// from the start on every token — the difference between O(n) and O(n²)
@@ -143,22 +145,49 @@ impl Parser {
         self.override_here(name).is_some()
     }
 
-    /// Renames every unbound use of an operator the cfg replaces in this module to
-    /// its replacement.
-    pub(super) fn rename_overridden(&self, expr: &Expr, params: &[Arc<str>]) -> Expr {
+    /// The operator `params` `body` with every unbound use of an operator the cfg
+    /// replaces in this module renamed to its replacement, which no parameter or binder
+    /// around the use captures.
+    pub(super) fn rename_overridden(
+        &self,
+        params: &[Arc<str>],
+        body: &Expr,
+    ) -> (Vec<Arc<str>>, Expr) {
         let renames: Vec<(Arc<str>, Expr)> = self
             .operator_overrides
             .keys()
-            .filter(|name| !params.contains(name))
             .filter_map(|name| {
                 self.override_here(name)
                     .map(|replaced| (name.clone(), Expr::Var(replaced.target.clone())))
             })
             .collect();
         if renames.is_empty() {
-            expr.clone()
+            (params.to_vec(), body.clone())
         } else {
-            crate::substitution::substitute_expr(expr, &renames)
+            crate::substitution::substitute_operator(params, body, &renames)
+        }
+    }
+
+    /// [`Self::rename_overridden`] for the parameters and the `WITH` expressions of
+    /// `instance`. A parameter that gets another name still stands for the name of the
+    /// instanced module that it is written as.
+    pub(super) fn rename_overridden_in_instance(&self, instance: &InstanceDecl) -> InstanceDecl {
+        let (targets, withs): (Vec<Arc<str>>, Vec<Expr>) =
+            instance.substitutions.iter().cloned().unzip();
+        let (params, renamed) = self.rename_overridden(&instance.params, &Expr::TupleLit(withs));
+        let Expr::TupleLit(withs) = renamed else {
+            return instance.clone();
+        };
+        let implicit = instance
+            .params
+            .iter()
+            .zip(&params)
+            .filter(|(written, new)| written != new && !targets.contains(written))
+            .map(|(written, new)| (written.clone(), Expr::Var(new.clone())));
+        InstanceDecl {
+            substitutions: targets.iter().cloned().zip(withs).chain(implicit).collect(),
+            params,
+            ..instance.clone()
         }
     }
 
@@ -184,6 +213,7 @@ impl Parser {
             specification_names: Vec::new(),
             warnings: Vec::new(),
             fresh_counter: 0,
+            owned_names: 0,
             let_scope: Vec::new(),
             named_levels: std::cell::Cell::new(0),
             let_instances: Vec::new(),
@@ -227,6 +257,7 @@ impl Parser {
     pub(super) fn fresh_instance_alias(&mut self, name: &str) -> Arc<str> {
         let n = self.fresh_counter;
         self.fresh_counter += 1;
+        crate::substitution::declares_let_instance();
         let module = self
             .module_name
             .as_deref()

@@ -28,6 +28,7 @@ pub mod parser;
 pub mod refinement;
 pub mod scc;
 pub mod scenario;
+mod scopes;
 pub mod source;
 pub mod span;
 pub mod stdlib;

@@ -10,7 +10,9 @@ use crate::ast::{
 };
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
-use crate::substitution::{InstanceAbstraction, apply_instance_substitutions, substitute_expr};
+use crate::substitution::{
+    InstanceAbstraction, apply_instance_substitutions, apply_shared_substitutions, substitute_expr,
+};
 
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
 /// built-in operators, served when no file of that name is found. An operator
@@ -858,6 +860,7 @@ impl ModuleRegistry {
             module.selections.entry(selection.clone()).or_insert((0, 0));
         }
         merge_module_declarations(module, base_path, &source_path)?;
+        crate::scopes::separate_names(module);
         self.record_written(name, base_path, &source_path)
     }
 
@@ -903,6 +906,7 @@ impl ModuleRegistry {
         self.declare_enclosing_imports(&mut written, base_path);
         written.operator_overrides = uses_only;
         merge_module_declarations(&mut written, base_path, source_path)?;
+        crate::scopes::separate_names(&mut written);
         let mut modules = SpecModules::unlisted(base_path);
         let mut definitions = WrittenDefinitions::default();
         for (defined, (params, body)) in written.definitions {
@@ -1019,6 +1023,7 @@ impl Default for ModuleRegistry {
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
     sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
     define_unselectable(spec);
+    crate::scopes::separate_names(spec);
     spec.forget_behavior_without_variables();
     Ok(())
 }
@@ -1080,6 +1085,7 @@ pub fn merge_root_declarations(
         sharing_module_parses(|| merge_reparsing(spec, spec_path, spec_path));
     if merged.is_ok() {
         define_unselectable(spec);
+        crate::scopes::separate_names(spec);
     }
     let slash_defined = spec.infix_symbols.contains("/");
     let warnings = reparse_warnings
@@ -3885,8 +3891,12 @@ pub fn resolve_instance_list(
                     &scoped,
                     twin_renames,
                 );
-                let mut substituted =
-                    apply_instance_substitutions(&scoped, &substitutions, abstraction.as_ref());
+                let mut substituted = apply_instance_substitutions(
+                    &scoped,
+                    &substitutions,
+                    abstraction.as_ref(),
+                    apply_shared_substitutions,
+                );
                 let standard =
                     standard_infix_definitions(&interface.standard_modules, &substituted, |name| {
                         name.into()
@@ -3909,11 +3919,13 @@ pub fn resolve_instance_list(
                         instance_key(&alias, name)
                     });
                 module_defs.extend(standard);
+                let declared = declared_names(module);
                 let own_paths: BTreeSet<&Arc<str>> = renames.iter().map(|(path, _)| path).collect();
-                let outer = inst
-                    .substitutions
-                    .iter()
-                    .filter(|(target, _)| !own_paths.contains(target));
+                let outer = inst.substitutions.iter().filter(|(target, with)| {
+                    !own_paths.contains(target)
+                        && (declared.contains(target)
+                            || !matches!(with, Expr::Var(name) if crate::substitution::is_owned(name)))
+                });
                 let substitutions: Vec<(Arc<str>, Expr)> = outer.chain(&renames).cloned().collect();
                 let (params, substitutions) = parameters_apart(
                     &inst.params,
@@ -3932,12 +3944,12 @@ pub fn resolve_instance_list(
                 );
                 parameterized.insert(
                     alias,
-                    ParameterizedInstance {
+                    Arc::new(ParameterizedInstance {
                         params,
                         module_defs,
                         substitutions,
                         abstraction,
-                    },
+                    }),
                 );
             }
         }

@@ -14,6 +14,7 @@ mod global_state;
 mod helpers;
 mod infinite_sets;
 mod init;
+mod operator_calls;
 mod recursive;
 mod set_facts;
 mod state;
@@ -35,7 +36,7 @@ pub struct ParameterizedInstance {
     pub abstraction: Option<crate::substitution::InstanceAbstraction>,
 }
 
-pub type ParameterizedInstances = BTreeMap<Arc<str>, ParameterizedInstance>;
+pub type ParameterizedInstances = BTreeMap<Arc<str>, Arc<ParameterizedInstance>>;
 
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::eval_with_context;
@@ -71,16 +72,23 @@ pub use self::state::{
     next_states_with_guards, state_to_env,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, calls_itself, contains_enabled, contains_free_prime_ref, contains_prime_ref,
     defines_temporal, evaluation_is_observable, expr_contains, expr_references, format_expr_brief,
-    hides_temporal_operator, mentions, mentions_enabled, names_in, parameterized_let_op,
-    primes_parameter, reaches_temporal, reads_variables, references_state,
-    references_state_through, refers_through_definitions, uses_name, uses_run_dependent_builtin,
-    uses_search_data,
+    hides_temporal_operator, highest_level_inside, instance_reads, let_definition,
+    let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
+    parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
+    references_state_through, refers_through_definitions, uses_run_dependent_builtin,
+    uses_search_data, visit_names, visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
+pub(crate) use self::global_state::copy_let_instance;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::global_state::definitions_of_instances;
+pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
     evaluate_trace_at, loaded_instances, loads_tlcext, track_trace, with_state_vars,
 };
@@ -170,7 +178,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
     param_inst: &ParameterizedInstance,
     inst_arg_exprs: Vec<Expr>,
 ) -> Definitions {
-    use crate::substitution::{apply_instance_substitutions, substitute_expr};
+    use crate::substitution::{apply_instance_substitutions, apply_substitutions, with_arguments};
 
     let param_subs: Vec<(Arc<str>, Expr)> = param_inst
         .params
@@ -182,7 +190,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
     let substituted_subs: Vec<(Arc<str>, Expr)> = param_inst
         .substitutions
         .iter()
-        .map(|(name, expr)| (name.clone(), substitute_expr(expr, &param_subs)))
+        .map(|(name, expr)| (name.clone(), with_arguments(expr, &param_subs)))
         .collect();
 
     let mut all_subs = param_subs;
@@ -191,6 +199,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
         &param_inst.module_defs,
         &all_subs,
         param_inst.abstraction.as_ref(),
+        apply_substitutions,
     )
 }
 

@@ -28,7 +28,7 @@ use tla_checker::exit_status::ExitStatus;
 use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
-use tla_checker::parser::parse_with_warnings;
+use tla_checker::parser::parse_root;
 use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario};
 
 fn is_likely_subcommand(arg: &str) -> bool {
@@ -943,7 +943,7 @@ fn main() -> ExitCode {
     let source = Source::new(spec_path.as_str(), input.as_str());
     let colors = ColorConfig::detect();
 
-    let (mut spec, parse_warnings) = match parse_with_warnings(&input) {
+    let (mut spec, parse_warnings) = match parse_root(&input) {
         Ok(parsed) => parsed,
         Err(e) => {
             let mut diag = Diagnostic::error(&e.message);
