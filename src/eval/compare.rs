@@ -247,6 +247,10 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
 /// worth finding out which of them may not be comparable, which reads both sets whole.
 const MANY_COMPARISONS: usize = 64;
 
+/// How many before it is worth reading the larger set to see whether all its members can be
+/// compared with one value, or both sets to see whether they all have one shape.
+const SOME_COMPARISONS: usize = 4;
+
 /// How many times larger than the other a set is when what is known about it is worth
 /// more than reading it again.
 const MUCH_LARGER: usize = 8;
@@ -263,21 +267,22 @@ pub(crate) fn misses_are_comparable<'a>(
         return Ok(());
     }
     let pairs = misses * set.len();
+    let members = whole.len() + set.len();
+    let is_worth_reading = pairs > SOME_COMPARISONS * members;
     let is_comparable = pairs > ORDERED_MEMBERS
         && if set.len() <= FEW_MEMBERS || set.len() < whole.len() / MUCH_LARGER && was_asked(whole)
         {
             set.iter().all(|member| all_comparable(whole, member))
-        } else if whole.len() < set.len() / MUCH_LARGER && was_asked(set) {
+        } else if is_worth_reading && whole.len() < set.len() / MUCH_LARGER && was_asked(set) {
             whole.iter().all(|value| all_comparable(set, value))
         } else {
-            have_one_shape(whole, set)
-                || pairs > whole.len() + set.len()
-                    && set.iter().all(|member| all_comparable(whole, member))
+            is_worth_reading && have_one_shape(whole, set)
+                || pairs > members && set.iter().all(|member| all_comparable(whole, member))
         };
     if is_comparable {
         return Ok(());
     }
-    let message = if pairs > MANY_COMPARISONS * (whole.len() + set.len()) {
+    let message = if pairs > MANY_COMPARISONS * members {
         let unlike = Unlike::between(whole, set);
         missed.into_iter().find_map(|value| {
             unlike
@@ -297,16 +302,19 @@ pub(crate) fn misses_are_comparable<'a>(
 }
 
 /// Whether every member of both sets has the shape of the first one of `right`, so that
-/// any two of them can be compared.
+/// any two of them can be compared. A member of another kind is often the last one, so
+/// those are read first.
 fn have_one_shape(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
     right.first().is_some_and(|first| {
-        let mut members = right.iter().chain(left);
+        let lasts = left.last().into_iter().chain(right.last());
+        let mut members = lasts.chain(right).chain(left);
         members.all(|member| has_shape_of(member, first))
     })
 }
 
 /// Whether `value` is built as `shape` is, down to atoms of the same kinds. The members of
-/// a set all have the shape of its first one, which an empty set does not have.
+/// a set all have the shape of its first one, which an empty set does not have. Sets of more
+/// than a few members are not read.
 fn has_shape_of(value: &Value, shape: &Value) -> bool {
     match (value, shape) {
         (Value::Int(_), Value::Int(_))
@@ -329,9 +337,12 @@ fn has_shape_of(value: &Value, shape: &Value) -> bool {
                         name == shape_name && has_shape_of(part, shape)
                     })
         }
-        (Value::Set(members), Value::Set(shapes)) => shapes
-            .first()
-            .is_some_and(|shape| members.iter().all(|member| has_shape_of(member, shape))),
+        (Value::Set(members), Value::Set(shapes)) => {
+            members.len() <= FEW_MEMBERS
+                && shapes
+                    .first()
+                    .is_some_and(|shape| members.iter().all(|member| has_shape_of(member, shape)))
+        }
         _ => false,
     }
 }
