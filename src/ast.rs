@@ -904,7 +904,8 @@ pub enum WrittenConjunct {
     /// As a name: of a definition, a constant or an instance's operator, or `TRUE` or
     /// `FALSE`.
     Name(Arc<str>),
-    /// As a conjunction of its own with a name in it.
+    /// As a conjunction of its own with a name in it, or without any conjunct when these
+    /// cannot be told from its layout.
     Conjunction(Vec<WrittenConjunct>),
     Other,
 }

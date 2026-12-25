@@ -763,8 +763,7 @@ impl Parser {
     /// conjunction with such a name in it. TLC names a conjunct of a
     /// `SPECIFICATION` so, and the parser inlines the definitions those names
     /// stand for. A body that is no conjunction is its one conjunct. `None` when
-    /// the conjuncts cannot be told from the tokens: a bulleted list with a token
-    /// left of its bullets, or continued by `\land` at their column and then `/\`
+    /// the conjuncts cannot be told from the tokens: a bulleted list continued by `\land` at their column and then `/\`
     /// right of it, or `/\` outside brackets next to a looser operator.
     fn written_conjunct_names(&self, start: usize, end: usize) -> Option<Vec<WrittenConjunct>> {
         let closing = self.closing_brackets(start, end)?;
@@ -780,7 +779,13 @@ impl Parser {
     ) -> Option<Vec<WrittenConjunct>> {
         let (start, end) = self.within_parens(start, end, brackets);
         let column = |index: usize| self.column_of(self.tokens[index].span.start);
-        let bullet = (self.tokens.get(start)?.value == Token::And).then(|| column(start));
+        let is_whole_list = || {
+            let after = self.list_end(start, end);
+            after == end
+                || self.tokens[after].value == Token::Land && column(after) == column(start)
+        };
+        let bullet =
+            (self.tokens.get(start)?.value == Token::And && is_whole_list()).then(|| column(start));
         let mut separators = Vec::new();
         let mut loose = false;
         let mut continued = false;
@@ -788,7 +793,7 @@ impl Parser {
         while next < end {
             let index = next;
             next = brackets.closing(index).unwrap_or(index) + 1;
-            if bullet.is_none() && index > start && self.starts_list(index) {
+            if bullet.is_none() && self.starts_list(start, index) {
                 next = self.list_end(index, end);
                 continue;
             }
@@ -851,14 +856,25 @@ impl Parser {
             .collect()
     }
 
-    /// Whether the `/\` at `index` is the first bullet of a list, since an operator that
-    /// wants an operand is before it.
-    fn starts_list(&self, index: usize) -> bool {
-        self.tokens[index].value == Token::And
-            && matches!(
-                self.tokens[index - 1].value,
-                Token::And | Token::Land | Token::Not | Token::Always | Token::Eventually
-            )
+    /// Whether the `/\` or `\/` at `index` is the first bullet of a list in the expression
+    /// that begins at `start`: nothing, or an operator that wants an operand, is before it.
+    fn starts_list(&self, start: usize, index: usize) -> bool {
+        matches!(self.tokens[index].value, Token::And | Token::Or)
+            && (index == start
+                || matches!(
+                    self.tokens[index - 1].value,
+                    Token::And
+                        | Token::Land
+                        | Token::Or
+                        | Token::Lor
+                        | Token::Implies
+                        | Token::Equiv
+                        | Token::Eq
+                        | Token::Not
+                        | Token::Always
+                        | Token::Eventually
+                        | Token::Enabled
+                ))
     }
 
     /// The conjunct held by the tokens from `start` to `end`, which is no name.
@@ -867,7 +883,8 @@ impl Parser {
             Some(names) if names.iter().any(|name| *name != WrittenConjunct::Other) => {
                 WrittenConjunct::Conjunction(names)
             }
-            _ => WrittenConjunct::Other,
+            Some(_) => WrittenConjunct::Other,
+            None => WrittenConjunct::Conjunction(Vec::new()),
         }
     }
 
