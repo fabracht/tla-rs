@@ -217,7 +217,8 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         }
         Expr::TLCGet(e) => format!("TLCGet({})", format_expr_brief(e)),
         Expr::CustomOp(name, l, r) => {
-            let symbol = name.strip_prefix('\\').unwrap_or(name);
+            let written = crate::substitution::name_without_forward(name);
+            let symbol = written.strip_prefix('\\').unwrap_or(written);
             format!(
                 "{} {} {}",
                 grouped(l, Binding::Operator),
@@ -1754,7 +1755,7 @@ pub(crate) fn calls_itself(name: &Arc<str>, body: &Expr, defs: &Definitions) -> 
     refers_through_named_definitions(
         body,
         defs,
-        &|e| matches!(e, Expr::FnCall(callee, _) if callee == name),
+        &|e| matches!(e, Expr::FnCall(callee, _) | Expr::CustomOp(callee, ..) if callee == name),
     )
 }
 

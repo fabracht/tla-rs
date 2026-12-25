@@ -638,10 +638,12 @@ fn test_should_pass_user_infix_ops() {
 
 #[test]
 fn test_should_pass_recursive_infix() {
-    let path = Path::new("test_cases/should_pass/recursive_infix.tla");
-    match check_spec_file_allow_deadlock(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
-        other => panic!("recursive_infix.tla should pass with 4 states, got: {other:?}"),
+    for name in ["recursive_infix", "recursive_infix_action"] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        match check_spec_file_allow_deadlock(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4, "{name}"),
+            other => panic!("{name} should pass with 4 states, got: {other:?}"),
+        }
     }
 }
 
