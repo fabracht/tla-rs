@@ -1144,7 +1144,8 @@ impl Parser {
         }
     }
 
-    fn infix_param(&self) -> Option<Arc<str>> {
+    /// The symbol of `_ \op _` at the current token.
+    pub(super) fn infix_param(&self) -> Option<Arc<str>> {
         let symbol = Self::infix_op_name(self.peek_n(1))?;
         (*self.peek() == Token::Underscore && *self.peek_n(2) == Token::Underscore)
             .then_some(symbol)

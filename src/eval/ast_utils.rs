@@ -2619,7 +2619,8 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
                 || (v != name && refers_to_name(b, name, counts_calls))
         }
         Expr::CustomOp(operator, l, r) => {
-            (counts_calls && operator == name)
+            let is_key = || name.strip_prefix('\\') == Some(&**operator);
+            (counts_calls && (operator == name || is_key()))
                 || refers_to_name(l, name, counts_calls)
                 || refers_to_name(r, name, counts_calls)
         }
