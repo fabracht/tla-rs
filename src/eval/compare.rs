@@ -1212,7 +1212,8 @@ mod tests {
                     .cloned()
                     .collect();
                 let set = Arc::new(members);
-                let added = Arc::new(BTreeSet::from([pool[below(pool.len())].clone()]));
+                let more = (0..1 + below(8)).map(|_| pool[below(pool.len())].clone());
+                let added: Arc<BTreeSet<Value>> = Arc::new(more.collect());
                 let queries: Vec<&Value> = (0..4).map(|_| &pool[below(pool.len())]).collect();
                 let mut agrees = |set: &Arc<BTreeSet<Value>>| {
                     for value in queries.iter().filter(|value| !set.contains(value)) {

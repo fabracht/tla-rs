@@ -678,15 +678,14 @@ fn is_tuple_of(value: &Value, pattern: &TuplePattern) -> bool {
     }
 }
 
-/// `left \cup right`, with what is known about the larger set carried over when the
-/// other adds few members.
+/// `left \cup right`, with what is known about the larger set carried over.
 pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
     let (larger, added) = if left.len() < right.len() {
         (&right, &left)
     } else {
         (&left, &right)
     };
-    let facts = (larger.len() > FEW_MEMBERS && added.len() <= FEW_MEMBERS)
+    let facts = (larger.len() > FEW_MEMBERS)
         .then(|| known(larger))
         .flatten()
         .map(|facts| facts.with(added));
@@ -699,10 +698,11 @@ pub(crate) fn union(left: Arc<Members>, right: Arc<Members>) -> Value {
     Value::Set(union)
 }
 
-/// `part`, some of the members of `whole`, with what is known about all of them.
+/// `part`, some of the members of `whole`, with what is known about all of them. Atoms
+/// of one kind need no facts.
 pub(crate) fn subset(whole: &Arc<Members>, part: Members) -> Value {
     let part = Arc::new(part);
-    if part.len() > FEW_MEMBERS {
+    if part.len() > FEW_MEMBERS && only_kind(&part).is_none() {
         let facts = known(whole).unwrap_or_default();
         let largest = facts.larger_set(&part).unwrap_or_else(|| whole.clone());
         let facts = Facts {
@@ -745,6 +745,36 @@ impl Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pairs(numbers: std::ops::Range<i64>) -> Arc<Members> {
+        let pair = |n| Value::tuple(vec![Value::Int(n), Value::Int(0)]);
+        Arc::new(numbers.map(pair).collect())
+    }
+
+    fn members(set: Value) -> Arc<Members> {
+        match set {
+            Value::Set(set) => set,
+            other => panic!("not a set: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_union_that_adds_many_members_keeps_the_summary() {
+        let set = pairs(0..100);
+        assert!(all_differ(&set));
+        let grown = members(union(set, pairs(50..150)));
+        assert_eq!(grown.len(), 150);
+        assert!(known(&grown).is_some_and(|facts| facts.summary.is_some()));
+    }
+
+    #[test]
+    fn nothing_is_kept_about_a_subset_of_atoms_of_one_kind() {
+        let numbers = Arc::new((0..100).map(Value::Int).collect::<Members>());
+        let fewer = members(subset(&numbers, (0..99).map(Value::Int).collect()));
+        assert!(known(&fewer).is_none());
+        let fewer = members(subset(&pairs(0..100), pairs(0..99).as_ref().clone()));
+        assert!(known(&fewer).is_some());
+    }
 
     #[test]
     fn a_set_that_shrank_many_times_is_asked_about_without_deep_recursion() {
