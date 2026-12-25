@@ -73,7 +73,7 @@ impl Part {
 pub struct IntegerSet {
     negatives: Part,
     naturals: Part,
-    others: BTreeSet<Value>,
+    others: Arc<BTreeSet<Value>>,
 }
 
 impl IntegerSet {
@@ -82,7 +82,7 @@ impl IntegerSet {
         let whole = |negatives, naturals| IntegerSet {
             negatives,
             naturals,
-            others: BTreeSet::new(),
+            others: Arc::default(),
         };
         match value {
             Value::IntSet(IntDomain::Nat) => Some(whole(Part::none(), Part::all())),
@@ -103,11 +103,13 @@ impl IntegerSet {
                 Some(IntegerSet {
                     negatives: integers(true),
                     naturals: integers(false),
-                    others: elements
-                        .iter()
-                        .filter(|element| !matches!(element, Value::Int(_)))
-                        .cloned()
-                        .collect(),
+                    others: Arc::new(
+                        elements
+                            .iter()
+                            .filter(|element| !matches!(element, Value::Int(_)))
+                            .cloned()
+                            .collect(),
+                    ),
                 })
             }
             _ => None,
@@ -123,7 +125,7 @@ impl IntegerSet {
                     .iter()
                     .chain(naturals)
                     .map(|n| Value::Int(*n))
-                    .chain(self.others)
+                    .chain(self.others.iter().cloned())
                     .collect(),
             );
         }
@@ -142,7 +144,7 @@ impl IntegerSet {
         IntegerSet {
             negatives: parts(&self.negatives, &other.negatives),
             naturals: parts(&self.naturals, &other.naturals),
-            others: others(&self.others, &other.others),
+            others: Arc::new(others(&self.others, &other.others)),
         }
     }
 
@@ -172,7 +174,7 @@ impl IntegerSet {
     }
 
     /// The members that are not integers.
-    pub fn others(&self) -> &BTreeSet<Value> {
+    pub fn others(&self) -> &Arc<BTreeSet<Value>> {
         &self.others
     }
 
@@ -181,7 +183,7 @@ impl IntegerSet {
         IntegerSet {
             negatives: self.negatives.clone(),
             naturals: self.naturals.clone(),
-            others,
+            others: Arc::new(others),
         }
     }
 
@@ -232,7 +234,7 @@ impl IntegerSet {
         let base = IntegerSet {
             negatives,
             naturals,
-            others: BTreeSet::new(),
+            others: Arc::default(),
         };
         Some(
             base.difference(&IntegerSet::of(&missing)?)
@@ -248,7 +250,7 @@ impl IntegerSet {
             _ => "Nat",
         };
         let mut missing = BTreeSet::new();
-        let mut added = self.others.clone();
+        let mut added = BTreeSet::clone(&self.others);
         for part in [&self.negatives, &self.naturals] {
             let (listed, integers) = match part {
                 Part::Only(members) => (&mut added, members),
