@@ -99,6 +99,9 @@ fn a_false_constant_conjunct_of_the_specification_is_an_error() {
         ("Listed", "ConstantFalse"),
         ("OfInstance", "OtherModule!Exceeded"),
         ("BeforeFairness", "ConstantFalse"),
+        ("UnderLabel", "ConstantFalse"),
+        ("ThenList", "ConstantFalse"),
+        ("InList", "ConstantFalse"),
     ] {
         for engine in ["walker", "inference"] {
             let name = format!("{spec}_{engine}");
@@ -122,6 +125,9 @@ fn a_conjunct_the_cfg_replaces_is_reported_when_it_is_a_name_or_a_value() {
     for (replacement, reported) in [
         ("Holds = FALSE", Some("Holds")),
         ("Holds <- AlsoFalse", Some("FALSE")),
+        ("Holds <- Conjoined", Some("ConstantFalse")),
+        ("Holds <- WithVariable", None),
+        ("Holds <- Valued Valued = FALSE", Some("Holds")),
         ("Holds <- ConstantFalse", None),
         ("Holds = TRUE", None),
     ] {
@@ -147,6 +153,7 @@ fn a_replaced_constant_is_reported_in_a_module_without_variables() {
     for (replacement, status) in [
         ("False", Some(151)),
         ("NamesFalse", Some(151)),
+        ("Both", Some(151)),
         ("Exceeds", Some(0)),
     ] {
         let name = format!("empty_init_constant_{replacement}.cfg");

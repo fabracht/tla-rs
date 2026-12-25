@@ -788,6 +788,10 @@ impl Parser {
         while next < end {
             let index = next;
             next = brackets.closing(index).unwrap_or(index) + 1;
+            if bullet.is_none() && index > start && self.starts_list(index) {
+                next = self.list_end(index, end);
+                continue;
+            }
             match (&self.tokens[index].value, bullet) {
                 (Token::And | Token::Land, Some(bullet)) if column(index) == bullet => {
                     continued |= self.tokens[index].value == Token::Land;
@@ -845,6 +849,16 @@ impl Parser {
                 }
             })
             .collect()
+    }
+
+    /// Whether the `/\` at `index` is the first bullet of a list, since an operator that
+    /// wants an operand is before it.
+    fn starts_list(&self, index: usize) -> bool {
+        self.tokens[index].value == Token::And
+            && matches!(
+                self.tokens[index - 1].value,
+                Token::And | Token::Land | Token::Not | Token::Always | Token::Eventually
+            )
     }
 
     /// The conjunct held by the tokens from `start` to `end`, which is no name.

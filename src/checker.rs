@@ -13,9 +13,7 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{
-    AsFunction, Env, Expr, SafetyProperty, Spec, State, Transition, Value, WrittenConjunct,
-};
+use crate::ast::{AsFunction, Env, Expr, SafetyProperty, Spec, State, Transition, Value};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
     eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
@@ -491,47 +489,13 @@ pub(crate) fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
     }
 }
 
-/// The name TLC reports the conjunct `name` of a `SPECIFICATION` by: where the cfg
-/// replaces it by a definition that is itself a name, `TRUE` or `FALSE`, what that
-/// definition is written as, and `name` itself where it gives it a value. `None` when the definition is written otherwise, which TLC
-/// evaluates in the search.
-fn name_in_error(name: Arc<str>, spec: &Spec) -> Option<Arc<str>> {
-    let replacement = |name: &Arc<str>| {
-        let constant = spec
-            .constant_substitutions
-            .iter()
-            .find(|(replaced, _)| replaced == name)
-            .map(|(_, definition)| definition);
-        constant.or_else(|| {
-            let replaced = spec.operator_overrides.get(name)?;
-            let for_root = replaced.iter().find(|replaced| replaced.names_for_root)?;
-            Some(&for_root.target)
-        })
-    };
-    let is_literal = |(_, body): &(Vec<Arc<str>>, Arc<Expr>)| matches!(body.as_ref(), Expr::Lit(_));
-    let mut reported = name;
-    for _ in 0..=spec.definitions.len() {
-        let Some(definition) = replacement(&reported) else {
-            return Some(reported);
-        };
-        match spec.written_conjuncts.get(definition).map(Vec::as_slice) {
-            Some([WrittenConjunct::Name(written)]) => reported = written.clone(),
-            _ if spec.definitions.get(definition).is_some_and(is_literal) => return Some(reported),
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// The initial predicate of `spec` once TLC has read its `SPECIFICATION`: a
-/// conjunct that reads no variable, written as a name (of a definition or
-/// a constant) or as `TRUE` or `FALSE` (`Spec::specification_init`) is
-/// evaluated as a constant and dropped when TRUE (FALSE makes the spec
-/// trivially false, another value is not a spec); a conjunct that fails to
-/// evaluate, one that reads what the search leaves behind (`TLCGet`), one that the cfg
-/// replaces by an expression ([`name_in_error`]), and every other one is kept for the
-/// search. `None`
-/// when no conjunct is kept: the run then has no initial state.
+/// The initial predicate of `spec` once TLC has read its `SPECIFICATION`: a conjunct
+/// that reads no variable and is written as a name (of a definition or a constant) or as
+/// `TRUE` or `FALSE` (`Spec::specification_init`) is evaluated as a constant and dropped
+/// when TRUE (FALSE makes the spec trivially false, another value is not a spec). A
+/// conjunct that fails to evaluate, one that reads what the search leaves behind
+/// (`TLCGet`) and every other one is kept for the search. `None` when no conjunct is
+/// kept: the run then has no initial state.
 fn init_without_constants(
     spec: &Spec,
     domains: &Env,
@@ -548,8 +512,7 @@ fn init_without_constants(
     for (name, conjunct) in conjuncts {
         let is_constant = !reads_variables(conjunct, &spec.vars, defs)
             && !crate::eval::uses_search_data(conjunct, defs);
-        let constant = name.filter(|_| is_constant);
-        let Some(name) = constant.and_then(|name| name_in_error(name, spec)) else {
+        let Some(name) = name.filter(|_| is_constant) else {
             kept.push(conjunct.clone());
             continue;
         };
