@@ -210,7 +210,7 @@ fn primed_argument_read_by_enabled(
 /// `body` evaluated with `params` replaced by `args` as expressions rather than
 /// bound to their values: for an argument that is an operator, or that refers to a
 /// primed variable without a value yet. One that uses an instance a `LET` declares is given
-/// as its value ([`value_of_let_instance`]).
+/// as its value ([`super::walk::arguments_of_call`]).
 fn eval_substituted(
     body: &Expr,
     params: &[Arc<str>],
@@ -218,14 +218,8 @@ fn eval_substituted(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let subs: Vec<(Arc<str>, Expr)> = params
-        .iter()
-        .zip(args)
-        .map(|(param, arg)| {
-            let value = value_of_let_instance(arg, env, defs);
-            (param.clone(), value.unwrap_or_else(|| arg.clone()))
-        })
-        .collect();
+    let args = super::walk::arguments_of_call(params, body, args, env, (defs, defs));
+    let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args.iter().cloned()).collect();
     eval(&crate::substitution::applied(body, &subs), env, defs)
 }
 
@@ -268,7 +262,7 @@ pub(crate) fn let_substituted<T>(
     evaluate: impl FnOnce(&Expr, &mut Env) -> T,
 ) -> T {
     let subs = [(name.clone(), binding.clone())];
-    let (body, read) = crate::substitution::called(body, &subs);
+    let (body, read) = crate::substitution::called(body, &subs, &|_| false);
     let mut bound = Vec::new();
     for (name, binding) in read {
         if let Ok(value) = eval(&binding, env, defs) {
@@ -2549,6 +2543,11 @@ fn let_value(
         }
         result
     } else {
+        if let Some(operator) =
+            super::ast_utils::operator_read_by_instance(var, binding, body, env, defs)
+        {
+            return let_value(var, &operator, body, env, defs);
+        }
         if super::ast_utils::is_operator_reference(binding, env, defs)
             || primed_binding_read_by_enabled(var, binding, body, defs)
             || super::ast_utils::let_reaches_primed(var, binding, body, defs)

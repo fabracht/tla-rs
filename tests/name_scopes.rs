@@ -757,3 +757,153 @@ fn a_call_inside_another_leaves_what_the_instance_of_the_outer_one_reads() {
         4,
     );
 }
+
+const SUM: (&str, &str) = (
+    "PlusConstant",
+    "EXTENDS Naturals\nCONSTANT c\nVal(p) == p + c",
+);
+
+/// The `WITH` expression of `M` calls the operator that `g` takes, also when another module
+/// has an operator of that name (TLC: 7).
+#[test]
+fn a_let_instance_calls_the_operator_parameter_it_reads() {
+    assert_value(
+        "ReadsOperatorOfModule",
+        "k(n) == 100\nLOCAL INSTANCE CallsWithOperator\n\
+         V == g(LAMBDA n : n + x, 5)\nNext == x = 0 /\\ x' = V\nInv == x \\in {0, 7}",
+        &[
+            SUM,
+            (
+                "CallsWithOperator",
+                "EXTENDS Naturals\nAa(p, f(_)) == f(p)\n\
+                 g(k(_), y) == LET M == INSTANCE PlusConstant WITH c <- Aa(2, k) IN M!Val(y)",
+            ),
+        ],
+        2,
+    );
+}
+
+/// The same for a parameter called in the `WITH` expression itself, given the name of an
+/// operator (TLC: 9).
+#[test]
+fn a_let_instance_calls_a_named_operator_argument() {
+    assert_value(
+        "ReadsNamedOperator",
+        "G(q(_)) == LET M == INSTANCE PlusConstant WITH c <- q(4) IN M!Val(1)\n\
+         Dbl(n) == 2 * n\nV == G(Dbl)\nNext == x = 0 /\\ x' = V\nInv == x \\in {0, 9}",
+        &[SUM],
+        2,
+    );
+}
+
+/// The same for an operator of an instance (TLC: 4).
+#[test]
+fn a_let_instance_calls_an_operator_argument_of_an_instance() {
+    assert_value(
+        "ReadsInstanceOperator",
+        "I == INSTANCE TwiceAndOne\n\
+         H(g(_)) == LET M == INSTANCE PlusConstant WITH c <- g(x) IN M!Val(3)\n\
+         V == H(I!Tw)\nNext == x = 0 /\\ x' = V\nInv == x \\in {0, 4}",
+        &[SUM, ("TwiceAndOne", "EXTENDS Naturals\nTw(n) == 2 * n + 1")],
+        2,
+    );
+}
+
+/// The `p` in the `WITH` expression of `N` is the parameter of the instance `M`, not that of
+/// the operator `Val` which reads the constant (TLC: 11).
+#[test]
+fn a_nested_instance_reads_the_parameter_of_the_instance_around_it() {
+    assert_value(
+        "ReadsInstanceParameter",
+        "G(q) == LET M(p) == INSTANCE PlusConstant WITH\n\
+                   c <- LET N == INSTANCE PlusConstant WITH c <- p IN N!Val(q)\n\
+                 IN M(10)!Val(1)\n\
+         V == G(x)\nNext == x = 0 /\\ x' = V\nInv == x \\in {0, 11}",
+        &[SUM],
+        2,
+    );
+}
+
+/// The function that `Pa` applies is evaluated with the operator that `Pa` takes (TLC: 89).
+#[test]
+fn a_function_body_calls_the_operator_that_a_let_instance_can_read() {
+    assert_value(
+        "FunctionCallsOperator",
+        "I == INSTANCE AppliesTwice WITH c <- 2\nAa(y) == y + 1\n\
+         V == I!Pb(1, Aa)\nNext == x = 0 /\\ x' = V\nInv == x \\in {0, 89}",
+        &[
+            SUM,
+            (
+                "AppliesTwice",
+                "EXTENDS Naturals\nCONSTANT c\n\
+                 Pa(f(_), p) ==\n\
+                   LET g == f(LET M(k) == INSTANCE PlusConstant WITH c <- k + p IN M(p)!Val(p))\n\
+                   IN f([q \\in 0..4 |-> g][c])\n\
+                 Pb(y, q(_)) == Pa(LAMBDA g : Pa(q, g), 3)",
+            ),
+        ],
+        2,
+    );
+}
+
+/// An argument that uses a `LET` instance is still primed where the operator called primes
+/// its parameter: directly, through a `LET` operator that binds it, or through an operator
+/// it is passed with (TLC: 4 states each).
+#[test]
+fn an_argument_that_uses_a_let_instance_can_be_primed() {
+    let argument = "(LET M == INSTANCE PlusConstant WITH c <- x IN M!Val(x))";
+    let calls = [
+        ("PrimedByInstance", format!("I!Chk({argument})")),
+        (
+            "PrimedByLetOperator",
+            format!("LET F(p) == p >= 0 /\\ I!Chk(p) IN F({argument})"),
+        ),
+        (
+            "PrimedByOperatorArgument",
+            format!("I!Twice(LAMBDA p : I!Chk(p), {argument})"),
+        ),
+        (
+            "PrimedAndRead",
+            format!(
+                "LET y == {argument} IN I!Chk(y) /\\ \
+                 (LET N == INSTANCE PlusConstant WITH c <- y IN N!Val(0)) = x + x"
+            ),
+        ),
+    ];
+    for (name, call) in calls {
+        assert_states(
+            name,
+            &format!(
+                "EXTENDS Naturals\nVARIABLE x\nI == INSTANCE PrimesParameter\nInit == x = 0\n\
+                 Next == x < 3 /\\ x' = x + 1 /\\ {call}"
+            ),
+            &[
+                SUM,
+                (
+                    "PrimesParameter",
+                    "EXTENDS Naturals\nChk(v) == v' = v + 2\nTwice(f(_), w) == f(w) /\\ f(w)",
+                ),
+            ],
+            BEHAVIOR,
+            4,
+        );
+    }
+}
+
+/// Calls inside one another do not double the text of the `LAMBDA`s they take, which 40 of
+/// them would never finish (TLC: 43).
+#[test]
+fn nested_operator_arguments_are_not_copied() {
+    let nested = (0..40).fold("LAMBDA g : g".to_string(), |inner, level| {
+        format!("LAMBDA g{level} : Pa({inner}, g{level})")
+    });
+    assert_value(
+        "NestedOperators",
+        &format!(
+            "Pa(f(_), p) == f(LET M == INSTANCE PlusConstant WITH c <- 1 IN M!Val(p))\n\
+             V == Pa({nested}, 2)\nNext == x = 0 /\\ x' = V\nInv == x \\in {{0, 43}}"
+        ),
+        &[SUM],
+        2,
+    );
+}

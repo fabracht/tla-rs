@@ -537,6 +537,46 @@ pub(crate) fn is_operator_reference(
     }
 }
 
+/// `binding`, when it is an operator with parameters bound to `name` that an instance a `LET`
+/// of `body` declares can read, as the binding of a `LET` operator `name(...)`: such an
+/// instance calls it by its name, and an operator put in place of the name in `body` does not
+/// reach it.
+pub(crate) fn operator_read_by_instance(
+    name: &str,
+    binding: &Expr,
+    body: &Expr,
+    env: &crate::ast::Env,
+    defs: &Definitions,
+) -> Option<Expr> {
+    if !crate::substitution::is_read_by_instance(name, body)
+        || !is_operator_reference(binding, env, defs)
+    {
+        return None;
+    }
+    let arity = match binding {
+        Expr::Var(operator) => defs.get(operator)?.0.len(),
+        Expr::QualifiedCall(instance, op, _) => instance_operator(instance, op)?.1.0.len(),
+        _ => 0,
+    };
+    let params: Vec<Arc<str>> = (0..arity)
+        .map(|index| format!("arg${index}").into())
+        .collect();
+    let args = params.iter().cloned().map(Expr::Var).collect();
+    let call = match binding {
+        Expr::Lambda(..) => return Some(crate::substitution::let_binding(binding)),
+        _ if params.is_empty() => return None,
+        Expr::Var(operator) => Expr::FnCall(operator.clone(), args),
+        Expr::QualifiedCall(instance, op, _) => {
+            Expr::QualifiedCall(instance.clone(), op.clone(), args)
+        }
+        _ => return None,
+    };
+    Some(crate::substitution::let_binding(&Expr::Lambda(
+        params,
+        Box::new(call),
+    )))
+}
+
 /// Whether an argument of a qualified call `I!Op(args)` is an operator, which
 /// the callee applies and which is put in place of its parameter: a `LAMBDA`, the
 /// name of an operator with parameters that no value in `env` shadows, or an

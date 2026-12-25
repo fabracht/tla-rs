@@ -542,11 +542,6 @@ fn eval_with_memo_inner(
             if matches!(binding.as_ref(), Expr::FnDef(..)) {
                 return eval(expr, env, defs);
             }
-            if super::ast_utils::is_operator_reference(binding, env, defs) {
-                return super::core::let_substituted(var, binding, body, env, defs, |body, env| {
-                    eval_with_memo(body, env, defs, function)
-                });
-            }
             if crate::substitution::is_read_by_instance(var, body) {
                 return eval(expr, env, defs);
             }

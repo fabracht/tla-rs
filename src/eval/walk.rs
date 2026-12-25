@@ -599,11 +599,25 @@ fn walk_inner(
                 run.local_operators.pop();
                 return walked;
             }
+            if let Some(operator) =
+                super::ast_utils::operator_read_by_instance(name, binding, body, env, ctx.defs)
+            {
+                let bound = Expr::Let(name.clone(), Box::new(operator), body.clone());
+                return walk(&bound, cont, env, ctx, run);
+            }
             if is_read_by_instance(name, body)
                 && !super::ast_utils::is_operator_reference(binding, env, ctx.defs)
                 && let Ok(value) = eval(binding, env, ctx.defs)
             {
-                return walk_with_value(name, value, body, cont, env, ctx, run);
+                if !super::ast_utils::let_reaches_primed(name, binding, body, ctx.defs) {
+                    return walk_with_value(name, value, body, cont, env, ctx, run);
+                }
+                let subs = [(name.clone(), (**binding).clone())];
+                let (body, read) = crate::substitution::called(body, &subs, &|_| false);
+                return match read.first() {
+                    Some((name, _)) => walk_with_value(name, value, &body, cont, env, ctx, run),
+                    None => walk(&body, cont, env, ctx, run),
+                };
             }
             let bound = substitute_expr(body, &[(name.clone(), (**binding).clone())]);
             walk(&bound, cont, env, ctx, run)
@@ -1327,8 +1341,9 @@ fn arguments_of_recursion<'a>(
 }
 
 /// `args` of a call, each that uses an instance a `LET` declares replaced by its value
-/// ([`value_of_let_instance`]) unless `body` primes its parameter. The arguments are read
-/// with the first definitions and `body` with the second.
+/// ([`value_of_let_instance`]) unless `body`, or an operator among `args` that it passes the
+/// parameter to, primes its parameter. The arguments are read with the first definitions and
+/// `body` with the second.
 pub(super) fn arguments_of_call<'a>(
     params: &[Arc<str>],
     body: &Expr,
@@ -1339,9 +1354,20 @@ pub(super) fn arguments_of_call<'a>(
     if !args.iter().any(uses_let_instance) {
         return Cow::Borrowed(args);
     }
+    let is_operator = |arg: &&Expr| super::ast_utils::is_operator_reference(arg, env, defs);
+    let operators: Vec<(Arc<str>, Expr)> = params
+        .iter()
+        .zip(args)
+        .filter(|(_, arg)| is_operator(arg))
+        .map(|(param, arg)| (param.clone(), arg.clone()))
+        .collect();
+    let body = match operators.is_empty() {
+        true => Cow::Borrowed(body),
+        false => Cow::Owned(substitute_expr(body, &operators)),
+    };
     let valued = args.iter().zip(params).map(|(arg, param)| {
         let is_primed =
-            || super::ast_utils::reaches_primed(body, std::slice::from_ref(param), body_defs);
+            || super::ast_utils::reaches_primed(&body, std::slice::from_ref(param), body_defs);
         value_of_let_instance(arg, env, defs)
             .filter(|_| !is_primed())
             .unwrap_or_else(|| arg.clone())

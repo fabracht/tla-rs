@@ -514,6 +514,14 @@ fn collect_candidates_impl<T: CandidateTarget>(
         }
 
         Expr::Let(bound, binding, body)
+            if let Some(operator) =
+                super::ast_utils::operator_read_by_instance(bound, binding, body, env, defs) =>
+        {
+            let named = Expr::Let(bound.clone(), Box::new(operator), body.clone());
+            collect_candidates_impl(&named, env, defs, target, expanding, reached)?;
+        }
+
+        Expr::Let(bound, binding, body)
             if contains_prime_ref(binding, defs)
                 || super::ast_utils::is_operator_reference(binding, env, defs)
                 || super::ast_utils::let_reaches_primed(bound, binding, body, defs) =>

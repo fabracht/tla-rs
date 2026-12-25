@@ -267,31 +267,42 @@ const CALL_LEVELS: usize = 1 << 31;
 /// or a `LET` body brings here have smaller numbers.
 ///
 /// The parameters that `body` reads through an instance a `LET` declares are given a name of
-/// their own too, bound to their arguments by the `LET`s around the result.
+/// their own too, bound to their arguments by the `LET`s around the result. So are those
+/// that [`is_only_bound`] holds for, which are not replaced in the text.
 pub(crate) fn applied(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
-    let (called, read) = called(body, subs);
+    let (called, read) = called(body, subs, &|entry| is_only_bound(entry, body));
     read.into_iter().rev().fold(called, |inner, (name, value)| {
         Expr::Let(name, Box::new(value), Box::new(inner))
     })
 }
 
-/// [`applied`] without the `LET`s, and what they bind.
-pub(crate) fn called(body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Expr, Vec<(Arc<str>, Expr)>) {
+/// [`applied`] without the `LET`s, and what they bind; `is_only_bound` tells which parameters
+/// are not replaced in the text.
+pub(crate) fn called(
+    body: &Expr,
+    subs: &[(Arc<str>, Expr)],
+    is_only_bound: &dyn Fn(&(Arc<str>, Expr)) -> bool,
+) -> (Expr, Vec<(Arc<str>, Expr)>) {
     let level = subs
         .iter()
         .map(|(_, argument)| crate::eval::highest_level_inside(argument))
         .fold(crate::eval::highest_level_inside(body), usize::max)
         .max(CALL_LEVELS);
     let is_read = |(param, _): &(Arc<str>, Expr)| is_read_by_instance(param, body);
-    if names_instance(body) || !subs.iter().any(is_read) {
+    if names_instance(body)
+        || !subs
+            .iter()
+            .any(|entry| is_read(entry) || is_only_bound(entry))
+    {
         return (with_distinct_binders(&[], body, subs, level).1, Vec::new());
     }
     let read: Vec<(Arc<str>, Arc<str>, Expr)> = subs
         .iter()
-        .filter(|(param, argument)| {
-            !matches!(argument, Expr::Var(_))
-                && is_read_by_instance(param, body)
-                && crate::eval::let_instance_reads(body, param)
+        .filter(|entry| {
+            !matches!(entry.1, Expr::Var(_))
+                && is_read(entry)
+                && crate::eval::let_instance_reads(body, &entry.0)
+                || is_only_bound(entry)
         })
         .enumerate()
         .map(|(index, (param, argument))| {
@@ -310,6 +321,7 @@ pub(crate) fn called(body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Expr, Vec<(Arc<
     };
     let subs: Vec<(Arc<str>, Expr)> = subs
         .iter()
+        .filter(|entry| !is_only_bound(entry))
         .map(
             |(param, argument)| match read.iter().find(|(read, ..)| read == param) {
                 Some((_, new, _)) => (new.clone(), argument.clone()),
@@ -323,6 +335,45 @@ pub(crate) fn called(body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Expr, Vec<(Arc<
         .into_iter()
         .map(|(_, new, value)| (new, let_binding(&value)));
     (called, bound.collect())
+}
+
+/// Whether the argument of `body` for a parameter is bound by a `LET` and not put in the text
+/// too: a `LAMBDA` that an instance a `LET` declares reads, whose text calls inside one
+/// another would double each time, or one that [`is_costly_to_copy`].
+fn is_only_bound(entry: &(Arc<str>, Expr), body: &Expr) -> bool {
+    let (param, argument) = entry;
+    matches!(argument, Expr::Lambda(..)) && crate::eval::let_instance_reads(body, param)
+        || is_costly_to_copy(entry, body)
+}
+
+/// Whether the argument of `body` for a parameter is to be bound by a `LET` only: it uses an
+/// instance a `LET` declares, which takes a search of the instances to evaluate, and `body`
+/// can evaluate the parameter more than once. Calls inside one another would each repeat
+/// those inside them otherwise.
+fn is_costly_to_copy((param, argument): &(Arc<str>, Expr), body: &Expr) -> bool {
+    let is_value = !matches!(argument, Expr::Var(_) | Expr::Lambda(..) | Expr::Lit(_));
+    is_value
+        && uses_let_instance(argument)
+        && !matches!(argument, Expr::QualifiedCall(_, _, args) if args.is_empty())
+        && can_repeat(param, body)
+        && !crate::eval::primes_parameter(
+            body,
+            std::slice::from_ref(param),
+            &crate::eval::Definitions::new(),
+        )
+}
+
+/// Whether `body` can evaluate `name` more than once: it has it twice, or a binder that may
+/// be around it.
+fn can_repeat(name: &Arc<str>, body: &Expr) -> bool {
+    let uses = std::cell::Cell::new(0);
+    crate::eval::visit_subexpressions(body, &|part| {
+        if matches!(part, Expr::Var(used) if used == name) {
+            uses.set(uses.get() + 1);
+        }
+        uses.get() > 1
+    });
+    uses.get() > 1 || uses.get() == 1 && !crate::eval::binder_names(body).is_empty()
 }
 
 /// What a `LET` binds a parameter to for `argument`: the operator that a `LAMBDA` stands for,
@@ -565,7 +616,12 @@ fn renamed_definitions(
 /// `L(x)` of `L(x)!Op`, is no value and gets no `LET`.
 fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     let is_read = |(param, _): &(Arc<str>, Expr)| is_read_by_instance(param, body);
-    if names_instance(body) || !subs.iter().any(is_read) {
+    let is_only_bound = |entry: &(Arc<str>, Expr)| is_only_bound(entry, body);
+    if names_instance(body)
+        || !subs
+            .iter()
+            .any(|entry| is_read(entry) || is_only_bound(entry))
+    {
         return substitute_expr(body, subs);
     }
     if NAMING.with(|cell| cell.borrow().is_run) {
@@ -591,6 +647,7 @@ fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     let arguments = subs.iter().filter(|entry| !is_bound(entry)).cloned();
     let arguments: Vec<(Arc<str>, Expr)> = bound
         .iter()
+        .filter(|(param, _, argument)| !is_only_bound(&(param.clone(), (*argument).clone())))
         .map(|(_, new, argument)| (new.clone(), (*argument).clone()))
         .chain(arguments)
         .collect();

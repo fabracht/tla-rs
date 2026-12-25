@@ -463,6 +463,8 @@ impl Parser {
                 bindings.push((param.clone(), crate::substitution::let_binding(arg)));
             }
             match operand {
+                Operand::Operator(Expr::Lambda(..))
+                    if crate::substitution::is_read_by_instance(param, body) => {}
                 Operand::Operator(operator) => {
                     substitutions.push((param.clone(), operator.clone()))
                 }
