@@ -59,7 +59,7 @@ impl CheckerStats {
         Self {
             distinct: 0,
             level: 0,
-            diameter: 0,
+            diameter: 1,
             queue: 0,
             duration: 0,
             generated: 0,
@@ -400,10 +400,8 @@ pub(crate) fn set_checks_deadlock(on: bool) {
     CHECKS_DEADLOCK.with(|c| c.set(on));
 }
 
-/// `TLCGet("config")`: the fields of TLC's record that do not depend on its
-/// installation or run (`install`, `seed` and `fingerprint` are left out), for
-/// tla-rs's single-worker breadth-first search.
-/// How many distinct initial states the search has found, for `TLCGet("stats")`.
+/// How many initial states the search has generated, equal ones and those outside the
+/// `CONSTRAINT` included, for `TLCGet("stats")`.
 pub fn set_initial_states(count: usize) {
     INITIAL_STATES.with(|c| c.set(count as i64));
 }
@@ -427,6 +425,9 @@ pub(super) fn tlc_stats_record(stats: &CheckerStats) -> Value {
     )
 }
 
+/// `TLCGet("config")`: the fields of TLC's record that do not depend on its
+/// installation or run (`install`, `seed` and `fingerprint` are left out), for
+/// tla-rs's single-worker breadth-first search.
 pub(crate) fn tlc_config_record() -> Value {
     Value::record(BTreeMap::from([
         (Arc::from("mode"), Value::Str(Arc::from("bfs"))),
@@ -490,6 +491,8 @@ pub fn set_random_seed(seed: u64) {
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
+    update_checker_stats(CheckerStats::new());
+    set_initial_states(0);
     crate::lazy_value::take_undecided();
 }
 

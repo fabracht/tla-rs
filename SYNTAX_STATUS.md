@@ -168,7 +168,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `Any` | Special constant where `v \in Any` for all v |
 | `TLCEval(v)` | Force eager evaluation (no-op in tla-rs) |
 
-**TLCGet String Keys:** `"distinct"`, `"level"`, `"diameter"`, `"queue"`, `"duration"`, `"generated"`, `"stats"`, a record of these but `"level"`, with `initial` (the distinct initial states) and `worker` (0), and `"config"`, a record with TLC's `mode` (`"bfs"`), `worker` (`1`) and `deadlock` (whether the run checks for deadlock); TLC's `install`, `seed` and `fingerprint` fields, which depend on its installation and run, are absent. Any other key, including `"stats"`, `"action"` and `"spec"`, which TLC supports, fails with `TLCGet: unknown key`. `TLCGet` in a temporal property is rejected before the search (`liveness_property_error`).
+**TLCGet String Keys:** `"distinct"`, `"level"`, `"diameter"`, `"queue"`, `"duration"`, `"generated"`, `"stats"`, a record of these but `"level"`, with `initial` (the initial states generated, equal ones included) and `worker` (0), and `"config"`, a record with TLC's `mode` (`"bfs"`), `worker` (`1`) and `deadlock` (whether the run checks for deadlock); TLC's `install`, `seed` and `fingerprint` fields, which depend on its installation and run, are absent. Any other key, including `"action"` and `"spec"`, which TLC supports, fails with `TLCGet: unknown key`. `TLCGet` in a temporal property is rejected before the search (`liveness_property_error`).
 
 ### Bags Operators
 | ASCII | Unicode | Description |

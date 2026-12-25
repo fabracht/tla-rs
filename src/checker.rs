@@ -1209,7 +1209,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
 
 /// The first `POSTCONDITION` that is a constant expression, which says nothing about
 /// the search: it reads no state variable, statistic or `TLCSet` register, writes no
-/// register, and has a value.
+/// register, and is TRUE or FALSE.
 fn constant_postcondition<'a>(
     spec: &Spec,
     config: &'a CheckerConfig,
@@ -1219,7 +1219,10 @@ fn constant_postcondition<'a>(
     config.postconditions.iter().find(|postcondition| {
         !crate::eval::reads_variables(&postcondition.expr, &spec.vars, defs)
             && !crate::eval::uses_search_data(&postcondition.expr, defs)
-            && eval(&postcondition.expr, &mut constants.clone(), defs).is_ok()
+            && matches!(
+                eval(&postcondition.expr, &mut constants.clone(), defs),
+                Ok(Value::Bool(_))
+            )
     })
 }
 
@@ -1236,7 +1239,7 @@ fn check_postconditions(
         update_checker_stats(EvalCheckerStats {
             distinct: stats.distinct_states as i64,
             level: 0,
-            diameter: stats.max_depth_reached as i64,
+            diameter: stats.max_depth_reached.max(1) as i64,
             queue: stats.states_left_on_queue as i64,
             duration: stats.elapsed_secs as i64,
             generated: stats.states_generated as i64,
@@ -1380,14 +1383,7 @@ fn check_prepared(
     }
 
     set_initial_states(0);
-    update_checker_stats(EvalCheckerStats {
-        distinct: 0,
-        level: 0,
-        diameter: 1,
-        queue: 0,
-        duration: 0,
-        generated: 0,
-    });
+    update_checker_stats(EvalCheckerStats::new());
 
     let constant_init = match spec.vars.is_empty() {
         true => match check_constant_module(spec, config, &domains, &defs) {
@@ -1426,11 +1422,12 @@ fn check_prepared(
     if !config.quiet {
         eprintln!("  Computing initial states...");
     }
-    let (initial, initial_states_generated) =
-        match generate_initial_states(init_expr, &spec.vars, &domains, &defs) {
-            Ok(initial) => (initial.states, initial.generated),
-            Err(e) => return CheckResult::InitError(e),
-        };
+    let generated = match generate_initial_states(init_expr, &spec.vars, &domains, &defs) {
+        Ok(generated) => generated,
+        Err(e) => return CheckResult::InitError(e),
+    };
+    let initial = generated.states;
+    let initial_states_generated = generated.generated;
     if !config.quiet {
         eprintln!("  Found {} initial states", initial.len());
     }
@@ -1733,10 +1730,10 @@ fn check_prepared(
         None
     };
 
-    let mut initial_generated: usize = 0;
     let mut kept_diameter: usize = 1;
-    for state in initial {
-        initial_generated += 1;
+    for (state, first_generated_at) in initial.into_iter().zip(generated.first_generated_at) {
+        let initial_generated = first_generated_at + 1;
+        set_initial_states(initial_generated);
         update_checker_stats(EvalCheckerStats {
             distinct: states.len() as i64,
             level: 1,
@@ -1782,7 +1779,6 @@ fn check_prepared(
         if !is_new {
             continue;
         }
-        set_initial_states(states.len());
         update_checker_stats(EvalCheckerStats {
             distinct: states.len() as i64,
             level: 1,
@@ -1808,7 +1804,8 @@ fn check_prepared(
         if let Some(first) = violated {
             if !config.continue_on_violation {
                 stats.elapsed_secs = elapsed_secs();
-                stats.max_depth_reached = stats.max_depth_reached.max(1);
+                stats.max_depth_reached = 1;
+                stats.states_generated = initial_generated;
                 stats.dot_graph = do_export(&states, &parent, stored_idx, &all_edges);
                 return CheckResult::InvariantViolation(
                     Counterexample {
@@ -1839,6 +1836,8 @@ fn check_prepared(
                     Ok(Value::Bool(true)) => {}
                     Ok(Value::Bool(false)) => {
                         stats.elapsed_secs = elapsed_secs();
+                        stats.max_depth_reached = 1;
+                        stats.states_generated = initial_generated;
                         record_violation_breakdown(
                             &mut stats,
                             &violation_counts_by_inv,
@@ -1869,6 +1868,8 @@ fn check_prepared(
                 Ok(true) => {}
                 Ok(false) => {
                     stats.elapsed_secs = elapsed_secs();
+                    stats.max_depth_reached = 1;
+                    stats.states_generated = initial_generated;
                     record_violation_breakdown(
                         &mut stats,
                         &violation_counts_by_inv,
@@ -1889,6 +1890,8 @@ fn check_prepared(
             }
         }
     }
+
+    set_initial_states(initial_states_generated);
 
     let checks_invariants_as_generated = config.action_constraints.is_empty()
         && (evaluation_is_observable(next_expr, &defs)
@@ -2171,6 +2174,7 @@ fn check_prepared(
         if successors.transitions.is_empty() && !config.allow_deadlock {
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
+            stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
             stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
             record_violation_breakdown(
                 &mut stats,

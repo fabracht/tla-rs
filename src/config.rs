@@ -1529,9 +1529,14 @@ pub fn apply_config_checked(
         cli_allow_deadlock,
     )
     .map_err(ConfigError::Invalid)?;
+    let searches = !spec.vars.is_empty()
+        || cfg.specification.is_some()
+        || cfg.init.is_some()
+        || cfg.next.is_some();
     checker_config.postconditions = cfg
         .postconditions
         .iter()
+        .filter(|_| searches)
         .map(|name| postcondition(spec, name))
         .collect::<Result<_, _>>()?;
     Ok(warnings)

@@ -10,10 +10,26 @@ struct Run {
 /// Checks `Post.tla`, which has 4 states and ends in a deadlock, with `directives`
 /// as its cfg after `CONSTANT Limit = 4`.
 fn check(name: &str, directives: &str, arguments: &[&str]) -> Run {
+    let directives = format!("CONSTANT Limit = 4\n{directives}");
+    check_module("Post", name, &directives, arguments)
+}
+
+fn check_module(module: &str, name: &str, directives: &str, arguments: &[&str]) -> Run {
+    check_with_engine("walker", module, name, directives, arguments)
+}
+
+fn check_with_engine(
+    engine: &str,
+    module: &str,
+    name: &str,
+    directives: &str,
+    arguments: &[&str],
+) -> Run {
     let cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("postcondition_{name}.cfg"));
-    std::fs::write(&cfg, format!("CONSTANT Limit = 4\n{directives}\n")).unwrap();
+    std::fs::write(&cfg, format!("{directives}\n")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
-        .arg("test_cases/postcondition/Post.tla")
+        .env("TLA_ENGINE", engine)
+        .arg(format!("test_cases/postcondition/{module}.tla"))
         .arg("--config")
         .arg(&cfg)
         .args(arguments)
@@ -175,4 +191,74 @@ fn a_sweep_fails_on_a_value_whose_postcondition_fails() {
     assert_eq!(holds.status, Some(0), "{}", holds.stdout);
     let fails = check("sweep_fails", directives, &["--sweep", "Limit=4;5"]);
     assert_eq!(fails.status, Some(1), "{}", fails.stdout);
+    let named = fails.stdout.matches("Postcondition AllFound is false");
+    assert_eq!(named.count(), 1, "{}", fails.stdout);
+}
+
+/// The statistics are those TLC has when the search ends, whatever ends it.
+#[test]
+fn the_final_statistics_are_those_of_tlc() {
+    for (name, directives, status) in [
+        (
+            "outside_constraint",
+            "INIT Zero\nNEXT Stay\nCONSTRAINT Positive\nPOSTCONDITION OneLevel",
+            0,
+        ),
+        (
+            "deadlock_above",
+            "INIT OneOrTwo\nNEXT OnceFromOne\nPOSTCONDITIONS TwoInitial TwoLevels",
+            11,
+        ),
+        (
+            "initial_property",
+            "INIT Repeated\nNEXT Stay\nPROPERTY Positive\nPOSTCONDITIONS OneLevel OneGenerated",
+            13,
+        ),
+        (
+            "initial_invariant",
+            "INIT Repeated\nNEXT Stay\nINVARIANT Positive\nPOSTCONDITIONS OneLevel OneGenerated",
+            12,
+        ),
+    ] {
+        for engine in ["walker", "inference"] {
+            let run = check_with_engine(engine, "Ends", name, directives, &[]);
+            assert_eq!(run.status, Some(status), "{engine}, {name}: {}", run.stdout);
+            assert!(!run.stdout.contains("Postcondition"), "{}", run.stdout);
+        }
+    }
+}
+
+/// `Init` generates the state with sum 1 twice, which `TLCGet("stats").initial` counts.
+#[test]
+fn equal_initial_states_are_counted_each_time() {
+    let directives = "INIT Repeated\nNEXT Stay\nPOSTCONDITION SumsCounted";
+    let run = check_module("Ends", "sums", directives, &[]);
+    assert_eq!(run.status, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn a_constant_that_is_not_a_boolean_exits_10() {
+    let directives = "INIT Zero\nNEXT Stay\nPOSTCONDITION Text";
+    let run = check_module("Ends", "text", directives, &[]);
+    assert_eq!(run.status, Some(10), "{}{}", run.stdout, run.stderr);
+}
+
+/// As in TLC, which only evaluates the assumptions of such a module.
+#[test]
+fn a_postcondition_is_not_checked_without_a_search() {
+    let run = check_module("NoVariables", "none", "POSTCONDITION Post", &[]);
+    assert_eq!(run.status, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+/// `ASSUME TLCGet("distinct") = 0` holds for every value of a sweep.
+#[test]
+fn a_search_does_not_see_the_statistics_of_the_one_before() {
+    let directives = "INIT Zero\nNEXT Stay\nPOSTCONDITION OneLevel";
+    let run = check_module(
+        "Ends",
+        "sweep_assume",
+        directives,
+        &["--sweep", "Unused=1;2"],
+    );
+    assert_eq!(run.status, Some(0), "{}{}", run.stdout, run.stderr);
 }

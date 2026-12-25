@@ -171,6 +171,7 @@ fn extract_stats(result: &CheckResult) -> Option<&CheckStats> {
         }
         CheckResult::Deadlock(_, _, stats)
         | CheckResult::PropertyViolation(_, stats)
+        | CheckResult::RefinementViolation(_, stats)
         | CheckResult::PostconditionFailure(_, stats) => Some(stats),
         _ => None,
     }
@@ -279,8 +280,14 @@ fn run_sweep(
             }
             println!();
 
-            if stats.violation_count > 0 || matches!(result, CheckResult::PostconditionFailure(..))
-            {
+            let failure = match result {
+                CheckResult::PostconditionFailure(failure, _) => Some(failure),
+                _ => stats.postcondition_failure.as_ref(),
+            };
+            if let Some(failure) = failure {
+                println!("  {}", failure.describe());
+            }
+            if stats.violation_count > 0 || failure.is_some() {
                 any_error = true;
             }
         } else {
