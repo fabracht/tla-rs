@@ -422,6 +422,13 @@ fn result_to_wasm(
             Some(vec![format_trace(&violation.trace, vars)]),
             warnings,
         ),
+        CheckResult::PostconditionFailure(failure, stats) => WasmCheckResult::err_with_stats(
+            "PostconditionViolation",
+            failure.describe(),
+            stats,
+            None,
+            warnings,
+        ),
         CheckResult::Deadlock(trace, _, stats) => WasmCheckResult::err_with_stats(
             "Deadlock",
             "Deadlock detected".into(),
@@ -550,6 +557,13 @@ fn result_to_wasm(
             PrepareSpecError::ConstantSubstitution(message)
             | PrepareSpecError::FalseConstant(message),
         ) => WasmCheckResult::err("ConfigError", message, warnings),
+        CheckResult::PrepareError(PrepareSpecError::ConstantPostcondition(name)) => {
+            WasmCheckResult::err(
+                "ConfigError",
+                format!("the postcondition {name} cannot be a constant"),
+                warnings,
+            )
+        }
         CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
             WasmCheckResult::err("ParseError", message, warnings)
         }

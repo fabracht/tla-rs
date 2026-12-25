@@ -28,7 +28,7 @@ fn validate_spec_returns_summary_for_valid_spec() {
         liveness_engine: None,
     };
     let out = runner::validate_spec(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     assert!(matches!(out.status, ValidationStatus::Ok));
     let spec = out.spec.expect("spec summary present on Ok");
     assert_eq!(spec.vars, vec!["x".to_string()]);
@@ -109,7 +109,7 @@ fn list_invariants_returns_invariant_names() {
         liveness_engine: None,
     };
     let out = runner::list_invariants(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     assert!(matches!(out.status, ValidationStatus::Ok));
     assert_eq!(out.invariants.len(), 1);
     assert_eq!(out.invariants[0].name.as_deref(), Some("InvBounded"));
@@ -134,7 +134,7 @@ fn check_spec_returns_invariant_violation_with_trace() {
         config_path: None,
     };
     let out = runner::check_spec(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     match out.outcome {
         CheckOutcome::InvariantViolation {
             invariant,
@@ -634,7 +634,7 @@ fn replay_scenario_returns_step_by_step_trace() {
         liveness_engine: None,
     };
     let out = runner::replay_scenario(&input);
-    assert_eq!(out.schema_version, "2");
+    assert_eq!(out.schema_version, "3");
     assert!(
         matches!(out.status, ScenarioStatus::Ok),
         "expected ok, got {:?}",
@@ -2315,4 +2315,50 @@ fn check_spec_state_constraint_enabled_substitutes_a_primed_argument() {
         CheckOutcome::Ok { stats, .. } => assert_eq!(stats.states_explored, 4),
         other => panic!("expected ok, got {other:?}"),
     }
+}
+
+fn check_postcondition(constants: BTreeMap<String, String>, max_states: u64) -> CheckOutcome {
+    runner::check_spec(&CheckSpecInput {
+        spec_path: "test_cases/postcondition/Post.tla".to_string(),
+        max_states,
+        max_depth: 50,
+        max_seconds: 30,
+        constants,
+        symmetry: None,
+        allow_deadlock: None,
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    })
+    .outcome
+}
+
+#[test]
+fn check_spec_reports_a_failed_postcondition() {
+    match check_postcondition(BTreeMap::new(), 100) {
+        CheckOutcome::PostconditionViolation {
+            postcondition,
+            error,
+            stats,
+            ..
+        } => {
+            assert_eq!(postcondition, "AllFound");
+            assert!(error.is_none());
+            assert_eq!(stats.states_explored, 4);
+        }
+        other => panic!("expected a postcondition violation, got {other:?}"),
+    }
+    let four = BTreeMap::from([("Limit".to_string(), "4".to_string())]);
+    assert!(matches!(
+        check_postcondition(four, 100),
+        CheckOutcome::Ok { .. }
+    ));
+    assert!(matches!(
+        check_postcondition(BTreeMap::new(), 2),
+        CheckOutcome::LimitReached { .. }
+    ));
 }

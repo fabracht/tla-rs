@@ -57,9 +57,9 @@ pub use self::error::EvalError;
 pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
     resolved_instance_def_names, resolved_instance_definitions, resolved_instance_vars,
-    set_checker_level, set_enum_caps, set_parameterized_instances, set_random_seed,
-    set_resolved_instance_vars, set_resolved_instances, set_symbolic_integers, symbolic_integers,
-    update_checker_stats,
+    set_checker_level, set_enum_caps, set_initial_states, set_parameterized_instances,
+    set_random_seed, set_resolved_instance_vars, set_resolved_instances, set_symbolic_integers,
+    symbolic_integers, update_checker_stats,
 };
 #[cfg(feature = "profiling")]
 pub use self::global_state::{
@@ -77,6 +77,7 @@ pub(crate) use self::ast_utils::{
     hides_temporal_operator, mentions, mentions_enabled, names_in, parameterized_let_op,
     primes_parameter, reaches_temporal, reads_variables, references_state,
     references_state_through, refers_through_definitions, uses_name, uses_run_dependent_builtin,
+    uses_search_data,
 };
 pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};

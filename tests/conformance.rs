@@ -187,7 +187,7 @@ fn classify(stdout: &str, stderr: &str, seconds: f64) -> Observation {
             Some(states) => format!("pass {states}"),
             None => "pass".to_string(),
         },
-        "assume_violation" => "violation assumption".to_string(),
+        "assume_violation" | "postcondition_violation" => "violation assumption".to_string(),
         "deadlock" => "violation deadlock".to_string(),
         "invariant_violation"
         | "property_violation"
