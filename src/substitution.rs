@@ -289,7 +289,7 @@ pub(crate) fn called(body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Expr, Vec<(Arc<
     let read: Vec<(Arc<str>, Arc<str>, Expr)> = subs
         .iter()
         .filter(|(param, argument)| {
-            !matches!(argument, Expr::Lambda(..) | Expr::Var(_))
+            !matches!(argument, Expr::Var(_))
                 && is_read_by_instance(param, body)
                 && crate::eval::let_instance_reads(body, param)
         })
@@ -319,8 +319,26 @@ pub(crate) fn called(body: &Expr, subs: &[(Arc<str>, Expr)]) -> (Expr, Vec<(Arc<
         .collect();
     let level = crate::eval::highest_level_inside(&renamed).max(level);
     let called = with_distinct_binders(&[], &renamed, &subs, level).1;
-    let bound = read.into_iter().map(|(_, new, value)| (new, value));
+    let bound = read
+        .into_iter()
+        .map(|(_, new, value)| (new, let_binding(&value)));
     (called, bound.collect())
+}
+
+/// What a `LET` binds a parameter to for `argument`: the operator that a `LAMBDA` stands for,
+/// and any other argument as it is.
+pub(crate) fn let_binding(argument: &Expr) -> Expr {
+    match argument {
+        Expr::Lambda(params, body) => {
+            let params = params.iter().cloned().map(Expr::Var).collect();
+            Expr::Let(
+                "_params".into(),
+                Box::new(Expr::TupleLit(params)),
+                body.clone(),
+            )
+        }
+        value => value.clone(),
+    }
 }
 
 /// What separates the alias of an instance a `LET` declares from the names a copy of it
@@ -553,7 +571,8 @@ fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     if NAMING.with(|cell| cell.borrow().is_run) {
         return applied(body, subs);
     }
-    let is_value = |argument: &Expr| !matches!(argument, Expr::Lambda(..));
+    let is_bound =
+        |entry: &(Arc<str>, Expr)| !matches!(entry.1, Expr::Lambda(..)) || is_read(entry);
     let is_used = |name: &Arc<str>| {
         mentions(body, name)
             || subs
@@ -562,29 +581,46 @@ fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     };
     let bound: Vec<(Arc<str>, Arc<str>, &Expr)> = subs
         .iter()
-        .filter(|(_, argument)| is_value(argument))
+        .filter(|entry| is_bound(entry))
         .map(|(param, argument)| (param.clone(), fresh_name(param, is_used), argument))
         .collect();
     let renames: Vec<(Arc<str>, Expr)> = bound
         .iter()
         .map(|(param, new, _)| (param.clone(), Expr::Var(new.clone())))
         .collect();
-    let arguments = subs
-        .iter()
-        .filter(|(_, argument)| !is_value(argument))
-        .cloned();
+    let arguments = subs.iter().filter(|entry| !is_bound(entry)).cloned();
     let arguments: Vec<(Arc<str>, Expr)> = bound
         .iter()
         .map(|(_, new, argument)| (new.clone(), (*argument).clone()))
         .chain(arguments)
         .collect();
     let called = substitute_expr(&substitute_expr(body, &renames), &arguments);
-    bound
-        .into_iter()
-        .rev()
-        .fold(called, |inner, (_, new, argument)| {
-            Expr::Let(new, Box::new(argument.clone()), Box::new(inner))
-        })
+    let with_bindings = |called: Expr| {
+        bound
+            .iter()
+            .rev()
+            .fold(called, |inner, (_, new, argument)| {
+                Expr::Let(
+                    new.clone(),
+                    Box::new(let_binding(argument)),
+                    Box::new(inner),
+                )
+            })
+    };
+    match called {
+        Expr::Lambda(params, called) => Expr::Lambda(params, Box::new(with_bindings(*called))),
+        called => with_bindings(called),
+    }
+}
+
+/// `with`, the `WITH` expression of an instance with parameters, for the arguments `subs`. An
+/// instance that `with` declares in turn reads those apart from the text ([`reduced`]).
+pub(crate) fn with_arguments(with: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+    let names_nested = matches!(with, Expr::Lambda(_, nested) if names_instance(nested));
+    match uses_let_instance(with) && !names_nested {
+        true => reduced(with, subs),
+        false => substitute_expr(with, subs),
+    }
 }
 
 /// Whether `expr` is an instance a `LET` declares, and not a use of one.

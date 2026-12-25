@@ -192,7 +192,9 @@ impl Parser {
                     self.advance();
                     if *self.peek() == Token::Instance {
                         self.advance();
+                        let declared = self.instances.len();
                         let inst = self.parse_instance(None, Vec::new())?;
+                        let inst = self.own_scopes_of_instance(inst, declared);
                         self.instances.push(InstanceDecl {
                             local: true,
                             ..inst
@@ -206,7 +208,9 @@ impl Parser {
                 }
                 Token::Instance => {
                     self.advance();
+                    let declared = self.instances.len();
                     let inst = self.parse_instance(None, Vec::new())?;
+                    let inst = self.own_scopes_of_instance(inst, declared);
                     self.instances.push(inst);
                 }
                 Token::ProofStep
@@ -524,16 +528,26 @@ impl Parser {
                 Definition::Operator { params, body }
             }
             Definition::Instance(instance) => {
-                let substitutions = instance.substitutions.into_iter();
-                let substitutions = substitutions
-                    .map(|(target, with)| (target, self.own_scopes(Vec::new(), with, declared).1))
-                    .collect();
-                Definition::Instance(InstanceDecl {
-                    substitutions,
-                    ..instance
-                })
+                Definition::Instance(self.own_scopes_of_instance(instance, declared))
             }
         }
+    }
+
+    /// `instance` with [`Self::own_scopes`] for its parameters and its `WITH` expressions.
+    fn own_scopes_of_instance(&mut self, instance: InstanceDecl, declared: usize) -> InstanceDecl {
+        if self.instances.len() == declared {
+            return instance;
+        }
+        let module = self.module_name.clone().unwrap_or_default();
+        let nothing = (&[][..], &Expr::TupleLit(Vec::new()));
+        let mut scoped = self.instances.split_off(declared);
+        scoped.push(instance);
+        let (_, _, mut scoped, next) =
+            crate::scopes::own_instance_scopes(&module, self.owned_names, nothing, &scoped);
+        self.owned_names = next;
+        let instance = scoped.remove(scoped.len() - 1);
+        self.instances.append(&mut scoped);
+        instance
     }
 
     /// The operator `params` `body` with a name of its own for each binder that an instance

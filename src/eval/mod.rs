@@ -175,7 +175,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
     param_inst: &ParameterizedInstance,
     inst_arg_exprs: Vec<Expr>,
 ) -> Definitions {
-    use crate::substitution::{apply_instance_substitutions, apply_substitutions, substitute_expr};
+    use crate::substitution::{apply_instance_substitutions, apply_substitutions, with_arguments};
 
     let param_subs: Vec<(Arc<str>, Expr)> = param_inst
         .params
@@ -187,7 +187,7 @@ pub(crate) fn resolve_parameterized_defs_symbolic(
     let substituted_subs: Vec<(Arc<str>, Expr)> = param_inst
         .substitutions
         .iter()
-        .map(|(name, expr)| (name.clone(), substitute_expr(expr, &param_subs)))
+        .map(|(name, expr)| (name.clone(), with_arguments(expr, &param_subs)))
         .collect();
 
     let mut all_subs = param_subs;

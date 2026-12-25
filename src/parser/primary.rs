@@ -399,7 +399,8 @@ impl Parser {
     /// `Pair(b, 1)`), and so is one whose name occurs in its own argument when that is
     /// a function, which the `LET` would make a recursive definition (`Sum(f)` called
     /// as `Sum([i \in S |-> f[i] + 1])`); otherwise the call keeps the shape that names its
-    /// action. With an operator argument, every parameter, binder and `LET` operator of the
+    /// action. An argument that is substituted is bound by a `LET` too when an instance that a
+    /// `LET` of the body declares can read its parameter. With an operator argument, every parameter, binder and `LET` operator of the
     /// body and of that argument gets a name no other call has: the argument can bring a
     /// call of a `LET` operator into the body, and what that operator reads is looked up
     /// where it is called.
@@ -457,6 +458,10 @@ impl Parser {
                 .enumerate()
                 .any(|(other, a)| other != index && crate::eval::mentions(a, param))
                 || (matches!(arg, Expr::FnDef(..)) && crate::eval::mentions(arg, param));
+            let is_substituted = matches!(operand, Operand::Operator(_)) || primes(param);
+            if is_substituted && crate::substitution::is_read_by_instance(param, body) {
+                bindings.push((param.clone(), crate::substitution::let_binding(arg)));
+            }
             match operand {
                 Operand::Operator(operator) => {
                     substitutions.push((param.clone(), operator.clone()))

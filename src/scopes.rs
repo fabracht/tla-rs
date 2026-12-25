@@ -342,8 +342,9 @@ fn let_instances(expr: &Expr) -> BTreeSet<Arc<str>> {
 }
 
 /// The operator `params` `body` of `module` and `declared`, the instances its `LET`s declare,
-/// with a name of its own for each binder that one of these can read. `next` is the number of
-/// the next such name.
+/// with a name of its own for each binder that one of these can read, also for a parameter of
+/// an instance that one in its `WITH` expressions can read. `next` is the number of the next
+/// such name.
 pub(crate) fn own_instance_scopes(
     module: &Arc<str>,
     next: usize,
@@ -364,7 +365,18 @@ pub(crate) fn own_instance_scopes(
             .alias
             .iter()
             .flat_map(|alias| scopes.renames(alias));
-        let renames: Vec<(Arc<str>, Expr)> = renames.collect();
+        let withs: Vec<&Expr> = instance
+            .substitutions
+            .iter()
+            .map(|(_, with)| with)
+            .collect();
+        let params = scopes.names(&instance.params, &withs);
+        let own = instance.params.iter().zip(&params);
+        let renames: Vec<(Arc<str>, Expr)> = renames
+            .chain(own.map(|(from, to)| (from.clone(), Expr::Var(to.clone()))))
+            .filter(|(from, to)| !matches!(to, Expr::Var(to) if to == from))
+            .collect();
+        instance.params = params;
         let is_written = |name: &Arc<str>| instance.substitutions.iter().any(|(to, _)| to == name);
         let implicit: Vec<(Arc<str>, Expr)> = renames
             .iter()
