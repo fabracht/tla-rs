@@ -21,12 +21,13 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{
-    collect_disjuncts_with_labels, contains_prime_ref, let_definition, references_state,
-    refers_through_definitions,
+    collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition,
+    references_state, refers_through_definitions,
 };
 use super::compare::values_equal;
 use super::core::{
-    STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts, value_of_let_instance,
+    ArgumentVariables, STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts,
+    value_of_let_instance,
 };
 use super::error::{EvalError, Result};
 use super::helpers::{
@@ -494,6 +495,11 @@ fn walk_inner(
         Expr::FnCall(name, args) => match ctx.defs.get(name) {
             Some((params, body)) if params.len() == args.len() => {
                 let args = arguments_of_recursion(name, params, body, args, env, ctx.defs, run);
+                let defs = (ctx.defs, ctx.defs);
+                if let Some(variables) = ArgumentVariables::of(params, body, &args, env, defs) {
+                    let call = Expr::FnCall(name.clone(), variables.args.clone());
+                    return variables.inside(env, |env| walk(&call, cont, env, ctx, run));
+                }
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
                 let bound = match params.iter().any(|param| is_read_by_instance(param, body))
@@ -515,6 +521,9 @@ fn walk_inner(
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
+        Expr::CustomOp(name, left, right) if !primeless && ctx.defs.contains_key(name) => {
+            walk(&infix_call(name, left, right), cont, env, ctx, run)
+        }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
@@ -718,7 +727,9 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
     };
     names_a_disjunct(node)
         || refers_through_definitions(node, &Definitions::new(), &|expr| match expr {
-            Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name),
+            Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+                defs.contains_key(name)
+            }
             Expr::Let(_, _, _) | Expr::LabeledAction(_, _) | Expr::QualifiedCall(..) => true,
             Expr::Or(_, _) => names_a_disjunct(expr),
             _ => false,
@@ -820,6 +831,11 @@ fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>)
         Expr::Var(name) => definition_branches(name, defs, seen),
         Expr::FnCall(name, args) => {
             args.iter().any(|arg| branches_as_action(arg, defs, seen))
+                || definition_branches(name, defs, seen)
+        }
+        Expr::CustomOp(name, left, right) => {
+            branches_as_action(left, defs, seen)
+                || branches_as_action(right, defs, seen)
                 || definition_branches(name, defs, seen)
         }
         _ => false,
@@ -1279,7 +1295,13 @@ fn walk_qualified_call(
             Some((instance_defs.clone(), params.clone(), body.clone()))
         }),
         Expr::FnCall(instance_name, instance_args) => {
-            let inst_args = super::instance_arguments(instance_args, env, ctx.defs, Some(ctx.vars));
+            let vars = super::global_state::state_vars_in_scope();
+            let inst_args = super::instance_arguments(
+                instance_args,
+                env,
+                ctx.defs,
+                vars.as_deref().or(Some(ctx.vars)),
+            );
             super::global_state::parameterized_definitions(instance_name, inst_args).and_then(
                 |instance_defs| {
                     let key = crate::ast::instance_key(instance_name, op);
@@ -1306,7 +1328,14 @@ fn walk_qualified_call(
     }
 
     let merged = super::with_instance_definitions(ctx.defs, alias, &instance_defs);
-    let args = arguments_of_call(&params, &body, args, env, (ctx.defs, &merged));
+    let defs = (ctx.defs, &merged);
+    let args = arguments_of_call(&params, &body, args, env, defs);
+    if let Some(variables) = ArgumentVariables::of(&params, &body, &args, env, defs) {
+        let args = variables.args.clone();
+        return variables.inside(env, |env| {
+            walk_qualified_call(instance_expr, op, &args, cont, env, ctx, run)
+        });
+    }
     let args = args.as_ref();
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let carries_names = args.iter().any(|arg| {

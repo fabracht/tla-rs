@@ -447,7 +447,13 @@ fn mix(left: u64, right: u64) -> u64 {
 }
 
 /// FNV-1a: a hash that is the same in every run, so representatives are too.
-struct Fnv(u64);
+pub(crate) struct Fnv(u64);
+
+impl Fnv {
+    pub(crate) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
 
 impl Hasher for Fnv {
     fn finish(&self) -> u64 {
@@ -462,7 +468,7 @@ impl Hasher for Fnv {
 }
 
 fn leaf_hash(value: &Value) -> u64 {
-    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut hasher = Fnv::new();
     value.hash(&mut hasher);
     hasher.finish()
 }
