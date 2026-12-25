@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::ast::{
     AsFunction, Classification, Env, Expr, InstanceDefinitions, LivenessProperty, PropertyPart,
-    SafetyProperty, Spec, Value,
+    SafetyProperty, Spec, Value, WrittenConjunct,
 };
 use crate::checker::{CheckerConfig, LivenessEngine, Postcondition};
 
@@ -1895,30 +1895,52 @@ fn is_written_value(expr: &Expr) -> bool {
 fn named_init_conjuncts(
     name: Option<&Arc<str>>,
     body: &Expr,
-    written: &BTreeMap<Arc<str>, Vec<Option<Arc<str>>>>,
+    written: &BTreeMap<Arc<str>, Vec<WrittenConjunct>>,
+    definitions: &crate::ast::DefinitionMap,
+) -> Vec<(Option<Arc<str>>, Expr)> {
+    let conjuncts = name.and_then(|name| written.get(name));
+    init_conjuncts_as_written(
+        conjuncts.map_or(&[], Vec::as_slice),
+        body,
+        written,
+        definitions,
+    )
+}
+
+/// [`named_init_conjuncts`] of a `body` whose conjuncts are written as `conjuncts`.
+fn init_conjuncts_as_written(
+    conjuncts: &[WrittenConjunct],
+    body: &Expr,
+    written: &BTreeMap<Arc<str>, Vec<WrittenConjunct>>,
     definitions: &crate::ast::DefinitionMap,
 ) -> Vec<(Option<Arc<str>>, Expr)> {
     let unnamed = |expr: &Expr| {
         crate::ast::specification_conjuncts(expr, definitions)
             .init
             .map(|init| (None, init))
+            .into_iter()
+            .collect()
     };
-    let names = name.and_then(|name| written.get(name));
-    let leaves = names.and_then(|names| conjunction_leaves(body, names.len()));
-    match names.zip(leaves) {
-        Some((names, leaves)) => names
-            .iter()
-            .zip(leaves)
-            .flat_map(|(name, leaf)| match name {
-                Some(_) if crate::ast::has_temporal_operator(leaf) => {
-                    named_init_conjuncts(name.as_ref(), leaf, written, definitions)
-                }
-                Some(name) => vec![(Some(name.clone()), leaf.clone())],
-                None => unnamed(leaf).into_iter().collect(),
-            })
-            .collect(),
-        None => unnamed(body).into_iter().collect(),
+    if conjuncts.is_empty() {
+        return unnamed(body);
     }
+    let Some(leaves) = conjunction_leaves(body, conjuncts.len()) else {
+        return unnamed(body);
+    };
+    conjuncts
+        .iter()
+        .zip(leaves)
+        .flat_map(|(conjunct, leaf)| match conjunct {
+            WrittenConjunct::Name(name) if crate::ast::has_temporal_operator(leaf) => {
+                named_init_conjuncts(Some(name), leaf, written, definitions)
+            }
+            WrittenConjunct::Name(name) => vec![(Some(name.clone()), leaf.clone())],
+            WrittenConjunct::Conjunction(inner) => {
+                init_conjuncts_as_written(inner, leaf, written, definitions)
+            }
+            WrittenConjunct::Other => unnamed(leaf),
+        })
+        .collect()
 }
 
 /// The `count` conjuncts of `body` as the parser joins written conjuncts, each

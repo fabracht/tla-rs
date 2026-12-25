@@ -41,6 +41,7 @@ fn a_specification_without_behaviors_passes_with_a_warning() {
         ("liveness", "INIT NoMember\nPROPERTY Reached"),
         ("initial_property", "INIT NoMember\nPROPERTY StartsAtFive"),
         ("postcondition", "INIT NoMember\nPOSTCONDITION NoState"),
+        ("search_data", "INIT ByLevel"),
     ] {
         let run = check(name, "walker", directives, &[]);
         assert_eq!(run.status, Some(0), "{name}: {}", run.stderr);
@@ -63,6 +64,7 @@ fn a_postcondition_is_checked_without_states() {
         &[],
     );
     assert_eq!(run.status, Some(10), "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains(WARNING), "{}", run.stderr);
 }
 
 #[test]
@@ -86,19 +88,26 @@ fn an_init_that_may_have_states_is_an_error() {
 /// TLC evaluates a conjunct of the `SPECIFICATION` that is the name of a constant.
 #[test]
 fn a_false_constant_conjunct_of_the_specification_is_an_error() {
-    for engine in ["walker", "inference"] {
-        let name = format!("trivial_{engine}");
-        let run = check_cfg(&name, engine, "SPECIFICATION Trivial", &[]);
-        assert_eq!(run.status, Some(151), "{}", run.stdout);
-        assert!(
-            run.stderr
-                .contains("the spec is trivially false because ConstantFalse is false"),
-            "{}",
-            run.stderr
-        );
+    for (spec, conjunct) in [
+        ("Trivial", "ConstantFalse"),
+        ("Nested", "ConstantFalse"),
+        ("NestedRight", "ConstantFalse"),
+        ("Listed", "ConstantFalse"),
+        ("OfInstance", "OtherModule!Exceeded"),
+    ] {
+        for engine in ["walker", "inference"] {
+            let name = format!("{spec}_{engine}");
+            let run = check_cfg(&name, engine, &format!("SPECIFICATION {spec}"), &[]);
+            assert_eq!(run.status, Some(151), "{name}: {}", run.stdout);
+            let error = format!("the spec is trivially false because {conjunct} is false");
+            assert!(run.stderr.contains(&error), "{name}: {}", run.stderr);
+        }
     }
-    let run = check_cfg("specification", "walker", "SPECIFICATION Spec", &[]);
-    assert_eq!(run.status, Some(0), "{}", run.stderr);
+    for spec in ["Spec", "Running"] {
+        let run = check_cfg(spec, "walker", &format!("SPECIFICATION {spec}"), &[]);
+        assert_eq!(run.status, Some(0), "{spec}: {}", run.stderr);
+        assert!(run.stderr.contains(WARNING), "{spec}: {}", run.stderr);
+    }
 }
 
 #[test]

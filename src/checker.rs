@@ -392,8 +392,8 @@ pub enum PrepareSpecError {
     ConstantSubstitution(String),
     /// The spec defines no initial predicate and the cfg names none.
     MissingInit,
-    /// A condition of a module without variables that TLC evaluates once, as a
-    /// constant (an invariant, say), is not TRUE.
+    /// A condition that TLC evaluates once, as a constant, is not TRUE: a conjunct of
+    /// the `SPECIFICATION`, or, in a module without variables, an invariant, say.
     FalseConstant(String),
     /// The cfg `POSTCONDITION` of this name is a constant expression.
     ConstantPostcondition(Arc<str>),
@@ -494,7 +494,8 @@ fn init_conjuncts(init: &Expr) -> Vec<(Option<Arc<str>>, &Expr)> {
 /// a constant) or as `TRUE` or `FALSE` (`Spec::specification_init`) is
 /// evaluated as a constant and dropped when TRUE (FALSE makes the spec
 /// trivially false, another value is not a spec); a conjunct that fails to
-/// evaluate, and every other one, is kept for the search to evaluate. `None`
+/// evaluate, one that reads what the search leaves behind (`TLCGet`), a constant the
+/// cfg replaces by a definition, and every other one is kept for the search. `None`
 /// when no conjunct is kept: the run then has no initial state.
 fn init_without_constants(
     spec: &Spec,
@@ -513,7 +514,15 @@ fn init_without_constants(
         None => spec.init.iter().flat_map(init_conjuncts).collect(),
     };
     for (name, conjunct) in conjuncts {
-        let Some(name) = name.filter(|_| !reads_variables(conjunct, &spec.vars, defs)) else {
+        let is_constant = |name: &Arc<str>| {
+            !reads_variables(conjunct, &spec.vars, defs)
+                && !crate::eval::uses_search_data(conjunct, defs)
+                && !spec
+                    .constant_substitutions
+                    .iter()
+                    .any(|(replaced, _)| replaced == name)
+        };
+        let Some(name) = name.filter(is_constant) else {
             kept.push(conjunct.clone());
             continue;
         };
@@ -4834,8 +4843,8 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
 /// Whether an `init` for which no state was found has none, so that every property
 /// holds. It may have some when the inference engine, which can miss states, looked
 /// for them, when `Nat` or `Int` was enumerated up to a bound, or when a variable was
-/// given a value as if it were a constant. An `init` that reads
-/// no variable is refused, as in TLC.
+/// given a value as if it were a constant. An `init` that is a
+/// constant is refused, as in TLC.
 fn has_no_behavior(
     init: &Expr,
     spec: &Spec,
@@ -4844,14 +4853,15 @@ fn has_no_behavior(
     config: &CheckerConfig,
 ) -> bool {
     !config.use_inference_engine
-        && reads_variables(init, &spec.vars, defs)
+        && (reads_variables(init, &spec.vars, defs) || crate::eval::uses_search_data(init, defs))
         && crate::eval::bounded_integer_warnings().is_empty()
         && !spec.vars.iter().any(|var| domains.contains_key(var))
 }
 
 pub fn no_behavior_warning(spec: &Spec, result: &CheckResult) -> Option<String> {
     match result {
-        CheckResult::Ok(stats) if stats.states_generated == 0 && !spec.vars.is_empty() => Some(
+        CheckResult::Ok(stats) | CheckResult::PostconditionFailure(_, stats)
+            if stats.states_generated == 0 && !spec.vars.is_empty() => Some(
             "no state satisfies Init, so the specification has no behavior and every invariant \
              and property holds"
                 .to_string(),

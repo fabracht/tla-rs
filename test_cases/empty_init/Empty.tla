@@ -13,6 +13,14 @@ Reached == <>(x = 2)
 StartsAtFive == x = 5
 Spec == NoMember /\ [][Next]_x
 Trivial == NoMember /\ ConstantFalse /\ [][Next]_x
+Nested == (NoMember /\ ConstantFalse) /\ [][Next]_x
+NestedRight == NoMember /\ (ConstantFalse /\ [][Next]_x)
+Listed == /\ NoMember /\ (TRUE /\ ConstantFalse)
+          /\ [][Next]_x
+OtherModule == INSTANCE Conjunct WITH Limit <- N
+OfInstance == NoMember /\ OtherModule!Exceeded /\ [][Next]_x
+ByLevel == TLCGet("level") = 9
+Running == StartsAtFive /\ ByLevel /\ [][Next]_x
 OneState == TLCGet("distinct") = 1
 NoState == TLCGet("distinct") = 0
 ====
