@@ -43,7 +43,11 @@ fn an_action_constraint_reads_the_level_of_the_state_the_step_leaves() {
 #[test]
 fn a_view_reads_the_level_of_its_own_state() {
     for engine in ENGINES {
-        for directives in ["VIEW Shown", "VIEW Shown\nACTION_CONSTRAINT Always"] {
+        for directives in [
+            "VIEW Shown",
+            "VIEW Shown\nACTION_CONSTRAINT Always",
+            "VIEW Shown\nINVARIANT Printing",
+        ] {
             let (status, printed) = output_of("Levels", directives, engine);
             assert_eq!(status, Some(0), "{engine} {directives}: {printed}");
             for (level, x) in [(1, 0), (2, 1), (3, 2), (4, 3)] {
@@ -58,14 +62,6 @@ fn a_view_reads_the_level_of_its_own_state() {
                 "{engine} {directives}: {printed}"
             );
         }
-    }
-}
-
-#[test]
-fn java_time_is_the_time_in_seconds() {
-    for engine in ENGINES {
-        let (status, printed) = output_of("Levels", "INVARIANT Time", engine);
-        assert_eq!(status, Some(0), "{engine}: {printed}");
     }
 }
 

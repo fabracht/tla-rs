@@ -891,9 +891,11 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 
         Expr::Assert(cond, msg) => assert_value(cond, msg, env, defs),
 
-        Expr::JavaTime => Ok(Value::Int(milliseconds_since_epoch() / 1000)),
+        Expr::JavaTime => Err(EvalError::domain_error(
+            "JavaTime is dumb, use SystemTime instead",
+        )),
 
-        Expr::SystemTime => Ok(Value::Int(milliseconds_since_epoch())),
+        Expr::SystemTime => system_time_value(),
 
         Expr::Permutations(set_expr) => permutations_value(set_expr, env, defs),
 
@@ -2313,18 +2315,19 @@ fn assert_value(cond: &Expr, msg: &Expr, env: &mut Env, defs: &Definitions) -> R
     }
 }
 
-fn milliseconds_since_epoch() -> i64 {
+fn system_time_value() -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
+        let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
-            .unwrap_or(0)
+            .unwrap_or(0);
+        Ok(Value::Int(now))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        0
+        Ok(Value::Int(0))
     }
 }
 
