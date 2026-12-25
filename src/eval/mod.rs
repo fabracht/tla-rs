@@ -18,6 +18,7 @@ mod init;
 mod operator_calls;
 mod recursive;
 mod set_facts;
+mod shape;
 mod state;
 mod walk;
 

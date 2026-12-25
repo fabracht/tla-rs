@@ -53,6 +53,32 @@ fn an_element_that_cannot_be_compared_with_those_of_a_bag_is_an_error() {
     );
 }
 
+/// Among elements built in several ways, also when a set in one of them holds tuples that
+/// are not built alike.
+#[test]
+fn elements_that_cannot_be_compared_are_found_among_others() {
+    let unlike = r#"[to |-> {<<1, "a">>, <<2, 2>>}]"#;
+    let other = r#"[to |-> {<<1, "a">>, <<2, "b">>}]"#;
+    let apart = "[to |-> {<<9, 9>>}, z |-> 1]";
+    let functions = "SetToBag({[j \\in {0, i} |-> 1] : i \\in 1..9})";
+    assert_errors(
+        "among_others",
+        &[
+            &format!(
+                "BagUnion({{SetToBag({{{unlike}}}), SetToBag({{{other}}}), SetToBag({{{apart}}})}})"
+            ),
+            &format!("SetToBag({{{other}, {apart}}}) @@ SetToBag({{{unlike}, {apart}}})"),
+            &format!("SetToBag({{{unlike}, {apart}}}) @@ SetToBag({{{other}, {apart}}})"),
+            &format!(
+                r#"BagOfAll(LAMBDA i : CASE i = 1 -> {unlike} [] i = 2 -> {other} [] OTHER -> {apart}, SetToBag(1..3))"#
+            ),
+            &format!(r#"{functions} @@ ([j \in {{0, "a"}} |-> 1] :> 1)"#),
+            r#"SetToBag({[n |-> i, v |-> {}] : i \in 1..9}) @@ ([n |-> 1, v |-> 2] :> 1)"#,
+        ],
+        "Attempted to c",
+    );
+}
+
 #[test]
 fn functions_merge_only_when_the_elements_of_their_domains_can_be_compared() {
     assert_errors(

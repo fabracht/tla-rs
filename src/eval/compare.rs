@@ -37,6 +37,7 @@ use super::set_facts::{
     FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_differ,
     all_differ_once_asked, is_asked_about, was_asked,
 };
+use super::shape::Shape;
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
 use crate::lazy_value::{noted_by, take_undecided};
@@ -272,6 +273,10 @@ fn miss_is_comparable(entries: &BTreeMap<Value, Value>, key: &Value) -> Result<(
     if mismatch_is_false() || key_kind(entries).is_some_and(|atom| compares_with(kind(key), atom)) {
         return Ok(());
     }
+    let is_costly_to_compare = matches!(key, Value::Set(_) | Value::Fn(_));
+    if is_costly_to_compare && have_comparable_shapes(std::iter::once(key).chain(entries.keys())) {
+        return Ok(());
+    }
     let incomparable = entries
         .keys()
         .find(|other| cannot_compare(other, key))
@@ -300,39 +305,12 @@ fn have_comparable_atoms(left: &BTreeMap<Value, Value>, right: &BTreeMap<Value, 
     }
 }
 
-/// How many shapes the elements of a domain may have for [`have_comparable_shapes`].
-const FEW_SHAPES: usize = 8;
-
-/// Whether any two of `values` can be compared, seen from their shapes: there are only a
-/// few, and two values of different ones always differ. An element of another kind is
-/// often the last one of a domain, so it is best among the first of `values`.
+/// Whether any two of `values` can be compared, seen from what they are built like. An
+/// element of another kind is often the last one of a domain, so it is best among the
+/// first of `values`.
 fn have_comparable_shapes<'a>(values: impl IntoIterator<Item = &'a Value>) -> bool {
-    let mut shapes: Vec<&Value> = Vec::new();
-    values.into_iter().all(|value| {
-        if shapes.iter().any(|shape| has_shape_of(value, shape)) {
-            return true;
-        }
-        let is_apart =
-            shapes.len() < FEW_SHAPES && shapes.iter().all(|shape| always_differ(value, shape));
-        if is_apart {
-            shapes.push(value);
-        }
-        is_apart
-    })
-}
-
-/// Whether two values differ in what is compared before any of their parts: the length of
-/// tuples, the fields of records, or that only one of two sets is empty.
-fn always_differ(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Tuple(left), Value::Tuple(right)) => left.len() != right.len(),
-        (Value::Record(left), Value::Record(right)) => !left.keys().eq(right.keys()),
-        (Value::Set(left), Value::Set(right)) => {
-            left.is_empty() && atom_kind(right).is_some()
-                || right.is_empty() && atom_kind(left).is_some()
-        }
-        _ => false,
-    }
+    let mut shape = Shape::default();
+    values.into_iter().all(|value| shape.admits(value))
 }
 
 /// [`have_comparable_shapes`] of the elements of both domains.
@@ -493,7 +471,7 @@ fn have_one_shape(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
 
 /// Whether `value` is built as `shape` is, down to atoms of the same kinds. The members of
 /// a set all have the shape of its first one, which an empty set does not have. Sets of more
-/// than a few members are not read, unless they hold atoms.
+/// than a few members are not read.
 fn has_shape_of(value: &Value, shape: &Value) -> bool {
     match (value, shape) {
         (Value::Int(_), Value::Int(_))
@@ -517,15 +495,10 @@ fn has_shape_of(value: &Value, shape: &Value) -> bool {
                     })
         }
         (Value::Set(members), Value::Set(shapes)) => {
-            match (atom_kind(members), atom_kind(shapes)) {
-                (Some(atom), Some(shape)) => atom == shape,
-                _ => {
-                    members.len() <= FEW_MEMBERS
-                        && shapes.first().is_some_and(|shape| {
-                            members.iter().all(|member| has_shape_of(member, shape))
-                        })
-                }
-            }
+            members.len() <= FEW_MEMBERS
+                && shapes
+                    .first()
+                    .is_some_and(|shape| members.iter().all(|member| has_shape_of(member, shape)))
         }
         _ => false,
     }
@@ -741,7 +714,7 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
 
 /// A kind of value, as far as it decides how TLC compares two values.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Bool,
     Int,
     Str,
@@ -750,7 +723,7 @@ enum Kind {
     Function,
 }
 
-fn kind(value: &Value) -> Kind {
+pub(crate) fn kind(value: &Value) -> Kind {
     match value {
         Value::Bool(_) => Kind::Bool,
         Value::Int(_) => Kind::Int,
@@ -774,7 +747,7 @@ fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
 
 /// The kind of every member of `set`, when they are all booleans, integers,
 /// strings or model values, which `Value`'s order groups by kind.
-fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
+pub(crate) fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
     atom_kind_between(set.first()?, set.last()?)
 }
 
