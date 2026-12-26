@@ -3403,6 +3403,233 @@ fn test_should_pass_view_symmetry() {
     }
 }
 
+/// With `SYMMETRY`, a state whose view is a renaming of one found is left out, whatever the
+/// other variables are (TLC keeps 18 states, and 10 with the two variable names
+/// exchanged) (#628).
+#[test]
+fn test_should_pass_view_symmetry_renamed() {
+    let path = Path::new("test_cases/should_pass/view_symmetry_renamed.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 10),
+        other => panic!("view_symmetry_renamed.tla should pass, got: {other:?}"),
+    }
+}
+
+/// Liveness under a `VIEW` that merges states has the verdict of the specification without
+/// it, on both engines, and a warning when the states do not fit the limit (#437).
+#[test]
+fn test_liveness_under_a_view_is_checked_on_all_states() {
+    use tla_checker::checker::LivenessEngine;
+    for engine in [LivenessEngine::Tableau, LivenessEngine::Legacy] {
+        for (spec, holds) in [
+            ("should_pass/view_liveness_holds", true),
+            ("should_pass/view_liveness_reached", true),
+            ("should_violate/view_liveness_violated", false),
+            ("should_violate/view_liveness_initial", false),
+        ] {
+            let path = format!("test_cases/{spec}.tla");
+            let run = |max_states: Option<usize>| {
+                let config = CheckerConfig {
+                    liveness_engine: engine,
+                    max_states,
+                    ..Default::default()
+                };
+                check_loaded(Path::new(&path), config)
+            };
+            match (run(None), holds) {
+                (CheckResult::Ok(_), true) | (CheckResult::LivenessViolation(..), false) => {}
+                (other, _) => panic!("{spec} on {engine:?}, got: {other:?}"),
+            }
+            assert!(tla_checker::eval::run_warnings().is_empty(), "{spec}");
+            run(Some(1));
+            let warnings = tla_checker::eval::run_warnings();
+            let is_limited = warnings.iter().any(|w| w.contains("states the VIEW keeps"));
+            assert_eq!(
+                is_limited,
+                spec.ends_with("initial"),
+                "{spec}: {warnings:?}"
+            );
+        }
+    }
+}
+
+/// The check on all the states stops before a variable that the `VIEW` hides fills the
+/// memory: at a number of states, at the size of their values or at `--max-depth`.
+#[test]
+fn test_liveness_under_a_view_stops_at_its_limits() {
+    let run = |max_states: Option<usize>, max_depth: Option<usize>| {
+        let config = CheckerConfig {
+            max_states,
+            max_depth,
+            ..Default::default()
+        };
+        let path = Path::new("test_cases/should_pass/view_liveness_history.tla");
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+            other => panic!("expected the states kept to be checked, got: {other:?}"),
+        }
+        tla_checker::eval::run_warnings().join(" ")
+    };
+    assert!(run(Some(1_000), None).contains("more than 1000 states"));
+    assert!(run(None, None).contains("their values take more than 150 MB"));
+    assert!(run(None, Some(100)).contains("states deeper than 100"));
+}
+
+/// The memory it takes counts the length of a string, the states outside a `CONSTRAINT`, the
+/// nodes of small records and sets, and the successors of one state while they are produced,
+/// one of those that are equal.
+#[test]
+fn test_liveness_under_a_view_counts_what_it_holds() {
+    for (name, init, step, constraint) in [
+        ("Text", "h = \"a\"", "h' = h \\o h", "TRUE"),
+        ("Outside", "h = 1", "h' \\in 1..1000", "h = 1"),
+        (
+            "Records",
+            "h = <<>>",
+            "h' = [i \\in 1..160 |-> [a |-> n + i]]",
+            "TRUE",
+        ),
+        ("Wide", "h = 0", "h' \\in 1..(3000 * n)", "TRUE"),
+        (
+            "Register",
+            "h = 0",
+            "TLCSet(1, n) /\\ h' \\in 1..(3000 * n)",
+            "TRUE",
+        ),
+        (
+            "Shared",
+            "h = <<>>",
+            "h' = Append(h, [i \\in 1..3000 |-> i + n])\n   \
+             /\\ \\E Q \\in SUBSET (1..9) : x' = (x + 1) % 4",
+            "TRUE",
+        ),
+    ] {
+        let dir = std::env::temp_dir().join(format!("tla-view-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the spec");
+        let path = dir.join(format!("{name}.tla"));
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers, Sequences, TLC\nVARIABLES x, n, h\n\
+             Init == x = 0 /\\ n = 1 /\\ {init}\n\
+             Next == x' = (x + 1) % 4 /\\ n' = n + 1 /\\ {step}\n\
+             Spec == Init /\\ [][Next]_<<x, n, h>> /\\ WF_<<x, n, h>>(Next)\n\
+             V == x\nC == {constraint}\nProp == []<>(x = 3)\n====\n"
+        );
+        std::fs::write(&path, text).expect("the spec is written");
+        std::fs::write(
+            path.with_extension("cfg"),
+            "SPECIFICATION Spec\nVIEW V\nCONSTRAINT C\nPROPERTY Prop\n",
+        )
+        .expect("the cfg is written");
+        let config = CheckerConfig {
+            max_states: Some(1_000_000),
+            max_depth: None,
+            ..Default::default()
+        };
+        let result = check_loaded(&path, config);
+        std::fs::remove_dir_all(&dir).expect("the folder is removed");
+        assert!(matches!(result, CheckResult::Ok(_)), "{name}: {result:?}");
+        let warnings = tla_checker::eval::run_warnings().join(" ");
+        assert!(
+            warnings.contains("their values take more than 150 MB"),
+            "{name}: {warnings}"
+        );
+    }
+}
+
+/// What the first search holds is no reason to stop the second one: the states outside a
+/// `CONSTRAINT`, and the successors of one state, also those that are equal.
+#[test]
+fn test_liveness_under_a_view_may_hold_what_the_first_search_does() {
+    for (name, step, constraint) in [
+        (
+            "Outside",
+            "\\/ x < 600 /\\ x' = x + 1 /\\ UNCHANGED <<y, h>>\n\
+             \\/ y = 0 /\\ x < 600 /\\ UNCHANGED <<x, y>>\n   \
+             /\\ \\E i \\in 1..400 : h' = <<[a |-> i, b |-> <<i, x>>, c |-> [d |-> i]]>>\n\
+             \\/ x = 600 /\\ x' = 0 /\\ y' = 1 - y /\\ UNCHANGED h",
+            "h = <<>>",
+        ),
+        (
+            "Equal",
+            "\\/ x = 0 /\\ x' = 1 /\\ UNCHANGED y\n   \
+             /\\ \\E Q \\in SUBSET (1..13) : h' = [i \\in 1..400 |-> IF Q = {} THEN 1 ELSE 2]\n\
+             \\/ x = 1 /\\ x' = 0 /\\ y' = 1 - y /\\ UNCHANGED h",
+            "TRUE",
+        ),
+    ] {
+        let dir = std::env::temp_dir().join(format!("tla-held-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the spec");
+        let path = dir.join(format!("{name}.tla"));
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers, Sequences\nVARIABLES x, y, h\n\
+             Init == x = 0 /\\ y = 0 /\\ h = <<>>\nNext ==\n{step}\n\
+             Move == Next /\\ x' # x\n\
+             Spec == Init /\\ [][Next]_<<x, y, h>> /\\ WF_<<x, y, h>>(Move)\n\
+             V == <<x, h>>\nC == {constraint}\nProp == []<>(y = 1)\n====\n"
+        );
+        std::fs::write(&path, text).expect("the spec is written");
+        std::fs::write(
+            path.with_extension("cfg"),
+            "SPECIFICATION Spec\nVIEW V\nCONSTRAINT C\nPROPERTY Prop\n",
+        )
+        .expect("the cfg is written");
+        let config = CheckerConfig {
+            max_depth: None,
+            ..Default::default()
+        };
+        let result = check_loaded(&path, config);
+        std::fs::remove_dir_all(&dir).expect("the folder is removed");
+        assert!(matches!(result, CheckResult::Ok(_)), "{name}: {result:?}");
+        assert!(tla_checker::eval::run_warnings().is_empty(), "{name}");
+    }
+}
+
+/// The check on all the states starts from the `TLCSet` registers of the first search's
+/// start, and a failing `Next` in a state that the `VIEW` leaves out is named, and so is a
+/// failing `CONSTRAINT` on a successor that equals an earlier one of the same state.
+#[test]
+fn test_liveness_under_a_view_repeats_the_search() {
+    match check_spec_file(Path::new(
+        "test_cases/should_violate/view_liveness_register.tla",
+    )) {
+        CheckResult::LivenessViolation(..) => {}
+        other => panic!("expected a liveness violation, got: {other:?}"),
+    }
+    for (spec, failure) in [
+        ("view_liveness_hidden_error", "key 2 not in function domain"),
+        (
+            "view_liveness_repeated_error",
+            "Assertion failed: \"second\"",
+        ),
+    ] {
+        let path = format!("test_cases/should_pass/{spec}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(_) => {}
+            other => panic!("{spec}: expected the states kept to be checked, got: {other:?}"),
+        }
+        let warnings = tla_checker::eval::run_warnings().join(" ");
+        let warned = warnings.contains(&format!("fails with \"{failure}\""));
+        assert!(warned, "{spec}: {warnings}");
+    }
+}
+
+/// Two actions TLC cannot evaluate and TLA+ gives a meaning: a primed equality is the
+/// equality of the primed variable (#583), and a conjunct may read what a later one
+/// assigns (#549).
+#[test]
+fn test_should_pass_assignments_tlc_does_not_find() {
+    for (spec, distinct) in [
+        ("primed_equality_assigns", 2),
+        ("prime_read_before_assigned", 3),
+    ] {
+        let path = format!("test_cases/should_pass/{spec}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, distinct, "{spec}"),
+            other => panic!("{spec} should pass, got: {other:?}"),
+        }
+    }
+}
+
 /// Under `SYMMETRY` two states are one when a renaming maps one to the other, even
 /// when variables are linked through the renamed elements: a function on the set
 /// together with one of its elements (#525, TLC: 6 distinct states) and a function
