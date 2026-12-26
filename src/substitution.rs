@@ -855,6 +855,11 @@ pub(crate) fn is_forward(name: &str) -> bool {
     name.contains(FORWARD)
 }
 
+/// `name` without what [`naming_forward_uses`] adds.
+pub(crate) fn name_without_forward(name: &str) -> &str {
+    name.split_once(FORWARD).map_or(name, |(name, _)| name)
+}
+
 /// Whether `name` and `other` are operators of one `LET` of which one is used before it is
 /// defined.
 pub(crate) fn are_defined_together(name: &str, other: &str) -> bool {

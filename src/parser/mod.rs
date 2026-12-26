@@ -1434,6 +1434,30 @@ THEN x' = 1 ELSE x' = 2";
     }
 
     #[test]
+    fn an_infix_operator_of_a_let_is_declared_and_defined_once() {
+        for (definitions, error) in [
+            (
+                "RECURSIVE _ ++ _ c == 1",
+                "symbol ++ declared in RECURSIVE statement but not defined",
+            ),
+            (
+                "RECURSIVE _ \\oplus _, _ \\oplus _ a \\oplus b == a",
+                "multiple declarations or definitions for symbol \\oplus",
+            ),
+            (
+                "a ++ b == a c ++ d == d",
+                "operator ++ already defined or declared",
+            ),
+        ] {
+            let (_, bad) = unparsed(
+                &format!("VARIABLE x\nBad == LET {definitions} IN 1\nInit == x = 0"),
+                "Bad",
+            );
+            assert!(bad.message.contains(error), "{}", bad.message);
+        }
+    }
+
+    #[test]
     fn a_malformed_parameter_list_keeps_its_names_and_is_not_the_init() {
         let (spec, _) = unparsed("VARIABLE x\nInit(a b) == x = ]\nNext == x' = x", "Init");
         assert!(spec.init.is_none());

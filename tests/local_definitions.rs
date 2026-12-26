@@ -484,11 +484,11 @@ fn an_implicit_substitution_takes_the_local_definition_of_its_module() {
     }
 }
 
-/// A `WITH` of an `INSTANCE` without a name uses the `LOCAL` definitions of the module that
+/// The `WITH` of an `INSTANCE`, with a name or without, uses the `LOCAL` definitions of the module that
 /// writes it, and those it sees through an earlier `LOCAL INSTANCE`, whatever the root names
 /// so (TLC: the values given).
 #[test]
-fn a_with_of_an_unnamed_instance_uses_the_local_definitions_of_its_module() {
+fn a_with_uses_the_local_definitions_of_its_module() {
     let value = "EXTENDS Naturals\nCONSTANT p\nz == p + 1";
     let operator = "EXTENDS Naturals\nCONSTANT p(_)\nz == p(3)";
     let infix = "EXTENDS Naturals\nCONSTANT _%%_\nz == 5 %% 2";
@@ -527,22 +527,31 @@ fn a_with_of_an_unnamed_instance_uses_the_local_definitions_of_its_module() {
     ];
     let shadow = "J == INSTANCE Other\nq[a \\in 0..5] == 70\na ## b == 80";
     for (case, instanced, local, with, expected) in cases {
-        let module = format!("EXTENDS Naturals\n{local}\nINSTANCE Y WITH {with}\ng == z");
-        let modules = [
-            ("Y", instanced),
-            ("W", source),
-            ("Other", "wv == 60"),
-            ("A", &module),
-        ];
-        for (root, definitions) in [("Alone", ""), ("Shadowed", shadow)] {
-            assert_value(
-                &format!("With{case}{root}"),
-                &format!("EXTENDS Naturals, A\n{definitions}"),
-                "g",
-                &modules,
-                "",
-                &expected.to_string(),
-            );
+        for (kind, definitions) in [
+            ("Unnamed", format!("INSTANCE Y WITH {with}\ng == z")),
+            ("Named", format!("I == INSTANCE Y WITH {with}\ng == I!z")),
+            (
+                "Let",
+                format!("g == LET I == INSTANCE Y WITH {with} IN I!z"),
+            ),
+        ] {
+            let module = format!("EXTENDS Naturals\n{local}\n{definitions}");
+            let modules = [
+                ("Y", instanced),
+                ("W", source),
+                ("Other", "wv == 60"),
+                ("A", &module),
+            ];
+            for (root, definitions) in [("Alone", ""), ("Shadowed", shadow)] {
+                assert_value(
+                    &format!("With{case}{kind}{root}"),
+                    &format!("EXTENDS Naturals, A\n{definitions}"),
+                    "g",
+                    &modules,
+                    "",
+                    &expected.to_string(),
+                );
+            }
         }
     }
 }

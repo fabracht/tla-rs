@@ -3322,7 +3322,7 @@ fn imported_definitions<'a>(
 ) -> Vec<(Arc<str>, Expr)> {
     links
         .filter(|link| imports.scoped.contains_key(&link.key) && !own.contains_key(&link.name))
-        .map(|link| (link.name.clone(), Expr::Var(link.key.clone())))
+        .flat_map(Link::renamings)
         .collect()
 }
 
