@@ -3489,12 +3489,18 @@ fn test_liveness_under_a_view_counts_what_it_holds() {
             "TRUE",
         ),
         ("Wide", "h = 0", "h' \\in 1..(3000 * n)", "TRUE"),
+        (
+            "Register",
+            "h = 0",
+            "TLCSet(1, n) /\\ h' \\in 1..(3000 * n)",
+            "TRUE",
+        ),
     ] {
         let dir = std::env::temp_dir().join(format!("tla-view-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder for the spec");
         let path = dir.join(format!("{name}.tla"));
         let text = format!(
-            "---- MODULE {name} ----\nEXTENDS Integers, Sequences\nVARIABLES x, n, h\n\
+            "---- MODULE {name} ----\nEXTENDS Integers, Sequences, TLC\nVARIABLES x, n, h\n\
              Init == x = 0 /\\ n = 1 /\\ {init}\n\
              Next == x' = (x + 1) % 4 /\\ n' = n + 1 /\\ {step}\n\
              Spec == Init /\\ [][Next]_<<x, n, h>> /\\ WF_<<x, n, h>>(Next)\n\
@@ -3519,6 +3525,54 @@ fn test_liveness_under_a_view_counts_what_it_holds() {
             warnings.contains("their values take more than 150 MB"),
             "{name}: {warnings}"
         );
+    }
+}
+
+/// What the first search holds is no reason to stop the second one: the states outside a
+/// `CONSTRAINT`, and the successors of one state, also those that are equal.
+#[test]
+fn test_liveness_under_a_view_may_hold_what_the_first_search_does() {
+    for (name, step, constraint) in [
+        (
+            "Outside",
+            "\\/ x < 600 /\\ x' = x + 1 /\\ UNCHANGED <<y, h>>\n\
+             \\/ y = 0 /\\ x < 600 /\\ UNCHANGED <<x, y>>\n   \
+             /\\ \\E i \\in 1..400 : h' = <<[a |-> i, b |-> <<i, x>>, c |-> [d |-> i]]>>\n\
+             \\/ x = 600 /\\ x' = 0 /\\ y' = 1 - y /\\ UNCHANGED h",
+            "h = <<>>",
+        ),
+        (
+            "Equal",
+            "\\/ x = 0 /\\ x' = 1 /\\ UNCHANGED y\n   \
+             /\\ \\E Q \\in SUBSET (1..13) : h' = [i \\in 1..400 |-> IF Q = {} THEN 1 ELSE 2]\n\
+             \\/ x = 1 /\\ x' = 0 /\\ y' = 1 - y /\\ UNCHANGED h",
+            "TRUE",
+        ),
+    ] {
+        let dir = std::env::temp_dir().join(format!("tla-held-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the spec");
+        let path = dir.join(format!("{name}.tla"));
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers, Sequences\nVARIABLES x, y, h\n\
+             Init == x = 0 /\\ y = 0 /\\ h = <<>>\nNext ==\n{step}\n\
+             Move == Next /\\ x' # x\n\
+             Spec == Init /\\ [][Next]_<<x, y, h>> /\\ WF_<<x, y, h>>(Move)\n\
+             V == <<x, h>>\nC == {constraint}\nProp == []<>(y = 1)\n====\n"
+        );
+        std::fs::write(&path, text).expect("the spec is written");
+        std::fs::write(
+            path.with_extension("cfg"),
+            "SPECIFICATION Spec\nVIEW V\nCONSTRAINT C\nPROPERTY Prop\n",
+        )
+        .expect("the cfg is written");
+        let config = CheckerConfig {
+            max_depth: None,
+            ..Default::default()
+        };
+        let result = check_loaded(&path, config);
+        std::fs::remove_dir_all(&dir).expect("the folder is removed");
+        assert!(matches!(result, CheckResult::Ok(_)), "{name}: {result:?}");
+        assert!(tla_checker::eval::run_warnings().is_empty(), "{name}");
     }
 }
 

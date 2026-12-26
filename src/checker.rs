@@ -1479,6 +1479,7 @@ fn check_prepared(
 ) -> CheckResult {
     let effects_before = crate::eval::EffectState::now();
     let mut held = HeldStates::default();
+    let mut most_produced = 0;
     let _constant_expressions = crate::eval::keep_constant_expressions(
         spec.init
             .iter()
@@ -2231,6 +2232,16 @@ fn check_prepared(
             continue;
         };
         let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
+        let produced = RefCell::new(HeldStates::default());
+        let is_too_much = |transition: &Transition, _: &[usize]| {
+            let Some(limits) = limits else {
+                return Ok(false);
+            };
+            let mut produced = produced.borrow_mut();
+            produced.add_state(&transition.state);
+            limits.reached.set(held.exceeded(produced.bytes, limits));
+            Ok(limits.reached.get().is_some())
+        };
         let generated = match (checks_invariants_as_generated, limits) {
             (false, None) => generate_next_states(
                 next_expr,
@@ -2240,24 +2251,15 @@ fn check_prepared(
                 &mut reusable_env,
                 &defs,
             ),
-            (false, Some(limits)) => {
-                let produced = RefCell::new(HeldStates::default());
-                let is_too_much = |transition: &Transition, _: &[usize]| {
-                    let mut produced = produced.borrow_mut();
-                    produced.add_state(&transition.state);
-                    limits.reached.set(held.exceeded(produced.bytes, limits));
-                    Ok(limits.reached.get().is_some())
-                };
-                observed_next_states(
-                    next_expr,
-                    current,
-                    &spec.vars,
-                    &primed_vars,
-                    &mut reusable_env,
-                    &defs,
-                    Some(&is_too_much),
-                )
-            }
+            (false, Some(_)) => observed_next_states(
+                next_expr,
+                current,
+                &spec.vars,
+                &primed_vars,
+                &mut reusable_env,
+                &defs,
+                Some(&is_too_much),
+            ),
             (true, _) => {
                 let emitted = Cell::new(0usize);
                 let fresh_states = RefCell::new(HashSet::new());
@@ -2367,7 +2369,10 @@ fn check_prepared(
                     record(within, view_key, Some(Checked::Invariants(verdict)));
                     Ok(stops)
                 };
-                let observe = |transition: &Transition, _: &[usize]| -> Result<bool, EvalError> {
+                let observe = |transition: &Transition, at: &[usize]| -> Result<bool, EvalError> {
+                    if is_too_much(transition, at)? {
+                        return Ok(true);
+                    }
                     if let Some(trace) = &trace {
                         trace.at_successor(true);
                     }
@@ -2405,6 +2410,16 @@ fn check_prepared(
                 limit: limits.states,
                 stats,
             };
+        }
+        if limits.is_none() && needs_liveness_check && config.view.is_some() {
+            let mut produced = HeldStates::default();
+            for transition in &successors.transitions {
+                produced.add_state(&transition.state);
+            }
+            let copies = successors
+                .generated
+                .div_ceil(successors.transitions.len().max(1));
+            most_produced = most_produced.max(produced.bytes * copies);
         }
 
         if successors.transitions.is_empty() && !config.allow_deadlock {
@@ -2813,7 +2828,11 @@ fn check_prepared(
             let mut kept = HeldStates::default();
             kept.measure(&states);
             all_edges.iter().for_each(|steps| kept.add_steps(steps));
-            let limits = limits_without_view(config, &kept, states.len());
+            let left_out = excluded_successors.iter().flatten();
+            left_out
+                .chain(renamed_successors.values())
+                .for_each(|state| kept.add_state(state));
+            let limits = limits_without_view(config, kept.bytes + most_produced, states.len());
             let outcome = liveness_without_view(
                 spec,
                 &domains,
@@ -2873,13 +2892,13 @@ fn check_prepared(
 }
 
 /// The limits of the search over the states that a cfg `VIEW` leaves out, when the first
-/// one holds `kept`.
-fn limits_without_view(config: &CheckerConfig, kept: &HeldStates, states: usize) -> StateLimits {
+/// one kept `states` and held `bytes`, the most successors of one state included.
+fn limits_without_view(config: &CheckerConfig, bytes: usize, states: usize) -> StateLimits {
     StateLimits {
         states: config
             .max_states
             .unwrap_or_else(|| VIEW_EXPANSION_STATES.max(4 * states)),
-        bytes: VIEW_EXPANSION_BYTES.max(4 * kept.bytes),
+        bytes: VIEW_EXPANSION_BYTES.max(4 * bytes),
         reached: Cell::new(None),
     }
 }
