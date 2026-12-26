@@ -2,7 +2,7 @@
 //! their values and steps.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -140,7 +140,8 @@ impl HeldStates {
 #[derive(Default)]
 pub(crate) struct Produced {
     held: HeldStates,
-    distinct: HashSet<Transition>,
+    /// The names of the actions that lead to each state.
+    distinct: HashMap<State, Vec<Option<Arc<str>>>>,
     first_generated_at: Vec<usize>,
     generated: usize,
 }
@@ -155,11 +156,16 @@ impl Produced {
         limits: &StateLimits,
     ) -> Observed {
         self.generated += 1;
-        if !self.distinct.insert(transition.clone()) {
-            return Observed::Drop;
+        let Transition { state, action } = transition;
+        match self.distinct.get_mut(state) {
+            Some(actions) if actions.contains(action) => return Observed::Drop,
+            Some(actions) => actions.push(action.clone()),
+            None => {
+                self.held.add_state(state);
+                self.distinct.insert(state.clone(), vec![action.clone()]);
+            }
         }
         self.first_generated_at.push(self.generated - 1);
-        self.held.add_state(&transition.state);
         limits.reached.set(search.exceeded(self.held.bytes, limits));
         match limits.reached.get() {
             Some(_) => Observed::Stop,
@@ -167,11 +173,15 @@ impl Produced {
         }
     }
 
-    /// `successors` with the ones that were dropped counted.
-    pub(crate) fn count_dropped(self, successors: Successors) -> Successors {
+    /// `successors` with the ones that were dropped counted, and without the repeated one
+    /// that a failed check ended the search at.
+    pub(crate) fn count_dropped(self, mut successors: Successors) -> Successors {
         if self.generated == 0 {
             return successors;
         }
+        successors
+            .transitions
+            .truncate(self.first_generated_at.len());
         Successors {
             transitions: successors.transitions,
             first_generated_at: self.first_generated_at,
@@ -246,6 +256,29 @@ mod tests {
         });
         assert_eq!(counted.first_generated_at, [0, 2, 5]);
         assert_eq!(counted.generated, 6);
+    }
+
+    #[test]
+    fn a_state_that_several_actions_lead_to_is_measured_once() {
+        let successor = |action: &str| Transition {
+            state: State {
+                values: vec![Value::tuple(vec![Value::Bool(true); 1000])],
+            },
+            action: Some(action.into()),
+        };
+        let limits = limits(10, 2 * 1000 * size_of::<Value>());
+        let mut produced = Produced::default();
+        let answers = ["A", "B", "A", "C"]
+            .map(|action| produced.observe(&successor(action), &HeldStates::default(), &limits));
+        assert_eq!(
+            answers,
+            [
+                Observed::Keep,
+                Observed::Keep,
+                Observed::Drop,
+                Observed::Keep
+            ]
+        );
     }
 
     #[test]

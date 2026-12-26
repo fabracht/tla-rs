@@ -2391,11 +2391,13 @@ fn check_prepared(
                     if let Some(trace) = &trace {
                         trace.at_successor(false);
                     }
-                    let stops = stops?;
+                    if stops? {
+                        return Ok(Observed::Stop);
+                    }
                     if answer == Observed::Drop {
                         recorded.borrow_mut().remove(&(emitted.get() - 1));
                     }
-                    Ok(if stops { Observed::Stop } else { answer })
+                    Ok(answer)
                 };
                 let generated = observed_next_states(
                     next_expr,

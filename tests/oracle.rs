@@ -3585,7 +3585,8 @@ fn test_liveness_under_a_view_may_hold_what_the_first_search_does() {
 }
 
 /// The check on all the states starts from the `TLCSet` registers of the first search's
-/// start, and a failing `Next` in a state that the `VIEW` leaves out is named.
+/// start, and a failing `Next` in a state that the `VIEW` leaves out is named, and so is a
+/// failing `CONSTRAINT` on a successor that equals an earlier one of the same state.
 #[test]
 fn test_liveness_under_a_view_repeats_the_search() {
     match check_spec_file(Path::new(
@@ -3594,17 +3595,22 @@ fn test_liveness_under_a_view_repeats_the_search() {
         CheckResult::LivenessViolation(..) => {}
         other => panic!("expected a liveness violation, got: {other:?}"),
     }
-    match check_spec_file(Path::new(
-        "test_cases/should_pass/view_liveness_hidden_error.tla",
-    )) {
-        CheckResult::Ok(_) => {}
-        other => panic!("expected the states kept to be checked, got: {other:?}"),
+    for (spec, failure) in [
+        ("view_liveness_hidden_error", "key 2 not in function domain"),
+        (
+            "view_liveness_repeated_error",
+            "Assertion failed: \"second\"",
+        ),
+    ] {
+        let path = format!("test_cases/should_pass/{spec}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(_) => {}
+            other => panic!("{spec}: expected the states kept to be checked, got: {other:?}"),
+        }
+        let warnings = tla_checker::eval::run_warnings().join(" ");
+        let warned = warnings.contains(&format!("fails with \"{failure}\""));
+        assert!(warned, "{spec}: {warnings}");
     }
-    let warnings = tla_checker::eval::run_warnings().join(" ");
-    assert!(
-        warnings.contains("fails with \"key 2 not in function domain\""),
-        "{warnings}"
-    );
 }
 
 /// Two actions TLC cannot evaluate and TLA+ gives a meaning: a primed equality is the
