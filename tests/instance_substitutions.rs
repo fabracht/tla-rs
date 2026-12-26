@@ -423,3 +423,50 @@ fn an_unused_let_instance_takes_the_names_around_it() {
         "Substitution missing for symbol c",
     );
 }
+
+/// A definition right after a step label is part of the proof, whatever the label, and one
+/// after a proof that ends by citing a step in a formula is not (TLC: the values given).
+#[test]
+fn a_definition_is_local_to_a_proof_only_after_a_step_label() {
+    for (label, level) in [
+        ("<2>", "<2>"),
+        ("<2>1.", "<2>"),
+        ("<2>*", "<2>"),
+        ("<2>*.", "<2>"),
+        ("<2>a_b", "<2>"),
+        ("<+>", "<*>"),
+        ("<+>1.", "<*>"),
+    ] {
+        let theorem = format!(
+            "THEOREM TRUE\n <1>1. ASSUME NEW c PROVE TRUE\n  {label} P == LET J == INSTANCE \
+             Constant IN 1\n  {level} QED OBVIOUS\n <1> QED OBVIOUS\nResult == 1"
+        );
+        let (code, output) = run("step_label", &theorem, "Result");
+        assert_eq!(code, Some(0), "{label}: {output}");
+        assert!(output.contains("<<\"shown\", 1>>"), "{label}: {output}");
+    }
+    for proof in [
+        "BY <1>1",
+        "BY TRUE => <1>1",
+        "PROOF BY ~ <1>1",
+        "BY (<1>1)",
+        "BY <1>1, TRUE /\\\n <1>1",
+    ] {
+        let theorem = format!("THEOREM TRUE\n <1>1. TRUE OBVIOUS\n <1>2. QED {proof}\nResult == 1");
+        let (code, output) = run("cited_step", &theorem, "Result");
+        assert_eq!(code, Some(0), "{proof}: {output}");
+        assert!(output.contains("<<\"shown\", 1>>"), "{proof}: {output}");
+    }
+}
+
+/// An operator is not defined in its own body for an `INSTANCE` there, also when a selector
+/// names a part of the body (SANY: the same error).
+#[test]
+fn a_selected_body_does_not_see_its_own_definition() {
+    let body = "c == LET J == INSTANCE Constant IN part:: J!Val";
+    for selected in ["", "\nD == c!part", "\nD == c!1"] {
+        let declarations = format!("{body}{selected}");
+        let error = "Substitution missing for symbol c of module Constant";
+        assert_rejected("selected_body", &declarations, "1", error);
+    }
+}

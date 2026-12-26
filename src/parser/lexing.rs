@@ -7,6 +7,7 @@ use crate::source::Source;
 use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
+use super::precedence::{Fixity, operator};
 
 /// What the module being parsed, nested in others, sees of them where it is
 /// written.
@@ -479,10 +480,35 @@ impl Parser {
 
     /// Whether the token at `index` is the label that starts a proof step, not a
     /// step named in a `BY`, `USE` or `HIDE` list (`BY <1>2,` then `<1>3` on the
-    /// next line).
+    /// next line) or in a formula (`BY x = 0 => <1>1`).
     fn is_step_label(&self, index: usize) -> bool {
         let step = self.tokens.get(index).map(|token| &token.value);
-        step == Some(&Token::ProofStep) && !self.lists_steps(index)
+        step == Some(&Token::ProofStep) && !self.lists_steps(index) && !self.is_operand(index)
+    }
+
+    /// Whether the token before `index` is one that an expression follows.
+    fn is_operand(&self, index: usize) -> bool {
+        self.previous_token(index).is_some_and(|token| {
+            matches!(
+                token,
+                Token::LParen
+                    | Token::LBracket
+                    | Token::LBrace
+                    | Token::LAngle
+                    | Token::Colon
+                    | Token::LabelSep
+                    | Token::EqEq
+                    | Token::RightArrow
+                    | Token::If
+                    | Token::Then
+                    | Token::Else
+                    | Token::Case
+                    | Token::Def
+                    | Token::Prove
+                    | Token::Assume
+            ) || operator(token, Fixity::Prefix).is_some()
+                || operator(token, Fixity::Infix).is_some()
+        })
     }
 
     /// Whether the token before `index` opens or continues a list that names
