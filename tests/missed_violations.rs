@@ -197,3 +197,51 @@ fn an_instance_operator_assigns_through_its_parameter() {
         }
     }
 }
+
+/// The inference engine finds the steps of an operator of another module that primes its
+/// parameter through a `LET` operator (#699) or that a parameter of the spec reaches (#613),
+/// and passes an operator of an instance to another (#511). The counts are TLC's.
+#[test]
+fn an_operator_of_another_module_reaches_the_variable_it_primes() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_primes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Primes.tla"),
+        "---- MODULE Primes ----\nEXTENDS Integers\nInc(a) == a' = (a + 1) % 3\n\
+         Direct(a) == LET f(u) == u' = (u + 1) % 3 IN f(a)\n\
+         Calls(a) == LET f(u) == Inc(u) IN f(a)\n\
+         Nested(a) == LET f(u) == LET w == u IN Inc(w) IN f(a)\n\
+         Keep(v) == UNCHANGED v\nApply(Op(_), a) == Op(a)\n====\n",
+    )
+    .unwrap();
+    for (name, next, states) in [
+        ("LetPrimes", "I!Direct(x)", 3),
+        ("LetCalls", "I!Calls(x)", 3),
+        ("LetNests", "I!Nested(x)", 3),
+        ("Imported", "Nested(x)", 3),
+        ("Passed", "Act(x)", 3),
+        ("Kept", "x < 2 /\\ (x' = x + 1 \\/ I!Apply(I!Keep, x))", 3),
+        ("KeptOnly", "x < 2 /\\ x' = x + 1 /\\ I!Apply(I!Keep, x)", 1),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Primes\nVARIABLE x\nI == INSTANCE Primes\n\
+             Act(w) == I!Inc(w)\nInit == x = 0\nNext == {next}\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let expected = format!(" {states} distinct states found");
+            assert!(printed.contains(&expected), "{name} {engine}: {printed}");
+        }
+    }
+}
