@@ -454,3 +454,272 @@ fn a_swept_constant_ends_a_chain() {
         assert!(shows(&output, shown), "{name}: {output}");
     }
 }
+
+/// A cfg value replaces a built-in operator, whatever its arguments, wherever the spec's
+/// definition of it is used (TLC: the values given) (#552).
+#[test]
+fn a_value_replaces_a_built_in_operator() {
+    let user = [("User", "EXTENDS FiniteSets\nSize(S) == Cardinality(S)")];
+    let both = "Size({1}), Cardinality({1})";
+    for (name, imports) in [
+        ("shared", "INSTANCE User"),
+        ("twice", "INSTANCE User\nINSTANCE FiniteSets"),
+    ] {
+        let name = format!("built_in_value_{name}");
+        assert_shown(&name, &user, imports, both, "Cardinality = 8", "8, 8");
+    }
+    let sequences = "INSTANCE Sequences";
+    let shown = "Len(<<1>>), LET Size(s) == Len(s) IN Size(<<>>), Append(<<1>>, 2)";
+    let expected = "8, 8, <<1, 2>>";
+    assert_shown(
+        "built_in_length",
+        &[],
+        sequences,
+        shown,
+        "Len = 8",
+        expected,
+    );
+    let shown = "3 \\in Nat, 7 \\in Nat";
+    assert_shown("built_in_set", &[], "", shown, "Nat = {7}", "FALSE, TRUE");
+    let shown = "BOOLEAN, \"a\" \\in STRING";
+    let ignored = "{FALSE, TRUE}, TRUE";
+    assert_shown("built_in_boolean", &[], "", shown, "BOOLEAN = {7}", ignored);
+    assert_shown("built_in_string", &[], "", shown, "STRING = {7}", ignored);
+}
+
+/// A module with a `LOCAL INSTANCE` of a standard module has built-in operators of its own,
+/// also when the spec extends it through another, and a module nested in one that sees the
+/// operator does not (TLC: the values given) (#763).
+#[test]
+fn a_local_instance_of_a_standard_module_has_operators_of_its_own() {
+    let own = "LOCAL INSTANCE FiniteSets\nSize(S) == Cardinality(S)";
+    let through = [("Own", own), ("Mid", "EXTENDS Own\nSize2(S) == Size(S)")];
+    let nine = "INSTANCE FiniteSets\nNine(S) == 9";
+    let shown = "Size({1}), Cardinality({1})";
+    for (kind, directive) in [
+        ("definition", "Cardinality <- Nine"),
+        ("value", "Cardinality = 9"),
+    ] {
+        for (name, imports, shown) in [
+            ("unnamed", "INSTANCE Own", shown),
+            (
+                "named",
+                "I == INSTANCE Own",
+                "I!Size({1}), Cardinality({1})",
+            ),
+            ("through", "INSTANCE Mid", "Size2({1}), Cardinality({1})"),
+        ] {
+            let name = format!("own_built_in_{name}_{kind}");
+            let declarations = format!("{nine}\n{imports}");
+            assert_shown(&name, &through, &declarations, shown, directive, "1, 9");
+        }
+        let nested = format!("{nine}\n---- MODULE Nested ----\n{own}\n====\nI == INSTANCE Nested");
+        let name = format!("own_built_in_nested_{kind}");
+        let shown = "I!Size({1}), Cardinality({1})";
+        assert_shown(&name, &[], &nested, shown, directive, "9, 9");
+    }
+    let naturals = [("Own", "LOCAL INSTANCE Naturals\nIsNatural == 3 \\in Nat")];
+    let shown = "IsNatural, 3 \\in Nat";
+    let imports = "INSTANCE Own\nSeven == {7}";
+    for (name, directive) in [("definition", "Nat <- Seven"), ("value", "Nat = {7}")] {
+        let name = format!("own_naturals_{name}");
+        assert_shown(&name, &naturals, imports, shown, directive, "TRUE, FALSE");
+    }
+}
+
+/// A nested module keeps the built-in operators that it, or the module around it, has of its
+/// own: the module around the nested one does not see them, sees its own copy, or sees them
+/// only after the nested module (TLC: 1, 9).
+#[test]
+fn a_nested_module_keeps_the_built_in_operators_it_does_not_share() {
+    let own = "LOCAL INSTANCE FiniteSets\nSize(S) == Cardinality(S)";
+    let shown = "Size({1}), Cardinality({1})";
+    let inner = format!("---- MODULE Inner ----\n{own}\n====\nINSTANCE Inner");
+    let around = "LOCAL INSTANCE FiniteSets\n---- MODULE Inner ----\n\
+                  Size(S) == Cardinality(S)\n====\nINSTANCE Inner";
+    let nine = "Nine(S) == 9";
+    let imported = format!("INSTANCE Outer\nINSTANCE FiniteSets\n{nine}");
+    let after = format!("{inner}\nINSTANCE FiniteSets\n{nine}");
+    for (kind, directive) in [
+        ("definition", "Cardinality <- Nine"),
+        ("value", "Cardinality = 9"),
+    ] {
+        for (name, outer, declarations) in [
+            ("inner", inner.as_str(), &imported),
+            ("around", around, &imported),
+            ("after", "Unused == 1", &after),
+        ] {
+            let name = format!("nested_{name}_{kind}");
+            let modules = [("Outer", outer)];
+            assert_shown(&name, &modules, declarations, shown, directive, "1, 9");
+        }
+    }
+}
+
+/// A nested module that extends the standard module has its operators from there, whatever the
+/// module around it holds, and a module whose first import of an operator is `LOCAL` gives it
+/// to no other (TLC: 1, 9).
+#[test]
+fn a_nested_module_shares_the_built_in_operators_it_extends() {
+    let nested = "LOCAL INSTANCE FiniteSets\n---- MODULE Inner ----\nEXTENDS FiniteSets\n\
+                  Size(S) == Cardinality(S)\n====\nI == INSTANCE Inner\nNine(S) == 9";
+    let modules = [
+        ("Public", "EXTENDS FiniteSets\nUnused == 1"),
+        ("Both", "LOCAL INSTANCE FiniteSets\nINSTANCE Public"),
+        ("User", "EXTENDS FiniteSets\nSize(S) == Cardinality(S)"),
+    ];
+    let first = "INSTANCE Both\nLOCAL INSTANCE FiniteSets\nI == INSTANCE User\nNine(S) == 9";
+    let shown = "I!Size({1}), Cardinality({1})";
+    for (kind, directive) in [
+        ("definition", "Cardinality <- Nine"),
+        ("value", "Cardinality = 9"),
+    ] {
+        for (name, declarations) in [("extends", nested), ("local_first", first)] {
+            let name = format!("nested_{name}_{kind}");
+            assert_shown(&name, &modules, declarations, shown, directive, "1, 9");
+        }
+    }
+}
+
+/// A value for `Nat` changes nothing in a spec that does not see `Nat`, whose instanced module
+/// has the natural numbers (TLC: the same).
+#[test]
+fn a_value_for_the_natural_numbers_leaves_those_of_an_instanced_module() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_of_an_instance");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        ("User", "EXTENDS Naturals\nIsNatural(n) == n \\in Nat"),
+        (
+            "Root",
+            "EXTENDS TLC\nVARIABLE x\nI == INSTANCE User\nInit == x = 0\nNext == UNCHANGED x\n\
+             InvShown == PrintT(<<\"shown\", I!IsNatural(3)>>)",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    let directives = "CONSTANT Nat = {7}\nINIT Init\nNEXT Next\nINVARIANT InvShown\n";
+    std::fs::write(dir.join("Valued.cfg"), directives).unwrap();
+    for arguments in [["-c", "Nat={7}"], ["--config", "Valued.cfg"]] {
+        let output = tla_in(&dir, &arguments);
+        assert!(shows(&output, "TRUE"), "{arguments:?}: {output}");
+    }
+}
+
+/// A value on the command line replaces a built-in operator as one in the cfg does, with a cfg
+/// and without one, and `--sweep` varies `Nat` and `Int` whatever the cfg gives them.
+#[test]
+fn the_command_line_replaces_a_built_in_operator() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_command_line_built_in");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Own.tla"),
+        "---- MODULE Own ----\nLOCAL INSTANCE Naturals\nIsNatural == 3 \\in Nat\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Root.tla"),
+        "---- MODULE Root ----\nEXTENDS Naturals, FiniteSets, TLC, Own\nVARIABLE x\n\
+         Init == x = 0\nNext == UNCHANGED x\nFive(S) == 5\nOther(S) == 6\n\
+         InvShown == PrintT(<<\"shown\", IsNatural, 3 \\in Nat, Cardinality({1}), BOOLEAN>>)\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Given.cfg"),
+        "CONSTANT Nat = {1}\nINIT Init\nNEXT Next\nINVARIANT InvShown\n",
+    )
+    .unwrap();
+    let boolean = "{FALSE, TRUE}";
+    for (arguments, shown) in [
+        (vec!["-c", "Nat={7}"], format!("TRUE, FALSE, 1, {boolean}")),
+        (vec!["-c", "Nat={3}"], format!("TRUE, TRUE, 1, {boolean}")),
+        (
+            vec!["-c", "Cardinality=9"],
+            format!("TRUE, TRUE, 9, {boolean}"),
+        ),
+        (
+            vec!["-c", "BOOLEAN={7}"],
+            format!("TRUE, TRUE, 1, {boolean}"),
+        ),
+        (
+            vec!["--config", "Given.cfg", "-c", "Nat={3}"],
+            format!("TRUE, TRUE, 1, {boolean}"),
+        ),
+        (
+            vec!["--config", "Given.cfg", "-c", "Cardinality=9"],
+            format!("TRUE, FALSE, 9, {boolean}"),
+        ),
+    ] {
+        let output = tla_in(&dir, &arguments);
+        assert!(shows(&output, &shown), "{arguments:?}: {output}");
+    }
+    let swept = tla_in(&dir, &["--config", "Given.cfg", "--sweep", "Nat={2};{3}"]);
+    assert!(swept.to_lowercase().contains("false, 1, "), "{swept}");
+    assert!(swept.to_lowercase().contains("true, 1, "), "{swept}");
+    let given = tla_in(&dir, &["-c", "Nat={2}", "--sweep", "Nat={2};{3}"]);
+    assert!(given.to_lowercase().contains("true, true, 1, "), "{given}");
+    let replaced = "CONSTANT Cardinality <- Five\nINIT Init\nNEXT Next\nINVARIANT InvShown\n";
+    std::fs::write(dir.join("Replaced.cfg"), replaced).unwrap();
+    let given = tla_in(&dir, &["--config", "Replaced.cfg", "-c", "Cardinality=9"]);
+    assert!(
+        shows(&given, &format!("TRUE, TRUE, 9, {boolean}")),
+        "{given}"
+    );
+    let chain = "CONSTANTS Cardinality <- Five Five <- Other\nINIT Init\nNEXT Next\n";
+    std::fs::write(
+        dir.join("Chain.cfg"),
+        format!("{chain}INVARIANT InvShown\n"),
+    )
+    .unwrap();
+    let given = tla_in(&dir, &["--config", "Chain.cfg", "-c", "Cardinality=9"]);
+    assert!(
+        shows(&given, &format!("TRUE, TRUE, 9, {boolean}")),
+        "{given}"
+    );
+    for (arguments, step, holds) in [
+        (vec!["-c", "Nat={7}"], "step: 3 \\in Nat", false),
+        (vec!["-c", "Nat={7}"], "step: 7 \\in Nat", true),
+        (
+            vec!["--config", "Replaced.cfg"],
+            "step: Cardinality({1}) = 5",
+            true,
+        ),
+    ] {
+        let explored = tla_in(&dir, &[&arguments[..], &["--scenario", step]].concat());
+        assert_eq!(
+            explored.contains("completed successfully"),
+            holds,
+            "{step}: {explored}"
+        );
+    }
+    let refused = tla_in(&dir, &["--sweep", "Cardinality=1;2"]);
+    assert!(
+        refused.contains("'Cardinality' is an operator"),
+        "{refused}"
+    );
+}
+
+/// The output of `tla` for the spec `Root` in `dir`.
+fn tla_in(dir: &std::path::Path, arguments: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg("Root.tla")
+        .args(arguments)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+}
+
+/// The spec cannot replace a built-in operator it does not import: `<-` is an error and `=`
+/// changes nothing, also not in a module that imports it (TLC: the same).
+#[test]
+fn a_built_in_operator_the_spec_does_not_import_is_not_replaced() {
+    let user = [("User", "EXTENDS FiniteSets\nSize(S) == Cardinality(S)")];
+    let imports = "I == INSTANCE User";
+    let shown = "I!Size({1})";
+    let value = "Cardinality = 8";
+    assert_shown("unseen_value", &user, imports, shown, value, "1");
+    let (code, output) = run("unseen", &["N = {1}", "K = 1", "Cardinality <- Id"], &[]);
+    assert_eq!(code, Some(151), "{output}");
+    assert!(output.contains("'Cardinality' is neither"), "{output}");
+}

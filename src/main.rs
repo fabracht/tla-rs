@@ -18,8 +18,9 @@ use tla_checker::checker::{
     write_trace_json,
 };
 use tla_checker::config::{
-    apply_config_checked, legacy_temporal_warning, override_operators, parse_cfg,
-    parse_constant_value, read_module_specifications, split_top_level,
+    apply_config_checked, constant_given, is_replaced_set, legacy_temporal_warning,
+    override_operators, override_operators_without_cfg, parse_cfg, parse_constant_value,
+    read_module_specifications, split_top_level,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
@@ -29,7 +30,7 @@ use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
 use tla_checker::parser::parse_root;
-use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario};
+use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario_for};
 
 fn is_likely_subcommand(arg: &str) -> bool {
     ["check", "run", "verify", "parse", "lint", "test"].contains(&arg.to_lowercase().as_str())
@@ -1016,6 +1017,11 @@ fn main() -> ExitCode {
         }
     });
 
+    if let Some((swept, _)) = &sweep
+        && is_replaced_set(&spec, swept)
+    {
+        constants.retain(|(name, _)| name != swept);
+    }
     let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
         let cfg_input = match fs::read_to_string(cfg_file) {
@@ -1025,13 +1031,19 @@ fn main() -> ExitCode {
                 return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
-        let tlc_cfg = match parse_cfg(&cfg_input) {
+        let mut tlc_cfg = match parse_cfg(&cfg_input) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error parsing {}: {}", cfg_file.display(), e);
                 return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
+        if let Some((swept, _)) = &sweep
+            && is_replaced_set(&spec, swept)
+        {
+            tlc_cfg.constants.retain(|(name, _)| name != swept);
+            tlc_cfg.substitutions.retain(|(name, _)| name != swept);
+        }
         override_constants = tlc_cfg
             .substitutions
             .iter()
@@ -1081,10 +1093,25 @@ fn main() -> ExitCode {
         if config.verbosity >= 2 && !config.json_output {
             println!("  Config: {}", cfg_file.display());
         }
+    } else {
+        spec = match override_operators_without_cfg(
+            spec,
+            &input,
+            Some(Path::new(&spec_path)),
+            &constants,
+        ) {
+            Ok(spec) => spec,
+            Err(e) => {
+                eprintln!("error applying --constant: {e}");
+                return exit_with(ExitStatus::ErrorConfigParse);
+            }
+        };
     }
 
     for (name, val) in &constants {
-        domains.insert(name.clone(), val.clone());
+        if let Some(value) = constant_given(&spec, name, val) {
+            domains.insert(name.clone(), value);
+        }
     }
 
     if config.check_liveness {
@@ -1196,7 +1223,7 @@ fn main() -> ExitCode {
         println!("Scenario exploration: {}", spec_path);
         println!();
 
-        let scenario = match parse_scenario(&scenario_text) {
+        let scenario = match parse_scenario_for(&scenario_text, &spec) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error parsing scenario: {}", e);
@@ -1279,9 +1306,13 @@ fn main() -> ExitCode {
     }
 
     if let Some((sweep_name, sweep_values)) = sweep {
-        if !spec.constants.contains(&sweep_name) && spec.definitions.contains_key(&sweep_name) {
+        let is_operator = spec.definitions.contains_key(&sweep_name)
+            || !matches!(sweep_name.as_ref(), "Nat" | "Int")
+                && (is_replaced_set(&spec, &sweep_name)
+                    || tla_checker::parser::builtin_arity(&sweep_name).is_some());
+        if !spec.constants.contains(&sweep_name) && is_operator {
             eprintln!(
-                "--sweep {sweep_name}: '{sweep_name}' is a definition, not a declared CONSTANT; a sweep varies a declared constant"
+                "--sweep {sweep_name}: '{sweep_name}' is an operator, not a declared CONSTANT; a sweep varies a declared constant, `Nat` or `Int`"
             );
             return ExitCode::FAILURE;
         }
