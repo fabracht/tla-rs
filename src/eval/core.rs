@@ -1,9 +1,10 @@
 use super::Definitions;
+use super::bags;
 use super::combinatorics::{
-    allowed_sizes, at_most_the_empty_subset, enumerate_subbags, permutations, subsets_of_sizes,
+    allowed_sizes, at_most_the_empty_subset, permutations, subsets_of_sizes,
 };
 use super::compare::{
-    every_part_contained, lenient_membership, matches_tuple, operands_equal, value_contains,
+    domains_are_comparable, every_part_contained, lenient_membership, matches_tuple, operands_equal,
 };
 use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
@@ -15,7 +16,7 @@ use super::global_state::{
     tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
-    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_fn, eval_int, eval_set,
+    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_int, eval_set,
     eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
     is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
 };
@@ -27,8 +28,8 @@ use super::recursive::{
 };
 use super::set_facts;
 use crate::ast::{
-    AsFunction, CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, TuplePattern,
-    Unmatched, Value,
+    CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, TuplePattern, Unmatched,
+    Value,
 };
 use crate::checker::format_value;
 use crate::lazy_value::LazySet;
@@ -59,7 +60,7 @@ fn insertion_sort(
 }
 /// `name(args)` for an operator passed by name (`IsEven`, `M!Odd`), as a higher-order
 /// built-in such as `SelectSeq` applies its operator argument.
-pub(super) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
+pub(crate) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
     match operator {
         Expr::Var(name) => Some(Expr::FnCall(name.clone(), args)),
         Expr::QualifiedCall(instance, name, instance_args) if instance_args.is_empty() => {
@@ -961,31 +962,31 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 
         Expr::Community(operator, args) => community_value(operator, args, env, defs),
 
-        Expr::IsABag(bag_expr) => is_a_bag_value(bag_expr, env, defs),
+        Expr::IsABag(bag_expr) => bags::is_a_bag(bag_expr, env, defs),
 
-        Expr::BagToSet(bag_expr) => bag_to_set_value(bag_expr, env, defs),
+        Expr::BagToSet(bag_expr) => bags::bag_to_set(bag_expr, env, defs),
 
-        Expr::SetToBag(set_expr) => set_to_bag_value(set_expr, env, defs),
+        Expr::SetToBag(set_expr) => bags::set_to_bag(set_expr, env, defs),
 
-        Expr::BagIn(elem_expr, bag_expr) => bag_in_value(elem_expr, bag_expr, env, defs),
+        Expr::BagIn(elem_expr, bag_expr) => bags::bag_in(elem_expr, bag_expr, env, defs),
 
         Expr::EmptyBag => Ok(Value::func(BTreeMap::new())),
 
-        Expr::BagAdd(left, right) => bag_add_value(left, right, env, defs),
+        Expr::BagAdd(left, right) => bags::bag_add(left, right, env, defs),
 
-        Expr::BagSub(left, right) => bag_sub_value(left, right, env, defs),
+        Expr::BagSub(left, right) => bags::bag_sub(left, right, env, defs),
 
-        Expr::BagUnion(bags_expr) => bag_union_value(bags_expr, env, defs),
+        Expr::BagUnion(bags_expr) => bags::bag_union(bags_expr, env, defs),
 
-        Expr::SqSubseteq(left, right) => sq_subseteq_value(left, right, env, defs),
+        Expr::SqSubseteq(left, right) => bags::sq_subseteq(left, right, env, defs),
 
-        Expr::SubBag(bag_expr) => sub_bag_value(bag_expr, env, defs),
+        Expr::SubBag(bag_expr) => bags::sub_bag(bag_expr, env, defs),
 
-        Expr::BagOfAll(expr, bag_expr) => bag_of_all_value(expr, bag_expr, env, defs),
+        Expr::BagOfAll(expr, bag_expr) => bags::bag_of_all(expr, bag_expr, env, defs),
 
-        Expr::BagCardinality(bag_expr) => bag_cardinality_value(bag_expr, env, defs),
+        Expr::BagCardinality(bag_expr) => bags::bag_cardinality(bag_expr, env, defs),
 
-        Expr::CopiesIn(elem_expr, bag_expr) => copies_in_value(elem_expr, bag_expr, env, defs),
+        Expr::CopiesIn(elem_expr, bag_expr) => bags::copies_in(elem_expr, bag_expr, env, defs),
 
         Expr::If(cond, then_br, else_br) => if_value(cond, then_br, else_br, env, defs),
 
@@ -1922,6 +1923,7 @@ fn fn_merge_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) 
     let rv = eval(right, env, defs)?;
     match (function_map(&lv)?, function_map(&rv)?) {
         (Some(mut lf), Some(rf)) => {
+            domains_are_comparable(&lf, &rf)?;
             for (k, v) in rf {
                 lf.entry(k).or_insert(v);
             }
@@ -2519,240 +2521,6 @@ fn community_value(
         .map(|arg| eval(arg, env, defs))
         .collect::<Result<Vec<_>>>()?;
     super::community::apply(*operator, &args)
-}
-
-fn is_a_bag_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let is_count = |count: &Value| matches!(count, Value::Int(n) if *n >= 1);
-    Ok(Value::Bool(
-        match eval(bag_expr, env, defs)?.as_function() {
-            AsFunction::Listed(copies) => copies.values().all(is_count),
-            AsFunction::Unlisted(function) => {
-                infinite_sets::every_image(function, |count| Ok(is_count(count)))?
-            }
-            AsFunction::NotAFunction => false,
-        },
-    ))
-}
-
-fn bag_to_set_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let bag = eval(bag_expr, env, defs)?;
-    bag.function_domain()
-        .ok_or_else(|| EvalError::type_mismatch("Fn", bag))
-}
-
-/// The value the bag `bag` has at `element`, 0 when it is not in the bag.
-fn copies_of(element: &Value, bag: &Value) -> Result<i64> {
-    let count = match bag.as_function() {
-        AsFunction::Listed(copies) => copies.get(element).cloned(),
-        AsFunction::Unlisted(function) => match value_contains(&function.domain, element)? {
-            true => Some(infinite_sets::apply(function, element.clone())?),
-            false => None,
-        },
-        AsFunction::NotAFunction => return Err(EvalError::type_mismatch("Fn", bag.clone())),
-    };
-    Ok(match count {
-        Some(Value::Int(count)) => count,
-        _ => 0,
-    })
-}
-
-fn set_to_bag_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let s = eval_set(set_expr, env, defs)?;
-    let mut bag = BTreeMap::new();
-    for elem in s {
-        bag.insert(elem, Value::Int(1));
-    }
-    Ok(Value::func(bag))
-}
-
-fn bag_in_value(
-    elem_expr: &Expr,
-    bag_expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Value> {
-    let element = eval(elem_expr, env, defs)?;
-    let bag = eval(bag_expr, env, defs)?;
-    Ok(Value::Bool(copies_of(&element, &bag)? >= 1))
-}
-
-fn bag_add_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval_fn(right, env, defs)?;
-    let mut result = b1.clone();
-    for (elem, count) in b2 {
-        let c2 = if let Value::Int(n) = count { n } else { 0 };
-        let c1 = result
-            .get(&elem)
-            .and_then(|v| {
-                if let Value::Int(n) = v {
-                    Some(*n)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        result.insert(elem, Value::Int(c1 + c2));
-    }
-    Ok(Value::func(result))
-}
-
-fn bag_sub_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval(right, env, defs)?;
-    let mut result = BTreeMap::new();
-    for (elem, count) in b1 {
-        let c1 = if let Value::Int(n) = count { n } else { 0 };
-        let diff = c1 - copies_of(&elem, &b2)?;
-        if diff > 0 {
-            result.insert(elem, Value::Int(diff));
-        }
-    }
-    Ok(Value::func(result))
-}
-
-fn bag_union_value(bags_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let bags_set = eval_set(bags_expr, env, defs)?;
-    if let (1, Some(bag @ Value::LazyFn(_))) = (bags_set.len(), bags_set.first()) {
-        return Ok(bag.clone());
-    }
-    let mut result: BTreeMap<Value, Value> = BTreeMap::new();
-    for bag_val in bags_set {
-        if let Some(bag) = function_map(&bag_val)? {
-            for (elem, count) in bag {
-                let c_new = if let Value::Int(n) = count { n } else { 0 };
-                let c_old = result
-                    .get(&elem)
-                    .and_then(|v| {
-                        if let Value::Int(n) = v {
-                            Some(*n)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(0);
-                result.insert(elem, Value::Int(c_old + c_new));
-            }
-        } else {
-            return Err(EvalError::TypeMismatch {
-                expected: "Bag (Fn)",
-                got: bag_val,
-                context: Some("BagUnion element"),
-                span: None,
-            });
-        }
-    }
-    Ok(Value::func(result))
-}
-
-fn sq_subseteq_value(
-    left: &Expr,
-    right: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Value> {
-    let b1 = eval_fn(left, env, defs)?;
-    let b2 = eval(right, env, defs)?;
-    for (elem, count) in &b1 {
-        let c1 = if let Value::Int(n) = count { *n } else { 0 };
-        if c1 > copies_of(elem, &b2)? {
-            return Ok(Value::Bool(false));
-        }
-    }
-    Ok(Value::Bool(true))
-}
-
-fn sub_bag_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let bag = eval_fn(bag_expr, env, defs)?;
-    let elements: Vec<(Value, i64)> = bag
-        .iter()
-        .filter_map(|(elem, count)| {
-            if let Value::Int(n) = count {
-                Some((elem.clone(), *n))
-            } else {
-                None
-            }
-        })
-        .collect();
-    let max = crate::eval::enum_caps().subbag;
-    if elements.iter().map(|(_, c)| *c).sum::<i64>() > max as i64 {
-        return Err(EvalError::domain_error(format!(
-            "SubBag of bag with more than {} total copies is too large",
-            max
-        )));
-    }
-    let mut result_set = BTreeSet::new();
-    enumerate_subbags(&elements, 0, BTreeMap::new(), &mut result_set);
-    Ok(Value::set(result_set))
-}
-
-fn bag_of_all_value(
-    expr: &Expr,
-    bag_expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Value> {
-    let bag = eval_fn(bag_expr, env, defs)?;
-    let mut result: BTreeMap<Value, Value> = BTreeMap::new();
-    if let Expr::Lambda(params, body) = expr {
-        if params.len() != 1 {
-            return Err(EvalError::domain_error(
-                "BagOfAll expects a single-argument lambda",
-            ));
-        }
-        let prev = env.remove(&params[0]);
-        for (elem, count) in bag {
-            let c = if let Value::Int(n) = count { n } else { 0 };
-            env.insert(params[0].clone(), elem);
-            let mapped = eval(body, env, defs)?;
-            let prev_count = result
-                .get(&mapped)
-                .and_then(|v| {
-                    if let Value::Int(n) = v {
-                        Some(*n)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0);
-            result.insert(mapped, Value::Int(prev_count + c));
-        }
-        match prev {
-            Some(old) => {
-                env.insert(params[0].clone(), old);
-            }
-            None => {
-                env.remove(&params[0]);
-            }
-        }
-    } else {
-        return Err(EvalError::domain_error(
-            "BagOfAll requires a LAMBDA expression",
-        ));
-    }
-    Ok(Value::func(result))
-}
-
-fn bag_cardinality_value(bag_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let bag = eval_fn(bag_expr, env, defs)?;
-    let mut total = 0i64;
-    for count in bag.values() {
-        if let Value::Int(n) = count {
-            total += n;
-        }
-    }
-    Ok(Value::Int(total))
-}
-
-fn copies_in_value(
-    elem_expr: &Expr,
-    bag_expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<Value> {
-    let element = eval(elem_expr, env, defs)?;
-    let bag = eval(bag_expr, env, defs)?;
-    copies_of(&element, &bag).map(Value::Int)
 }
 
 fn if_value(
