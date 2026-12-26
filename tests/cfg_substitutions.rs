@@ -454,3 +454,89 @@ fn a_swept_constant_ends_a_chain() {
         assert!(shows(&output, shown), "{name}: {output}");
     }
 }
+
+/// A cfg value replaces a built-in operator, whatever its arguments, wherever the spec's
+/// definition of it is used (TLC: the values given) (#552).
+#[test]
+fn a_value_replaces_a_built_in_operator() {
+    let user = [("User", "EXTENDS FiniteSets\nSize(S) == Cardinality(S)")];
+    let both = "Size({1}), Cardinality({1})";
+    for (name, imports) in [
+        ("shared", "INSTANCE User"),
+        ("twice", "INSTANCE User\nINSTANCE FiniteSets"),
+    ] {
+        let name = format!("built_in_value_{name}");
+        assert_shown(&name, &user, imports, both, "Cardinality = 8", "8, 8");
+    }
+    let sequences = "INSTANCE Sequences";
+    let shown = "Len(<<1>>), LET Size(s) == Len(s) IN Size(<<>>), Append(<<1>>, 2)";
+    let expected = "8, 8, <<1, 2>>";
+    assert_shown(
+        "built_in_length",
+        &[],
+        sequences,
+        shown,
+        "Len = 8",
+        expected,
+    );
+    let shown = "3 \\in Nat, 7 \\in Nat";
+    assert_shown("built_in_set", &[], "", shown, "Nat = {7}", "FALSE, TRUE");
+    let shown = "BOOLEAN, \"a\" \\in STRING";
+    let ignored = "{FALSE, TRUE}, TRUE";
+    assert_shown("built_in_boolean", &[], "", shown, "BOOLEAN = {7}", ignored);
+    assert_shown("built_in_string", &[], "", shown, "STRING = {7}", ignored);
+}
+
+/// A module with a `LOCAL INSTANCE` of a standard module has built-in operators of its own,
+/// also when the spec extends it through another, and a module nested in one that sees the
+/// operator does not (TLC: the values given) (#763).
+#[test]
+fn a_local_instance_of_a_standard_module_has_operators_of_its_own() {
+    let own = "LOCAL INSTANCE FiniteSets\nSize(S) == Cardinality(S)";
+    let through = [("Own", own), ("Mid", "EXTENDS Own\nSize2(S) == Size(S)")];
+    let nine = "INSTANCE FiniteSets\nNine(S) == 9";
+    let shown = "Size({1}), Cardinality({1})";
+    for (kind, directive) in [
+        ("definition", "Cardinality <- Nine"),
+        ("value", "Cardinality = 9"),
+    ] {
+        for (name, imports, shown) in [
+            ("unnamed", "INSTANCE Own", shown),
+            (
+                "named",
+                "I == INSTANCE Own",
+                "I!Size({1}), Cardinality({1})",
+            ),
+            ("through", "INSTANCE Mid", "Size2({1}), Cardinality({1})"),
+        ] {
+            let name = format!("own_built_in_{name}_{kind}");
+            let declarations = format!("{nine}\n{imports}");
+            assert_shown(&name, &through, &declarations, shown, directive, "1, 9");
+        }
+        let nested = format!("{nine}\n---- MODULE Nested ----\n{own}\n====\nI == INSTANCE Nested");
+        let name = format!("own_built_in_nested_{kind}");
+        let shown = "I!Size({1}), Cardinality({1})";
+        assert_shown(&name, &[], &nested, shown, directive, "9, 9");
+    }
+    let naturals = [("Own", "LOCAL INSTANCE Naturals\nIsNatural == 3 \\in Nat")];
+    let shown = "IsNatural, 3 \\in Nat";
+    let imports = "INSTANCE Own\nSeven == {7}";
+    for (name, directive) in [("definition", "Nat <- Seven"), ("value", "Nat = {7}")] {
+        let name = format!("own_naturals_{name}");
+        assert_shown(&name, &naturals, imports, shown, directive, "TRUE, FALSE");
+    }
+}
+
+/// The spec cannot replace a built-in operator it does not import: `<-` is an error and `=`
+/// changes nothing, also not in a module that imports it (TLC: the same).
+#[test]
+fn a_built_in_operator_the_spec_does_not_import_is_not_replaced() {
+    let user = [("User", "EXTENDS FiniteSets\nSize(S) == Cardinality(S)")];
+    let imports = "I == INSTANCE User";
+    let shown = "I!Size({1})";
+    let value = "Cardinality = 8";
+    assert_shown("unseen_value", &user, imports, shown, value, "1");
+    let (code, output) = run("unseen", &["N = {1}", "K = 1", "Cardinality <- Id"], &[]);
+    assert_eq!(code, Some(151), "{output}");
+    assert!(output.contains("'Cardinality' is neither"), "{output}");
+}

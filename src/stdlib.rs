@@ -18,6 +18,30 @@ pub fn is_stdlib_module(name: &str) -> bool {
     )
 }
 
+/// The standard module that defines the operator `name` a cfg may replace, `None`
+/// for a name none of them defines.
+pub(crate) fn defining_module(name: &str) -> Option<&'static str> {
+    match name {
+        "Nat" => Some("Naturals"),
+        "Int" => Some("Integers"),
+        "Cardinality" | "IsFiniteSet" => Some("FiniteSets"),
+        "Len" | "Head" | "Tail" | "Append" | "SubSeq" | "SelectSeq" | "Seq" => Some("Sequences"),
+        "Print" | "PrintT" | "Assert" | "JavaTime" | "SystemTime" | "Permutations" | "SortSeq"
+        | "ToString" | "RandomElement" | "TLCGet" | "TLCSet" | "Any" | "TLCEval" => Some("TLC"),
+        "IsABag" | "BagToSet" | "SetToBag" | "BagIn" | "EmptyBag" | "BagUnion" | "SubBag"
+        | "BagOfAll" | "BagCardinality" | "CopiesIn" => Some("Bags"),
+        _ => None,
+    }
+}
+
+/// The module whose definition of `name` the standard module `module` gives to a
+/// module that extends it: `Integers` extends `Naturals`, and the others import
+/// what they use with a `LOCAL INSTANCE`.
+pub(crate) fn definition_seen_through(module: &str, name: &str) -> Option<&'static str> {
+    defining_module(name)
+        .filter(|writer| *writer == module || (*writer == "Naturals" && module == "Integers"))
+}
+
 pub fn load_module(name: &str, env: &mut Env) {
     match name {
         "Naturals" => load_naturals(env),

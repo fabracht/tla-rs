@@ -859,7 +859,8 @@ pub fn override_operators(
         .iter()
         .filter(|(name, _)| {
             !spec.constants.contains(name)
-                && cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
+                && (cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
+                    || crate::parser::builtin_arity(name).is_some())
                 && !cfg.substitutions.iter().any(|(other, _)| other == name)
         })
         .cloned()
@@ -883,11 +884,12 @@ pub fn override_operators(
         Some((params, _)) => Some(params.len()),
         None => crate::parser::builtin_arity(name),
     };
+    let mut view = ModuleView::new(&root, crate::parser::module_name(source), spec_path);
     for (name, target) in replaced
         .iter()
         .filter(|(name, _)| !valued.iter().any(|(other, _)| other == name))
     {
-        let Some(expected) = arity(name) else {
+        let Some(expected) = arity(name).filter(|_| !view.misses(name)) else {
             return Err(format!(
                 "substitution '{name} <- {target}': '{name}' is neither a CONSTANT nor an operator that can be substituted"
             ));
@@ -950,9 +952,11 @@ pub fn override_operators(
     if let Some(next) = constant_valued(&cfg.next) {
         return Err(format!("the next state action {next} cannot be a constant"));
     }
-    let mut view = ModuleView::new(&root, crate::parser::module_name(source), spec_path);
     let mut overrides = crate::parser::OperatorOverrides::new();
     for (name, target) in replaced {
+        if view.misses(&name) {
+            continue;
+        }
         let home = view.root_home(&name);
         let replacement = view.replacement(&name, target, home);
         overrides.entry(name).or_default().push(replacement);
@@ -979,8 +983,12 @@ pub fn override_operators(
                 *body = literal.clone();
                 params.clone()
             }
-            None if crate::parser::builtin_arity(&name).is_some() => Vec::new(),
-            None => continue,
+            None => match crate::parser::builtin_arity(&name) {
+                Some(arity) => (1..=arity)
+                    .map(|argument| format!("argument{argument}").into())
+                    .collect(),
+                None => continue,
+            },
         };
         overridden.written_conjuncts.remove(&name);
         overridden
@@ -1369,6 +1377,19 @@ impl<'a> ModuleView<'a> {
         None
     }
 
+    /// Whether the root module sees no definition of `name`, not even the built-in one of
+    /// a standard module.
+    fn misses(&mut self, name: &str) -> bool {
+        if self.root.definitions.contains_key(name) {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(modules), Some(root_name)) = (&mut self.modules, &self.root_name) {
+            return !modules.root_imports(self.root, root_name, name);
+        }
+        false
+    }
+
     /// Whether one of `modules` sees a definition of `name` other than the one the
     /// root module sees.
     fn sees_other(&mut self, modules: &BTreeSet<Arc<str>>, name: &str) -> bool {
@@ -1452,6 +1473,9 @@ impl<'a> ModuleView<'a> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(modules) = self.modules.as_mut() {
             capturing.extend(modules.capturing(name));
+            if crate::parser::builtin_arity(name).is_some() {
+                capturing.extend(modules.nested_copies(name));
+            }
         }
         capturing.sort_by_key(|module| module.matches('!').count());
         for module in capturing {
@@ -1693,6 +1717,10 @@ fn apply_parsed_config(
             warnings.push(format!(
                 "the cfg gives a value to '{name}', which is a variable, so it is ignored"
             ));
+            continue;
+        }
+        let is_built_in_set = matches!(name.as_ref(), "Nat" | "Int" | "BOOLEAN" | "STRING");
+        if is_built_in_set && !spec.constants.contains(name) {
             continue;
         }
         domains.insert(name.clone(), val.clone());
