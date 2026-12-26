@@ -6,7 +6,7 @@ use crate::Source;
 use crate::ast::{Env, Spec, Value};
 use crate::checker::{CheckerConfig, LivenessEngine};
 use crate::config::{
-    apply_config, is_replaced_set, legacy_temporal_warning, override_operators,
+    apply_config, constant_given, legacy_temporal_warning, override_operators,
     override_operators_without_cfg, parse_cfg,
 };
 use crate::parser::parse_root;
@@ -119,8 +119,8 @@ pub fn prepare_from_path_with_engine(
     }
 
     for (name, value) in constants {
-        if !is_replaced_set(&spec, name) {
-            domains.insert(name.clone(), value.clone());
+        if let Some(value) = constant_given(&spec, name, value) {
+            domains.insert(name.clone(), value);
         }
     }
 

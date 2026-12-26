@@ -581,6 +581,31 @@ fn a_nested_module_shares_the_built_in_operators_it_extends() {
     }
 }
 
+/// A value for `Nat` changes nothing in a spec that does not see `Nat`, whose instanced module
+/// has the natural numbers (TLC: the same).
+#[test]
+fn a_value_for_the_natural_numbers_leaves_those_of_an_instanced_module() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_of_an_instance");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        ("User", "EXTENDS Naturals\nIsNatural(n) == n \\in Nat"),
+        (
+            "Root",
+            "EXTENDS TLC\nVARIABLE x\nI == INSTANCE User\nInit == x = 0\nNext == UNCHANGED x\n\
+             InvShown == PrintT(<<\"shown\", I!IsNatural(3)>>)",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    let directives = "CONSTANT Nat = {7}\nINIT Init\nNEXT Next\nINVARIANT InvShown\n";
+    std::fs::write(dir.join("Valued.cfg"), directives).unwrap();
+    for arguments in [["-c", "Nat={7}"], ["--config", "Valued.cfg"]] {
+        let output = tla_in(&dir, &arguments);
+        assert!(shows(&output, "TRUE"), "{arguments:?}: {output}");
+    }
+}
+
 /// A value on the command line replaces a built-in operator as one in the cfg does, with a cfg
 /// and without one, and `--sweep` varies `Nat` and `Int` whatever the cfg gives them.
 #[test]
@@ -595,7 +620,7 @@ fn the_command_line_replaces_a_built_in_operator() {
     std::fs::write(
         dir.join("Root.tla"),
         "---- MODULE Root ----\nEXTENDS Naturals, FiniteSets, TLC, Own\nVARIABLE x\n\
-         Init == x = 0\nNext == UNCHANGED x\nFive(S) == 5\n\
+         Init == x = 0\nNext == UNCHANGED x\nFive(S) == 5\nOther(S) == 6\n\
          InvShown == PrintT(<<\"shown\", IsNatural, 3 \\in Nat, Cardinality({1}), BOOLEAN>>)\n====\n",
     )
     .unwrap();
@@ -636,6 +661,17 @@ fn the_command_line_replaces_a_built_in_operator() {
     let replaced = "CONSTANT Cardinality <- Five\nINIT Init\nNEXT Next\nINVARIANT InvShown\n";
     std::fs::write(dir.join("Replaced.cfg"), replaced).unwrap();
     let given = tla_in(&dir, &["--config", "Replaced.cfg", "-c", "Cardinality=9"]);
+    assert!(
+        shows(&given, &format!("TRUE, TRUE, 9, {boolean}")),
+        "{given}"
+    );
+    let chain = "CONSTANTS Cardinality <- Five Five <- Other\nINIT Init\nNEXT Next\n";
+    std::fs::write(
+        dir.join("Chain.cfg"),
+        format!("{chain}INVARIANT InvShown\n"),
+    )
+    .unwrap();
+    let given = tla_in(&dir, &["--config", "Chain.cfg", "-c", "Cardinality=9"]);
     assert!(
         shows(&given, &format!("TRUE, TRUE, 9, {boolean}")),
         "{given}"

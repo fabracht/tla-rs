@@ -18,9 +18,9 @@ use tla_checker::checker::{
     write_trace_json,
 };
 use tla_checker::config::{
-    apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
-    override_operators_without_cfg, parse_cfg, parse_constant_value, read_module_specifications,
-    split_top_level,
+    apply_config_checked, constant_given, is_replaced_set, legacy_temporal_warning,
+    override_operators, override_operators_without_cfg, parse_cfg, parse_constant_value,
+    read_module_specifications, split_top_level,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
@@ -1109,8 +1109,8 @@ fn main() -> ExitCode {
     }
 
     for (name, val) in &constants {
-        if !is_replaced_set(&spec, name) {
-            domains.insert(name.clone(), val.clone());
+        if let Some(value) = constant_given(&spec, name, val) {
+            domains.insert(name.clone(), value);
         }
     }
 

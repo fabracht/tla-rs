@@ -792,17 +792,12 @@ fn effective_substitutions(cfg: &TlcConfig) -> Vec<&(Arc<str>, Arc<str>)> {
 /// TLC's error for a name that the cfg both replaces and puts in the place of another, as
 /// `B` in `A <- B` with `B <- C`: whether `A` is `B` as the module defines it or `C` would
 /// depend on which is done first. Of several lines for one name the last holds, and a
-/// constant of `declared` that the caller gives a value is not replaced.
+/// name that the caller gives a value is not replaced.
 fn refuse_chained_substitutions(
     cfg: &TlcConfig,
-    declared: &[Arc<str>],
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<(), String> {
-    let given: BTreeSet<&Arc<str>> = cli_constants
-        .iter()
-        .map(|(name, _)| name)
-        .filter(|name| declared.contains(name))
-        .collect();
+    let given: BTreeSet<&Arc<str>> = cli_constants.iter().map(|(name, _)| name).collect();
     let applied: Vec<&(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
         .into_iter()
         .filter(|(name, _)| !given.contains(name))
@@ -838,7 +833,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
-    refuse_chained_substitutions(cfg, &spec.constants, cli_constants)?;
+    refuse_chained_substitutions(cfg, cli_constants)?;
     let root = crate::parser::parse_declarations(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -1700,6 +1695,25 @@ fn postcondition(spec: &Spec, name: &Arc<str>) -> Result<Postcondition, ConfigEr
     }
 }
 
+/// What `name` is in the modules of `spec` when it is given `value`: the value of a constant, and
+/// none for a built-in set that the value replaces or that ignores it ([`is_replaced_set`]).
+/// `Nat` and `Int` stay the sets of the numbers when the root module does not see them, for the
+/// instanced modules that import them, as in TLC.
+pub fn constant_given(spec: &Spec, name: &str, value: &Value) -> Option<Value> {
+    if !is_replaced_set(spec, name) {
+        return Some(value.clone());
+    }
+    let is_replaced = spec
+        .operator_overrides
+        .get(name)
+        .is_some_and(|replacements| replacements.iter().any(|r| r.names_for_root));
+    match name {
+        "Nat" if !is_replaced => Some(Value::IntSet(crate::ast::IntDomain::Nat)),
+        "Int" if !is_replaced => Some(Value::IntSet(crate::ast::IntDomain::Int)),
+        _ => None,
+    }
+}
+
 /// Whether `name` is a built-in set that `spec` does not declare as a constant: a value for
 /// `Nat` or `Int` replaces the operator ([`override_operators`]) and one for `BOOLEAN` or
 /// `STRING` is ignored, as in TLC, so none of them is a value of a constant.
@@ -1758,10 +1772,9 @@ fn apply_parsed_config(
             ));
             continue;
         }
-        if is_replaced_set(spec, name) {
-            continue;
+        if let Some(value) = constant_given(spec, name, val) {
+            domains.insert(name.clone(), value);
         }
-        domains.insert(name.clone(), val.clone());
     }
 
     for (name, target) in &cfg.substitutions {
