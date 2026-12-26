@@ -773,6 +773,50 @@ pub fn is_declared_definition(name: &str) -> bool {
         && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }
 
+/// The `<-` lines of the cfg that hold: of several for one name, the last.
+fn effective_substitutions(cfg: &TlcConfig) -> Vec<&(Arc<str>, Arc<str>)> {
+    let last: BTreeMap<&Arc<str>, usize> = cfg
+        .substitutions
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (name, index))
+        .collect();
+    cfg.substitutions
+        .iter()
+        .enumerate()
+        .filter(|(index, (name, _))| last.get(name) == Some(index))
+        .map(|(_, substitution)| substitution)
+        .collect()
+}
+
+/// TLC's error for a name that the cfg both replaces and puts in the place of another, as
+/// `B` in `A <- B` with `B <- C`: whether `A` is `B` as the module defines it or `C` would
+/// depend on which is done first. Of several lines for one name the last holds, and a
+/// constant of `declared` that the caller gives a value is not replaced.
+fn refuse_chained_substitutions(
+    cfg: &TlcConfig,
+    declared: &[Arc<str>],
+    cli_constants: &[(Arc<str>, Value)],
+) -> Result<(), String> {
+    let given: BTreeSet<&Arc<str>> = cli_constants
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| declared.contains(name))
+        .collect();
+    let applied: Vec<&(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
+        .into_iter()
+        .filter(|(name, _)| !given.contains(name))
+        .collect();
+    let replaced: BTreeSet<&Arc<str>> = applied.iter().map(|(name, _)| name).collect();
+    let chained = applied.iter().find(|(_, target)| replaced.contains(target));
+    match chained {
+        Some((name, target)) => Err(format!(
+            "substitution '{name} <- {target}': '{target}' is itself replaced by a substitution of the cfg"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The spec parsed again from `source` when the cfg substitutes an operator
 /// (`Op <- Def` for an `Op` that is not a declared constant, or `Op = value`,
 /// which makes the value the body of the definition, as TLC does; a `<-` for the
@@ -794,6 +838,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
+    refuse_chained_substitutions(cfg, &spec.constants, cli_constants)?;
     let root = crate::parser::parse_declarations(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -819,9 +864,8 @@ pub fn override_operators(
         })
         .cloned()
         .collect();
-    let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
-        .substitutions
-        .iter()
+    let replaced: Vec<(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
+        .into_iter()
         .filter(|(name, _)| !spec.constants.contains(name))
         .cloned()
         .chain(
@@ -854,23 +898,7 @@ pub fn override_operators(
             {
                 0
             }
-            _ if spec.constants.contains(target) => {
-                if !root.definitions.contains_key(name)
-                    && crate::parser::builtin_arity(name).is_none()
-                    && match spec_path {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        Some(spec_path) => {
-                            !crate::modules::defined_through_extends(&root, name, spec_path)
-                        }
-                        _ => true,
-                    }
-                {
-                    return Err(format!(
-                        "substitution '{name} <- {target}': '{name}' comes from an instanced module, where a constant as the replacement is not supported yet (#340)"
-                    ));
-                }
-                0
-            }
+            _ if spec.constants.contains(target) => 0,
             _ => match cfg_definition(&spec.definitions, &spec.theorem_names, target) {
                 Some((params, _)) => params.len(),
                 None => {
@@ -943,6 +971,7 @@ pub fn override_operators(
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut overridden, spec_path)?,
         _ => crate::scopes::separate_names(&mut overridden),
     }
+    show_replacements(&mut overridden);
     for (name, value) in valued {
         let literal = Arc::new(Expr::Lit(value));
         let params = match overridden.definitions.get_mut(&name) {
@@ -977,6 +1006,39 @@ pub fn override_operators(
             .insert(scoped.definition, (scoped.params, literal));
     }
     Ok(overridden)
+}
+
+/// The body of a definition with `params` that a cfg replacement by `target`
+/// gives it.
+pub(crate) fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
+    match params.is_empty() {
+        true => Expr::Var(target.clone()),
+        false => Expr::FnCall(
+            target.clone(),
+            params.iter().cloned().map(Expr::Var).collect(),
+        ),
+    }
+}
+
+/// Gives each definition the root sees that a cfg substitution without a module
+/// replaces the replacement as its body, so a directive that names it (`INIT
+/// Op`) means the replacement. The module that writes it keeps the body as
+/// written, for the instances of that module that TLC does not replace it in.
+fn show_replacements(overridden: &mut Spec) {
+    let shown: Vec<(Arc<str>, Arc<str>)> = overridden
+        .operator_overrides
+        .iter()
+        .filter_map(|(name, replacements)| {
+            let replaced = replacements.iter().find(|r| r.names_for_root)?;
+            Some((name.clone(), replaced.target.clone()))
+        })
+        .collect();
+    for (name, target) in shown {
+        if let Some((params, body)) = overridden.definitions.get_mut(&name) {
+            *body = Arc::new(replacement_call(&target, params));
+            overridden.written_conjuncts.remove(&name);
+        }
+    }
 }
 
 /// Points each of `overrides` whose uses are in a module that sees another
@@ -1245,7 +1307,6 @@ fn nested_capturing(module: &Spec, name: &str) -> Vec<Arc<str>> {
 struct ModuleView<'a> {
     root: &'a Spec,
     root_name: Option<Arc<str>>,
-    spec_path: Option<&'a std::path::Path>,
     #[cfg(not(target_arch = "wasm32"))]
     modules: Option<crate::modules::SpecModules>,
 }
@@ -1259,7 +1320,6 @@ impl<'a> ModuleView<'a> {
         Self {
             root,
             root_name,
-            spec_path,
             #[cfg(not(target_arch = "wasm32"))]
             modules: spec_path.map(|path| crate::modules::SpecModules::new(root, path)),
         }
@@ -1298,15 +1358,15 @@ impl<'a> ModuleView<'a> {
     }
 
     /// The module holding the definition of `name` the root module sees.
-    fn root_home(&self, name: &str) -> Option<Arc<str>> {
+    fn root_home(&mut self, name: &str) -> Option<Arc<str>> {
         if self.root.definitions.contains_key(name) {
             return self.root_name.clone();
         }
-        match self.spec_path {
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(spec_path) => crate::modules::definition_home(self.root, name, spec_path),
-            _ => None,
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(modules), Some(root_name)) = (&mut self.modules, &self.root_name) {
+            return modules.home_seen_by_root(self.root, root_name, name);
         }
+        None
     }
 
     /// Whether one of `modules` sees a definition of `name` other than the one the
@@ -1374,7 +1434,7 @@ impl<'a> ModuleView<'a> {
         }
     }
 
-    fn sees_from_root(&self, name: &str, home: Option<&Arc<str>>) -> bool {
+    fn sees_from_root(&mut self, name: &str, home: Option<&Arc<str>>) -> bool {
         !self.root.constants.iter().any(|c| c.as_ref() == name)
             && self.root_home(name).as_ref() == home
     }

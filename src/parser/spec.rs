@@ -534,7 +534,12 @@ impl Parser {
             let definitions = self
                 .definitions
                 .iter()
-                .map(|(name, body)| (name.clone(), rename(body)))
+                .map(|(name, body)| {
+                    (
+                        name.clone(),
+                        self.rename_overridden_in_definition(name, body),
+                    )
+                })
                 .collect();
             let assumes = self.assumes.iter().map(rename).collect();
             let instances = self
@@ -747,7 +752,8 @@ impl Parser {
     /// The definition a cfg `name <- target` substitution puts in place of `name`.
     fn replacement(&self, name: &Arc<str>) -> Option<Arc<str>> {
         self.override_here(name)
-            .filter(|replaced| replaced.home.is_some() && replaced.home == self.module_name)
+            .filter(|replaced| !replaced.names_for_root && replaced.home.is_some())
+            .filter(|replaced| replaced.home == self.module_name)
             .map(|replaced| replaced.target.clone())
     }
 
