@@ -311,7 +311,7 @@ impl CandidateSources<'_> {
     }
 
     /// Adds what `source` reads if `assigned` can be a primed variable, or a part of one with
-    /// the indices that say which.
+    /// the indices that say which. A parameter or a `LET` name can stand for one.
     fn visit_assignment(&mut self, assigned: &Expr, source: &Expr) {
         if let (Some(left), Some(right)) = (self.next_value(assigned), self.next_value(source)) {
             self.found.copied.insert((left, right));
@@ -330,7 +330,13 @@ impl CandidateSources<'_> {
                 _ => break,
             };
         }
-        if matches!(base, Expr::Prime(_)) || crate::substitution::primed_call(base).is_some() {
+        let can_be_primed = match base {
+            Expr::Prime(_) => true,
+            Expr::Var(name) => !self.vars.contains(name),
+            Expr::FnCall(name, _) => !self.defs.contains_key(name),
+            _ => crate::substitution::primed_call(base).is_some(),
+        };
+        if can_be_primed {
             self.add(source);
             indices.into_iter().for_each(|index| self.add(index));
         }

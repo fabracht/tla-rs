@@ -68,6 +68,8 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
         ("Argument", "c' = Add(a', b')"),
         ("Let", "LET t == a' + b' IN c' = t"),
         ("LetOperator", "LET S(x) == c' = x + b' IN S(a')"),
+        ("ParameterAssigned", "Is(c', b')"),
+        ("LetNameAssigned", "LET t == c' IN t = a' + b'"),
         ("Condition", "IF a' < 0 THEN c' = 0 ELSE c' = a' + b'"),
         ("Quantifier", "\\E k \\in {a'} : c' = k + b'"),
         ("Case", "CASE a' < 0 -> c' = 0 [] OTHER -> c' = a' + b'"),
@@ -79,6 +81,7 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
         let text = format!(
             "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b, c\n\
              Set(x, y) == x' = y\nAdd(x, y) == x + y\n\
+             Is(x, y) == (x = 0 - 1 \\/ x = a' + y) /\\ x >= 0\n\
              Next1(k) == b' + k - 1\nReplaced(F(_)) == c' = a\n\
              Replacement(F(_)) == c' = F(1) + a'\nAdded(F(_)) == F(1) + a'\nInit == a = 0 /\\ b = 0 /\\ c = 0\n\
              Next == a = 0 /\\ a' \\in 0..20 /\\ b' \\in 0..20 /\\ {step}\n====\n"
