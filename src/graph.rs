@@ -99,6 +99,19 @@ impl StateGraph {
         trace
     }
 
+    /// The level of each state in the search, 1 for an initial state; a state is stored
+    /// after the one it was found from.
+    pub(crate) fn levels(&self) -> Vec<i64> {
+        self.parents.iter().fold(
+            Vec::with_capacity(self.parents.len()),
+            |mut levels, parent| {
+                let before = parent.and_then(|parent| levels.get(parent)).unwrap_or(&0);
+                levels.push(before + 1);
+                levels
+            },
+        )
+    }
+
     pub fn successors(&self, idx: usize) -> &[Edge] {
         self.edges.get(idx).map(|v| v.as_slice()).unwrap_or(&[])
     }

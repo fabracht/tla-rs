@@ -376,10 +376,6 @@ fn enumerate_next_with_refinement(
     enumerate_combinations(next, env, ctx, 0, &all_candidates, &action, results)
 }
 
-/// Past this many combinations of the current candidates, a refinement pass binds
-/// each primed variable to its first candidate only.
-const MAX_REFINEMENT_BINDINGS: usize = 256;
-
 /// One refinement pass: the candidates inferred with the primed variables bound to
 /// each combination of their current candidates, joined with the current ones, so a
 /// candidate that depends on another primed variable (`y' = 2 * x'` with
@@ -392,18 +388,7 @@ fn refined_candidates(
     ctx: &EnumCtx<'_>,
     current: &[Vec<Value>],
 ) -> Result<Vec<Vec<Value>>> {
-    let combinations = current
-        .iter()
-        .map(|candidates| candidates.len().max(1))
-        .try_fold(1usize, |product, count| product.checked_mul(count))
-        .filter(|&product| product <= MAX_REFINEMENT_BINDINGS);
-    let choices: Vec<&[Value]> = match combinations {
-        Some(_) => current.iter().map(Vec::as_slice).collect(),
-        None => current
-            .iter()
-            .map(|candidates| candidates.get(..1).unwrap_or_default())
-            .collect(),
-    };
+    let choices: Vec<&[Value]> = current.iter().map(Vec::as_slice).collect();
     let mut refined: Vec<Vec<Value>> = current.to_vec();
     infer_under_bindings(next, env, ctx, &choices, 0, &mut refined)?;
     for primed in ctx.primed_vars {

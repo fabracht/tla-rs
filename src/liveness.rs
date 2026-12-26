@@ -152,11 +152,17 @@ impl FairnessTable {
             defs,
             next,
         } = *context;
+        if fairness.is_empty() {
+            return Ok(Self {
+                constraints: Vec::new(),
+            });
+        }
         let mut constraints = Vec::with_capacity(fairness.len());
-        let component_of = if fairness.is_empty() {
-            Vec::new()
-        } else {
-            component_membership(graph)
+        let component_of = component_membership(graph);
+        let levels = graph.levels();
+        let evaluate_at = |state_idx: usize| {
+            crate::eval::evaluate_trace_at(state_idx);
+            crate::eval::set_checker_level(levels[state_idx]);
         };
         for constraint in fairness {
             let (label, strong, subscript, action) = match constraint {
@@ -167,14 +173,14 @@ impl FairnessTable {
             let mut bindings = Bindings::new(vars, constants, defs);
             let mut subscript_values = Vec::with_capacity(graph.state_count());
             for (state_idx, state) in graph.states.iter().enumerate() {
-                crate::eval::evaluate_trace_at(state_idx);
+                evaluate_at(state_idx);
                 bindings.bind(state);
                 subscript_values.push(bindings.value(subscript)?);
             }
             let mut enabled = Vec::with_capacity(graph.state_count());
             let mut taken = Vec::with_capacity(graph.state_count());
             for (state_idx, state) in graph.states.iter().enumerate() {
-                crate::eval::evaluate_trace_at(state_idx);
+                evaluate_at(state_idx);
                 bindings.bind(state);
                 let edges = graph.successors(state_idx);
                 let mut row = vec![false; edges.len()];

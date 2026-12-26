@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- `TLCGet("level")` in a fairness condition was the last level of the search in every state (#753), so `WF_x(Next /\ TLCGet("level") > 1)` kept the behaviors from stopping in the initial state and a violated property passed. It is the level of the state the step leaves now, as in TLC.
+- With `TLA_ENGINE=inference`, a step that allows more than 256 combinations of values for the variables was explored only in part, without a message, and a violation could be missed (#614). Every combination is tried now.
 - `TLCGet("level")` was one too high in an `ACTION_CONSTRAINT` and one too low in a `VIEW` for every state after the first (#749). An `ACTION_CONSTRAINT` such as `TLCGet("level") < 3` left out states that TLC explores. It is now the level of the state the step leaves in an `ACTION_CONSTRAINT`, and that of the state itself in a `VIEW`.
 - Asking whether a value that is no integer is in an empty interval such as `1..0` was an error (#714). The answer is now FALSE.
 - `RECURSIVE _ ++ _`, the declaration of a recursive infix operator, did not parse, at the top level or in a `LET` (#483). It is now accepted, also in a list with other operators and for operators that use each other. Two definitions of one infix operator in a `LET` are now an error, as those of a name are.
