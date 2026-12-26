@@ -184,6 +184,36 @@ fn a_constant_without_a_substitution_is_an_error() {
             "c",
         ),
         (
+            "bound_later",
+            "Op == LET I == INSTANCE Constant c == 7 IN I!Val",
+            "Op",
+            "c",
+        ),
+        (
+            "bound_at_the_use",
+            "Op == LET I == INSTANCE Constant IN {I!Val : c \\in {7}}",
+            "Op",
+            "c",
+        ),
+        (
+            "bound_at_a_selector",
+            "Op == LET a == (LET I == INSTANCE Constant IN I!Val) + 2 IN LET c == 5 IN a!1",
+            "Op",
+            "c",
+        ),
+        (
+            "own_definition",
+            "c == LET I == INSTANCE Constant IN I!Val",
+            "c",
+            "c",
+        ),
+        (
+            "own_operator",
+            "c(n) == LET I == INSTANCE Constant IN 5",
+            "c(1)",
+            "c",
+        ),
+        (
             "missing_in_nested",
             "---- MODULE In ----\nINSTANCE Constant\nZ == Val\n====\nc == 8\nM == INSTANCE In",
             "M!Z",
@@ -255,6 +285,13 @@ fn a_visible_name_is_substituted_for_itself() {
             2,
         ),
         (
+            "proof_step_on_a_line",
+            "THEOREM ASSUME NEW c PROVE TRUE\nPROOF <1>1. TRUE OBVIOUS <1> INSTANCE Constant\n\
+             <1> QED OBVIOUS\nJ == INSTANCE Constant WITH c <- 2",
+            "J!Val",
+            2,
+        ),
+        (
             "nested",
             "c == 8\n---- MODULE In ----\nINSTANCE Constant\nZ == Val\n====\nM == INSTANCE In",
             "M!Z",
@@ -316,6 +353,16 @@ fn an_unused_let_instance_takes_the_names_around_it() {
             "function",
             "f[c \\in {1}] == LET I == INSTANCE Constant IN 5",
             "f[1]",
+        ),
+        (
+            "own_function",
+            "c[n \\in {1}] == LET I == INSTANCE Constant IN 5",
+            "c[1]",
+        ),
+        (
+            "own_recursive",
+            "RECURSIVE Eval(_)\nEval(n) == LET I == INSTANCE Recursion IN 5",
+            "Eval(1)",
         ),
         (
             "unused_with",

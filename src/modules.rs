@@ -1308,14 +1308,24 @@ fn missing_substitutions(
             let names = declared.constants.iter().chain(&declared.variables);
             RequiredNames::of(names, module)
         });
-        if required.are_visible_at(inst.site) {
+        let undefined = module.written_names.within.get(&inst.site).filter(|name| {
+            let is_declared = module.written_names.declarations.contains_key(*name);
+            !is_declared
+                && required
+                    .names
+                    .iter()
+                    .any(|required| required.name == **name)
+        });
+        if undefined.is_none() && required.are_visible_at(inst.site) {
             continue;
         }
         for required in &mut required.names {
-            let is_unseen = required.visible_from.is_none_or(|site| site >= inst.site)
+            let is_visible = undefined != Some(&required.name)
+                && required.visible_from.is_some_and(|site| site < inst.site);
+            let is_unseen = !is_visible
                 && required.missing_at.is_none_or(|site| inst.site < site)
                 && !bound.is_some_and(|bound| bound.contains(&required.name))
-                && !is_given_to(&required.name, inst);
+                && !is_given_to(&required.name, inst, written);
             if is_unseen {
                 required.missing_at = Some(inst.site);
                 missing.push(MissingName {
@@ -1390,15 +1400,16 @@ fn visible_from(name: &Arc<str>, module: &Spec) -> Option<Site> {
     declared.into_iter().chain(definition).chain(captured).min()
 }
 
-/// Whether `inst` substitutes `name`, or it is a parameter of `inst`. Any infix operator
+/// Whether `inst`, with the names `written` in its `WITH`, substitutes `name`, or it is a
+/// parameter of `inst`. Any infix operator
 /// counts in a `LET`, since a `LET` around `inst` may define it.
-fn is_given_to(name: &Arc<str>, inst: &InstanceDecl) -> bool {
+fn is_given_to(name: &Arc<str>, inst: &InstanceDecl, written: Option<&Vec<Arc<str>>>) -> bool {
     let is_in_let = || {
         let alias = inst.alias.as_ref();
         alias.is_some_and(|alias| crate::ast::is_let_instance_alias(alias))
     };
     inst.params.contains(name)
-        || inst.substitutions.iter().any(|(target, _)| target == name)
+        || written.is_some_and(|written| written.contains(name))
         || (name.starts_with('\\') && is_in_let())
 }
 

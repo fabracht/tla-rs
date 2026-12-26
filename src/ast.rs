@@ -927,6 +927,9 @@ pub struct WrittenNames {
     /// The names that a parameter, a binder or a `LET` binds around the `INSTANCE` at
     /// each [`InstanceDecl::site`].
     pub bound: BTreeMap<(usize, usize), BTreeSet<Arc<str>>>,
+    /// The operator in whose definition the `INSTANCE` at each [`InstanceDecl::site`] is
+    /// written. It is not defined there yet, unlike a function.
+    pub within: BTreeMap<(usize, usize), Arc<str>>,
 }
 
 /// Where a nested module is written, and what it sees there.

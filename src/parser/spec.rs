@@ -809,6 +809,9 @@ impl Parser {
         let body = body?;
         let names = params.as_deref().unwrap_or_default();
         self.bind_around(declared..self.instances.len(), names);
+        let within = self.instances[declared..].iter();
+        let within = within.map(|instance| (instance.site, name.clone()));
+        self.written_names.within.extend(within);
         self.definition_bodies.insert(
             name.clone(),
             DefinitionBody {

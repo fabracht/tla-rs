@@ -1615,9 +1615,14 @@ impl Parser {
     }
 
     /// Notes that `names` are bound around the instances `declared`, by their place among
-    /// those declared so far.
+    /// those declared so far. One that a selector declared again is written elsewhere.
     pub(super) fn bind_around(&mut self, declared: std::ops::Range<usize>, names: &[Arc<str>]) {
+        let start = declared.start;
         for instance in &self.instances[declared] {
+            let before = self.declared_before.get(&instance.site);
+            if before.is_some_and(|before| *before < start) {
+                continue;
+            }
             let bound = self.written_names.bound.entry(instance.site).or_default();
             bound.extend(names.iter().cloned());
         }
@@ -1629,6 +1634,7 @@ impl Parser {
         params: Vec<Arc<str>>,
     ) -> Result<InstanceDecl> {
         let site = self.source.line_char_col(self.current_span().start);
+        self.declared_before.insert(site, self.instances.len());
         let name = self.expect_ident()?;
         let module_name = self.module_reference(name);
         let mut substitutions = Vec::new();
