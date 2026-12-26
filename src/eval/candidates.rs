@@ -246,9 +246,26 @@ pub(crate) fn candidate_dependencies(
         defs,
         found: CandidateDependencies::default(),
         expanded: BTreeSet::new(),
+        stand_ins: StandIns::default(),
     };
-    sources.visit(action);
-    sources.found
+    loop {
+        let known = sources.stand_ins.clone();
+        sources.visit(action);
+        if sources.stand_ins == known {
+            return sources.found;
+        }
+        sources.expanded.clear();
+    }
+}
+
+/// The parameters and `LET` names that can stand for an expression with a primed variable,
+/// by name only.
+#[derive(Clone, Default, PartialEq)]
+struct StandIns {
+    names: BTreeSet<Arc<str>>,
+    /// Whether an operator that is itself a parameter or a `LET` name takes such an
+    /// expression: its own parameters are not known then, so every name counts.
+    of_unknown_operators: bool,
 }
 
 struct CandidateSources<'a> {
@@ -256,6 +273,7 @@ struct CandidateSources<'a> {
     defs: &'a Definitions,
     found: CandidateDependencies,
     expanded: BTreeSet<Arc<str>>,
+    stand_ins: StandIns,
 }
 
 impl CandidateSources<'_> {
@@ -279,17 +297,22 @@ impl CandidateSources<'_> {
                 self.visit(else_br);
             }
             Expr::Case(branches) => branches.iter().for_each(|(_, result)| self.visit(result)),
-            Expr::Let(_, binding, body) => {
+            Expr::Let(name, binding, body) => {
                 self.add(binding);
+                self.bind(name, binding);
                 self.visit(body);
             }
             Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => self.visit(action),
             Expr::Var(name) => self.visit_definition(name),
             Expr::FnCall(name, args) => {
                 args.iter().for_each(|arg| self.add(arg));
-                if self.defs.contains_key(name) {
+                if let Some((params, _)) = self.defs.get(name) {
+                    let bound = params.iter().zip(args);
+                    bound.for_each(|(param, arg)| self.bind(param, arg));
                     self.visit_definition(name);
                 } else {
+                    self.stand_ins.of_unknown_operators |=
+                        args.iter().any(|arg| self.holds_next_value(arg));
                     self.add(expr);
                 }
             }
@@ -308,6 +331,29 @@ impl CandidateSources<'_> {
         {
             self.visit(body);
         }
+    }
+
+    /// Notes `name` when `bound`, which it stands for, holds a primed variable.
+    fn bind(&mut self, name: &Arc<str>, bound: &Expr) {
+        if !self.stand_ins.names.contains(name) && self.holds_next_value(bound) {
+            self.stand_ins.names.insert(name.clone());
+        }
+    }
+
+    fn holds_next_value(&self, expr: &Expr) -> bool {
+        contains_prime_ref(expr, self.defs)
+            || super::ast_utils::visit_subexpressions(expr, &|part| match part {
+                Expr::Var(name) | Expr::FnCall(name, _) => self.stands_for_next_value(name),
+                _ => false,
+            })
+    }
+
+    fn stands_for_next_value(&self, name: &Arc<str>) -> bool {
+        let StandIns {
+            names,
+            of_unknown_operators,
+        } = &self.stand_ins;
+        names.contains(name) || (*of_unknown_operators && !self.vars.contains(name))
     }
 
     /// Adds what `source` reads if `assigned` can be a primed variable, or a part of one with
@@ -332,8 +378,10 @@ impl CandidateSources<'_> {
         }
         let can_be_primed = match base {
             Expr::Prime(_) => true,
-            Expr::Var(name) => !self.vars.contains(name),
-            Expr::FnCall(name, _) => !self.defs.contains_key(name),
+            Expr::Var(name) => self.stands_for_next_value(name),
+            Expr::FnCall(name, _) if !self.defs.contains_key(name) => {
+                self.stands_for_next_value(name)
+            }
             _ => crate::substitution::primed_call(base).is_some(),
         };
         if can_be_primed {
