@@ -37,6 +37,7 @@ use super::set_facts::{
     FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_differ,
     all_differ_once_asked, is_asked_about, was_asked,
 };
+use super::shape::Shape;
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
 use crate::checker::{format_value, format_value_capped};
 use crate::lazy_value::{noted_by, take_undecided};
@@ -241,6 +242,158 @@ pub(crate) fn set_contains(set: &Arc<BTreeSet<Value>>, value: &Value) -> Result<
         Some(message) => Err(EvalError::incomparable(message)),
         None => Ok(false),
     }
+}
+
+/// The value of the function `entries` at `key`, `None` when `key` is not in its domain,
+/// which is tested as `set_contains` tests it.
+pub(crate) fn entry_at<'a>(
+    entries: &'a BTreeMap<Value, Value>,
+    key: &Value,
+) -> Result<Option<&'a Value>> {
+    let (found, undecided) = noted_by(|| entries.get(key));
+    if undecided.is_some() {
+        let keys = entries.keys().cloned().collect();
+        return Ok(match lenient(equals_a_member(&keys, key))? {
+            true => entries
+                .iter()
+                .find(|(other, _)| matches!(values_equal(other, key), Ok(true)))
+                .map(|(_, value)| value),
+            false => None,
+        });
+    }
+    if found.is_none() {
+        miss_is_comparable(entries, key)?;
+    }
+    Ok(found)
+}
+
+/// TLC's error when `key`, which is not in the domain of `entries`, cannot be compared with
+/// an element of it.
+fn miss_is_comparable(entries: &BTreeMap<Value, Value>, key: &Value) -> Result<()> {
+    if mismatch_is_false() || key_kind(entries).is_some_and(|atom| compares_with(kind(key), atom)) {
+        return Ok(());
+    }
+    let is_costly_to_compare = matches!(key, Value::Set(_) | Value::Fn(_));
+    if is_costly_to_compare && have_comparable_shapes(std::iter::once(key).chain(entries.keys())) {
+        return Ok(());
+    }
+    let incomparable = entries
+        .keys()
+        .find(|other| cannot_compare(other, key))
+        .and_then(|other| mismatch(other, key, true));
+    match incomparable {
+        Some(message) => Err(EvalError::incomparable(message)),
+        None => Ok(()),
+    }
+}
+
+/// `atom_kind` of the domain of `entries`.
+fn key_kind(entries: &BTreeMap<Value, Value>) -> Option<Kind> {
+    let ((first, _), (last, _)) = (entries.first_key_value()?, entries.last_key_value()?);
+    atom_kind_between(first, last)
+}
+
+fn compares_with(kind: Kind, atom: Kind) -> bool {
+    kinds_incomparable(kind, atom) == Some(false)
+}
+
+/// Whether the elements of both domains are atoms of kinds that can be compared.
+fn have_comparable_atoms(left: &BTreeMap<Value, Value>, right: &BTreeMap<Value, Value>) -> bool {
+    match (key_kind(left), key_kind(right)) {
+        (Some(left), Some(right)) => compares_with(left, right),
+        _ => left.is_empty() || right.is_empty(),
+    }
+}
+
+/// Whether any two of `values` can be compared, seen from what they are built like. An
+/// element of another kind is often the last one of a domain, so it is best among the
+/// first of `values`.
+fn have_comparable_shapes<'a>(values: impl IntoIterator<Item = &'a Value>) -> bool {
+    let mut shape = Shape::default();
+    values.into_iter().all(|value| shape.admits(value))
+}
+
+/// [`have_comparable_shapes`] of the elements of both domains.
+fn have_domains_of_comparable_shapes(
+    left: &BTreeMap<Value, Value>,
+    right: &BTreeMap<Value, Value>,
+) -> bool {
+    let lasts = [left, right]
+        .into_iter()
+        .filter_map(|entries| entries.last_key_value())
+        .map(|(key, _)| key);
+    have_comparable_shapes(lasts.chain(right.keys()).chain(left.keys()))
+}
+
+/// TLC's error when an element of one domain that is not in the other cannot be compared
+/// with an element of it. The elements of the smaller domain are looked up in
+/// the other one.
+pub(crate) fn domains_are_comparable(
+    left: &BTreeMap<Value, Value>,
+    right: &BTreeMap<Value, Value>,
+) -> Result<()> {
+    if have_comparable_atoms(left, right) {
+        return Ok(());
+    }
+    let (smaller, larger) = match left.len() < right.len() {
+        true => (left, right),
+        false => (right, left),
+    };
+    if smaller.len() > 1 && have_domains_of_comparable_shapes(left, right) {
+        return Ok(());
+    }
+    entries_at(larger, smaller).map(|_| ())
+}
+
+/// Whether the elements of the domain are atoms of one kind or [`have_comparable_shapes`],
+/// so that any two of them can be compared.
+pub(crate) fn has_a_comparable_domain(entries: &BTreeMap<Value, Value>) -> bool {
+    key_kind(entries).is_some()
+        || have_comparable_shapes(entries.keys().next_back().into_iter().chain(entries.keys()))
+}
+
+/// TLC's error when two elements of the domain of `entries` cannot be compared.
+pub(crate) fn domain_is_comparable(entries: &BTreeMap<Value, Value>) -> Result<()> {
+    if has_a_comparable_domain(entries) {
+        return Ok(());
+    }
+    let domain = Arc::new(entries.keys().cloned().collect());
+    misses_are_comparable(&domain, &domain, entries.keys(), entries.len())
+}
+
+/// `entry_at` for every key of `keys`.
+pub(crate) fn entries_at<'a>(
+    entries: &'a BTreeMap<Value, Value>,
+    keys: &BTreeMap<Value, Value>,
+) -> Result<Vec<Option<&'a Value>>> {
+    let (found, undecided) = noted_by(|| {
+        keys.keys()
+            .map(|key| entries.get(key))
+            .collect::<Vec<Option<&Value>>>()
+    });
+    if undecided.is_some() {
+        return keys.keys().map(|key| entry_at(entries, key)).collect();
+    }
+    let mut missed = keys.keys().zip(&found).filter(|(_, value)| value.is_none());
+    let misses = missed.clone().count();
+    if misses == 0 || have_comparable_atoms(entries, keys) {
+        return Ok(found);
+    }
+    if misses <= FEW_MEMBERS || misses * entries.len() <= MANY_COMPARISONS {
+        missed.try_for_each(|(key, _)| miss_is_comparable(entries, key))?;
+        return Ok(found);
+    }
+    if have_domains_of_comparable_shapes(entries, keys) {
+        return Ok(found);
+    }
+    let domain = |function: &BTreeMap<Value, Value>| Arc::new(function.keys().cloned().collect());
+    misses_are_comparable(
+        &domain(keys),
+        &domain(entries),
+        missed.map(|(key, _)| key),
+        misses,
+    )?;
+    Ok(found)
 }
 
 /// How many members each member of two sets is compared with on average before it is
@@ -561,7 +714,7 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
 
 /// A kind of value, as far as it decides how TLC compares two values.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Bool,
     Int,
     Str,
@@ -570,7 +723,7 @@ enum Kind {
     Function,
 }
 
-fn kind(value: &Value) -> Kind {
+pub(crate) fn kind(value: &Value) -> Kind {
     match value {
         Value::Bool(_) => Kind::Bool,
         Value::Int(_) => Kind::Int,
@@ -594,8 +747,13 @@ fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
 
 /// The kind of every member of `set`, when they are all booleans, integers,
 /// strings or model values, which `Value`'s order groups by kind.
-fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
-    let (first, last) = (kind(set.first()?), kind(set.last()?));
+pub(crate) fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
+    atom_kind_between(set.first()?, set.last()?)
+}
+
+/// `atom_kind` of a set with these two as its first and its last member.
+fn atom_kind_between(first: &Value, last: &Value) -> Option<Kind> {
+    let (first, last) = (kind(first), kind(last));
     let atom = matches!(first, Kind::Bool | Kind::Int | Kind::Str | Kind::Model);
     (atom && first == last).then_some(first)
 }

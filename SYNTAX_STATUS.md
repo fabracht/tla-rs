@@ -176,14 +176,14 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 | `IsABag(B)` | | Check if B is a valid bag |
 | `BagToSet(B)` | | Domain of bag (elements with count >= 1) |
 | `SetToBag(S)` | | Create bag from set (each element count = 1) |
-| `BagIn(e, B)` | | Element membership in bag |
+| `BagIn(e, B)` | | Whether `e` is in the domain of the bag; as for `\in`, an error when it cannot be compared with an element |
 | `EmptyBag` | | Empty bag constant |
 | `B1 \oplus B2` | ⊕ | Bag addition (add counts) |
 | `B1 \ominus B2` | ⊖ | Bag subtraction (subtract counts) |
 | `BagUnion(S)` | | Union of all bags in set S |
 | `B1 \sqsubseteq B2` | ⊑ | Bag subset (counts in B1 <= counts in B2) |
 | `SubBag(B)` | | Set of all sub-bags of B (max 20 total copies by default; `--max-subbag`) |
-| `BagOfAll(F, B)` | | Map function over bag |
+| `BagOfAll(F, B)` | | Map an operator, a name or a `LAMBDA`, over a bag; a count that is not added to another is kept as it is, as in TLC |
 | `BagCardinality(B)` | | Sum of all counts |
 | `CopiesIn(e, B)` | | Number of copies of e in B |
 
@@ -421,6 +421,7 @@ Current behavior where tla-rs and TLC disagree on the same input. For the operat
 | Many fairness conditions, such as 36 `SF` conjuncts | Checked | Error: "exceeds the maximum supported size in disjunctive normal form" |
 | A cfg `INVARIANT` with no variable that is FALSE, such as `Inv == 1 > 2` | Invariant violation in an initial state | Startup error: "The invariant of Inv is equal to FALSE" |
 | `B1 (+) B2` and `BagCardinality(B)` with a count of 0 or less | The module's definition: `[x \|-> 1] (+) [x \|-> 0] = [x \|-> 1]` | Error: "should be a bag" |
+| `BagIn(e, B)` and `CopiesIn(e, B)` where the count of `e` is no positive integer | The module's definition, which only asks for the domain of `B`: `BagIn("a", [a \|-> 0])` is TRUE and `CopiesIn("a", [a \|-> "b"])` is `"b"` | FALSE for a count of 0 or less, and an error for one that is no integer: "should be a bag". With a copy of the module's definitions TLC gives the values of tla-rs |
 | `BagOfAll(LAMBDA v : 2, B)`: the operator's body is a numeral or a string | The module's definition | Error: "The first argument of BagOfAll should be an operator" (`LAMBDA v : 1 + 1` works) |
 | `a / b` without `Reals` | Integer division, with a warning | Parse error with `Integers`: `/` is real division, defined only in the Reals module, which TLC cannot evaluate (with `Reals` both fail) |
 | A set holding values of different kinds, such as `{1, "a"}` | Built and used like any other set; only a comparison or membership test that reaches a member it cannot compare, and that no difference between comparable values settles, is an error, so `{1} = {1, "a"}` is one and `{} = {1, "a"}` is FALSE | Error when it orders the members (`Cardinality({1, "a"})`, `\E x \in {1, "a"} : P`, `{} = {1, "a"}`); `x \in {1, "a"}` errors only when a member before the match cannot be compared with `x` |
