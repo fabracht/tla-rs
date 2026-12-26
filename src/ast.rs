@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -814,20 +815,50 @@ pub fn instance_display(alias: &str) -> String {
         .split('!')
         .map(|part| part.strip_suffix(USED_SUFFIX).unwrap_or(part))
         .map(|part| part.split(['@', '#']).next().unwrap_or(part))
-        .map(crate::substitution::InstanceAbstraction::written_key)
+        .map(|part| {
+            let part = without_local_mark(part);
+            crate::substitution::InstanceAbstraction::written_key(&part).to_string()
+        })
         .collect::<Vec<_>>()
         .join("!")
+}
+
+const LOCAL_MARK: &str = "$LOCAL ";
+
+/// The key of `name`, a definition or named instance that `module` declares
+/// `LOCAL`, where the definitions of `module` are kept beside those of a module
+/// that does not see it: a name no source can have.
+pub(crate) fn local_key(name: &str, module: &str) -> Arc<str> {
+    format!("{name}{LOCAL_MARK}{}", module.replace(['!', '.'], " ")).into()
+}
+
+/// Whether `name` is a [`local_key`].
+pub(crate) fn is_local_key(name: &str) -> bool {
+    name.contains(LOCAL_MARK)
+}
+
+/// `name` with each [`local_key`] in it, such as the instance of an
+/// [`instance_key`], as its module writes it.
+fn without_local_mark(name: &str) -> Cow<'_, str> {
+    let Some((written, rest)) = name.split_once(LOCAL_MARK) else {
+        return Cow::Borrowed(name);
+    };
+    match rest.find(['.', '!']) {
+        Some(end) => Cow::Owned(format!("{written}{}", without_local_mark(&rest[end..]))),
+        None => Cow::Borrowed(written),
+    }
 }
 
 /// The name the definition under `key` is written by: `key` without the
 /// instance of an [`instance_key`] and without the suffix of an abstract copy
 /// ([`crate::substitution::InstanceAbstraction::abstract_key`]).
-pub fn definition_display(key: &str) -> &str {
+pub fn definition_display(key: &str) -> Cow<'_, str> {
     let key = crate::substitution::InstanceAbstraction::written_key(key);
-    match key.split_once('.') {
+    let name = match key.split_once('.') {
         Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
         _ => key,
-    }
+    };
+    without_local_mark(name)
 }
 
 /// The name under which a substitution renames the infix operator `\name`,
@@ -1112,6 +1143,18 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
+    /// (`Op!1`) of such a definition: the modules importing it do not see it.
+    pub(crate) fn defines_local(&self, name: &str) -> bool {
+        let is_local = |name: &str| {
+            self.local_definitions.contains(name) || self.local_infix_symbols.contains(name)
+        };
+        is_local(name)
+            || name
+                .split_once('!')
+                .is_some_and(|(base, _)| !base.is_empty() && is_local(base))
+    }
+
     /// The definitions that the unnamed instances without substitutions of modules
     /// nested in this one bring in, for a spec checked from its text alone, where
     /// no module is loaded from a file.
@@ -2407,8 +2450,11 @@ impl Normalizer<'_> {
 
 /// The name a binder or an operator a `LET` declares has in the module, before a
 /// substitution gave it another.
-pub(crate) fn written_name(name: &str) -> &str {
-    name.split_once('$').map_or(name, |(written, _)| written)
+pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
+    match is_local_key(name) {
+        true => without_local_mark(name),
+        false => Cow::Borrowed(name.split_once('$').map_or(name, |(written, _)| written)),
+    }
 }
 
 /// How many nodes `expr` has, counting no further than `limit`.

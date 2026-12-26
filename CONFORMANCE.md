@@ -210,7 +210,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   states, and reports an invariant or property that is `FALSE`, a constant it cannot
   evaluate under `<>` and a next-state relation that is a constant. tla-rs warns that no state satisfies `Init`.
 
-Six kept differences have no corpus case:
+Seven kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
@@ -285,6 +285,16 @@ Six kept differences have no corpus case:
   "Multiply-defined module". An unused `K == INSTANCE Inner` outside the `LET` makes TLC
   accept the same spec. Fixture:
   `test_cases/should_pass/nested_modules/NestedLetOnly.tla`.
+- A `LOCAL` definition is private to its module also when a `RECURSIVE` declares its name
+  first: a module that extends or instances `M` does not obtain a definition `M` declares
+  `LOCAL` (pages 171 and 329). TLC v1.8.0 agrees without the `RECURSIVE`, and exports the
+  definition with it: with `RECURSIVE Fact(_)` and
+  `LOCAL Fact(n) == IF n = 0 THEN 1 ELSE n * Fact(n - 1)` in `M`, a module that extends `M`
+  gets 24 for `Fact(4)`, and its own `Fact(n) == 7` is "Multiply-defined". tla-rs reports
+  `Fact` as unknown in the first and uses the module's own in the second. The community
+  modules `Json` and `Bitwise` write such definitions, and no spec of the TLA+ Examples uses
+  one of them outside its module. Test: `a_local_recursive_definition_is_private` in
+  `tests/local_definitions.rs`.
 
 ## Adding a corpus
 
