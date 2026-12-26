@@ -3470,9 +3470,56 @@ fn test_liveness_under_a_view_stops_at_its_limits() {
         }
         tla_checker::eval::run_warnings().join(" ")
     };
-    assert!(run(None, None).contains("more than 10000 states, or their values take too much"));
-    assert!(run(Some(1_000_000), None).contains("their values take too much memory"));
+    assert!(run(Some(1_000), None).contains("more than 1000 states"));
+    assert!(run(None, None).contains("their values take more than 150 MB"));
     assert!(run(None, Some(100)).contains("states deeper than 100"));
+}
+
+/// The memory it takes counts the length of a string, the states outside a `CONSTRAINT`, the
+/// nodes of small records and sets, and the successors of one state while they are produced.
+#[test]
+fn test_liveness_under_a_view_counts_what_it_holds() {
+    for (name, init, step, constraint) in [
+        ("Text", "h = \"a\"", "h' = h \\o h", "TRUE"),
+        ("Outside", "h = 1", "h' \\in 1..1000", "h = 1"),
+        (
+            "Records",
+            "h = <<>>",
+            "h' = [i \\in 1..160 |-> [a |-> n + i]]",
+            "TRUE",
+        ),
+        ("Wide", "h = 0", "h' \\in 1..(3000 * n)", "TRUE"),
+    ] {
+        let dir = std::env::temp_dir().join(format!("tla-view-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the spec");
+        let path = dir.join(format!("{name}.tla"));
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers, Sequences\nVARIABLES x, n, h\n\
+             Init == x = 0 /\\ n = 1 /\\ {init}\n\
+             Next == x' = (x + 1) % 4 /\\ n' = n + 1 /\\ {step}\n\
+             Spec == Init /\\ [][Next]_<<x, n, h>> /\\ WF_<<x, n, h>>(Next)\n\
+             V == x\nC == {constraint}\nProp == []<>(x = 3)\n====\n"
+        );
+        std::fs::write(&path, text).expect("the spec is written");
+        std::fs::write(
+            path.with_extension("cfg"),
+            "SPECIFICATION Spec\nVIEW V\nCONSTRAINT C\nPROPERTY Prop\n",
+        )
+        .expect("the cfg is written");
+        let config = CheckerConfig {
+            max_states: Some(1_000_000),
+            max_depth: None,
+            ..Default::default()
+        };
+        let result = check_loaded(&path, config);
+        std::fs::remove_dir_all(&dir).expect("the folder is removed");
+        assert!(matches!(result, CheckResult::Ok(_)), "{name}: {result:?}");
+        let warnings = tla_checker::eval::run_warnings().join(" ");
+        assert!(
+            warnings.contains("their values take more than 150 MB"),
+            "{name}: {warnings}"
+        );
+    }
 }
 
 /// The check on all the states starts from the `TLCSet` registers of the first search's

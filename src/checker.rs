@@ -28,7 +28,7 @@ use crate::graph::StateGraph;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
-use crate::state_budget::{HeldStates, StateLimits};
+use crate::state_budget::{HeldStates, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
 
@@ -38,8 +38,8 @@ const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 /// `--max-states` is given.
 const VIEW_EXPANSION_STATES: usize = 10_000;
 
-/// The [`HeldStates::size`] that this search may reach whatever the first one held.
-const VIEW_EXPANSION_SIZE: usize = 5_000_000;
+/// The [`HeldStates::bytes`] that this search may reach whatever the first one held.
+const VIEW_EXPANSION_BYTES: usize = 150_000_000;
 
 #[derive(Clone, Debug)]
 pub struct CheckerConfig {
@@ -1475,7 +1475,7 @@ fn check_prepared(
     defs: Definitions,
     substituted_constants: BTreeMap<Arc<str>, Arc<str>>,
     config: &CheckerConfig,
-    limits: Option<StateLimits>,
+    limits: Option<&StateLimits>,
 ) -> CheckResult {
     let effects_before = crate::eval::EffectState::now();
     let mut held = HeldStates::default();
@@ -2139,7 +2139,8 @@ fn check_prepared(
                     .into_iter()
                     .for_each(|steps| held.add_steps(steps));
             }
-            if held.exceeds(limits) {
+            limits.reached.set(held.exceeded(0, limits));
+            if limits.reached.get().is_some() {
                 state_limit = Some(limits.states);
             }
         }
@@ -2230,8 +2231,8 @@ fn check_prepared(
             continue;
         };
         let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
-        let generated = match checks_invariants_as_generated {
-            false => generate_next_states(
+        let generated = match (checks_invariants_as_generated, limits) {
+            (false, None) => generate_next_states(
                 next_expr,
                 current,
                 &spec.vars,
@@ -2239,7 +2240,25 @@ fn check_prepared(
                 &mut reusable_env,
                 &defs,
             ),
-            true => {
+            (false, Some(limits)) => {
+                let produced = RefCell::new(HeldStates::default());
+                let is_too_much = |transition: &Transition, _: &[usize]| {
+                    let mut produced = produced.borrow_mut();
+                    produced.add_state(&transition.state);
+                    limits.reached.set(held.exceeded(produced.bytes, limits));
+                    Ok(limits.reached.get().is_some())
+                };
+                observed_next_states(
+                    next_expr,
+                    current,
+                    &spec.vars,
+                    &primed_vars,
+                    &mut reusable_env,
+                    &defs,
+                    Some(&is_too_much),
+                )
+            }
+            (true, _) => {
                 let emitted = Cell::new(0usize);
                 let fresh_states = RefCell::new(HashSet::new());
                 let fresh_views = RefCell::new(HashSet::new());
@@ -2380,6 +2399,13 @@ fn check_prepared(
                 return CheckResult::NextError(e, trace, actions, dot);
             }
         };
+
+        if let Some(limits) = limits.filter(|limits| limits.reached.get().is_some()) {
+            return CheckResult::MaxStatesExceeded {
+                limit: limits.states,
+                stats,
+            };
+        }
 
         if successors.transitions.is_empty() && !config.allow_deadlock {
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
@@ -2537,6 +2563,9 @@ fn check_prepared(
                         excluded_successors.resize_with(current_idx + 1, Vec::new);
                     }
                     excluded_successors[current_idx].push(transition.state.clone());
+                    if limits.is_some() {
+                        held.add_state(&transition.state);
+                    }
                 }
                 None
             };
@@ -2802,6 +2831,7 @@ fn check_prepared(
                     return CheckResult::LivenessError(error, stats);
                 }
                 Ok(CheckResult::MaxTimeExceeded(_)) => {
+                    stats.elapsed_secs = elapsed_secs();
                     return CheckResult::MaxTimeExceeded(stats);
                 }
                 Ok(_) => return CheckResult::Ok(stats),
@@ -2849,7 +2879,8 @@ fn limits_without_view(config: &CheckerConfig, kept: &HeldStates, states: usize)
         states: config
             .max_states
             .unwrap_or_else(|| VIEW_EXPANSION_STATES.max(4 * states)),
-        size: VIEW_EXPANSION_SIZE.max(4 * kept.size),
+        bytes: VIEW_EXPANSION_BYTES.max(4 * kept.bytes),
+        reached: Cell::new(None),
     }
 }
 
@@ -2896,7 +2927,7 @@ fn liveness_without_view(
             defs.clone(),
             BTreeMap::new(),
             &config,
-            Some(limits),
+            Some(&limits),
         )
     };
     let (result, _) = crate::eval::without_effects(search);
@@ -2909,10 +2940,13 @@ fn liveness_without_view(
         | CheckResult::LivenessViolation(..)
         | CheckResult::LivenessError(..)
         | CheckResult::MaxTimeExceeded(_) => Ok(result),
-        CheckResult::MaxStatesExceeded { .. } => Err(format!(
-            "there are more than {} states, or their values take too much memory",
-            limits.states
-        )),
+        CheckResult::MaxStatesExceeded { .. } => Err(match limits.reached.get() {
+            Some(ReachedLimit::Bytes) => format!(
+                "their values take more than {} MB",
+                limits.bytes / 1_000_000
+            ),
+            _ => format!("there are more than {} states", limits.states),
+        }),
         CheckResult::MaxDepthExceeded { limit, .. } => {
             Err(format!("there are states deeper than {limit}"))
         }
