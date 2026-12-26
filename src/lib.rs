@@ -32,6 +32,7 @@ pub mod scenario;
 mod scopes;
 pub mod source;
 pub mod span;
+mod state_budget;
 pub mod stdlib;
 pub mod substitution;
 pub mod symmetry;

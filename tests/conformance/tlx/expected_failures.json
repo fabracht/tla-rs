@@ -939,12 +939,11 @@
   "reason": "evaluation error where TLC passes: next_error: sequence index 2 out of bounds (sequence has 0 elements)"
  },
  {
-  "id": "VL1",
-  "tlc": "pass 2",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Live",
-  "issue": 437
+  "id": "VL2",
+  "tlc": "violation liveness",
+  "observed": "pass 2",
+  "group": "liveness under a VIEW (documented difference)",
+  "reason": "liveness under a VIEW (documented difference): every behavior of the specification satisfies []<>(y = 1), and TLC passes without the VIEW; with it TLC evaluates y = 1 in the states kept, (0, 0) and (1, 0), and Specifying Systems (page 244) says that it can then report an error that does not exist"
  },
  {
   "id": "VL4",
@@ -952,14 +951,6 @@
   "observed": "pass 1",
   "group": "miss: TLC reports a violation",
   "reason": "miss: TLC reports a violation: ok:"
- },
- {
-  "id": "VL5",
-  "tlc": "pass 1",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Prop",
-  "issue": 437
  },
  {
   "id": "VR2",
