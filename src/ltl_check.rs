@@ -6,8 +6,10 @@
 //! product node pairs a state with a tableau node whose state literals hold there;
 //! a product edge follows a state-graph edge (the implicit stuttering self-loops
 //! included) on which the tableau node's step literals hold, into a successor
-//! tableau node consistent with the target state. A behavior satisfies the formula
-//! exactly when it is the projection of an infinite product path from an initial
+//! tableau node consistent with the state the step reaches. That state can be another
+//! than the one stored when a `VIEW` merged them and there are too many states to check
+//! all: the stored one then stands for both in the steps after it and in the conditions
+//! on cycles, so the verdict can be wrong. Else a behavior satisfies the formula exactly when it is the projection of an infinite product path from an initial
 //! pair that eventually stays inside a strongly connected set of product nodes
 //! fulfilling every eventuality. Fairness is checked on those sets by the same
 //! Emerson–Lei refinement as for the state graph, through the product's projection
@@ -58,10 +60,12 @@ pub struct Model<'a> {
     pub defs: &'a Definitions,
 }
 
-/// The truth of every atom on the state graph: state atoms per state, step atoms
-/// per state-graph edge.
+/// The truth of every atom on the state graph: state atoms per state and, in `reached`,
+/// per edge whose step reaches another state than the one stored for its target, step
+/// atoms per state-graph edge.
 struct AtomTruth {
     state: Vec<Option<Vec<bool>>>,
+    reached: Vec<HashMap<(usize, usize), bool>>,
     step: Vec<Option<Vec<Vec<bool>>>>,
 }
 
@@ -73,6 +77,7 @@ impl AtomTruth {
             defs,
         } = *model;
         let mut state = Vec::with_capacity(atoms.atoms().len());
+        let mut reached = Vec::with_capacity(atoms.atoms().len());
         let mut step = Vec::with_capacity(atoms.atoms().len());
         for atom in atoms.atoms() {
             match atom {
@@ -80,23 +85,40 @@ impl AtomTruth {
                     state.push(Some(crate::liveness::truth(
                         graph, expr, vars, constants, defs,
                     )?));
+                    reached.push(crate::liveness::truth_on_reached(
+                        graph, expr, vars, constants, defs,
+                    )?);
                     step.push(None);
                 }
                 Atom::Step { action, subscript } => {
                     state.push(None);
+                    reached.push(HashMap::new());
                     step.push(Some(crate::eval::with_state_vars(vars, || {
                         step_truth(graph, action, subscript, vars, constants, defs)
                     })?));
                 }
             }
         }
-        Ok(Self { state, step })
+        Ok(Self {
+            state,
+            reached,
+            step,
+        })
     }
 
     fn holds_at(&self, literal: Literal, state: usize) -> bool {
         self.state[literal.atom]
             .as_ref()
             .is_none_or(|truth| truth[state] == literal.positive)
+    }
+
+    /// Whether a state literal holds in the state that the step `edge` out of `from`
+    /// reaches, which is stored as `target`.
+    fn holds_after(&self, literal: Literal, from: usize, edge: usize, target: usize) -> bool {
+        match self.reached[literal.atom].get(&(from, edge)) {
+            Some(&truth) => truth == literal.positive,
+            None => self.holds_at(literal, target),
+        }
     }
 
     fn holds_on(&self, literal: Literal, state: usize, edge: usize) -> bool {
@@ -218,7 +240,10 @@ fn build_product(
                 continue;
             }
             for &next in &tableau.nodes[t].successors {
-                if !consistent(next, edge.target) {
+                let is_consistent = state_literals[next]
+                    .iter()
+                    .all(|&l| truth.holds_after(l, state, edge_index, edge.target));
+                if !is_consistent {
                     continue;
                 }
                 let (target, is_new) = add(&mut product, edge.target, next);

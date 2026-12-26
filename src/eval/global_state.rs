@@ -152,25 +152,42 @@ pub(crate) fn note_effect() {
     EFFECTS_RUN.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
-struct UndoEffects {
-    silenced_outside: bool,
+/// The registers of `TLCSet` and the state of `RandomElement`.
+pub(crate) struct EffectState {
     registers: BTreeMap<Value, Value>,
     rng: fastrand::Rng,
+}
+
+impl EffectState {
+    pub(crate) fn now() -> Self {
+        Self {
+            registers: TLC_STATE.with(|state| state.borrow().clone()),
+            rng: RNG.with(|rng| rng.borrow().clone()),
+        }
+    }
+
+    pub(crate) fn restore(&self) {
+        TLC_STATE.with(|state| state.borrow_mut().clone_from(&self.registers));
+        RNG.with(|rng| rng.borrow_mut().clone_from(&self.rng));
+    }
+}
+
+struct UndoEffects {
+    silenced_outside: bool,
+    state: EffectState,
 }
 
 impl Drop for UndoEffects {
     fn drop(&mut self) {
         EFFECTS_SILENCED.with(|cell| cell.set(self.silenced_outside));
-        TLC_STATE.with(|state| *state.borrow_mut() = std::mem::take(&mut self.registers));
-        RNG.with(|rng| *rng.borrow_mut() = self.rng.clone());
+        self.state.restore();
     }
 }
 
 pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
     let undo = UndoEffects {
         silenced_outside: EFFECTS_SILENCED.with(|cell| cell.replace(true)),
-        registers: TLC_STATE.with(|state| state.borrow().clone()),
-        rng: RNG.with(|rng| rng.borrow().clone()),
+        state: EffectState::now(),
     };
     let effects_before = EFFECTS_RUN.with(Cell::get);
     let reads_before = REGISTER_READS.with(Cell::get);
@@ -764,8 +781,9 @@ fn update_trace_path(update: impl FnOnce(&mut TracePath)) {
     });
 }
 
-/// Keeps the states `Trace` reads known to the evaluator until it is dropped.
-pub(crate) struct TraceTracking(());
+/// Keeps the states `Trace` reads known to the evaluator until it is dropped, which
+/// gives back those of the search around it.
+pub(crate) struct TraceTracking(Option<TracePath>);
 
 impl TraceTracking {
     /// Stores `state`, the next state by index, first reached from `parent`.
@@ -792,7 +810,8 @@ impl TraceTracking {
 
 impl Drop for TraceTracking {
     fn drop(&mut self) {
-        TRACE_PATH.with(|cell| *cell.borrow_mut() = None);
+        let enclosing = self.0.take();
+        TRACE_PATH.with(|cell| *cell.borrow_mut() = enclosing);
     }
 }
 
@@ -809,18 +828,16 @@ pub(crate) fn evaluate_trace_at(index: usize) {
 /// `symmetric`, `Trace` fails instead: the search evaluates the representative
 /// of each state, so no path both starts in an initial state and ends there.
 pub(crate) fn track_trace(vars: &[Arc<str>], symmetric: bool) -> TraceTracking {
-    TRACE_PATH.with(|cell| {
-        *cell.borrow_mut() = Some(TracePath {
-            vars: vars.to_vec(),
-            states: Vec::new(),
-            parents: Vec::new(),
-            current: None,
-            at_successor: false,
-            left_for_next_state: Vec::new(),
-            symmetric,
-        })
-    });
-    TraceTracking(())
+    let trace = TracePath {
+        vars: vars.to_vec(),
+        states: Vec::new(),
+        parents: Vec::new(),
+        current: None,
+        at_successor: false,
+        left_for_next_state: Vec::new(),
+        symmetric,
+    };
+    TraceTracking(TRACE_PATH.with(|cell| cell.borrow_mut().replace(trace)))
 }
 
 /// Whether the spec loads `TLCExt`, through `EXTENDS` or `INSTANCE` at any depth:

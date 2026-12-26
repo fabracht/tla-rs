@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::ast::{Env, Expr, FairnessConstraint, State, Value};
@@ -580,6 +580,32 @@ pub(crate) fn truth(
             .map(|state| {
                 bindings.bind(state);
                 bindings.holds(expr, "liveness property")
+            })
+            .collect()
+    })
+}
+
+/// The truth of `expr` in each state that a step reaches and the graph stores as another
+/// one, by the source and the position of the step.
+pub(crate) fn truth_on_reached(
+    graph: &StateGraph,
+    expr: &Expr,
+    vars: &[Arc<str>],
+    constants: &Env,
+    defs: &Definitions,
+) -> Result<HashMap<(usize, usize), bool>> {
+    let mut bindings = Bindings::new(vars, constants, defs);
+    let steps = graph.edges.iter().enumerate().flat_map(|(from, edges)| {
+        edges.iter().enumerate().filter_map(move |(index, edge)| {
+            let reached = edge.renamed.as_ref()?;
+            Some(((from, index), reached))
+        })
+    });
+    crate::eval::with_state_vars(vars, || {
+        steps
+            .map(|(step, reached)| {
+                bindings.bind(reached);
+                Ok((step, bindings.holds(expr, "liveness property")?))
             })
             .collect()
     })
