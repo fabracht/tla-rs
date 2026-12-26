@@ -222,7 +222,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!(
                 "{} {} {}",
                 grouped(l, Binding::Operator),
-                crate::ast::infix_display(crate::ast::definition_display(symbol)),
+                crate::ast::infix_display(&crate::ast::definition_display(symbol)),
                 grouped(r, Binding::Operator)
             )
         }
@@ -311,7 +311,7 @@ pub(crate) fn parameterized_let_op(binding: &Expr) -> Option<(Vec<Arc<str>>, &Ex
 fn match_def_body(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
     for (name, (params, body)) in defs {
         if params.is_empty() && body.as_ref() == expr {
-            return Some(name.clone());
+            return Some(crate::ast::written_name(name).into());
         }
     }
     None
@@ -338,7 +338,7 @@ fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>
             .find(|(_, (params, written))| {
                 arities.contains(&params.len()) && written.as_ref() == body
             })
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| crate::ast::written_name(name).into())
     });
     called.or_else(|| infer_action_name(let_chain(expr).last()?, defs))
 }

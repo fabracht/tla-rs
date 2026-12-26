@@ -391,7 +391,7 @@ fn build_function(
         let name = function
             .name
             .as_deref()
-            .map_or("a function", crate::ast::written_name);
+            .map_or("a function".into(), crate::ast::written_name);
         return Err(EvalError::domain_error(format!(
             "`{name}` is used as a whole value in its own definition"
         )));
