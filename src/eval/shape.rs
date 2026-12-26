@@ -20,7 +20,8 @@ pub(crate) enum Shape<'a> {
     Set(Box<Shape<'a>>),
     /// Functions, by the elements of their domains and by their values.
     Function(Box<(Shape<'a>, Shape<'a>)>),
-    Tuples(Vec<Vec<Shape<'a>>>),
+    /// Tuples, by length.
+    Tuples(BTreeMap<usize, Vec<Shape<'a>>>),
     Records(Vec<RecordShape<'a>>),
 }
 
@@ -29,10 +30,6 @@ pub(crate) struct RecordShape<'a> {
     named: &'a BTreeMap<Arc<str>, Value>,
     fields: Vec<Shape<'a>>,
 }
-
-/// How many lengths of tuples or lists of fields a shape has before it is not worth
-/// looking for the one of a value.
-const MANY_FORMS: usize = 32;
 
 impl<'a> Shape<'a> {
     /// Whether `value` can be compared with every value that was admitted, seen from what
@@ -61,13 +58,14 @@ impl<'a> Shape<'a> {
                     .all(|(key, value)| shapes.0.admits(key) && shapes.1.admits(value))
             }
             Value::Tuple(parts) => {
-                self.start(|| Shape::Tuples(Vec::new()));
+                self.start(|| Shape::Tuples(BTreeMap::new()));
                 let Shape::Tuples(forms) = self else {
                     return false;
                 };
-                let known = forms.iter().position(|form| form.len() == parts.len());
-                let form = known.or_else(|| with_form(forms, || unknown_parts(parts.len())));
-                form.is_some_and(|form| admit_all(&mut forms[form], parts.iter()))
+                let form = forms
+                    .entry(parts.len())
+                    .or_insert_with(|| unknown_parts(parts.len()));
+                admit_all(form, parts.iter())
             }
             Value::Record(fields) => {
                 self.start(|| Shape::Records(Vec::new()));
@@ -77,13 +75,14 @@ impl<'a> Shape<'a> {
                 let known = forms.iter().position(|form| {
                     form.named.len() == fields.len() && form.named.keys().eq(fields.keys())
                 });
-                let form = known.or_else(|| {
-                    with_form(forms, || RecordShape {
+                let form = known.unwrap_or_else(|| {
+                    forms.push(RecordShape {
                         named: fields.as_ref(),
                         fields: unknown_parts(fields.len()),
-                    })
+                    });
+                    forms.len() - 1
                 });
-                form.is_some_and(|form| admit_all(&mut forms[form].fields, fields.values()))
+                admit_all(&mut forms[form].fields, fields.values())
             }
             Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) | Value::LazyFn(_) => {
                 false
@@ -108,14 +107,6 @@ impl<'a> Shape<'a> {
 
 fn unknown_parts<'a>(count: usize) -> Vec<Shape<'a>> {
     std::iter::repeat_with(Shape::default).take(count).collect()
-}
-
-/// The place of a new form in `forms`, `None` when there are many already.
-fn with_form<T>(forms: &mut Vec<T>, form: impl FnOnce() -> T) -> Option<usize> {
-    (forms.len() < MANY_FORMS).then(|| {
-        forms.push(form());
-        forms.len() - 1
-    })
 }
 
 fn admit_all<'a>(shapes: &mut [Shape<'a>], parts: impl Iterator<Item = &'a Value>) -> bool {
