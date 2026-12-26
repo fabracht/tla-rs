@@ -194,6 +194,7 @@ impl Parser {
             defined_infix_ops: BTreeSet::new(),
             selection_requests: BTreeMap::new(),
             definition_sites: BTreeMap::new(),
+            written_names: Default::default(),
             ..self.clone()
         }
     }
@@ -347,7 +348,9 @@ impl Parser {
                 }
                 Token::Recursive => {
                     self.advance();
-                    self.parse_recursive_declaration()?;
+                    for (name, _, span) in self.parse_recursive_declaration()? {
+                        self.record_declaration(&name, span);
+                    }
                 }
                 Token::Local => {
                     self.advance();
@@ -610,6 +613,7 @@ impl Parser {
             selections: self.selection_requests.clone(),
             specification_init: None,
             definition_sites: self.definition_sites.clone(),
+            written_names: self.written_names.clone(),
             nested,
             nested_modules: self.nested_modules.clone(),
             slash_uses: crate::ast::SlashUses {
@@ -662,8 +666,10 @@ impl Parser {
         self.advance();
         let rhs = self.expect_ident()?;
         self.expect(Token::EqEq)?;
+        let declared = self.instances.len();
         let body = self.parse_definition_body(column)?;
         let params = vec![lhs, rhs];
+        self.bind_around(declared..self.instances.len(), &params);
         Ok(Definition::Infix {
             symbol,
             params,
@@ -774,8 +780,9 @@ impl Parser {
             let binders = self.parse_function_binders()?;
             self.expect(Token::RBracket)?;
             self.expect(Token::EqEq)?;
+            let declared = self.instances.len();
             let body = self.parse_definition_body(column)?;
-            let body = self.function_of(binders, body)?;
+            let body = self.function_of(binders, body, declared)?;
             return Ok(Definition::Function(body));
         }
         let params = if *self.peek() == Token::LParen {
@@ -789,7 +796,9 @@ impl Parser {
         self.expect(Token::EqEq)?;
         if *self.peek() == Token::Instance {
             self.advance();
+            let declared = self.instances.len();
             let inst = self.parse_instance(Some(name.clone()), params.unwrap_or_default())?;
+            self.bind_around(declared..self.instances.len(), &inst.params);
             return Ok(Definition::Instance(inst));
         }
         let infix_params = params
@@ -800,9 +809,16 @@ impl Parser {
             .collect();
         let enclosing = std::mem::replace(&mut self.infix_params, infix_params);
         let start = self.pos;
+        let declared = self.instances.len();
         let body = self.parse_definition_body(column);
         self.infix_params = enclosing;
         let body = body?;
+        let names = params.as_deref().unwrap_or_default();
+        self.bind_around(declared..self.instances.len(), names);
+        for instance in &self.instances[declared..] {
+            let within = self.written_names.within.entry(instance.site);
+            within.or_insert_with(|| name.clone());
+        }
         self.definition_bodies.insert(
             name.clone(),
             DefinitionBody {
@@ -1315,6 +1331,12 @@ impl Parser {
     /// A module may declare its variables and constants over several statements. As
     /// in SANY, declaring a name again with the same kind is a warning and the name is
     /// declared once, while a name that is both a variable and a constant is an error.
+    fn record_declaration(&mut self, name: &Arc<str>, span: Span) {
+        let site = self.source.line_char_col(span.start);
+        let declarations = &mut self.written_names.declarations;
+        declarations.entry(name.clone()).or_insert(site);
+    }
+
     fn parse_declared_names(&mut self, variables: bool) -> Result<Vec<Arc<str>>> {
         let mut names: Vec<Arc<str>> = Vec::new();
         loop {
@@ -1356,6 +1378,7 @@ impl Parser {
                     span,
                 ));
             } else {
+                self.record_declaration(&name, span);
                 names.push(name);
             }
             if *self.peek() != Token::Comma {

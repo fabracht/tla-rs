@@ -321,7 +321,9 @@ impl Parser {
             names.push(name);
         }
         self.expect(Token::Colon)?;
+        let declared = self.instances.len();
         let body = self.parse_expr()?;
+        self.bind_around(declared..self.instances.len(), &names);
         Ok(names.into_iter().rev().fold(body, |body, name| {
             let domain = Box::new(Expr::Unbounded(quantifier, name.clone()));
             match quantifier {

@@ -31,6 +31,13 @@ pub(super) fn extract_binder(expr: &Expr) -> Option<Binder> {
 }
 
 impl Binder {
+    fn names(&self) -> Vec<Arc<str>> {
+        match self {
+            Binder::Name(name) => vec![name.clone()],
+            Binder::Tuple(parts) => parts.iter().flat_map(Self::names).collect(),
+        }
+    }
+
     fn pattern(&self) -> TuplePattern {
         match self {
             Binder::Name(_) => TuplePattern::Name,
@@ -59,6 +66,14 @@ impl Binder {
     fn pattern_to_test(&self, domain: &Expr) -> Option<TuplePattern> {
         (!self.matches_all_of(domain)).then(|| self.pattern())
     }
+}
+
+/// The names that `bounds` bind.
+fn names_of(bounds: &[(Binder, Expr)]) -> Vec<Arc<str>> {
+    bounds
+        .iter()
+        .flat_map(|(binder, _)| binder.names())
+        .collect()
 }
 
 fn matches_tuple(
@@ -616,7 +631,9 @@ impl Parser {
         }
 
         let starts_with_binder = matches!(self.peek(), Token::Ident(_) | Token::LAngle);
+        let start = self.instances.len();
         let first = self.parse_expr()?;
+        let mapped = start..self.instances.len();
 
         match self.peek() {
             Token::DotDot => {
@@ -643,6 +660,7 @@ impl Parser {
                     && let Some(binder) = extract_binder(var_expr)
                 {
                     self.expect(Token::RBrace)?;
+                    self.bind_around(mapped.end..self.instances.len(), &binder.names());
                     let pattern = binder.pattern_to_test(domain);
                     let (var, predicate) = wrap_binder(self, binder, after_colon)?;
                     let predicate = match pattern {
@@ -660,7 +678,7 @@ impl Parser {
                     bounds.push((self.current_span(), self.parse_expr()?));
                 }
                 self.expect(Token::RBrace)?;
-                self.build_set_map(first, bounds)
+                self.build_set_map(first, mapped, bounds)
             }
             Token::RBrace => {
                 self.advance();
@@ -678,8 +696,15 @@ impl Parser {
     /// mapped expression and its bounds. A single bound variable is one `SetMap`;
     /// each enclosing one maps the accumulated set and flattens it, so
     /// `{e : x \in S, y \in T}` is `UNION {{e : y \in T} : x \in S}`.
-    fn build_set_map(&mut self, body: Expr, bounds: Vec<(Span, Expr)>) -> Result<Expr> {
+    /// `instances` are those declared in the mapped expression.
+    fn build_set_map(
+        &mut self,
+        body: Expr,
+        instances: std::ops::Range<usize>,
+        bounds: Vec<(Span, Expr)>,
+    ) -> Result<Expr> {
         let bounds = self.group_bounds(bounds)?;
+        self.bind_around(instances, &names_of(&bounds));
         let mut later = sets_to_gather(&bounds);
         let mut iter = bounds.into_iter().rev();
         let (binder, domain) = iter.next().ok_or_else(|| self.set_map_error())?;
@@ -784,11 +809,14 @@ impl Parser {
     /// its domain, and several over the product of their domains, so the function
     /// is applied to the tuple of their values, as in `f[a, b]`. Its value at a
     /// point a tuple of names does not match is an error where it is evaluated.
+    /// `declared` is the number of instances declared before `body`.
     pub(super) fn function_of(
         &mut self,
         mut binders: Vec<(Binder, Expr)>,
         body: Expr,
+        declared: usize,
     ) -> Result<Expr> {
+        self.bind_around(declared..self.instances.len(), &names_of(&binders));
         let (binder, domain) = match binders.len() {
             1 => binders.remove(0),
             _ => {
@@ -826,9 +854,10 @@ impl Parser {
             self.pos = start_pos;
             let binders = self.parse_function_binders()?;
             self.expect(Token::MapsTo)?;
+            let declared = self.instances.len();
             let body = self.parse_expr()?;
             self.expect(Token::RBracket)?;
-            return self.function_of(binders, body);
+            return self.function_of(binders, body, declared);
         }
 
         if *self.peek() == Token::RightArrow {
@@ -849,9 +878,10 @@ impl Parser {
             {
                 let domain = domain.as_ref().clone();
                 self.advance();
+                let declared = self.instances.len();
                 let body = self.parse_expr()?;
                 self.expect(Token::RBracket)?;
-                return self.function_of(vec![(binder, domain)], body);
+                return self.function_of(vec![(binder, domain)], body, declared);
             }
             self.pos = start_pos;
         } else if *self.peek() == Token::RBracket {
@@ -900,8 +930,10 @@ impl Parser {
                 self.advance();
                 let domain = self.parse_expr()?;
                 self.expect(Token::MapsTo)?;
+                let declared = self.instances.len();
                 let body = self.parse_expr()?;
                 self.expect(Token::RBracket)?;
+                self.bind_around(declared..self.instances.len(), std::slice::from_ref(&name));
                 return Ok(Expr::FnDef(name, Box::new(domain), Box::new(body)));
             } else {
                 self.pos = start_pos;
@@ -1130,13 +1162,17 @@ impl Parser {
             self.advance();
             let domain = self.parse_bound_domain()?;
             self.expect(Token::Colon)?;
+            let declared = self.instances.len();
             let body = self.parse_expr()?;
+            self.bind_around(declared..self.instances.len(), &binder.names());
             let (var, domain, body) =
                 bind_matching(self, binder, domain, body, Unmatched::Skipped, &mut None)?;
             Ok(Expr::Choose(var, domain, body))
         } else if *self.peek() == Token::Colon {
             self.advance();
+            let declared = self.instances.len();
             let body = self.parse_expr()?;
+            self.bind_around(declared..self.instances.len(), &binder.names());
             let (var, wrapped) = wrap_binder(self, binder, body)?;
             Ok(Expr::ChooseUnbounded(var, Box::new(wrapped)))
         } else {
@@ -1157,6 +1193,7 @@ impl Parser {
         }
         self.expect(Token::Colon)?;
         let body = self.within_definition(Self::parse_expr)?;
+        self.bind_around(declared..self.instances.len(), &params);
         let (params, body) = self.own_scopes(params, body, declared);
         Ok(Expr::Lambda(params, Box::new(body)))
     }
@@ -1195,7 +1232,9 @@ impl Parser {
         }
 
         self.expect(Token::Colon)?;
+        let declared = self.instances.len();
         let body = self.parse_expr()?;
+        self.bind_around(declared..self.instances.len(), &names_of(&bindings));
 
         let mut result = body;
         let mut later = sets_to_gather(&bindings);
@@ -1331,6 +1370,7 @@ impl Parser {
         let mut bindings = Vec::new();
         let mut defined: Vec<Arc<str>> = Vec::new();
         let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
+        let mut recursive_from: Vec<(Arc<str>, usize)> = Vec::new();
 
         loop {
             if *self.peek() == Token::Recursive {
@@ -1344,6 +1384,7 @@ impl Parser {
                         ))
                         .with_span(span));
                     }
+                    recursive_from.push((name.clone(), self.instances.len()));
                     declared.push((name, arity, span));
                 }
                 if *self.peek() == Token::Def {
@@ -1387,7 +1428,9 @@ impl Parser {
                 self.advance();
                 let rhs = self.expect_ident()?;
                 self.expect(Token::EqEq)?;
+                let before = self.instances.len();
                 let body = self.within_definition(Self::parse_expr)?;
+                self.bind_around(before..self.instances.len(), &[var.clone(), rhs.clone()]);
                 let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
                 bindings.push((
                     key,
@@ -1400,8 +1443,10 @@ impl Parser {
                 let binders = self.within_definition(Self::parse_function_binders)?;
                 self.expect(Token::RBracket)?;
                 self.expect(Token::EqEq)?;
+                let before = self.instances.len();
                 let body = self.within_definition(Self::parse_expr)?;
-                let fn_def = self.function_of(binders, body)?;
+                self.bind_around(before..self.instances.len(), std::slice::from_ref(&var));
+                let fn_def = self.function_of(binders, body, before)?;
                 self.let_scope.push(var.clone());
                 bindings.push((var, fn_def));
             } else if *self.peek() == Token::LParen {
@@ -1417,7 +1462,9 @@ impl Parser {
                     self.parse_let_instance(var, params)?;
                 } else {
                     let start = self.pos;
+                    let before = self.instances.len();
                     let body = self.within_definition(Self::parse_expr)?;
+                    self.bind_around(before..self.instances.len(), &params);
                     self.let_bodies.push((
                         var.clone(),
                         DefinitionBody {
@@ -1482,6 +1529,9 @@ impl Parser {
 
         self.expect(Token::Def)?;
         let body = self.parse_expr()?;
+        for (name, before) in recursive_from {
+            self.bind_around(before..self.instances.len(), &[name]);
+        }
         let recursive: Vec<Arc<str>> = declared.into_iter().map(|(name, ..)| name).collect();
         Ok(crate::substitution::naming_forward_uses(
             bindings, body, &recursive, start,
@@ -1506,8 +1556,10 @@ impl Parser {
         let span = self.current_span();
         self.expect(Token::Instance)?;
         let alias = self.fresh_instance_alias(&name);
+        let before = self.instances.len();
         let instance =
             self.within_definition(|parser| parser.parse_instance(Some(alias.clone()), params))?;
+        self.bind_around(before..self.instances.len(), &instance.params);
         let declared = self.let_instance_alias(&name).is_some()
             || self
                 .instances
@@ -1565,12 +1617,27 @@ impl Parser {
         Ok(declared)
     }
 
+    /// Notes that `names` are bound around the instances `declared`, by their place among
+    /// those declared so far. One that a selector declared again is written elsewhere.
+    pub(super) fn bind_around(&mut self, declared: std::ops::Range<usize>, names: &[Arc<str>]) {
+        let start = declared.start;
+        for instance in &self.instances[declared] {
+            let before = self.declared_before.get(&instance.site);
+            if before.is_some_and(|before| *before < start) {
+                continue;
+            }
+            let bound = self.written_names.bound.entry(instance.site).or_default();
+            bound.extend(names.iter().cloned());
+        }
+    }
+
     pub(super) fn parse_instance(
         &mut self,
         alias: Option<Arc<str>>,
         params: Vec<Arc<str>>,
     ) -> Result<InstanceDecl> {
         let site = self.source.line_char_col(self.current_span().start);
+        self.declared_before.insert(site, self.instances.len());
         let name = self.expect_ident()?;
         let module_name = self.module_reference(name);
         let mut substitutions = Vec::new();
@@ -1593,6 +1660,10 @@ impl Parser {
                 self.advance();
             }
         }
+        let targets = substitutions.iter().map(|(target, _)| target.clone());
+        self.written_names.targets.insert(site, targets.collect());
+        let bound = self.written_names.bound.entry(site).or_default();
+        bound.extend(self.let_scope.iter().cloned());
         Ok(InstanceDecl {
             alias,
             params,
