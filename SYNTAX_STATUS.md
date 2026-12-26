@@ -61,7 +61,7 @@ Cross-checked against:
 | `SUBSET` | | Powerset. Its elements are listed for a set of at most 20 elements by default (`--max-powerset`); membership, inclusion, `Cardinality` and `IsFiniteSet` work above that |
 | `UNION` | | Distributed union |
 | `{x \in S : P}` | | Set filter |
-| `{e : x \in S}` | | Set map |
+| `{e : x \in S}` | | Set map; `{(x \in S) : y \in T}`, with parentheses, maps the membership test, where `{x \in S : P}` is a filter |
 | `{<<x, y>> \in S : P}` | | Set filter with tuple binder |
 | `{e : <<x, y>> \in S}` | | Set map with tuple binder |
 | `{e : x, y \in S, z \in T}` | | Set map with several names per bound, each ranging over its set; a name bound twice, or a tuple binder sharing its `\in` with other names, is an error, as in SANY |
@@ -100,8 +100,8 @@ The infix operators that bind tighter than the relations (`@@` through `^`), bui
 | `f[x]` | | Function application |
 | `f[a, b]` | | Application to several arguments, `f[<<a, b>>]`; `[f EXCEPT ![a, b] = e]` likewise |
 | `DOMAIN f` | | Function domain. `DOMAIN` of a function constructor or definition is the set after its `\in`, and the values are not evaluated, so an error in one of them is not raised (`DOMAIN [y \in {0} \|-> <<1>>[5]]` is `{0}`), where TLC raises it over most finite sets (#660). Of any other expression, such as an `IF`, an `EXCEPT`, an operator applied to arguments or a definition of a named instance (`DOMAIN I!f`), the function is built first, and its errors are raised |
-| `[f EXCEPT ![a] = b]` | | Function update |
-| `@` | | Self-reference in EXCEPT |
+| `[f EXCEPT ![a] = b]` | | Function update; `f` itself when `a` is outside `DOMAIN f`, and `b` is not evaluated then |
+| `@` | | The old value in the `EXCEPT` it is written in, also in a `LET` definition or a `LAMBDA` that another `EXCEPT` applies: `[<<5>> EXCEPT ![1] = LET h(e) == @ + e IN [<<70>> EXCEPT ![1] = h(1)][1]]` is `<<6>>`, where TLC gives `<<71>>` |
 | `[S -> T]` | | Function set |
 | `@@` | | Function merge |
 | `:>` | | Single function constructor |

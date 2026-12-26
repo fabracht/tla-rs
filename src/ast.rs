@@ -483,6 +483,16 @@ pub enum Unmatched {
 /// bound to, that of the innermost `EXCEPT` update around it.
 pub(crate) const OLD_VALUE: &str = "@";
 
+/// A name for the value that `@` has in one `EXCEPT` update, the `number`-th of `module`.
+pub(crate) fn old_value_name(module: &str, number: u64) -> Arc<str> {
+    Arc::from(format!("{OLD_VALUE}{module}{OLD_VALUE}{number}"))
+}
+
+/// Whether `name` is an [`old_value_name`].
+pub(crate) fn is_old_value_name(name: &str) -> bool {
+    name.starts_with(OLD_VALUE)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     Lit(Value),
@@ -781,7 +791,7 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
 /// instance named inside the module such an instance makes (`L!J`), which reads what the
 /// `WITH` expressions of `L` read.
 pub fn is_let_instance_alias(alias: &str) -> bool {
-    alias.contains('@')
+    alias.contains('@') && !is_old_value_name(alias)
 }
 
 const USED_SUFFIX: &str = "$used";
@@ -866,6 +876,31 @@ pub fn definition_display(key: &str) -> Cow<'_, str> {
 /// parameter of the same module.
 pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
+}
+
+/// The string that the second conjunct in [`checked_formula`] compares with itself. No module
+/// can write it: a string has no escape for its first character.
+const ITEM_CHECK: &str = "\0item";
+
+/// `item`, the only one of a junction list, as a formula: a conjunct, whose value has to be a
+/// Boolean.
+pub(crate) fn checked_formula(item: Expr) -> Expr {
+    let mark = || Box::new(Expr::Lit(Value::Str(ITEM_CHECK.into())));
+    Expr::And(Box::new(item), Box::new(Expr::Eq(mark(), mark())))
+}
+
+/// The item that [`checked_formula`] made `expr` of.
+pub(crate) fn checked_item(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::And(item, check) => match check.as_ref() {
+            Expr::Eq(mark, _) => match mark.as_ref() {
+                Expr::Lit(Value::Str(text)) if text.as_ref() == ITEM_CHECK => Some(item),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub fn infix_display(name: &str) -> String {

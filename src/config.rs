@@ -1803,6 +1803,17 @@ fn apply_parsed_config(
     }
 
     if cfg.invariants.is_empty() {
+        let (names, invariants) = std::mem::take(&mut spec.invariant_names)
+            .into_iter()
+            .zip(std::mem::take(&mut spec.invariants))
+            .filter(|(name, _)| {
+                !name
+                    .as_ref()
+                    .is_some_and(|name| cfg.properties.contains(name))
+            })
+            .unzip();
+        spec.invariant_names = names;
+        spec.invariants = invariants;
         let detected: Vec<&str> = spec
             .invariant_names
             .iter()

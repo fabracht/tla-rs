@@ -166,10 +166,13 @@ pub(crate) const ELEMENT: &str = "$element";
 /// The second parameter of such a `LAMBDA`.
 const SECOND_ELEMENT: &str = "$element2";
 
-/// Whether the name of a binder is one a module writes, or [`ELEMENT`], which can be
-/// exchanged for another, rather than one the parser or an instance gives a meaning.
+/// Whether the name of a binder is one a module writes, [`ELEMENT`] or the name of an old
+/// value, which can be exchanged for another, rather than one the parser or an instance gives a
+/// meaning.
 pub(crate) fn is_exchangeable(name: &str) -> bool {
-    is_identifier(name) && !name.ends_with('$') || name.starts_with(ELEMENT)
+    is_identifier(name) && !name.ends_with('$')
+        || name.starts_with(ELEMENT)
+        || crate::ast::is_old_value_name(name)
 }
 
 /// The names to give the binders of `names`, which are in one scope around `inside`, when
@@ -1749,7 +1752,10 @@ impl PrimeDistribution<'_> {
         };
         match expr {
             Var(v) => {
-                if bound.iter().any(|x| x == v) || self.constants.iter().any(|c| c == v) {
+                if bound.iter().any(|x| x == v)
+                    || self.constants.iter().any(|c| c == v)
+                    || crate::ast::is_old_value_name(v)
+                {
                     Var(v.clone())
                 } else {
                     Prime(v.clone())

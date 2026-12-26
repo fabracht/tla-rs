@@ -26,6 +26,12 @@
 
 ### Fixed
 
+- `[f EXCEPT ![k] = e]` with `k` outside the domain of `f` was an error (#692). It is `f` now, as TLA+ defines it and as in TLC, and `e` is not evaluated.
+- `@` in a `LET` function, operator or `LAMBDA` that another `EXCEPT` applies was the old value of that other `EXCEPT` (#682), and so was an `@` given to an operator parameter or in the `WITH` of a `LET` instance. It is now that of the `EXCEPT` it is written in. TLC does the same for a function, not for an operator with parameters, a `LAMBDA` or a `LET` instance.
+- `{(x \in S) : y \in T}` was read as the filter `{x \in S : ...}` (#688). It is now the set of the values of the membership test.
+- A junction list of one item that is no Boolean, such as `/\ 1`, gave the item (#687). It is now an error, as in TLC.
+- `[][y \in S |-> e][x]`, a function applied after the box, did not parse (#680).
+- Without a cfg `INVARIANT`, a definition named like an invariant (`Inv...`) that the cfg gives as a `PROPERTY` was checked as an invariant too, so a temporal formula was an error (#672). It is now only the property.
 - `TLCGet("level")` in a fairness condition was the last level of the search in every state (#753), so `WF_x(Next /\ TLCGet("level") > 1)` kept the behaviors from stopping in the initial state and a violated property passed. It is the level of the state the step leaves now, as in TLC.
 - `SelectSeq(s, Op)'` and `SortSeq(s, Op)'` with an operator given by name failed with "must be an operator name or a LAMBDA expression" (#752). The operator is now applied in the next state, as in TLC.
 - With `TLA_ENGINE=inference`, a step that allows more than 256 combinations of values for the variables was explored only in part, without a message, and a violation could be missed (#614). Every combination is tried now.
