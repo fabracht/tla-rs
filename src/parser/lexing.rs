@@ -165,9 +165,28 @@ impl Parser {
         params: &[Arc<str>],
         body: &Expr,
     ) -> (Vec<Arc<str>>, Expr) {
+        self.rename_overridden_except(None, params, body)
+    }
+
+    /// [`Self::rename_overridden`] for the definition `name` without parameters. In the body of
+    /// a recursive function `name[x \in S] == e` its name is a bound one, which the cfg does
+    /// not replace.
+    pub(super) fn rename_overridden_in_definition(&self, name: &Arc<str>, body: &Expr) -> Expr {
+        let is_function = matches!(body, Expr::FnDef(..)) && !self.recursive_names.contains(name);
+        self.rename_overridden_except(is_function.then_some(name), &[], body)
+            .1
+    }
+
+    fn rename_overridden_except(
+        &self,
+        bound: Option<&Arc<str>>,
+        params: &[Arc<str>],
+        body: &Expr,
+    ) -> (Vec<Arc<str>>, Expr) {
         let renames: Vec<(Arc<str>, Expr)> = self
             .operator_overrides
             .keys()
+            .filter(|name| Some(*name) != bound)
             .filter_map(|name| {
                 self.override_here(name)
                     .map(|replaced| (name.clone(), Expr::Var(replaced.target.clone())))

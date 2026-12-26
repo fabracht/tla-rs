@@ -493,22 +493,6 @@
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
-  "id": "OvrEntryAnon",
-  "tlc": "pass 6",
-  "observed": "violation assumption",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:",
-  "issue": 340
- },
- {
-  "id": "OvrEntryLocal",
-  "tlc": "pass 6",
-  "observed": "violation assumption",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: assume_violation:",
-  "issue": 442
- },
- {
   "id": "OvrEntryMod",
   "tlc": "pass 3",
   "observed": "memory",
