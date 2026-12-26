@@ -1590,6 +1590,8 @@ impl Parser {
                 self.advance();
             }
         }
+        let targets = substitutions.iter().map(|(target, _)| target.clone());
+        self.written_names.targets.insert(site, targets.collect());
         Ok(InstanceDecl {
             alias,
             params,

@@ -916,6 +916,16 @@ impl SafetyProperty {
     }
 }
 
+/// Names a module writes outside its definitions, each place by line and column.
+#[derive(Debug, Clone, Default)]
+pub struct WrittenNames {
+    /// Where a `CONSTANT`, `VARIABLE` or `RECURSIVE` first declares each name.
+    pub declarations: BTreeMap<Arc<str>, (usize, usize)>,
+    /// The names to the left of `<-` in the `WITH` of the `INSTANCE` at each
+    /// [`InstanceDecl::site`], in order.
+    pub targets: BTreeMap<(usize, usize), Vec<Arc<str>>>,
+}
+
 /// Where a nested module is written, and what it sees there.
 #[derive(Debug, Clone)]
 pub struct NestedScope {
@@ -1024,6 +1034,7 @@ pub struct Spec {
     pub selections: BTreeMap<Selection, (usize, usize)>,
     /// The line and column where the module writes each of its definitions.
     pub definition_sites: BTreeMap<Arc<str>, (usize, usize)>,
+    pub written_names: WrittenNames,
     /// Where the module is nested, when it is. Its `vars` and `constants` then
     /// include the names it sees of the modules around it, definitions and named
     /// instances among them: an instance of the module takes those from where it

@@ -88,6 +88,7 @@ pub struct Parser {
     pub(super) enclosing: Enclosing,
     /// Where the module writes each of its definitions, by line and column.
     pub(super) definition_sites: BTreeMap<Arc<str>, (usize, usize)>,
+    pub(super) written_names: crate::ast::WrittenNames,
     /// Canonical names of infix operators the module defines itself (e.g. `oplus`
     /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
     /// definition instead of the built-in, shadowing it within the module.
@@ -228,6 +229,7 @@ impl Parser {
             nested_paths: BTreeMap::new(),
             enclosing: Enclosing::default(),
             definition_sites: BTreeMap::new(),
+            written_names: Default::default(),
             user_infix_ops: BTreeSet::new(),
             local_infix_ops: BTreeSet::new(),
             local_definitions: BTreeSet::new(),
@@ -389,8 +391,9 @@ impl Parser {
                 .pos
                 .checked_sub(1)
                 .is_some_and(|label| self.is_step_label(label));
-            let proof_local =
-                (open_lets > 0 || defining || after_step) && matches!(self.peek(), Token::Ident(_));
+            let proof_local = ((open_lets > 0 || defining || after_step)
+                && matches!(self.peek(), Token::Ident(_)))
+                || self.at_instance_body();
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
             if self.at_unit_start()
                 && !proof_local
@@ -406,6 +409,11 @@ impl Parser {
                 _ => {}
             }
         }
+    }
+
+    /// Whether the current token is the `INSTANCE` of a named instance, `I == INSTANCE M`.
+    fn at_instance_body(&self) -> bool {
+        *self.peek() == Token::Instance && self.previous_token(self.pos) == Some(&Token::EqEq)
     }
 
     /// Skips the rest of a definition that did not parse, from the token after its

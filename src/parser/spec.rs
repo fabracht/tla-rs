@@ -194,6 +194,7 @@ impl Parser {
             defined_infix_ops: BTreeSet::new(),
             selection_requests: BTreeMap::new(),
             definition_sites: BTreeMap::new(),
+            written_names: Default::default(),
             ..self.clone()
         }
     }
@@ -347,7 +348,9 @@ impl Parser {
                 }
                 Token::Recursive => {
                     self.advance();
-                    self.parse_recursive_declaration()?;
+                    for (name, _, span) in self.parse_recursive_declaration()? {
+                        self.record_declaration(&name, span);
+                    }
                 }
                 Token::Local => {
                     self.advance();
@@ -605,6 +608,7 @@ impl Parser {
             selections: self.selection_requests.clone(),
             specification_init: None,
             definition_sites: self.definition_sites.clone(),
+            written_names: self.written_names.clone(),
             nested,
             nested_modules: self.nested_modules.clone(),
             slash_uses: crate::ast::SlashUses {
@@ -1309,6 +1313,12 @@ impl Parser {
     /// A module may declare its variables and constants over several statements. As
     /// in SANY, declaring a name again with the same kind is a warning and the name is
     /// declared once, while a name that is both a variable and a constant is an error.
+    fn record_declaration(&mut self, name: &Arc<str>, span: Span) {
+        let site = self.source.line_char_col(span.start);
+        let declarations = &mut self.written_names.declarations;
+        declarations.entry(name.clone()).or_insert(site);
+    }
+
     fn parse_declared_names(&mut self, variables: bool) -> Result<Vec<Arc<str>>> {
         let mut names: Vec<Arc<str>> = Vec::new();
         loop {
@@ -1350,6 +1360,7 @@ impl Parser {
                     span,
                 ));
             } else {
+                self.record_declaration(&name, span);
                 names.push(name);
             }
             if *self.peek() != Token::Comma {

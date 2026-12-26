@@ -159,11 +159,6 @@ pub(crate) fn is_owned(name: &str) -> bool {
     name.contains(OWNED)
 }
 
-/// Whether `name` is an identifier with an addition that no module can write.
-pub(crate) fn is_given_name(name: &str) -> bool {
-    is_identifier(name) && name.contains('$')
-}
-
 /// Whether the name of a binder is one a module writes, which can be exchanged for
 /// another, rather than one the parser or an instance gives a meaning.
 pub(crate) fn is_exchangeable(name: &str) -> bool {

@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 9] = [
+const INSTANCED: [(&str, &str); 13] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -17,6 +17,16 @@ const INSTANCED: [(&str, &str); 9] = [
          Sum == J!Val",
     ),
     ("ExtendsUse", "EXTENDS UsesOperator"),
+    (
+        "Recursion",
+        "EXTENDS Naturals\nCONSTANT Eval(_)\nDec(n) == IF n = 0 THEN 0 ELSE 1 + Eval(n - 1)",
+    ),
+    (
+        "TakesOperators",
+        "CONSTANT _ \\oplus _, _ ++ _, _ @@ _\nVal == 1",
+    ),
+    ("ShowsBags", "EXTENDS Bags, TLC\na ++ b == a"),
+    ("TakesNat", "CONSTANT Nat\nVal == 1"),
 ];
 
 /// The exit code and the output of `tla` for a module with `declarations` that prints
@@ -100,6 +110,12 @@ fn a_substitution_of_what_the_module_does_not_declare_is_an_error() {
             "Op",
             "d",
         ),
+        (
+            "let_parameter",
+            "c == 100\nOp(max) == LET I == INSTANCE Constant WITH cc <- max IN I!Val",
+            "Op(3)",
+            "cc",
+        ),
     ] {
         let error = format!("Identifier '{target}' is not a legal target of a substitution");
         assert_rejected(name, declarations, value, &error);
@@ -108,6 +124,12 @@ fn a_substitution_of_what_the_module_does_not_declare_is_an_error() {
         "twice",
         "M == INSTANCE Constant WITH c <- 1, c <- 2",
         "M!Val",
+        "Multiple substitutions for symbol 'c'",
+    );
+    assert_rejected(
+        "twice_let_parameter",
+        "Op(d, e) == LET I == INSTANCE Constant WITH c <- d, c <- e IN I!Val",
+        "Op(1, 2)",
         "Multiple substitutions for symbol 'c'",
     );
 }
@@ -130,6 +152,24 @@ fn a_constant_without_a_substitution_is_an_error() {
             "M == INSTANCE Constant\nc == 5",
             "M!Val",
             "c",
+        ),
+        (
+            "declared_later",
+            "M == INSTANCE Declares WITH c <- 1\nVARIABLE v",
+            "7",
+            "v",
+        ),
+        (
+            "an_instance",
+            "c == INSTANCE Defines\nM == INSTANCE Constant",
+            "M!Val",
+            "c",
+        ),
+        (
+            "infix_later",
+            "M == INSTANCE TakesOperators\na \\oplus b == a\na ++ b == a",
+            "7",
+            "++",
         ),
         (
             "instanced_later",
@@ -179,6 +219,33 @@ fn a_visible_name_is_substituted_for_itself() {
             "Op == LET c == 3 IN LET I == INSTANCE Constant IN I!Val",
             "Op",
             3,
+        ),
+        (
+            "recursive",
+            "RECURSIVE Eval(_)\nM == INSTANCE Recursion\nEval(n) == M!Dec(n)",
+            "Eval(3)",
+            3,
+        ),
+        (
+            "standard_operators",
+            "LOCAL INSTANCE ShowsBags\nM == INSTANCE TakesOperators",
+            "M!Val",
+            1,
+        ),
+        (
+            "operators_around",
+            "LOCAL INSTANCE Bags\na ++ b == a\n---- MODULE In ----\nINSTANCE TakesOperators\n\
+             Z == Val\n====\nM == INSTANCE In",
+            "M!Z",
+            1,
+        ),
+        ("standard_set", "M == INSTANCE TakesNat", "M!Val", 1),
+        (
+            "proof",
+            "LEMMA L == ASSUME NEW c PROVE TRUE\n  <1> DEFINE J == INSTANCE Constant\n  \
+             <1>1. J!Val = J!Val OBVIOUS\n  <1> QED BY <1>1\nVal == 2",
+            "Val",
+            2,
         ),
         (
             "nested",
