@@ -1476,11 +1476,12 @@ pub fn link_nested_modules(mut spec: Spec, spec_path: &Path) -> Spec {
 }
 
 /// Where a definition that a module gets from others is held, and the module that SANY
-/// says it is originally defined in: the one that writes it, or the last to substitute
-/// something in it.
+/// says it is originally defined in: the one that writes it (`writer`), or the last to
+/// substitute something in it.
 struct HeldDefinition {
     holder: Arc<str>,
     origin: Arc<str>,
+    writer: Arc<str>,
 }
 
 /// The modules of the spec whose root module is `spec`: those it extends and
@@ -1621,7 +1622,8 @@ impl SpecModules {
     /// The definition of `name` that `module` gets from those it extends and instances
     /// without a name. As in SANY, `module` holds a copy of its own when the `INSTANCE` is
     /// `LOCAL`, or when both the instanced module and the one the definition comes from
-    /// have constants or variables; else it shares the definition.
+    /// have constants or variables; else it shares the definition. Of a definition that
+    /// arrives in several ways, the first counts.
     fn imported_home(
         &mut self,
         module: &Arc<str>,
@@ -1635,7 +1637,7 @@ impl SpecModules {
             .iter()
             .filter(|inst| inst.alias.is_none())
             .map(|inst| (&inst.module_name, Some(inst.local)));
-        let mut home = None;
+        let mut home: Option<HeldDefinition> = None;
         for (imported, instance) in shared.chain(instanced) {
             if visiting.contains(imported) {
                 continue;
@@ -1647,6 +1649,7 @@ impl SpecModules {
                 (!loaded.defines_local(name)).then(|| HeldDefinition {
                     holder: imported.clone(),
                     origin: imported.clone(),
+                    writer: imported.clone(),
                 })
             } else {
                 let (extends, instances) = (loaded.extends.clone(), public_instances(loaded));
@@ -1655,7 +1658,11 @@ impl SpecModules {
                 visiting.pop();
                 found
             };
-            let Some(found) = found else {
+            let is_known = |found: &HeldDefinition| {
+                home.as_ref()
+                    .is_some_and(|known| known.writer == found.writer)
+            };
+            let Some(found) = found.filter(|found| !is_known(found)) else {
                 continue;
             };
             let is_substituted = instance.is_some()
@@ -1665,6 +1672,7 @@ impl SpecModules {
                 (true, _) => HeldDefinition {
                     holder: module.clone(),
                     origin: module.clone(),
+                    ..found
                 },
                 (false, Some(true)) => HeldDefinition {
                     holder: module.clone(),
@@ -1805,7 +1813,7 @@ impl SpecModules {
                     reached
                 }
             };
-            if !reached.is_empty() {
+            if !reached.is_empty() && reached.last() != chain.last() {
                 chain = reached;
             }
         }

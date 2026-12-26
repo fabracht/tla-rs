@@ -773,17 +773,32 @@ pub fn is_declared_definition(name: &str) -> bool {
         && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }
 
+/// Whether no later `<-` of the cfg is for the name that the one at `index` replaces.
+fn is_last_substitution(cfg: &TlcConfig, index: usize) -> bool {
+    let (name, _) = &cfg.substitutions[index];
+    cfg.substitutions[index + 1..]
+        .iter()
+        .all(|(later, _)| later != name)
+}
+
 /// TLC's error for a name that the cfg both replaces and puts in the place of another, as
 /// `B` in `A <- B` with `B <- C`: whether `A` is `B` as the module defines it or `C` would
-/// depend on which is done first. A constant the caller gives a value is not replaced.
+/// depend on which is done first. Of several lines for one name the last holds, and a
+/// constant of `declared` that the caller gives a value is not replaced.
 fn refuse_chained_substitutions(
     cfg: &TlcConfig,
+    declared: &[Arc<str>],
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<(), String> {
     let applied = || {
         cfg.substitutions
             .iter()
-            .filter(|(name, _)| !cli_constants.iter().any(|(given, _)| given == name))
+            .enumerate()
+            .filter(|(index, (name, _))| {
+                let given = cli_constants.iter().any(|(given, _)| given == name);
+                is_last_substitution(cfg, *index) && !(given && declared.contains(name))
+            })
+            .map(|(_, substitution)| substitution)
     };
     let chained = applied().find(|(_, target)| applied().any(|(replaced, _)| replaced == target));
     match chained {
@@ -815,7 +830,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
-    refuse_chained_substitutions(cfg, cli_constants)?;
+    refuse_chained_substitutions(cfg, &spec.constants, cli_constants)?;
     let root = crate::parser::parse_declarations(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -841,16 +856,13 @@ pub fn override_operators(
         })
         .cloned()
         .collect();
-    let is_last = |index: usize, name: &Arc<str>| {
-        cfg.substitutions[index + 1..]
-            .iter()
-            .all(|(later, _)| later != name)
-    };
     let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
         .substitutions
         .iter()
         .enumerate()
-        .filter(|(index, (name, _))| !spec.constants.contains(name) && is_last(*index, name))
+        .filter(|(index, (name, _))| {
+            !spec.constants.contains(name) && is_last_substitution(cfg, *index)
+        })
         .map(|(_, substitution)| substitution)
         .cloned()
         .chain(

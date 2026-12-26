@@ -272,3 +272,48 @@ fn an_implicit_substitution_takes_the_replacement() {
         );
     }
 }
+
+/// A definition that arrives both through `EXTENDS` and through an `INSTANCE` is the first
+/// one, the shared one, so its replacement reaches the module that writes it.
+#[test]
+fn a_definition_that_arrives_twice_is_the_shared_one() {
+    let user = "EXTENDS Lib\nUse == Base + 1";
+    for (kind, declarations, directive) in [
+        ("instance", "EXTENDS Lib\nINSTANCE Users", "Base <- D"),
+        ("local", "EXTENDS Lib\nLOCAL INSTANCE Users", "Base <- D"),
+        ("scoped", "EXTENDS Lib\nINSTANCE Users", "Base <- [Root] D"),
+    ] {
+        for (constants, leaf) in [("without", LEAF), ("with", LEAF_WITH_CONSTANT)] {
+            assert_shown(
+                &format!("twice_{kind}_{constants}"),
+                &[("Lib", leaf), ("Users", user)],
+                declarations,
+                "Base, Val, Use",
+                directive,
+                "9, 19, 10",
+            );
+        }
+    }
+}
+
+/// Of two `<-` for one name the first counts for nothing, also when its target is replaced.
+#[test]
+fn a_superseded_substitution_makes_no_chain() {
+    for (name, constants, shown) in [
+        (
+            "superseded",
+            ["Base <- X", "X <- D", "Base <- D"],
+            "2, 2, FALSE, 8",
+        ),
+        (
+            "superseded_own_name",
+            ["Base <- Base", "Base <- D", "X = 5"],
+            "2, 5, FALSE, 8",
+        ),
+    ] {
+        let constants = [&["N = {4}", "K = 8"], &constants[..]].concat();
+        let (code, output) = run(name, &constants, &[]);
+        assert_eq!(code, Some(0), "{name}: {output}");
+        assert!(shows(&output, shown), "{name}: {output}");
+    }
+}
