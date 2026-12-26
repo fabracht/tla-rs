@@ -97,8 +97,8 @@ pub(crate) use self::global_state::copy_let_instance;
 pub(crate) use self::global_state::definitions_of_instances;
 pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
-    evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads, track_trace,
-    with_state_vars, without_effects,
+    EffectState, evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads,
+    track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{
     set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,

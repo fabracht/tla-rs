@@ -152,25 +152,42 @@ pub(crate) fn note_effect() {
     EFFECTS_RUN.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
-struct UndoEffects {
-    silenced_outside: bool,
+/// The registers of `TLCSet` and the state of `RandomElement`.
+pub(crate) struct EffectState {
     registers: BTreeMap<Value, Value>,
     rng: fastrand::Rng,
+}
+
+impl EffectState {
+    pub(crate) fn now() -> Self {
+        Self {
+            registers: TLC_STATE.with(|state| state.borrow().clone()),
+            rng: RNG.with(|rng| rng.borrow().clone()),
+        }
+    }
+
+    pub(crate) fn restore(&self) {
+        TLC_STATE.with(|state| state.borrow_mut().clone_from(&self.registers));
+        RNG.with(|rng| rng.borrow_mut().clone_from(&self.rng));
+    }
+}
+
+struct UndoEffects {
+    silenced_outside: bool,
+    state: EffectState,
 }
 
 impl Drop for UndoEffects {
     fn drop(&mut self) {
         EFFECTS_SILENCED.with(|cell| cell.set(self.silenced_outside));
-        TLC_STATE.with(|state| *state.borrow_mut() = std::mem::take(&mut self.registers));
-        RNG.with(|rng| *rng.borrow_mut() = self.rng.clone());
+        self.state.restore();
     }
 }
 
 pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
     let undo = UndoEffects {
         silenced_outside: EFFECTS_SILENCED.with(|cell| cell.replace(true)),
-        registers: TLC_STATE.with(|state| state.borrow().clone()),
-        rng: RNG.with(|rng| rng.borrow().clone()),
+        state: EffectState::now(),
     };
     let effects_before = EFFECTS_RUN.with(Cell::get);
     let reads_before = REGISTER_READS.with(Cell::get);

@@ -28,6 +28,7 @@ use crate::graph::StateGraph;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
+use crate::state_budget::{HeldStates, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
 
@@ -36,6 +37,9 @@ const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 /// How many states liveness explores without the cfg `VIEW` at least, when no
 /// `--max-states` is given.
 const VIEW_EXPANSION_STATES: usize = 10_000;
+
+/// The [`HeldStates::size`] that this search may reach whatever the first one held.
+const VIEW_EXPANSION_SIZE: usize = 5_000_000;
 
 #[derive(Clone, Debug)]
 pub struct CheckerConfig {
@@ -1353,7 +1357,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             .any(crate::eval::mentions_enabled);
     crate::eval::with_enabled_in_run(mentions_enabled, || {
         if config.postconditions.is_empty() {
-            return check_prepared(spec, domains, defs, substituted_constants, config);
+            return check_prepared(spec, domains, defs, substituted_constants, config, None);
         }
         if let Some(constant) = constant_postcondition(spec, config, &domains, &defs) {
             return CheckResult::PrepareError(PrepareSpecError::ConstantPostcondition(
@@ -1366,6 +1370,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             defs.clone(),
             substituted_constants,
             config,
+            None,
         );
         check_postconditions(result, &config.postconditions, &domains, &defs)
     })
@@ -1470,7 +1475,10 @@ fn check_prepared(
     defs: Definitions,
     substituted_constants: BTreeMap<Arc<str>, Arc<str>>,
     config: &CheckerConfig,
+    limits: Option<StateLimits>,
 ) -> CheckResult {
+    let effects_before = crate::eval::EffectState::now();
+    let mut held = HeldStates::default();
     let _constant_expressions = crate::eval::keep_constant_expressions(
         spec.init
             .iter()
@@ -2120,9 +2128,22 @@ fn check_prepared(
             }
         }
 
-        if let Some(limit) = config.max_states
-            && stats.states_explored > limit
-        {
+        let mut state_limit = config
+            .max_states
+            .filter(|&limit| stats.states_explored > limit);
+        if let Some(limits) = limits {
+            held.measure(&states);
+            if let Some(explored) = current_idx.checked_sub(1) {
+                all_edges
+                    .get(explored)
+                    .into_iter()
+                    .for_each(|steps| held.add_steps(steps));
+            }
+            if held.exceeds(limits) {
+                state_limit = Some(limits.states);
+            }
+        }
+        if let Some(limit) = state_limit {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
             record_violation_breakdown(
@@ -2760,27 +2781,34 @@ fn check_prepared(
             && symmetry.is_empty()
             && (merged_initial || !renamed_successors.is_empty());
         if merged {
-            let limit = config
-                .max_states
-                .unwrap_or_else(|| VIEW_EXPANSION_STATES.max(4 * states.len()));
-            let outcome =
-                liveness_without_view(spec, &domains, &defs, config, limit, elapsed_secs());
+            let mut kept = HeldStates::default();
+            kept.measure(&states);
+            all_edges.iter().for_each(|steps| kept.add_steps(steps));
+            let limits = limits_without_view(config, &kept, states.len());
+            let outcome = liveness_without_view(
+                spec,
+                &domains,
+                &defs,
+                config,
+                limits,
+                effects_before,
+                elapsed_secs(),
+            );
             match outcome {
-                Some(CheckResult::LivenessViolation(violation, _)) => {
+                Ok(CheckResult::LivenessViolation(violation, _)) => {
                     return CheckResult::LivenessViolation(violation, stats);
                 }
-                Some(CheckResult::LivenessError(error, _)) => {
+                Ok(CheckResult::LivenessError(error, _)) => {
                     return CheckResult::LivenessError(error, stats);
                 }
-                Some(CheckResult::MaxTimeExceeded(_)) => {
+                Ok(CheckResult::MaxTimeExceeded(_)) => {
                     return CheckResult::MaxTimeExceeded(stats);
                 }
-                Some(_) => return CheckResult::Ok(stats),
-                None => crate::eval::note_for_user(format!(
+                Ok(_) => return CheckResult::Ok(stats),
+                Err(reason) => crate::eval::note_for_user(format!(
                     "liveness was checked on the states the VIEW keeps, where a property can be \
-                     reported violated when it holds, or hold when it is violated: the states \
-                     could not all be explored within {limit}. Rerun without the VIEW, or with a \
-                     larger --max-states"
+                     reported violated when it holds, or hold when it is violated. It could not \
+                     be checked on all the states: {reason}"
                 )),
             }
         }
@@ -2814,17 +2842,29 @@ fn check_prepared(
     CheckResult::Ok(stats)
 }
 
+/// The limits of the search over the states that a cfg `VIEW` leaves out, when the first
+/// one holds `kept`.
+fn limits_without_view(config: &CheckerConfig, kept: &HeldStates, states: usize) -> StateLimits {
+    StateLimits {
+        states: config
+            .max_states
+            .unwrap_or_else(|| VIEW_EXPANSION_STATES.max(4 * states)),
+        size: VIEW_EXPANSION_SIZE.max(4 * kept.size),
+    }
+}
+
 /// The liveness verdict over every state of `spec` instead of those its cfg `VIEW`
-/// keeps, which stand for others whose steps can differ. `None` when there are more
-/// than `limit` states, or one the `VIEW` leaves out cannot be evaluated.
+/// keeps, which stand for others whose steps can differ; otherwise why there is none.
+/// `effects` is the state of `TLCSet` and `RandomElement` before the first search.
 fn liveness_without_view(
     spec: &Spec,
     domains: &Env,
     defs: &Definitions,
     config: &CheckerConfig,
-    limit: usize,
+    limits: StateLimits,
+    effects: crate::eval::EffectState,
     elapsed_secs: f64,
-) -> Option<CheckResult> {
+) -> Result<CheckResult, String> {
     let spec = Spec {
         invariants: Vec::new(),
         invariant_names: Vec::new(),
@@ -2833,8 +2873,7 @@ fn liveness_without_view(
     };
     let config = CheckerConfig {
         view: None,
-        max_states: Some(limit),
-        max_depth: None,
+        max_states: Some(limits.states),
         max_seconds: config
             .max_seconds
             .map(|seconds| seconds.saturating_sub(elapsed_secs as u64)),
@@ -2850,23 +2889,39 @@ fn liveness_without_view(
         ..config.clone()
     };
     let search = || {
+        effects.restore();
         check_prepared(
             &spec,
             domains.clone(),
             defs.clone(),
             BTreeMap::new(),
             &config,
+            Some(limits),
         )
     };
     let (result, _) = crate::eval::without_effects(search);
-    matches!(
-        result,
+    let failed = |error: String| {
+        let error = error.lines().next().unwrap_or_default();
+        Err(format!("one that it leaves out fails with \"{error}\""))
+    };
+    match result {
         CheckResult::Ok(_)
-            | CheckResult::LivenessViolation(..)
-            | CheckResult::LivenessError(..)
-            | CheckResult::MaxTimeExceeded(_)
-    )
-    .then_some(result)
+        | CheckResult::LivenessViolation(..)
+        | CheckResult::LivenessError(..)
+        | CheckResult::MaxTimeExceeded(_) => Ok(result),
+        CheckResult::MaxStatesExceeded { .. } => Err(format!(
+            "there are more than {} states, or their values take too much memory",
+            limits.states
+        )),
+        CheckResult::MaxDepthExceeded { limit, .. } => {
+            Err(format!("there are states deeper than {limit}"))
+        }
+        CheckResult::InitError(error)
+        | CheckResult::NextError(error, ..)
+        | CheckResult::SuccessorError(_, error, ..)
+        | CheckResult::InvariantError(error, ..) => failed(error.to_string()),
+        _ => Err("they could not all be explored".to_string()),
+    }
 }
 
 fn record_invariant_violation(

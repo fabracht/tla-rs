@@ -3453,6 +3453,51 @@ fn test_liveness_under_a_view_is_checked_on_all_states() {
     }
 }
 
+/// The check on all the states stops before a variable that the `VIEW` hides fills the
+/// memory: at a number of states, at the size of their values or at `--max-depth`.
+#[test]
+fn test_liveness_under_a_view_stops_at_its_limits() {
+    let run = |max_states: Option<usize>, max_depth: Option<usize>| {
+        let config = CheckerConfig {
+            max_states,
+            max_depth,
+            ..Default::default()
+        };
+        let path = Path::new("test_cases/should_pass/view_liveness_history.tla");
+        match check_loaded(path, config) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4),
+            other => panic!("expected the states kept to be checked, got: {other:?}"),
+        }
+        tla_checker::eval::run_warnings().join(" ")
+    };
+    assert!(run(None, None).contains("more than 10000 states, or their values take too much"));
+    assert!(run(Some(1_000_000), None).contains("their values take too much memory"));
+    assert!(run(None, Some(100)).contains("states deeper than 100"));
+}
+
+/// The check on all the states starts from the `TLCSet` registers of the first search's
+/// start, and a failing `Next` in a state that the `VIEW` leaves out is named.
+#[test]
+fn test_liveness_under_a_view_repeats_the_search() {
+    match check_spec_file(Path::new(
+        "test_cases/should_violate/view_liveness_register.tla",
+    )) {
+        CheckResult::LivenessViolation(..) => {}
+        other => panic!("expected a liveness violation, got: {other:?}"),
+    }
+    match check_spec_file(Path::new(
+        "test_cases/should_pass/view_liveness_hidden_error.tla",
+    )) {
+        CheckResult::Ok(_) => {}
+        other => panic!("expected the states kept to be checked, got: {other:?}"),
+    }
+    let warnings = tla_checker::eval::run_warnings().join(" ");
+    assert!(
+        warnings.contains("fails with \"key 2 not in function domain\""),
+        "{warnings}"
+    );
+}
+
 /// Two actions TLC cannot evaluate and TLA+ gives a meaning: a primed equality is the
 /// equality of the primed variable (#583), and a conjunct may read what a later one
 /// assigns (#549).
