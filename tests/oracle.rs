@@ -2398,6 +2398,17 @@ fn test_should_pass_bags_operators() {
 }
 
 #[test]
+fn test_should_pass_bags_definitions() {
+    let path = Path::new("test_cases/should_pass/bags_definitions.tla");
+    let result = check_spec_file_allow_deadlock(path);
+    assert!(
+        matches!(result, CheckResult::Ok(_)),
+        "bags_definitions.tla should pass, got: {:?}",
+        result
+    );
+}
+
+#[test]
 fn test_should_pass_tuple_binding_quantifier() {
     let path = Path::new("test_cases/should_pass/tuple_binding_quantifier.tla");
     let result = check_spec_file_allow_deadlock(path);

@@ -677,14 +677,6 @@
   "reason": "evaluation error where TLC passes: invariant_error: type mismatch: expected Set, got Sequence"
  },
  {
-  "id": "SM5",
-  "tlc": "error",
-  "observed": "pass 2",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 284
- },
- {
   "id": "SN10",
   "tlc": "error",
   "observed": "violation property",
@@ -699,14 +691,6 @@
   "group": "false alarm: TLC passes",
   "reason": "false alarm: TLC passes: invariant_violation: Inv. TLC evaluates the constant definition D == TLCGetOrDefault(3, 7) once at startup, before ASSUME TLCSet(3, 1), so D = 7; tla-rs evaluates it at each use, where it is 1. Without that ASSUME both find 15 states",
   "issue": 563
- },
- {
-  "id": "SN12",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: Attempted to check equality of integer 0 with non-integer: \"b\"",
-  "issue": 440
  },
  {
   "id": "SN13",
