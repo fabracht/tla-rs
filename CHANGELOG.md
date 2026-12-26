@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- `TLCGet("level")` was one too high in an `ACTION_CONSTRAINT` and one too low in a `VIEW` for every state after the first (#749). An `ACTION_CONSTRAINT` such as `TLCGet("level") < 3` left out states that TLC explores. It is now the level of the state the step leaves in an `ACTION_CONSTRAINT`, and that of the state itself in a `VIEW`.
+- Asking whether a value that is no integer is in an empty interval such as `1..0` was an error (#714). The answer is now FALSE.
 - `RECURSIVE _ ++ _`, the declaration of a recursive infix operator, did not parse, at the top level or in a `LET` (#483). It is now accepted, also in a list with other operators and for operators that use each other. Two definitions of one infix operator in a `LET` are now an error, as those of a name are.
 - A cfg `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant equal to FALSE left no state or no step to check, and the check passed (#346). It is now an error that names it, "the constraint Cons is equal to FALSE" (exit 151), as in TLC. One that is more than a small combination of constants, comparisons and arithmetic, such as one with a quantifier or a call, is reported where the search first finds it FALSE, so not when `Init` has no state or, for an `ACTION_CONSTRAINT`, no step is taken. In a module without variables, a FALSE conjunct of the `SPECIFICATION` that is defined through an instance with parameters is an error too ("the spec is trivially false").
 - The table of `--sweep` showed `ERROR` for a value whose run failed, such as one that makes an `ASSUME` FALSE, and never the error (#634), and with `--continue` it did not say that a run found violations (#337). Both are now printed below the row of the value.
