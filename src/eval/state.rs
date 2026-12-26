@@ -3,7 +3,7 @@ use super::enumerate::{Successors, extract_guards_for_action, next_states_impl};
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::walk::StopAt;
+use super::walk::{Observed, StopAt};
 use crate::ast::{Env, Expr, State, Transition, TransitionWithGuards, Value};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
@@ -37,8 +37,8 @@ pub fn generate_next_states(
 }
 
 /// The successors of `current`, in the order they are produced, asking
-/// `observe` about each as it is produced when the walker produces them; once it
-/// answers true no further successor is produced.
+/// `observe` about each as it is produced when the walker produces them, which can
+/// leave it out or end the search for more.
 pub(crate) fn observed_next_states(
     next: &Expr,
     current: &State,
@@ -218,7 +218,12 @@ pub(crate) fn angle_action_enabled_in(
         primed_vars,
         defs,
         &|transition: &crate::ast::Transition, unassigned: &[usize]| {
-            changes_subscript(&transition.state, unassigned)
+            let changes = changes_subscript(&transition.state, unassigned)?;
+            Ok(if changes {
+                Observed::Stop
+            } else {
+                Observed::Keep
+            })
         },
     )?;
     match successors.last() {

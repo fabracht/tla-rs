@@ -17,11 +17,11 @@ use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
 use crate::eval::{
-    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, contains_prime_ref,
-    eval, eval_with_context, evaluation_is_observable, expr_contains, expr_references,
-    generate_initial_states, generate_next_states, loads_tlcext, make_primed_names,
-    observed_next_states, reads_variables, set_checker_level, set_initial_states, track_trace,
-    update_checker_stats,
+    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Observed,
+    contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
+    expr_references, generate_initial_states, generate_next_states, loads_tlcext,
+    make_primed_names, observed_next_states, reads_variables, set_checker_level,
+    set_initial_states, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -30,12 +30,20 @@ use crate::graph::StateGraph;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
+use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
 
 const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 
-#[derive(Debug)]
+/// How many states liveness explores without the cfg `VIEW` at least, when no
+/// `--max-states` is given.
+const VIEW_EXPANSION_STATES: usize = 10_000;
+
+/// The [`HeldStates::bytes`] that this search may reach whatever the first one held.
+const VIEW_EXPANSION_BYTES: usize = 150_000_000;
+
+#[derive(Clone, Debug)]
 pub struct CheckerConfig {
     pub max_states: Option<usize>,
     pub max_depth: Option<usize>,
@@ -1316,6 +1324,7 @@ pub fn liveness_property_error(
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
     crate::eval::reset_tlc_state();
     crate::eval::reset_bounded_integer_notes();
+    crate::eval::reset_user_notes();
     crate::eval::with_state_vars(&spec.vars, || check_with_state_vars(spec, domains, config))
 }
 
@@ -1363,7 +1372,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             .any(crate::eval::mentions_enabled);
     crate::eval::with_enabled_in_run(mentions_enabled, || {
         if config.postconditions.is_empty() {
-            return check_prepared(spec, domains, defs, substituted_constants, config);
+            return check_prepared(spec, domains, defs, substituted_constants, config, None);
         }
         if let Some(constant) = constant_postcondition(spec, config, &domains, &defs) {
             return CheckResult::PrepareError(PrepareSpecError::ConstantPostcondition(
@@ -1376,6 +1385,7 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
             defs.clone(),
             substituted_constants,
             config,
+            None,
         );
         check_postconditions(result, &config.postconditions, &domains, &defs)
     })
@@ -1480,7 +1490,10 @@ fn check_prepared(
     defs: Definitions,
     substituted_constants: BTreeMap<Arc<str>, Arc<str>>,
     config: &CheckerConfig,
+    limits: Option<&StateLimits>,
 ) -> CheckResult {
+    let effects_before = crate::eval::EffectState::now();
+    let mut held = HeldStates::default();
     let _constant_expressions = crate::eval::keep_constant_expressions(
         spec.init
             .iter()
@@ -1654,6 +1667,7 @@ fn check_prepared(
     #[cfg(target_arch = "wasm32")]
     let collect_edges = config.export_dot_string || needs_liveness_check;
     let mut all_edges: Vec<EdgeList> = Vec::new();
+    let mut merged_initial = false;
     let mut renamed_successors: HashMap<(usize, usize), State> = HashMap::new();
     let mut stats = CheckStats {
         states_explored: 0,
@@ -1968,6 +1982,7 @@ fn check_prepared(
             (None, true)
         };
         if !is_new {
+            merged_initial |= stored_idx.and_then(|idx| states.get_index(idx)) != Some(&state);
             continue;
         }
         update_checker_stats(EvalCheckerStats {
@@ -2128,9 +2143,23 @@ fn check_prepared(
             }
         }
 
-        if let Some(limit) = config.max_states
-            && stats.states_explored > limit
-        {
+        let mut state_limit = config
+            .max_states
+            .filter(|&limit| stats.states_explored > limit);
+        if let Some(limits) = limits {
+            held.measure(&states);
+            if let Some(explored) = current_idx.checked_sub(1) {
+                all_edges
+                    .get(explored)
+                    .into_iter()
+                    .for_each(|steps| held.add_steps(steps));
+            }
+            limits.reached.set(held.exceeded(0, limits));
+            if limits.reached.get().is_some() {
+                state_limit = Some(limits.states);
+            }
+        }
+        if let Some(limit) = state_limit {
             stats.elapsed_secs = elapsed_secs();
             stats.dot_graph = do_export(&states, &parent, None, &all_edges);
             record_violation_breakdown(
@@ -2217,8 +2246,14 @@ fn check_prepared(
             continue;
         };
         let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
-        let generated = match checks_invariants_as_generated {
-            false => generate_next_states(
+        let produced = RefCell::new(Produced::default());
+        let within_limits = |transition: &Transition, _: &[usize]| {
+            Ok(limits.map_or(Observed::Keep, |limits| {
+                produced.borrow_mut().observe(transition, &held, limits)
+            }))
+        };
+        let generated = match (checks_invariants_as_generated, limits) {
+            (false, None) => generate_next_states(
                 next_expr,
                 current,
                 &spec.vars,
@@ -2226,7 +2261,16 @@ fn check_prepared(
                 &mut reusable_env,
                 &defs,
             ),
-            true => {
+            (false, Some(_)) => observed_next_states(
+                next_expr,
+                current,
+                &spec.vars,
+                &primed_vars,
+                &mut reusable_env,
+                &defs,
+                Some(&within_limits),
+            ),
+            (true, _) => {
                 let emitted = Cell::new(0usize);
                 let fresh_states = RefCell::new(HashSet::new());
                 let fresh_views = RefCell::new(HashSet::new());
@@ -2335,7 +2379,11 @@ fn check_prepared(
                     record(within, view_key, Some(Checked::Invariants(verdict)));
                     Ok(stops)
                 };
-                let observe = |transition: &Transition, _: &[usize]| -> Result<bool, EvalError> {
+                let observe = |transition: &Transition, at: &[usize]| {
+                    let answer = within_limits(transition, at)?;
+                    if answer == Observed::Stop {
+                        return Ok(answer);
+                    }
                     if let Some(trace) = &trace {
                         trace.at_successor(true);
                     }
@@ -2343,7 +2391,13 @@ fn check_prepared(
                     if let Some(trace) = &trace {
                         trace.at_successor(false);
                     }
-                    stops
+                    if stops? {
+                        return Ok(Observed::Stop);
+                    }
+                    if answer == Observed::Drop {
+                        recorded.borrow_mut().remove(&(emitted.get() - 1));
+                    }
+                    Ok(answer)
                 };
                 let generated = observed_next_states(
                     next_expr,
@@ -2359,7 +2413,7 @@ fn check_prepared(
             }
         };
         let successors = match generated {
-            Ok(s) => s,
+            Ok(successors) => produced.into_inner().count_dropped(successors),
             Err(e) => {
                 let (trace, actions) =
                     reconstruct_trace(current_idx, &states, &parent, &parent_action);
@@ -2368,6 +2422,12 @@ fn check_prepared(
             }
         };
 
+        if let Some(limits) = limits.filter(|limits| limits.reached.get().is_some()) {
+            return CheckResult::MaxStatesExceeded {
+                limit: limits.states,
+                stats,
+            };
+        }
         if successors.transitions.is_empty() && !config.allow_deadlock {
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
@@ -2524,6 +2584,9 @@ fn check_prepared(
                         excluded_successors.resize_with(current_idx + 1, Vec::new);
                     }
                     excluded_successors[current_idx].push(transition.state.clone());
+                    if limits.is_some() {
+                        held.add_state(&transition.state);
+                    }
                 }
                 None
             };
@@ -2764,6 +2827,46 @@ fn check_prepared(
         if !config.quiet {
             eprintln!("  Running liveness checking...");
         }
+        let merged = config.view.is_some()
+            && symmetry.is_empty()
+            && (merged_initial || !renamed_successors.is_empty());
+        if merged {
+            let mut kept = HeldStates::default();
+            kept.measure(&states);
+            all_edges.iter().for_each(|steps| kept.add_steps(steps));
+            let left_out = excluded_successors.iter().flatten();
+            left_out
+                .chain(renamed_successors.values())
+                .for_each(|state| kept.add_state(state));
+            let limits = limits_without_view(config, kept.bytes, states.len());
+            let outcome = liveness_without_view(
+                spec,
+                &domains,
+                &defs,
+                config,
+                limits,
+                effects_before,
+                elapsed_secs(),
+            );
+            match outcome {
+                Ok(CheckResult::LivenessViolation(violation, _)) => {
+                    return CheckResult::LivenessViolation(violation, stats);
+                }
+                Ok(CheckResult::LivenessError(error, _)) => {
+                    return CheckResult::LivenessError(error, stats);
+                }
+                Ok(CheckResult::MaxTimeExceeded(_)) => {
+                    stats.elapsed_secs = elapsed_secs();
+                    return CheckResult::MaxTimeExceeded(stats);
+                }
+                Ok(_) => return CheckResult::Ok(stats),
+                Err(reason) => crate::eval::note_for_user(format!(
+                    "liveness was checked on the states the VIEW keeps, where a property can be \
+                     reported violated when it holds, or hold when it is violated. It could not \
+                     be checked on all the states: {reason}"
+                )),
+            }
+        }
         let ctx = LivenessContext {
             spec,
             domains: &domains,
@@ -2792,6 +2895,92 @@ fn check_prepared(
     }
 
     CheckResult::Ok(stats)
+}
+
+/// The limits of the search over the states that a cfg `VIEW` leaves out, when the first
+/// one kept `states` and held `bytes`.
+fn limits_without_view(config: &CheckerConfig, bytes: usize, states: usize) -> StateLimits {
+    StateLimits {
+        states: config
+            .max_states
+            .unwrap_or_else(|| VIEW_EXPANSION_STATES.max(4 * states)),
+        bytes: VIEW_EXPANSION_BYTES.max(4 * bytes),
+        reached: Cell::new(None),
+    }
+}
+
+/// The liveness verdict over every state of `spec` instead of those its cfg `VIEW`
+/// keeps, which stand for others whose steps can differ; otherwise why there is none.
+/// `effects` is the state of `TLCSet` and `RandomElement` before the first search.
+fn liveness_without_view(
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+    config: &CheckerConfig,
+    limits: StateLimits,
+    effects: crate::eval::EffectState,
+    elapsed_secs: f64,
+) -> Result<CheckResult, String> {
+    let spec = Spec {
+        invariants: Vec::new(),
+        invariant_names: Vec::new(),
+        safety_properties: Vec::new(),
+        ..spec.clone()
+    };
+    let config = CheckerConfig {
+        view: None,
+        max_states: Some(limits.states),
+        max_seconds: config
+            .max_seconds
+            .map(|seconds| seconds.saturating_sub(elapsed_secs as u64)),
+        allow_deadlock: true,
+        quiet: true,
+        #[cfg(not(target_arch = "wasm32"))]
+        export_dot_path: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        trace_json_path: None,
+        export_dot_string: false,
+        count_properties: Vec::new(),
+        check_refinement: None,
+        ..config.clone()
+    };
+    let search = || {
+        effects.restore();
+        check_prepared(
+            &spec,
+            domains.clone(),
+            defs.clone(),
+            BTreeMap::new(),
+            &config,
+            Some(&limits),
+        )
+    };
+    let (result, _) = crate::eval::without_effects(search);
+    let failed = |error: String| {
+        let error = error.lines().next().unwrap_or_default();
+        Err(format!("one that it leaves out fails with \"{error}\""))
+    };
+    match result {
+        CheckResult::Ok(_)
+        | CheckResult::LivenessViolation(..)
+        | CheckResult::LivenessError(..)
+        | CheckResult::MaxTimeExceeded(_) => Ok(result),
+        CheckResult::MaxStatesExceeded { .. } => Err(match limits.reached.get() {
+            Some(ReachedLimit::Bytes) => format!(
+                "their values take more than {} MB",
+                limits.bytes / 1_000_000
+            ),
+            _ => format!("there are more than {} states", limits.states),
+        }),
+        CheckResult::MaxDepthExceeded { limit, .. } => {
+            Err(format!("there are states deeper than {limit}"))
+        }
+        CheckResult::InitError(error)
+        | CheckResult::NextError(error, ..)
+        | CheckResult::SuccessorError(_, error, ..)
+        | CheckResult::InvariantError(error, ..) => failed(error.to_string()),
+        _ => Err("they could not all be explored".to_string()),
+    }
 }
 
 fn record_invariant_violation(
@@ -2891,7 +3080,8 @@ const MAX_VIEW_RENAMINGS: usize = 720;
 /// states with the same view value are one state of the search, and the first one
 /// reached stands for all of them. Under `SYMMETRY` the view is the least over every
 /// renaming of the state (`renamings`, the symmetry group), so states whose views
-/// differ only by a renaming are one state, as in TLC; `renamings` is empty without
+/// differ only by a renaming are one state; TLC takes the view of one renaming, so it
+/// can keep several of them. `renamings` is empty without
 /// symmetry, or when the group has more than [`MAX_VIEW_RENAMINGS`] elements.
 struct StateView<'a> {
     expr: &'a Expr,

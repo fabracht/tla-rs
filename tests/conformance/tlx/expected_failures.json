@@ -108,6 +108,14 @@
   "issue": 335
  },
  {
+  "id": "EmptyMapExcept",
+  "tlc": "error",
+  "observed": "pass 3",
+  "group": "EXCEPT with a model value on an interval (documented difference)",
+  "reason": "EXCEPT with a model value on an interval (documented difference): no key is in the domain of <<>>, which is empty, so [<<>> EXCEPT ![\"m\"] = 2] is <<>> (Specifying Systems page 302); TLC 1.8.0 gives <<>> for the equal function [n \\in {} |-> n] and reports an error for the tuple",
+  "issue": 692
+ },
+ {
   "id": "FIXDSymViewCommunity",
   "tlc": "pass 10",
   "observed": "pass 9",
@@ -636,13 +644,6 @@
   "reason": "operator of a shipped standard module is not supported: assume_error: IOUtils!IOExec is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
-  "id": "SM2",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: cannot access into this value"
- },
- {
   "id": "SM3",
   "tlc": "pass 3",
   "observed": "error",
@@ -682,19 +683,20 @@
   "issue": 692
  },
  {
-  "id": "SN3",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: cannot access into this value"
- },
- {
   "id": "SN4",
   "tlc": "error",
   "observed": "violation deadlock",
   "group": "tuple binder over a function equal to a tuple (documented difference)",
   "reason": "tuple binder over a function equal to a tuple (documented difference): a tuple is a function with domain 1..n (Specifying Systems section 16.1.9, page 306), so [k \\in {1, 2} |-> 0] = <<0, 0>>, as TLC also finds, and \\E <<x, y>> \\in S : p is \\E x, y : <<x, y>> \\in S /\\ p (page 294); TLC 2026.10.03 and v1.8.0 (7c00e6c) refuse the function in \\E, \\A and {e : <<x, y>> \\in S} and accept it in CHOOSE and in a function constructor; TLC's own test ValueSemanticsCases!ExistsTupleFcn states the value tla-rs gives (tlaplus/tlaplus commit bb32f4a25)",
   "issue": 444
+ },
+ {
+  "id": "SN5",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "EXCEPT with a model value on an interval (documented difference)",
+  "reason": "EXCEPT with a model value on an interval (documented difference): as SN14, [f EXCEPT ![M] = 2] is f (Specifying Systems pages 231 and 302), as TLC gives in SN3 for the equal function on the listed set {1, 2}; the run then goes on to its last state, which has no step",
+  "issue": 692
  },
  {
   "id": "SN9",
@@ -906,12 +908,11 @@
   "reason": "state count differs: ok:"
  },
  {
-  "id": "VL1",
-  "tlc": "pass 2",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Live",
-  "issue": 437
+  "id": "VL2",
+  "tlc": "violation liveness",
+  "observed": "pass 2",
+  "group": "liveness under a VIEW (documented difference)",
+  "reason": "liveness under a VIEW (documented difference): every behavior of the specification satisfies []<>(y = 1), and TLC passes without the VIEW; with it TLC evaluates y = 1 in the states kept, (0, 0) and (1, 0), and Specifying Systems (page 244) says that it can then report an error that does not exist"
  },
  {
   "id": "VL4",
@@ -919,14 +920,6 @@
   "observed": "pass 1",
   "group": "miss: TLC reports a violation",
   "reason": "miss: TLC reports a violation: ok:"
- },
- {
-  "id": "VL5",
-  "tlc": "pass 1",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Prop",
-  "issue": 437
  },
  {
   "id": "VR2",
