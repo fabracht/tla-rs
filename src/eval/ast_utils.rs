@@ -321,7 +321,7 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
     match expr {
         Expr::LabeledAction(label, _) => Some(label.clone()),
         Expr::Var(name) | Expr::FnCall(name, _) => Some(crate::ast::written_name(name).into()),
-        Expr::Let(_, _, _) => infer_name_from_let_chain(expr, defs),
+        Expr::Let(_, _, _) => infer_name_from_let_chain(expr, expr, defs),
         Expr::Exists(_, _, body) => {
             infer_action_name(body, defs).or_else(|| match_def_body(expr, defs))
         }
@@ -329,16 +329,21 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
             infer_action_name(action, defs).or_else(|| match_def_body(expr, defs))
         }
         _ => crate::ast::checked_item(expr)
-            .and_then(|item| infer_action_name(item, defs))
+            .and_then(|item| match item {
+                Expr::Let(_, _, _) => infer_name_from_let_chain(item, expr, defs),
+                _ => infer_action_name(item, defs),
+            })
             .or_else(|| match_def_body(expr, defs)),
     }
 }
 
-fn infer_name_from_let_chain(expr: &Expr, defs: &Definitions) -> Option<Arc<str>> {
-    let called = called_operator(expr, |arities, _, body| {
+/// The name of the step `expr`, which starts with a `LET`. A definition holds it as `written`.
+fn infer_name_from_let_chain(expr: &Expr, written: &Expr, defs: &Definitions) -> Option<Arc<str>> {
+    let called = called_operator(expr, |arities, depth, body| {
+        let body = if depth == 0 { written } else { body };
         defs.iter()
-            .find(|(_, (params, written))| {
-                arities.contains(&params.len()) && written.as_ref() == body
+            .find(|(_, (params, defined))| {
+                arities.contains(&params.len()) && defined.as_ref() == body
             })
             .map(|(name, _)| crate::ast::written_name(name).into())
     });
@@ -459,7 +464,7 @@ pub(crate) fn collect_disjuncts_with_labels<'a>(
             None => vec![(Cow::Borrowed(expr), infer_action_name(expr, defs))],
         },
         Expr::Let(_, _, _) => {
-            let label = infer_name_from_let_chain(expr, defs);
+            let label = infer_name_from_let_chain(expr, expr, defs);
             vec![(Cow::Borrowed(expr), label)]
         }
         _ => vec![(Cow::Borrowed(expr), infer_action_name(expr, defs))],

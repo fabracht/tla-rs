@@ -280,7 +280,12 @@ fn a_disjunction_of_one_instance_operator_keeps_the_action_name() {
         "INIT Init\nNEXT Next\nINVARIANT Inv\n",
     )
     .unwrap();
-    for (next, name) in [("M!Add(1)", "Next"), ("step:: M!Add(1)", "step")] {
+    for (next, name) in [
+        ("M!Add(1)", "Next"),
+        ("step:: M!Add(1)", "step"),
+        ("LET k == 1 IN step:: M!Add(k)", "Next"),
+        ("LET Add(k) == M!Add(k) IN Add(1)", "Next"),
+    ] {
         let module = format!(
             "---- MODULE Reading ----\nEXTENDS Integers\nVARIABLE x\n\
              M == INSTANCE Counter\nInit == x = 0\nNext == \\/ {next}\nInv == x < 2\n====\n"

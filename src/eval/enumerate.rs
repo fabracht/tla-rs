@@ -3,7 +3,7 @@ use super::ast_utils::{
     collect_conjuncts, collect_disjuncts_with_labels, contains_prime_ref, format_expr_brief,
     infer_action_name,
 };
-use super::candidates::{action_needs_refinement, infer_all_candidates};
+use super::candidates::{CandidateDependencies, candidate_dependencies, infer_all_candidates};
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
@@ -13,6 +13,7 @@ use super::global_state::{remember_walked_for_effects, walked_for_effects, witho
 use super::helpers::{eval_bool, eval_set_within_bound};
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
+use indexmap::IndexSet;
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
@@ -362,13 +363,16 @@ fn enumerate_next_with_refinement(
 
     let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true)?;
 
-    if action_needs_refinement(next, ctx.defs) {
+    let dependencies = candidate_dependencies(next, ctx.vars, ctx.defs);
+    if !dependencies.read.is_empty() || !dependencies.copied.is_empty() {
         let mut iterations = 0;
         let mut changed = true;
         while changed && iterations < ctx.vars.len() {
             iterations += 1;
-            let refined = refined_candidates(next, env, ctx, &all_candidates)?;
-            changed = refined != all_candidates;
+            let refined = refined_candidates(next, env, ctx, &all_candidates, &dependencies)?;
+            changed = dependencies
+                .variables()
+                .any(|variable| refined[variable].len() != all_candidates[variable].len());
             all_candidates = refined;
         }
     }
@@ -376,13 +380,8 @@ fn enumerate_next_with_refinement(
     enumerate_combinations(next, env, ctx, 0, &all_candidates, &action, results)
 }
 
-/// Past this many combinations of the current candidates, a refinement pass binds
-/// each primed variable to its first candidate only.
-const MAX_REFINEMENT_BINDINGS: usize = 256;
-
-/// One refinement pass: the candidates inferred with the primed variables bound to
-/// each combination of their current candidates, joined with the current ones, so a
-/// candidate that depends on another primed variable (`y' = 2 * x'` with
+/// One refinement pass: the candidates inferred with the variables that a candidate reads bound to each combination of their current candidates, joined with the
+/// current ones, so one that depends on another primed variable (`y' = 2 * x'` with
 /// `x' \in {1, 2}`) is found for every value that variable may take. Candidates
 /// only over-approximate; [`enumerate_combinations`] keeps the combinations that
 /// satisfy the action.
@@ -391,54 +390,55 @@ fn refined_candidates(
     env: &mut Env,
     ctx: &EnumCtx<'_>,
     current: &[Vec<Value>],
+    dependencies: &CandidateDependencies,
 ) -> Result<Vec<Vec<Value>>> {
-    let combinations = current
+    let choices: Vec<(&Arc<str>, &[Value])> = dependencies
+        .read
         .iter()
-        .map(|candidates| candidates.len().max(1))
-        .try_fold(1usize, |product, count| product.checked_mul(count))
-        .filter(|&product| product <= MAX_REFINEMENT_BINDINGS);
-    let choices: Vec<&[Value]> = match combinations {
-        Some(_) => current.iter().map(Vec::as_slice).collect(),
-        None => current
-            .iter()
-            .map(|candidates| candidates.get(..1).unwrap_or_default())
-            .collect(),
-    };
-    let mut refined: Vec<Vec<Value>> = current.to_vec();
-    infer_under_bindings(next, env, ctx, &choices, 0, &mut refined)?;
-    for primed in ctx.primed_vars {
+        .map(|&variable| (&ctx.primed_vars[variable], current[variable].as_slice()))
+        .collect();
+    let mut refined: Vec<IndexSet<Value>> = current
+        .iter()
+        .map(|known| known.iter().cloned().collect())
+        .collect();
+    if !choices.is_empty() {
+        infer_under_bindings(next, env, ctx, &choices, &mut refined)?;
+    }
+    for &(left, right) in &dependencies.copied {
+        let shared: IndexSet<Value> = refined[left].union(&refined[right]).cloned().collect();
+        refined[left].extend(shared.iter().cloned());
+        refined[right].extend(shared);
+    }
+    for (primed, _) in choices {
         env.remove(primed);
     }
-    Ok(refined)
+    Ok(refined
+        .into_iter()
+        .map(|known| known.into_iter().collect())
+        .collect())
 }
 
 fn infer_under_bindings(
     next: &Expr,
     env: &mut Env,
     ctx: &EnumCtx<'_>,
-    choices: &[&[Value]],
-    idx: usize,
-    refined: &mut [Vec<Value>],
+    choices: &[(&Arc<str>, &[Value])],
+    refined: &mut [IndexSet<Value>],
 ) -> Result<()> {
-    let Some(candidates) = choices.get(idx) else {
+    let Some(((primed, candidates), others)) = choices.split_first() else {
         let inferred = infer_all_candidates(next, env, ctx.vars, ctx.defs, false)?;
         for (known, found) in refined.iter_mut().zip(inferred) {
-            for value in found {
-                if !known.contains(&value) {
-                    known.push(value);
-                }
-            }
+            known.extend(found);
         }
         return Ok(());
     };
-    let primed = &ctx.primed_vars[idx];
     if candidates.is_empty() {
         env.remove(primed);
-        return infer_under_bindings(next, env, ctx, choices, idx + 1, refined);
+        return infer_under_bindings(next, env, ctx, others, refined);
     }
     for candidate in *candidates {
-        env.insert(primed.clone(), candidate.clone());
-        infer_under_bindings(next, env, ctx, choices, idx + 1, refined)?;
+        env.insert((*primed).clone(), candidate.clone());
+        infer_under_bindings(next, env, ctx, others, refined)?;
     }
     Ok(())
 }

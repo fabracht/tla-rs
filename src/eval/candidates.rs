@@ -7,7 +7,7 @@ use super::error::{EvalError, Result};
 use super::global_state::PROFILING_STATS;
 use super::helpers::eval_set_within_bound;
 use crate::ast::{Env, Expr, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
@@ -215,54 +215,258 @@ pub(crate) fn infer_all_candidates(
     Ok(result)
 }
 
-pub(crate) fn action_needs_refinement(expr: &Expr, defs: &Definitions) -> bool {
-    !candidate_sources_independent(expr, defs)
+/// How the candidates of the next values depend on each other. Variables are given by their
+/// position.
+#[derive(Default)]
+pub(crate) struct CandidateDependencies {
+    /// The variables whose next values decide a candidate of another.
+    pub(crate) read: BTreeSet<usize>,
+    /// The variables that `x' = y'` gives each other's candidates.
+    pub(crate) copied: BTreeSet<(usize, usize)>,
 }
 
-fn candidate_sources_independent(expr: &Expr, defs: &Definitions) -> bool {
-    match expr {
-        Expr::Eq(l, r) => match (l.as_ref(), r.as_ref()) {
-            (Expr::Prime(_), _) => !contains_prime_ref(r, defs),
-            (_, Expr::Prime(_)) => !contains_prime_ref(l, defs),
-            _ => !contains_prime_ref(l, defs) && !contains_prime_ref(r, defs),
-        },
-        Expr::In(elem, set) => match elem.as_ref() {
-            Expr::Prime(_) => !contains_prime_ref(set, defs),
-            _ => !contains_prime_ref(elem, defs) && !contains_prime_ref(set, defs),
-        },
-        Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
-            candidate_sources_independent(l, defs) && candidate_sources_independent(r, defs)
+impl CandidateDependencies {
+    /// The variables whose candidates another's depend on.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = usize> + '_ {
+        let copied = self.copied.iter().flat_map(|&(left, right)| [left, right]);
+        self.read.iter().copied().chain(copied)
+    }
+}
+
+/// How candidates in `action` depend on the next values of `vars`: a variable is read in the value, set or index that [`collect_candidates_impl`] evaluates for one, or
+/// in the domain, argument or `LET` value it binds on the way. A conjunct that gives no
+/// candidate (`a' < b'`) adds none.
+pub(crate) fn candidate_dependencies(
+    action: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> CandidateDependencies {
+    let mut sources = CandidateSources {
+        vars,
+        defs,
+        found: CandidateDependencies::default(),
+        expanded: BTreeSet::new(),
+        next_values: BTreeMap::new(),
+        is_outdated: false,
+    };
+    loop {
+        sources.visit(action);
+        if !sources.is_outdated {
+            return sources.found;
         }
-        Expr::Exists(_, domain, body) | Expr::Forall(_, domain, body) => {
-            !contains_prime_ref(domain, defs) && candidate_sources_independent(body, defs)
-        }
-        Expr::If(cond, then_br, else_br) => {
-            !contains_prime_ref(cond, defs)
-                && candidate_sources_independent(then_br, defs)
-                && candidate_sources_independent(else_br, defs)
-        }
-        Expr::Case(branches) => branches
-            .iter()
-            .all(|(g, r)| !contains_prime_ref(g, defs) && candidate_sources_independent(r, defs)),
-        Expr::Let(_, binding, body) => {
-            !contains_prime_ref(binding, defs) && candidate_sources_independent(body, defs)
-        }
-        Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => {
-            candidate_sources_independent(action, defs)
-        }
-        Expr::FnCall(name, args) => {
-            args.iter().all(|a| !contains_prime_ref(a, defs))
-                && match defs.get(name) {
-                    Some((_, body)) => candidate_sources_independent(body, defs),
-                    None => !contains_prime_ref(expr, defs),
+        sources.is_outdated = false;
+        sources.expanded.clear();
+    }
+}
+
+struct CandidateSources<'a> {
+    vars: &'a [Arc<str>],
+    defs: &'a Definitions,
+    found: CandidateDependencies,
+    /// The definitions whose bodies are visited already.
+    expanded: BTreeSet<Arc<str>>,
+    /// The variables whose next values the expression holds that a parameter or a `LET` name
+    /// stands for, by the name only.
+    next_values: BTreeMap<Arc<str>, BTreeSet<usize>>,
+    /// Whether a name was found to stand for more after a definition was visited, whose body can
+    /// read that name or one that stands for it.
+    is_outdated: bool,
+}
+
+impl CandidateSources<'_> {
+    fn visit(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Eq(l, r) => {
+                self.visit_assignment(l, r);
+                self.visit_assignment(r, l);
+            }
+            Expr::In(elem, set) => self.visit_assignment(elem, set),
+            Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
+                self.visit(l);
+                self.visit(r);
+            }
+            Expr::Exists(_, domain, body) | Expr::Forall(_, domain, body) => {
+                self.add(domain);
+                self.visit(body);
+            }
+            Expr::If(_, then_br, else_br) => {
+                self.visit(then_br);
+                self.visit(else_br);
+            }
+            Expr::Case(branches) => branches.iter().for_each(|(_, result)| self.visit(result)),
+            Expr::Let(name, binding, body) => {
+                if super::ast_utils::let_definition(binding).is_some() {
+                    self.add(binding);
                 }
+                self.bind(name, binding);
+                self.visit(body);
+            }
+            Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => self.visit(action),
+            Expr::Var(name) if self.defs.contains_key(name) => self.visit_definition(name),
+            Expr::FnCall(name, args) if let Some((params, _)) = self.defs.get(name) => {
+                for arg in args {
+                    if self.is_operator(arg) {
+                        self.add(arg);
+                    }
+                }
+                for (param, arg) in params.iter().zip(args) {
+                    self.bind(param, arg);
+                }
+                self.visit_definition(name);
+            }
+            Expr::CustomOp(name, left, right)
+                if contains_prime_ref(expr, self.defs)
+                    || !self.held_next_values(expr).is_empty() =>
+            {
+                self.visit(&infix_call(name, left, right));
+            }
+            Expr::Var(_) | Expr::FnCall(..) | Expr::QualifiedCall(..) => self.add(expr),
+            _ => {}
         }
-        Expr::CustomOp(name, left, right) => {
-            !contains_prime_ref(expr, defs)
-                || candidate_sources_independent(&infix_call(name, left, right), defs)
+    }
+
+    fn visit_definition(&mut self, name: &Arc<str>) {
+        let Some((params, body)) = self.defs.get(name) else {
+            return;
+        };
+        let assigns = contains_prime_ref(body, self.defs)
+            || params
+                .iter()
+                .any(|param| self.next_values.contains_key(param));
+        if assigns && self.expanded.insert(name.clone()) {
+            self.visit(body);
         }
-        Expr::Unchanged(_) => true,
-        _ => !contains_prime_ref(expr, defs),
+    }
+
+    /// Notes what `bound`, which `name` stands for, holds.
+    fn bind(&mut self, name: &Arc<str>, bound: &Expr) {
+        let held = self.held_next_values(bound);
+        if held.is_empty() {
+            return;
+        }
+        let known = self.next_values.entry(name.clone()).or_default();
+        let count = known.len();
+        known.extend(held);
+        self.is_outdated |= known.len() > count && !self.expanded.is_empty();
+    }
+
+    /// Whether `argument` is an operator, a `LAMBDA` or the name of a definition with
+    /// parameters.
+    fn is_operator(&self, argument: &Expr) -> bool {
+        match argument {
+            Expr::Lambda(..) => true,
+            Expr::Var(name) => self
+                .defs
+                .get(name)
+                .is_some_and(|(params, _)| !params.is_empty()),
+            _ => false,
+        }
+    }
+
+    /// Adds what `source` reads if `assigned` can be a primed variable, or a part of one with
+    /// the indices that say which. A parameter or a `LET` name can stand for one, and so can
+    /// a call of an operator with one as an argument.
+    fn visit_assignment(&mut self, assigned: &Expr, source: &Expr) {
+        if let (Some(left), Some(right)) = (self.next_value(assigned), self.next_value(source)) {
+            self.found.copied.insert((left, right));
+            return;
+        }
+        let mut indices = Vec::new();
+        let mut base = assigned;
+        loop {
+            base = match base {
+                Expr::FnApp(function, index) => {
+                    indices.push(index.as_ref());
+                    function
+                }
+                Expr::RecordAccess(record, _) => record,
+                Expr::TupleAccess(tuple, _) => tuple,
+                _ => break,
+            };
+        }
+        let can_be_primed = match base {
+            Expr::Prime(_) => true,
+            Expr::Var(name) => self.next_values.contains_key(name),
+            Expr::FnCall(name, _) if !self.defs.contains_key(name) => {
+                !self.held_next_values(base).is_empty()
+            }
+            Expr::Let(..) => !self.held_next_values(base).is_empty(),
+            _ => crate::substitution::primed_call(base).is_some(),
+        };
+        if can_be_primed {
+            self.add(source);
+            indices.into_iter().for_each(|index| self.add(index));
+        }
+    }
+
+    /// The variable whose next value `expr` is.
+    fn next_value(&self, expr: &Expr) -> Option<usize> {
+        let Expr::Prime(name) = expr else {
+            return None;
+        };
+        self.vars.iter().position(|var| var == name)
+    }
+
+    /// Adds the variables whose next values `source` reads.
+    fn add(&mut self, source: &Expr) {
+        let held = self.held_next_values(source);
+        self.found.read.extend(held);
+    }
+
+    /// The variables whose next values the names stand for that `instance`, one a `LET`
+    /// declares, reads in its `WITH`.
+    fn held_by_instance(&self, instance: &Expr) -> BTreeSet<usize> {
+        let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
+            return BTreeSet::new();
+        };
+        if !crate::ast::is_let_instance_alias(alias) {
+            return BTreeSet::new();
+        }
+        self.next_values
+            .iter()
+            .filter(|(name, _)| super::ast_utils::instance_reads(alias, name))
+            .flat_map(|(_, held)| held.iter().copied())
+            .collect()
+    }
+
+    /// The variables whose next values `source` reads, all of them when its text does not
+    /// show which. An operator given as an argument reads those of its body.
+    fn held_next_values(&self, source: &Expr) -> BTreeSet<usize> {
+        let by_name = std::cell::RefCell::new(BTreeSet::new());
+        if !self.next_values.is_empty() {
+            super::ast_utils::visit_subexpressions(source, &|part| {
+                match part {
+                    Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+                        by_name
+                            .borrow_mut()
+                            .extend(self.next_values.get(name).into_iter().flatten());
+                    }
+                    Expr::QualifiedCall(instance, ..) => {
+                        by_name.borrow_mut().extend(self.held_by_instance(instance));
+                    }
+                    _ => {}
+                }
+                false
+            });
+        }
+        let mut held = by_name.into_inner();
+        let is_operator = matches!(source, Expr::Var(_)) && self.is_operator(source);
+        if !is_operator && !contains_prime_ref(source, self.defs) {
+            return held;
+        }
+        let primed: Option<BTreeSet<usize>> = super::ast_utils::names_read(source, self.defs)
+            .and_then(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.strip_suffix('\''))
+                    .map(|name| self.vars.iter().position(|var| var.as_ref() == name))
+                    .collect()
+            });
+        match primed {
+            Some(primed) if is_operator || !primed.is_empty() => held.extend(primed),
+            _ => held.extend(0..self.vars.len()),
+        }
+        held
     }
 }
 

@@ -1,0 +1,140 @@
+use std::process::Command;
+
+fn check(spec: &str, engine: &str) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .env("TLA_ENGINE", engine)
+        .arg(format!("test_cases/{spec}.tla"))
+        .output()
+        .expect("tla runs");
+    let printed = [output.stdout, output.stderr].concat();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&printed).into_owned(),
+    )
+}
+
+/// `TLCGet("level")` in a fairness action is the level of the state the step leaves
+/// (#753), as in TLC: `A` is never enabled in the initial state of the first
+/// specification, so its behaviors may stay there.
+#[test]
+fn a_fairness_action_reads_the_level_of_its_state() {
+    for engine in ["walker", "inference"] {
+        let (status, printed) = check("should_violate/fairness_level_after", engine);
+        assert_eq!(status, Some(13), "{engine}: {printed}");
+        let (status, printed) = check("should_pass/fairness_level_before", engine);
+        assert_eq!(status, Some(0), "{engine}: {printed}");
+    }
+}
+
+/// `SelectSeq(s, Op)'` and `SortSeq(s, Op)'` read the next state in the operator that `Op`
+/// names (#752), as with a `LAMBDA`.
+#[test]
+fn a_primed_sequence_operator_applies_a_named_operator_in_the_next_state() {
+    for engine in ["walker", "inference"] {
+        let (status, printed) = check("should_pass/sequence_operator_primed", engine);
+        assert_eq!(status, Some(0), "{engine}: {printed}");
+        assert!(printed.contains("3 distinct"), "{engine}: {printed}");
+    }
+}
+
+/// Both engines explore every combination of the values a step allows, however many there
+/// are (#614).
+#[test]
+fn a_step_with_many_combinations_of_values_is_explored_in_full() {
+    for engine in ["walker", "inference"] {
+        let (status, printed) = check("should_violate/many_combinations", engine);
+        assert_eq!(status, Some(12), "{engine}: {printed}");
+        assert!(printed.contains("Inv"), "{engine}: {printed}");
+    }
+}
+
+/// The inference engine finds the values of `c'` for every value of the next values they are
+/// computed from, whichever way the step says how (#614).
+#[test]
+fn a_next_value_is_found_for_every_one_it_is_computed_from() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("dependent_values");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Plus.tla"),
+        "---- MODULE Plus ----\nEXTENDS Integers\nCONSTANT w\nGet == w\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Net.tla"),
+        "---- MODULE Net ----\nEXTENDS Integers\nVARIABLES a, b, c\n\
+         Sent(m) == c' = m\nFits(m) == m < 99\nx \\approx y == x = y\n\
+         Same(x, y) == x \\approx y\n\
+         SetPlus(v) == LET P == INSTANCE Plus WITH w <- v IN c' = P!Get\n====\n",
+    )
+    .unwrap();
+    for (name, step) in [
+        ("Operator", "Replaced(Next1)"),
+        (
+            "OperatorOrValue",
+            "(c' = 0 - 1 \\/ Replaced(Next1)) /\\ c' >= 0",
+        ),
+        ("OperatorInValue", "c' = Added(Next1)"),
+        ("OperatorApplied", "Applied(LAMBDA z : z, c')"),
+        (
+            "NameUsedBefore",
+            "((a' + b' < 0 /\\ Sent(0)) \\/ (Fits(a' + b') /\\ Sent(a' + b')))",
+        ),
+        (
+            "InfixOperator",
+            "((a' + b' < 0 /\\ c' = 0) \\/ Same(c', a' + b'))",
+        ),
+        (
+            "LetInstance",
+            "((a' + b' < 0 /\\ c' = 0) \\/ LET t == a' + b' IN LET P == INSTANCE Plus WITH w <- t IN c' = P!Get)",
+        ),
+        (
+            "InstanceOfParameter",
+            "((a' + b' < 0 /\\ c' = 0) \\/ SetPlus(a' + b'))",
+        ),
+        ("Copy", "c' = a'"),
+        ("Equation", "c' = a' + b'"),
+        ("Reversed", "a' + b' = c'"),
+        ("Call", "Set(c, a' + b')"),
+        ("Argument", "c' = Add(a', b')"),
+        ("Let", "LET t == a' + b' IN c' = t"),
+        ("LetOperator", "LET S(x) == c' = x + b' IN S(a')"),
+        ("ParameterAssigned", "Is(c', b')"),
+        ("LetNameAssigned", "LET t == c' IN t = a' + b'"),
+        ("Condition", "IF a' < 0 THEN c' = 0 ELSE c' = a' + b'"),
+        ("Quantifier", "\\E k \\in {a'} : c' = k + b'"),
+        ("Case", "CASE a' < 0 -> c' = 0 [] OTHER -> c' = a' + b'"),
+        (
+            "Filtered",
+            "c' = a' + b' /\\ a' + c' > 0 - 1 /\\ ~(c' < a')",
+        ),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Net\n\
+             Set(x, y) == x' = y\nAdd(x, y) == x + y\n\
+             Is(x, y) == (x = 0 - 1 \\/ x = a' + y) /\\ x >= 0\n\
+             Next1(k) == b' + k - 1\nReplaced(F(_)) == c' = a\n\
+             Replacement(F(_)) == c' = F(1) + a'\nAdded(F(_)) == F(1) + a'\n\
+             Applied(F(_), x) == c' = a\nAppliedTo(F(_), x) == F(x) = a' + b'\nInit == a = 0 /\\ b = 0 /\\ c = 0\n\
+             Next == a = 0 /\\ a' \\in 0..20 /\\ b' \\in 0..20 /\\ {step}\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "CONSTANTS Replaced <- Replacement Applied <- AppliedTo\nINIT Init\nNEXT Next\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .arg("--allow-deadlock")
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                printed.contains("441 distinct"),
+                "{name} {engine}: {printed}"
+            );
+        }
+    }
+}

@@ -32,6 +32,9 @@
 - A junction list of one item that is no Boolean, such as `/\ 1`, gave the item (#687). It is now an error, as in TLC.
 - `[][y \in S |-> e][x]`, a function applied after the box, did not parse (#680).
 - Without a cfg `INVARIANT`, a definition named like an invariant (`Inv...`) that the cfg gives as a `PROPERTY` was checked as an invariant too, so a temporal formula was an error (#672). It is now only the property.
+- `TLCGet("level")` in a fairness condition was the last level of the search in every state (#753), so `WF_x(Next /\ TLCGet("level") > 1)` kept the behaviors from stopping in the initial state and a violated property passed. It is the level of the state the step leaves now, as in TLC.
+- `SelectSeq(s, Op)'` and `SortSeq(s, Op)'` with an operator given by name failed with "must be an operator name or a LAMBDA expression" (#752). The operator is now applied in the next state, as in TLC.
+- With `TLA_ENGINE=inference`, a step that allows more than 256 combinations of values for the variables was explored only in part, without a message, and a violation could be missed (#614). Every combination is tried now.
 - An `INSTANCE ... WITH` could name what the instanced module does not declare, or the same name twice, and an `INSTANCE` could leave out a constant or variable that is not visible where it is written (#498, #594). A misspelled name left the intended one to whatever had its name around it, or undefined only when it was used. Both are errors now, as in SANY.
 - An instance in a proof (`<1> DEFINE J == INSTANCE M` or `<1> INSTANCE M`) was read as an unnamed `INSTANCE M` of the module around the proof. It is skipped with the proof now.
 - In a module that imports a definition of `\oplus`, `(+)` or another symbol of a standard module, the `WITH` of a named `INSTANCE` used the standard operator, which could give a wrong value. It uses the imported one now, as the rest of the module does.
