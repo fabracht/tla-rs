@@ -531,7 +531,12 @@ impl Parser {
             let definitions = self
                 .definitions
                 .iter()
-                .map(|(name, body)| (name.clone(), rename(body)))
+                .map(|(name, body)| {
+                    (
+                        name.clone(),
+                        self.rename_overridden_in_definition(name, body),
+                    )
+                })
                 .collect();
             let assumes = self.assumes.iter().map(rename).collect();
             let instances = self

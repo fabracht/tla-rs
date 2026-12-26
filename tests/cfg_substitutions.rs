@@ -380,6 +380,24 @@ fn a_written_definition_uses_what_its_module_imports() {
     }
 }
 
+/// In the definition of a recursive function its own name is bound, so what `I!f` shows calls
+/// itself and not the replacement (TLC: the same values).
+#[test]
+fn a_replaced_recursive_function_shown_as_written_calls_itself() {
+    let library =
+        "EXTENDS Naturals\nf[n \\in 0..3] == IF n = 0 THEN 1 ELSE 1 + f[n - 1]\nUse == f[2]";
+    for (name, declaration, instance) in [("named", "I", "I"), ("parameterized", "I(p)", "I(1)")] {
+        assert_shown(
+            &format!("function_{name}"),
+            &[("Lib", library)],
+            &format!("INSTANCE Lib\n{declaration} == INSTANCE Lib\nE == [n \\in 0..3 |-> 900 + n]"),
+            &format!("f[2], Use, {instance}!f[2], {instance}!Use"),
+            "f <- E",
+            "902, 902, 3, 902",
+        );
+    }
+}
+
 /// A constant that a sweep varies is not replaced by the cfg either, so it makes no chain.
 #[test]
 fn a_swept_constant_ends_a_chain() {
