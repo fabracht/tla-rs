@@ -5,6 +5,7 @@
 //! domain of a bag, so an element that cannot be compared with those of the bag is TLC's
 //! error, and so is adding or comparing a count that is not an integer.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Definitions;
@@ -32,6 +33,14 @@ fn integer(count: &Value) -> Result<i64> {
             span: None,
         }),
     }
+}
+
+/// Whether the order of `value` among others decides whether they are equal at no cost.
+fn is_atom(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)
+    )
 }
 
 fn sum(left: i64, right: i64) -> Result<i64> {
@@ -194,18 +203,14 @@ pub(super) fn bag_union(bags: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         })
         .collect::<Result<Vec<_>>>()?;
     let entries = bags.iter().flatten();
-    let (counts, undecided) = noted_by(|| gathered(entries, exact_count));
+    let copied = entries.map(|(element, count)| (element.clone(), count.clone()));
+    let (counts, undecided) = noted_by(|| added_up(copied));
     match counts {
         Ok(counts) if undecided.is_none() && has_a_comparable_domain(&counts) => {
             Ok(Value::func(counts))
         }
         _ => union(bags).map(Value::func),
     }
-}
-
-/// The count of an element that is in `counts` as it is written.
-fn exact_count(counts: &Counts, element: &Value) -> Result<Option<Value>> {
-    Ok(counts.get(element).cloned())
 }
 
 /// The sum of `bags`, each half added up alone: a bag that is added to a much larger one
@@ -290,20 +295,34 @@ fn image(operator: &Expr, element: Value, env: &mut Env, defs: &Definitions) -> 
     image
 }
 
-/// The bag with each element of `entries` as often as its counts there add up to; `before`
-/// finds the count an element has so far.
-fn gathered<'a>(
-    entries: impl IntoIterator<Item = (&'a Value, &'a Value)>,
-    before: impl Fn(&Counts, &Value) -> Result<Option<Value>>,
-) -> Result<Counts> {
+/// The bag with each element of `entries` as often as its counts there add up to, by the
+/// order of the values.
+fn added_up(entries: impl IntoIterator<Item = (Value, Value)>) -> Result<Counts> {
+    let mut counts = Counts::new();
+    for (element, count) in entries {
+        match counts.entry(element) {
+            Entry::Vacant(place) => {
+                place.insert(count);
+            }
+            Entry::Occupied(mut place) => {
+                let total = sum(integer(place.get())?, integer(&count)?)?;
+                place.insert(Value::Int(total));
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// [`added_up`] with each element looked up as TLC does, which can be an error.
+fn looked_up(entries: Vec<(Value, Value)>) -> Result<Counts> {
     entries
         .into_iter()
         .try_fold(Counts::new(), |mut counts, (element, count)| {
-            let total = match before(&counts, element)? {
-                Some(before) => Value::Int(sum(integer(&before)?, integer(count)?)?),
-                None => count.clone(),
+            let total = match entry_at(&counts, &element)? {
+                Some(before) => Value::Int(sum(integer(before)?, integer(&count)?)?),
+                None => count,
             };
-            counts.insert(element.clone(), total);
+            counts.insert(element, total);
             Ok(counts)
         })
 }
@@ -318,18 +337,16 @@ pub(super) fn bag_of_all(
         .into_iter()
         .map(|(element, count)| Ok((image(operator, element, env, defs)?, count)))
         .collect::<Result<Vec<_>>>()?;
-    let entries = || images.iter().map(|(image, count)| (image, count));
-    let (counts, undecided) = noted_by(|| gathered(entries(), exact_count));
-    let counts = match undecided {
-        Some(_) => gathered(entries(), |counts, image| {
-            Ok(entry_at(counts, image)?.cloned())
-        })?,
-        None => {
-            let counts = counts?;
-            domain_is_comparable(&counts)?;
-            counts
+    let counts = if images.iter().all(|(image, _)| is_atom(image)) {
+        added_up(images)?
+    } else {
+        let (counts, undecided) = noted_by(|| added_up(images.iter().cloned()));
+        if undecided.is_some() {
+            return looked_up(images).map(Value::func);
         }
+        counts?
     };
+    domain_is_comparable(&counts)?;
     Ok(Value::func(counts))
 }
 

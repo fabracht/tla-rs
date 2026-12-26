@@ -1,5 +1,6 @@
 //! What values are built like, read once each to see that any two of them can be compared.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -22,14 +23,33 @@ pub(crate) enum Shape<'a> {
     Function(Box<(Shape<'a>, Shape<'a>)>),
     /// Tuples, by length.
     Tuples(BTreeMap<usize, Vec<Shape<'a>>>),
-    Records(Vec<RecordShape<'a>>),
+    /// Records, by their fields.
+    Records(BTreeMap<Fields<'a>, Vec<Shape<'a>>>),
 }
 
-/// What the records with the fields of `named` are built like, field by field.
-pub(crate) struct RecordShape<'a> {
-    named: &'a BTreeMap<Arc<str>, Value>,
-    fields: Vec<Shape<'a>>,
+/// The names of the fields of a record, in an order that asks for their number first.
+pub(crate) struct Fields<'a>(&'a BTreeMap<Arc<str>, Value>);
+
+impl Ord for Fields<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let names = || self.0.keys().cmp(other.0.keys());
+        self.0.len().cmp(&other.0.len()).then_with(names)
+    }
 }
+
+impl PartialOrd for Fields<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Fields<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Fields<'_> {}
 
 impl<'a> Shape<'a> {
     /// Whether `value` can be compared with every value that was admitted, seen from what
@@ -68,21 +88,14 @@ impl<'a> Shape<'a> {
                 admit_all(form, parts.iter())
             }
             Value::Record(fields) => {
-                self.start(|| Shape::Records(Vec::new()));
+                self.start(|| Shape::Records(BTreeMap::new()));
                 let Shape::Records(forms) = self else {
                     return false;
                 };
-                let known = forms.iter().position(|form| {
-                    form.named.len() == fields.len() && form.named.keys().eq(fields.keys())
-                });
-                let form = known.unwrap_or_else(|| {
-                    forms.push(RecordShape {
-                        named: fields.as_ref(),
-                        fields: unknown_parts(fields.len()),
-                    });
-                    forms.len() - 1
-                });
-                admit_all(&mut forms[form].fields, fields.values())
+                let form = forms
+                    .entry(Fields(fields))
+                    .or_insert_with(|| unknown_parts(fields.len()));
+                admit_all(form, fields.values())
             }
             Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) | Value::LazyFn(_) => {
                 false
