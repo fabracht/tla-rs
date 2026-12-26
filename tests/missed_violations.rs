@@ -156,7 +156,7 @@ fn an_instance_operator_assigns_through_its_parameter() {
     std::fs::write(
         dir.join("Applies.tla"),
         "---- MODULE Applies ----\nEXTENDS Integers\nAp(F(_), x) == F(x)\n\
-         Set(x) == x' = 1\n====\n",
+         Outer(G(_), y) == Ap(G, y)\nSet(x) == x' = 1\n====\n",
     )
     .unwrap();
     for (name, step) in [
@@ -171,6 +171,12 @@ fn an_instance_operator_assigns_through_its_parameter() {
         ("LambdaArgument", "LET w == a IN A!Ap(LAMBDA x : x' = 1, w)"),
         ("InstanceArgument", "LET w == a IN A!Ap(A!Set, w)"),
         ("Parameter", "Pass(Set, a)"),
+        ("PassedOn", "A!Outer(Set, a)"),
+        ("PassedOnInLet", "LET w == a IN A!Outer(Set, w)"),
+        (
+            "LetInstance",
+            "LET Z == INSTANCE Applies IN LET w == a IN Z!Ap(Set, w)",
+        ),
     ] {
         let text = format!(
             "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b\n\
@@ -194,6 +200,44 @@ fn an_instance_operator_assigns_through_its_parameter() {
                 .expect("tla runs");
             let printed = String::from_utf8_lossy(&output.stdout);
             assert_eq!(output.status.code(), Some(12), "{name} {engine}: {printed}");
+        }
+    }
+}
+
+/// A step that an instance operator allows through the operator it is given satisfies an action
+/// property on both engines (TLC: no error).
+#[test]
+fn an_action_property_reads_the_next_value_through_an_instance_operator() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_property");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Applies.tla"),
+        "---- MODULE Applies ----\nAp(F(_), x) == F(x)\nOuter(G(_), y) == Ap(G, y)\n====\n",
+    )
+    .unwrap();
+    for (name, action) in [
+        ("Once", "LET w == a IN A!Ap(Set, w)"),
+        ("Twice", "A!Outer(Set, a)"),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLE a\nA == INSTANCE Applies\n\
+             Set(x) == x' = 1\nInit == a = 0\nNext == a' \\in 0..1\n\
+             Spec == Init /\\ [][Next]_a\nAllowed == [][a' = 0 \\/ ({action})]_a\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "SPECIFICATION Spec\nPROPERTY Allowed\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(0), "{name} {engine}: {printed}");
         }
     }
 }

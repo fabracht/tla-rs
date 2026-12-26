@@ -968,7 +968,8 @@ pub(crate) fn operator_primes_parameter(
 /// for one that a step may prime.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Followed {
-    Parameter(Arc<str>, Arc<str>),
+    /// The operator and its parameter, with the bodies of the operators passed to it.
+    Parameter(Arc<str>, Arc<str>, Vec<usize>),
     LetName(usize, Arc<str>),
 }
 
@@ -990,7 +991,7 @@ fn primes_any(
             &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) | Expr::FnCall(n, _) if is_param(n)),
         )
     };
-    let follow = |name: Followed, param: &Arc<str>, body: &Expr| {
+    let follow = |name: Followed, param: &Arc<str>, body: &Expr, defs: &Definitions| {
         followed.borrow_mut().insert(name)
             && primes_any(
                 body,
@@ -1000,14 +1001,44 @@ fn primes_any(
                 followed,
             )
     };
+    let operator_passed = |arg: &Expr| {
+        let operator = match arg {
+            Expr::Lambda(params, body) => {
+                let place = std::ptr::from_ref(body.as_ref()) as usize;
+                return Some((place, (params.clone(), Arc::new(body.as_ref().clone()))));
+            }
+            Expr::Var(name) => definition(defs, name).as_deref().cloned(),
+            Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
+                instance_operator(instance, op).map(|(_, operator)| operator)
+            }
+            _ => None,
+        };
+        operator
+            .filter(|(params, _)| !params.is_empty())
+            .map(|operator| (Arc::as_ptr(&operator.1) as usize, operator))
+    };
     let passes_to_reaching =
         |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
+            if !args.iter().any(mentions) {
+                return false;
+            }
+            let mut callee_defs = Cow::Borrowed(defs);
+            let mut places = Vec::new();
+            if through_instances {
+                for (arg, param) in args.iter().zip(callee_params) {
+                    if let Some((place, operator)) = operator_passed(arg) {
+                        places.push(place);
+                        callee_defs.to_mut().insert(param.clone(), operator);
+                    }
+                }
+            }
             args.iter().zip(callee_params).any(|(arg, param)| {
                 mentions(arg)
                     && follow(
-                        Followed::Parameter(callee.clone(), param.clone()),
+                        Followed::Parameter(callee.clone(), param.clone(), places.clone()),
                         param,
                         callee_body,
+                        &callee_defs,
                     )
             })
         };
@@ -1028,37 +1059,6 @@ fn primes_any(
                 followed,
             )
         }
-    };
-    let is_priming_operator = |arg: &Expr| {
-        let (key, (op_params, op_body)) = match arg {
-            Expr::Var(name) => match definition(defs, name).as_deref() {
-                Some(operator) => (name.clone(), operator.clone()),
-                None => return false,
-            },
-            Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
-                match instance_operator(instance, op) {
-                    Some(operator) => operator,
-                    None => return false,
-                }
-            }
-            Expr::Lambda(lambda_params, lambda_body) => {
-                return primes_any(
-                    lambda_body,
-                    lambda_params,
-                    defs,
-                    through_instances,
-                    followed,
-                );
-            }
-            _ => return false,
-        };
-        op_params.iter().any(|param| {
-            follow(
-                Followed::Parameter(key.clone(), param.clone()),
-                param,
-                &op_body,
-            )
-        })
     };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
@@ -1086,6 +1086,7 @@ fn primes_any(
                     Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
                     name,
                     let_body,
+                    defs,
                 )
             };
             parameterized_let_op(binding).is_some_and(|(op_params, op_body)| {
@@ -1096,12 +1097,18 @@ fn primes_any(
                 primes_through_operator(name, let_body, operator)
             })
         }
+        Expr::Let(name, binding, let_body)
+            if through_instances && let Some((_, operator)) = operator_passed(binding) =>
+        {
+            primes_through_operator(name, let_body, operator)
+        }
         Expr::Let(name, binding, let_body) if through_instances => {
             mentions(binding)
                 && follow(
                     Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
                     name,
                     let_body,
+                    defs,
                 )
         }
         Expr::QualifiedCall(instance, op, args) if through_instances => {
@@ -1113,7 +1120,6 @@ fn primes_any(
                 || match instance_operator(instance, op) {
                     Some((key, (op_params, op_body))) if op_params.len() == args.len() => {
                         passes_to_reaching(&key, &op_params, &op_body, args)
-                            || (args.iter().any(mentions) && args.iter().any(is_priming_operator))
                     }
                     _ => false,
                 }
