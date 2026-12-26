@@ -527,6 +527,103 @@ fn a_local_instance_of_a_standard_module_has_operators_of_its_own() {
     }
 }
 
+/// A nested module keeps the built-in operators that it, or the module around it, has of its
+/// own: the module around the nested one does not see them, sees its own copy, or sees them
+/// only after the nested module (TLC: 1, 9).
+#[test]
+fn a_nested_module_keeps_the_built_in_operators_it_does_not_share() {
+    let own = "LOCAL INSTANCE FiniteSets\nSize(S) == Cardinality(S)";
+    let shown = "Size({1}), Cardinality({1})";
+    let inner = format!("---- MODULE Inner ----\n{own}\n====\nINSTANCE Inner");
+    let around = "LOCAL INSTANCE FiniteSets\n---- MODULE Inner ----\n\
+                  Size(S) == Cardinality(S)\n====\nINSTANCE Inner";
+    let nine = "Nine(S) == 9";
+    let imported = format!("INSTANCE Outer\nINSTANCE FiniteSets\n{nine}");
+    let after = format!("{inner}\nINSTANCE FiniteSets\n{nine}");
+    for (kind, directive) in [
+        ("definition", "Cardinality <- Nine"),
+        ("value", "Cardinality = 9"),
+    ] {
+        for (name, outer, declarations) in [
+            ("inner", inner.as_str(), &imported),
+            ("around", around, &imported),
+            ("after", "Unused == 1", &after),
+        ] {
+            let name = format!("nested_{name}_{kind}");
+            let modules = [("Outer", outer)];
+            assert_shown(&name, &modules, declarations, shown, directive, "1, 9");
+        }
+    }
+}
+
+/// A value on the command line replaces a built-in operator as one in the cfg does, with a cfg
+/// and without one, and `--sweep` varies `Nat` and `Int` whatever the cfg gives them.
+#[test]
+fn the_command_line_replaces_a_built_in_operator() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_command_line_built_in");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Own.tla"),
+        "---- MODULE Own ----\nLOCAL INSTANCE Naturals\nIsNatural == 3 \\in Nat\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Root.tla"),
+        "---- MODULE Root ----\nEXTENDS Naturals, FiniteSets, TLC, Own\nVARIABLE x\n\
+         Init == x = 0\nNext == UNCHANGED x\n\
+         InvShown == PrintT(<<\"shown\", IsNatural, 3 \\in Nat, Cardinality({1}), BOOLEAN>>)\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Given.cfg"),
+        "CONSTANT Nat = {1}\nINIT Init\nNEXT Next\nINVARIANT InvShown\n",
+    )
+    .unwrap();
+    let boolean = "{FALSE, TRUE}";
+    for (arguments, shown) in [
+        (vec!["-c", "Nat={7}"], format!("TRUE, FALSE, 1, {boolean}")),
+        (vec!["-c", "Nat={3}"], format!("TRUE, TRUE, 1, {boolean}")),
+        (
+            vec!["-c", "Cardinality=9"],
+            format!("TRUE, TRUE, 9, {boolean}"),
+        ),
+        (
+            vec!["-c", "BOOLEAN={7}"],
+            format!("TRUE, TRUE, 1, {boolean}"),
+        ),
+        (
+            vec!["--config", "Given.cfg", "-c", "Nat={3}"],
+            format!("TRUE, TRUE, 1, {boolean}"),
+        ),
+        (
+            vec!["--config", "Given.cfg", "-c", "Cardinality=9"],
+            format!("TRUE, FALSE, 9, {boolean}"),
+        ),
+    ] {
+        let output = tla_in(&dir, &arguments);
+        assert!(shows(&output, &shown), "{arguments:?}: {output}");
+    }
+    let swept = tla_in(&dir, &["--config", "Given.cfg", "--sweep", "Nat={2};{3}"]);
+    assert!(swept.to_lowercase().contains("false, 1, "), "{swept}");
+    assert!(swept.to_lowercase().contains("true, 1, "), "{swept}");
+    let refused = tla_in(&dir, &["--sweep", "Cardinality=1;2"]);
+    assert!(
+        refused.contains("'Cardinality' is an operator"),
+        "{refused}"
+    );
+}
+
+/// The output of `tla` for the spec `Root` in `dir`.
+fn tla_in(dir: &std::path::Path, arguments: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg("Root.tla")
+        .args(arguments)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+}
+
 /// The spec cannot replace a built-in operator it does not import: `<-` is an error and `=`
 /// changes nothing, also not in a module that imports it (TLC: the same).
 #[test]

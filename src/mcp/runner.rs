@@ -9,7 +9,10 @@ use crate::checker::{
     CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, MISSING_INIT_MESSAGE,
     PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
-use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_value};
+use crate::config::{
+    apply_config, is_replaced_set, override_operators, override_operators_without_cfg, parse_cfg,
+    parse_constant_value,
+};
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
@@ -177,10 +180,15 @@ fn configure(
             false,
         )
         .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
+    } else {
+        spec = override_operators_without_cfg(spec, contents, Some(path), &cli_constants)
+            .map_err(|e| StructuredError::config(format!("constants: {}", e)))?;
     }
 
     for (name, value) in cli_constants {
-        domains.insert(name, value);
+        if !is_replaced_set(&spec, &name) {
+            domains.insert(name, value);
+        }
     }
 
     Ok(ConfiguredSpec {

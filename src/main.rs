@@ -18,8 +18,9 @@ use tla_checker::checker::{
     write_trace_json,
 };
 use tla_checker::config::{
-    apply_config_checked, legacy_temporal_warning, override_operators, parse_cfg,
-    parse_constant_value, read_module_specifications, split_top_level,
+    apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
+    override_operators_without_cfg, parse_cfg, parse_constant_value, read_module_specifications,
+    split_top_level,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
@@ -1025,13 +1026,19 @@ fn main() -> ExitCode {
                 return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
-        let tlc_cfg = match parse_cfg(&cfg_input) {
+        let mut tlc_cfg = match parse_cfg(&cfg_input) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error parsing {}: {}", cfg_file.display(), e);
                 return exit_with(ExitStatus::ErrorConfigParse);
             }
         };
+        if let Some((swept, _)) = &sweep
+            && is_replaced_set(&spec, swept)
+        {
+            tlc_cfg.constants.retain(|(name, _)| name != swept);
+            tlc_cfg.substitutions.retain(|(name, _)| name != swept);
+        }
         override_constants = tlc_cfg
             .substitutions
             .iter()
@@ -1081,10 +1088,25 @@ fn main() -> ExitCode {
         if config.verbosity >= 2 && !config.json_output {
             println!("  Config: {}", cfg_file.display());
         }
+    } else {
+        spec = match override_operators_without_cfg(
+            spec,
+            &input,
+            Some(Path::new(&spec_path)),
+            &constants,
+        ) {
+            Ok(spec) => spec,
+            Err(e) => {
+                eprintln!("error applying --constant: {e}");
+                return exit_with(ExitStatus::ErrorConfigParse);
+            }
+        };
     }
 
     for (name, val) in &constants {
-        domains.insert(name.clone(), val.clone());
+        if !is_replaced_set(&spec, name) {
+            domains.insert(name.clone(), val.clone());
+        }
     }
 
     if config.check_liveness {
@@ -1279,9 +1301,13 @@ fn main() -> ExitCode {
     }
 
     if let Some((sweep_name, sweep_values)) = sweep {
-        if !spec.constants.contains(&sweep_name) && spec.definitions.contains_key(&sweep_name) {
+        let is_operator = spec.definitions.contains_key(&sweep_name)
+            || !matches!(sweep_name.as_ref(), "Nat" | "Int")
+                && (is_replaced_set(&spec, &sweep_name)
+                    || tla_checker::parser::builtin_arity(&sweep_name).is_some());
+        if !spec.constants.contains(&sweep_name) && is_operator {
             eprintln!(
-                "--sweep {sweep_name}: '{sweep_name}' is a definition, not a declared CONSTANT; a sweep varies a declared constant"
+                "--sweep {sweep_name}: '{sweep_name}' is an operator, not a declared CONSTANT; a sweep varies a declared constant, `Nat` or `Int`"
             );
             return ExitCode::FAILURE;
         }

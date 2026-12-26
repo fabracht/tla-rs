@@ -1473,9 +1473,6 @@ impl<'a> ModuleView<'a> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(modules) = self.modules.as_mut() {
             capturing.extend(modules.capturing(name));
-            if crate::parser::builtin_arity(name).is_some() {
-                capturing.extend(modules.nested_copies(name));
-            }
         }
         capturing.sort_by_key(|module| module.matches('!').count());
         for module in capturing {
@@ -1544,6 +1541,19 @@ impl<'a> ModuleView<'a> {
             }
         }
         self.add_capturing(name, &mut users);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(modules) = self.modules.as_mut()
+            && crate::parser::builtin_arity(name).is_some()
+        {
+            for module in modules.seeing_around(name) {
+                let outer = module.rsplit_once('!').map(|(outer, _)| outer);
+                if outer.is_some_and(|outer| users.contains(outer)) {
+                    users.insert(module);
+                } else {
+                    users.remove(&module);
+                }
+            }
+        }
         crate::parser::Override {
             target,
             home,
@@ -1689,6 +1699,34 @@ fn postcondition(spec: &Spec, name: &Arc<str>) -> Result<Postcondition, ConfigEr
     }
 }
 
+/// Whether `name` is a built-in set that `spec` does not declare as a constant: a value for
+/// `Nat` or `Int` replaces the operator ([`override_operators`]) and one for `BOOLEAN` or
+/// `STRING` is ignored, as in TLC, so none of them is a value of a constant.
+pub fn is_replaced_set(spec: &Spec, name: &str) -> bool {
+    matches!(name, "Nat" | "Int" | "BOOLEAN" | "STRING")
+        && !spec
+            .constants
+            .iter()
+            .any(|constant| constant.as_ref() == name)
+}
+
+/// `spec` with the operators replaced that `cli_constants` give a value to, for a spec without
+/// a cfg ([`override_operators`]).
+pub fn override_operators_without_cfg(
+    spec: Spec,
+    source: &str,
+    spec_path: Option<&std::path::Path>,
+    cli_constants: &[(Arc<str>, Value)],
+) -> Result<Spec, String> {
+    let replaces = |(name, _): &(Arc<str>, Value)| {
+        !spec.constants.contains(name) && crate::parser::builtin_arity(name).is_some()
+    };
+    match cli_constants.iter().any(replaces) {
+        true => override_operators(&parse_cfg("")?, spec, source, spec_path, cli_constants),
+        false => Ok(spec),
+    }
+}
+
 fn apply_parsed_config(
     cfg: &TlcConfig,
     spec: &mut Spec,
@@ -1719,8 +1757,7 @@ fn apply_parsed_config(
             ));
             continue;
         }
-        let is_built_in_set = matches!(name.as_ref(), "Nat" | "Int" | "BOOLEAN" | "STRING");
-        if is_built_in_set && !spec.constants.contains(name) {
+        if is_replaced_set(spec, name) {
             continue;
         }
         domains.insert(name.clone(), val.clone());

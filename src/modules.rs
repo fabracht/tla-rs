@@ -1795,23 +1795,47 @@ impl SpecModules {
             .filter(|module| {
                 !self.declares_constant(module, name)
                     && self.home_seen_by(module, name).as_ref() == home
+                    && (home.is_some() || self.imports(module, name))
             })
             .collect()
     }
 
-    /// The nested modules that import the built-in operator `name` and hold a copy of it.
-    /// As in SANY, one that sees the operator in a module around it keeps that one.
-    pub(crate) fn nested_copies(&mut self, name: &str) -> Vec<Arc<str>> {
+    /// Whether `module` itself imports a definition of `name`.
+    fn imports(&mut self, module: &Arc<str>, name: &str) -> bool {
+        let Some(loaded) = self.load(module) else {
+            return false;
+        };
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        self.imported_home(
+            module,
+            &extends,
+            &instances,
+            name,
+            &mut vec![module.clone()],
+        )
+        .is_some()
+    }
+
+    /// The nested modules, outer ones first, that see the built-in operator `name` in a
+    /// module around them, by an import written before them. As in SANY, such a module keeps
+    /// that definition, whatever it imports itself.
+    pub(crate) fn seeing_around(&mut self, name: &str) -> Vec<Arc<str>> {
         let modules = self.modules.clone();
-        modules
+        let mut seeing: Vec<Arc<str>> = modules
             .into_iter()
-            .filter(|module| module.contains('!'))
             .filter(|module| {
-                self.load(module)
-                    .is_some_and(|loaded| !loaded.definitions.contains_key(name))
-                    && self.home_seen_by(module, name).as_ref() == Some(module)
+                let Some(scope) = self.load(module).and_then(|loaded| loaded.nested.as_ref())
+                else {
+                    return false;
+                };
+                let (extends, instances) = (scope.extends.clone(), scope.instances.clone());
+                let visiting = &mut vec![module.clone()];
+                self.imported_home(module, &extends, &instances, name, visiting)
+                    .is_some()
             })
-            .collect()
+            .collect();
+        seeing.sort_by_key(|module| module.matches('!').count());
+        seeing
     }
 
     /// The definitions of `name` the module `module` reaches, nearest first, as
