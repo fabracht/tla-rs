@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn line_and_column_from_byte_offset() {
         let parser = Parser::new("ab\ncde\nf").unwrap();
-        let at = |o| (parser.line_of(o), parser.column_of(o));
+        let at = |o| (parser.source.line_col(o).0 - 1, parser.column_of(o));
         assert_eq!(at(0), (0, 0));
         assert_eq!(at(1), (0, 1));
         assert_eq!(at(3), (1, 0));
