@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- The inference engine (`TLA_ENGINE=inference`) lost successors without a message when an operator of an instance gives a variable its next value through a parameter, so a violation could be missed: `M!Assign(a')` with `Assign(x) == x = u` (#771), and `LET w == x IN I!Ap(Set, w)` with `Ap(F(_), a) == F(a)`, where the operator that is passed primes its parameter (#617). On both engines such a call read the current value instead of the next one where an operator is passed through two of them (`I!Outer(Set, w)` with `Outer(G(_), y) == Ap(G, y)`), in an action property, under `ENABLED`, and through an instance that a `LET` declares, which gave false violations and missed one. Both are found now.
 - `TLCGet("level")` in a fairness condition was the last level of the search in every state (#753), so `WF_x(Next /\ TLCGet("level") > 1)` kept the behaviors from stopping in the initial state and a violated property passed. It is the level of the state the step leaves now, as in TLC.
 - `SelectSeq(s, Op)'` and `SortSeq(s, Op)'` with an operator given by name failed with "must be an operator name or a LAMBDA expression" (#752). The operator is now applied in the next state, as in TLC.
 - With `TLA_ENGINE=inference`, a step that allows more than 256 combinations of values for the variables was explored only in part, without a message, and a violation could be missed (#614). Every combination is tried now.
