@@ -54,6 +54,19 @@ fn a_step_with_many_combinations_of_values_is_explored_in_full() {
 fn a_next_value_is_found_for_every_one_it_is_computed_from() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("dependent_values");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Plus.tla"),
+        "---- MODULE Plus ----\nEXTENDS Integers\nCONSTANT w\nGet == w\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Net.tla"),
+        "---- MODULE Net ----\nEXTENDS Integers\nVARIABLES a, b, c\n\
+         Sent(m) == c' = m\nFits(m) == m < 99\nx \\approx y == x = y\n\
+         Same(x, y) == x \\approx y\n\
+         SetPlus(v) == LET P == INSTANCE Plus WITH w <- v IN c' = P!Get\n====\n",
+    )
+    .unwrap();
     for (name, step) in [
         ("Operator", "Replaced(Next1)"),
         (
@@ -62,6 +75,22 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
         ),
         ("OperatorInValue", "c' = Added(Next1)"),
         ("OperatorApplied", "Applied(LAMBDA z : z, c')"),
+        (
+            "NameUsedBefore",
+            "((a' + b' < 0 /\\ Sent(0)) \\/ (Fits(a' + b') /\\ Sent(a' + b')))",
+        ),
+        (
+            "InfixOperator",
+            "((a' + b' < 0 /\\ c' = 0) \\/ Same(c', a' + b'))",
+        ),
+        (
+            "LetInstance",
+            "((a' + b' < 0 /\\ c' = 0) \\/ LET t == a' + b' IN LET P == INSTANCE Plus WITH w <- t IN c' = P!Get)",
+        ),
+        (
+            "InstanceOfParameter",
+            "((a' + b' < 0 /\\ c' = 0) \\/ SetPlus(a' + b'))",
+        ),
         ("Copy", "c' = a'"),
         ("Equation", "c' = a' + b'"),
         ("Reversed", "a' + b' = c'"),
@@ -80,7 +109,7 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
         ),
     ] {
         let text = format!(
-            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b, c\n\
+            "---- MODULE {name} ----\nEXTENDS Net\n\
              Set(x, y) == x' = y\nAdd(x, y) == x + y\n\
              Is(x, y) == (x = 0 - 1 \\/ x = a' + y) /\\ x >= 0\n\
              Next1(k) == b' + k - 1\nReplaced(F(_)) == c' = a\n\

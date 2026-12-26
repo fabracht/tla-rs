@@ -268,7 +268,8 @@ struct CandidateSources<'a> {
     /// The variables whose next values the expression holds that a parameter or a `LET` name
     /// stands for, by the name only.
     next_values: BTreeMap<Arc<str>, BTreeSet<usize>>,
-    /// Whether a parameter of a definition visited already was found to stand for more.
+    /// Whether a name was found to stand for more after a definition was visited, whose body can
+    /// read that name or one that stands for it.
     is_outdated: bool,
 }
 
@@ -308,12 +309,15 @@ impl CandidateSources<'_> {
                         self.add(arg);
                     }
                 }
-                let bound = params.iter().zip(args);
-                let grown = bound.fold(false, |grown, (param, arg)| self.bind(param, arg) || grown);
-                self.is_outdated |= grown && self.expanded.contains(name);
+                for (param, arg) in params.iter().zip(args) {
+                    self.bind(param, arg);
+                }
                 self.visit_definition(name);
             }
-            Expr::CustomOp(name, left, right) if contains_prime_ref(expr, self.defs) => {
+            Expr::CustomOp(name, left, right)
+                if contains_prime_ref(expr, self.defs)
+                    || !self.held_next_values(expr).is_empty() =>
+            {
                 self.visit(&infix_call(name, left, right));
             }
             Expr::Var(_) | Expr::FnCall(..) | Expr::QualifiedCall(..) => self.add(expr),
@@ -334,16 +338,16 @@ impl CandidateSources<'_> {
         }
     }
 
-    /// Notes what `bound`, which `name` stands for, holds; whether that is more than known.
-    fn bind(&mut self, name: &Arc<str>, bound: &Expr) -> bool {
+    /// Notes what `bound`, which `name` stands for, holds.
+    fn bind(&mut self, name: &Arc<str>, bound: &Expr) {
         let held = self.held_next_values(bound);
         if held.is_empty() {
-            return false;
+            return;
         }
         let known = self.next_values.entry(name.clone()).or_default();
         let count = known.len();
         known.extend(held);
-        known.len() > count
+        self.is_outdated |= known.len() > count && !self.expanded.is_empty();
     }
 
     /// Whether `argument` is an operator, a `LAMBDA` or the name of a definition with
@@ -386,6 +390,7 @@ impl CandidateSources<'_> {
             Expr::FnCall(name, _) if !self.defs.contains_key(name) => {
                 !self.held_next_values(base).is_empty()
             }
+            Expr::Let(..) => !self.held_next_values(base).is_empty(),
             _ => crate::substitution::primed_call(base).is_some(),
         };
         if can_be_primed {
@@ -408,16 +413,38 @@ impl CandidateSources<'_> {
         self.found.read.extend(held);
     }
 
+    /// The variables whose next values the names stand for that `instance`, one a `LET`
+    /// declares, reads in its `WITH`.
+    fn held_by_instance(&self, instance: &Expr) -> BTreeSet<usize> {
+        let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
+            return BTreeSet::new();
+        };
+        if !crate::ast::is_let_instance_alias(alias) {
+            return BTreeSet::new();
+        }
+        self.next_values
+            .iter()
+            .filter(|(name, _)| super::ast_utils::instance_reads(alias, name))
+            .flat_map(|(_, held)| held.iter().copied())
+            .collect()
+    }
+
     /// The variables whose next values `source` reads, all of them when its text does not
     /// show which. An operator given as an argument reads those of its body.
     fn held_next_values(&self, source: &Expr) -> BTreeSet<usize> {
         let by_name = std::cell::RefCell::new(BTreeSet::new());
         if !self.next_values.is_empty() {
             super::ast_utils::visit_subexpressions(source, &|part| {
-                if let Expr::Var(name) | Expr::FnCall(name, _) = part
-                    && let Some(held) = self.next_values.get(name)
-                {
-                    by_name.borrow_mut().extend(held);
+                match part {
+                    Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+                        by_name
+                            .borrow_mut()
+                            .extend(self.next_values.get(name).into_iter().flatten());
+                    }
+                    Expr::QualifiedCall(instance, ..) => {
+                        by_name.borrow_mut().extend(self.held_by_instance(instance));
+                    }
+                    _ => {}
                 }
                 false
             });

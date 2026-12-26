@@ -207,6 +207,33 @@ pub(crate) fn builtin_operator_arity(name: &str) -> Option<usize> {
         .map(|(_, _, arity)| *arity)
 }
 
+/// The number of characters of the proof step that `text` starts with, as SANY reads one, 0
+/// when it starts with none: `<3>`, `<*>` or `<+>`, then `*` or a name, then dots. The `>` is
+/// required, since `x<5` compares two numbers.
+fn proof_step_length(text: &str) -> usize {
+    let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
+    let Some(level) = text.strip_prefix('<') else {
+        return 0;
+    };
+    let level_length = match level.starts_with(['*', '+']) {
+        true => 1,
+        false => digits(level),
+    };
+    let Some(name) = level[level_length..]
+        .strip_prefix('>')
+        .filter(|_| level_length > 0)
+    else {
+        return 0;
+    };
+    let in_name = |c: &char| c.is_alphanumeric() || *c == '_';
+    let label: String = match name.starts_with('*') {
+        true => "*".into(),
+        false => name.chars().take_while(in_name).collect(),
+    };
+    let dots = name[label.len()..].chars().take_while(|c| *c == '.');
+    2 + level_length + label.chars().count() + dots.count()
+}
+
 impl std::fmt::Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -963,24 +990,11 @@ impl<'a> Lexer<'a> {
             return Ok(Token::LeadsTo);
         }
         if self.starts_with("<") {
-            // A proof-step token is `<level>` with a *mandatory* closing `>`
-            // (e.g. `<3>`, `<3>2.`). Without the `>` this is the less-than
-            // operator applied to a number — `x<5` means `x < 5`, not a proof
-            // step — so require the `>` before committing.
-            let after = &self.input[self.pos + 1..];
-            let after_digits = after.trim_start_matches(|c: char| c.is_ascii_digit());
-            if after_digits.len() < after.len() && after_digits.starts_with('>') {
-                self.advance();
-                while self.peek_char().is_some_and(|c| c.is_ascii_digit()) {
+            let step = proof_step_length(&self.input[self.pos..]);
+            if step > 0 {
+                (0..step).for_each(|_| {
                     self.advance();
-                }
-                self.advance();
-                while self
-                    .peek_char()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '.')
-                {
-                    self.advance();
-                }
+                });
                 return Ok(Token::ProofStep);
             }
         }
