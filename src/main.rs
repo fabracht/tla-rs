@@ -1040,12 +1040,17 @@ fn main() -> ExitCode {
             })
             .map(|(_, target)| target.clone())
             .collect();
+        let swept = sweep
+            .iter()
+            .filter(|(name, _)| spec.constants.contains(name))
+            .filter_map(|(name, values)| Some((name.clone(), values.first()?.clone())));
+        let given_constants: Vec<_> = constants.iter().cloned().chain(swept).collect();
         spec = match override_operators(
             &tlc_cfg,
             spec,
             &input,
             Some(Path::new(&spec_path)),
-            &constants,
+            &given_constants,
         ) {
             Ok(spec) => spec,
             Err(e) => {

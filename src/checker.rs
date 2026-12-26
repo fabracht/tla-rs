@@ -13,7 +13,9 @@ use indexmap::IndexSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ast::InstanceDecl;
-use crate::ast::{AsFunction, Env, Expr, SafetyProperty, Spec, State, Transition, Value};
+use crate::ast::{
+    AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
+};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Observed,
     contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
@@ -996,11 +998,23 @@ fn substituted_definition<'a>(
 }
 
 fn substituted_value(
-    name: &Arc<str>,
-    target: &Arc<str>,
+    (name, target): (&Arc<str>, &Arc<str>),
+    spec: &Spec,
     domains: &mut Env,
     defs: &Definitions,
 ) -> Result<Value, String> {
+    if !defs.contains_key(name) && !defs.contains_key(target) {
+        let value = match target.as_ref() {
+            "Nat" => Some(Value::IntSet(IntDomain::Nat)),
+            "Int" => Some(Value::IntSet(IntDomain::Int)),
+            "BOOLEAN" | "STRING" => domains.get(target).cloned(),
+            _ if spec.constants.contains(target) => domains.get(target).cloned(),
+            _ => None,
+        };
+        if let Some(value) = value {
+            return Ok(value);
+        }
+    }
     substituted_definition(name, target, 0, defs)?;
     eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| {
         format!("substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {e}")
@@ -1010,8 +1024,9 @@ fn substituted_value(
 /// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant`,
 /// a sweep value or a WASM constant set after the cfg takes precedence). A constant
 /// declared with parameters becomes the operator `Definition` in `defs`, as in TLC.
-/// The others take the value of `Definition`, in passes until none makes progress,
-/// so a definition may use a constant substituted after it in the cfg.
+/// The others take the value of `Definition`, which can also be a constant or a set such
+/// as `Nat`, in passes until none makes progress, so a definition may use a constant
+/// substituted after it in the cfg.
 fn substitute_constants(
     spec: &Spec,
     domains: &mut Env,
@@ -1037,7 +1052,7 @@ fn substitute_constants(
     while !pending.is_empty() {
         let mut failures = Vec::new();
         for substitution @ (name, target) in pending.iter().copied() {
-            match substituted_value(name, target, domains, defs) {
+            match substituted_value((name, target), spec, domains, defs) {
                 Ok(value) => {
                     domains.insert(name.clone(), value);
                 }
