@@ -773,12 +773,20 @@ pub fn is_declared_definition(name: &str) -> bool {
         && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }
 
-/// Whether no later `<-` of the cfg is for the name that the one at `index` replaces.
-fn is_last_substitution(cfg: &TlcConfig, index: usize) -> bool {
-    let (name, _) = &cfg.substitutions[index];
-    cfg.substitutions[index + 1..]
+/// The `<-` lines of the cfg that hold: of several for one name, the last.
+fn effective_substitutions(cfg: &TlcConfig) -> Vec<&(Arc<str>, Arc<str>)> {
+    let last: BTreeMap<&Arc<str>, usize> = cfg
+        .substitutions
         .iter()
-        .all(|(later, _)| later != name)
+        .enumerate()
+        .map(|(index, (name, _))| (name, index))
+        .collect();
+    cfg.substitutions
+        .iter()
+        .enumerate()
+        .filter(|(index, (name, _))| last.get(name) == Some(index))
+        .map(|(_, substitution)| substitution)
+        .collect()
 }
 
 /// TLC's error for a name that the cfg both replaces and puts in the place of another, as
@@ -790,17 +798,17 @@ fn refuse_chained_substitutions(
     declared: &[Arc<str>],
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<(), String> {
-    let applied = || {
-        cfg.substitutions
-            .iter()
-            .enumerate()
-            .filter(|(index, (name, _))| {
-                let given = cli_constants.iter().any(|(given, _)| given == name);
-                is_last_substitution(cfg, *index) && !(given && declared.contains(name))
-            })
-            .map(|(_, substitution)| substitution)
-    };
-    let chained = applied().find(|(_, target)| applied().any(|(replaced, _)| replaced == target));
+    let given: BTreeSet<&Arc<str>> = cli_constants
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| declared.contains(name))
+        .collect();
+    let applied: Vec<&(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
+        .into_iter()
+        .filter(|(name, _)| !given.contains(name))
+        .collect();
+    let replaced: BTreeSet<&Arc<str>> = applied.iter().map(|(name, _)| name).collect();
+    let chained = applied.iter().find(|(_, target)| replaced.contains(target));
     match chained {
         Some((name, target)) => Err(format!(
             "substitution '{name} <- {target}': '{target}' is itself replaced by a substitution of the cfg"
@@ -856,14 +864,9 @@ pub fn override_operators(
         })
         .cloned()
         .collect();
-    let replaced: Vec<(Arc<str>, Arc<str>)> = cfg
-        .substitutions
-        .iter()
-        .enumerate()
-        .filter(|(index, (name, _))| {
-            !spec.constants.contains(name) && is_last_substitution(cfg, *index)
-        })
-        .map(|(_, substitution)| substitution)
+    let replaced: Vec<(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
+        .into_iter()
+        .filter(|(name, _)| !spec.constants.contains(name))
         .cloned()
         .chain(
             valued

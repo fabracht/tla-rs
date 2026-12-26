@@ -317,3 +317,43 @@ fn a_superseded_substitution_makes_no_chain() {
         assert!(shows(&output, shown), "{name}: {output}");
     }
 }
+
+/// Next to a substitution of the definition the root sees, one scoped to a module shows
+/// through every instance of that module, with parameters or not (TLC: the same values).
+#[test]
+fn a_scoped_value_shows_through_a_parameterized_instance() {
+    let middle = "EXTENDS Lib";
+    for (name, declaration, instance) in [("named", "I", "I"), ("parameterized", "I(p)", "I(1)")] {
+        assert_shown(
+            &format!("beside_scoped_{name}"),
+            &[("Lib", LEAF), ("Middle", middle)],
+            &format!("INSTANCE Middle\n{declaration} == INSTANCE Middle"),
+            &format!("Base, Val, {instance}!Base, {instance}!Val"),
+            "Base <- D\nCONSTANT Base = [Middle] 5",
+            "9, 19, 5, 19",
+        );
+    }
+}
+
+/// A constant that a sweep varies is not replaced by the cfg either, so it makes no chain.
+#[test]
+fn a_swept_constant_ends_a_chain() {
+    for (name, constants, sweep, shown) in [
+        (
+            "swept_target",
+            ["N <- K", "K <- D"],
+            "K={3};{4}",
+            "1, 5, TRUE, {3}",
+        ),
+        (
+            "swept_replaced",
+            ["N <- K", "K <- D"],
+            "N={3};{4}",
+            "1, 5, TRUE, 2",
+        ),
+    ] {
+        let (code, output) = run(name, &constants, &["--sweep", sweep]);
+        assert_eq!(code, Some(0), "{name}: {output}");
+        assert!(shows(&output, shown), "{name}: {output}");
+    }
+}

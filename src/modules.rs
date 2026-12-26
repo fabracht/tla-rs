@@ -1478,6 +1478,7 @@ pub fn link_nested_modules(mut spec: Spec, spec_path: &Path) -> Spec {
 /// Where a definition that a module gets from others is held, and the module that SANY
 /// says it is originally defined in: the one that writes it (`writer`), or the last to
 /// substitute something in it.
+#[derive(Clone)]
 struct HeldDefinition {
     holder: Arc<str>,
     origin: Arc<str>,
@@ -1491,6 +1492,8 @@ pub(crate) struct SpecModules {
     registry: ModuleRegistry,
     spec_path: PathBuf,
     modules: Vec<Arc<str>>,
+    /// What [`Self::imported_home`] found for a module and a name.
+    homes: BTreeMap<(Arc<str>, Arc<str>), Option<HeldDefinition>>,
 }
 
 impl SpecModules {
@@ -1511,6 +1514,7 @@ impl SpecModules {
             registry: ModuleRegistry::new(),
             spec_path: spec_path.to_path_buf(),
             modules: Vec::new(),
+            homes: BTreeMap::new(),
         }
     }
 
@@ -1632,6 +1636,10 @@ impl SpecModules {
         name: &str,
         visiting: &mut Vec<Arc<str>>,
     ) -> Option<HeldDefinition> {
+        let key = (module.clone(), Arc::from(name));
+        if let Some(known) = self.homes.get(&key) {
+            return known.clone();
+        }
         let shared = extends.iter().map(|module| (module, None));
         let instanced = instances
             .iter()
@@ -1681,6 +1689,7 @@ impl SpecModules {
                 _ => found,
             });
         }
+        self.homes.insert(key, home.clone());
         home
     }
 
@@ -3959,24 +3968,24 @@ pub fn resolve_instance_list(
                 }
                 None => (Vec::new(), Vec::new()),
             };
+            let written = match (registry.written(&inst.module_name), &inst.alias) {
+                (Some(written), Some(_)) if crate::ast::shows_written_definitions(&alias) => {
+                    Some(&written.let_instance)
+                }
+                (Some(written), Some(_)) => Some(&written.named_instance),
+                _ => None,
+            };
+            let mut definitions = module.definitions.clone();
+            definitions.extend(
+                written
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, definition)| (name.clone(), definition.clone())),
+            );
             if inst.params.is_empty() {
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &replaced_names(module));
                 substitutions.extend(renames);
-                let written = match (registry.written(&inst.module_name), &inst.alias) {
-                    (Some(written), Some(_)) if crate::ast::shows_written_definitions(&alias) => {
-                        Some(&written.let_instance)
-                    }
-                    (Some(written), Some(_)) => Some(&written.named_instance),
-                    _ => None,
-                };
-                let mut definitions = module.definitions.clone();
-                definitions.extend(
-                    written
-                        .into_iter()
-                        .flatten()
-                        .map(|(name, definition)| (name.clone(), definition.clone())),
-                );
                 let mut scoped = scope_definitions(
                     &alias,
                     &inst.module_name,
@@ -4015,7 +4024,7 @@ pub fn resolve_instance_list(
                 let mut module_defs: Definitions = scope_definitions(
                     &alias,
                     &inst.module_name,
-                    &module.definitions,
+                    &definitions,
                     &declared_names(module),
                     &hidden,
                 )
