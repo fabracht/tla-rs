@@ -109,3 +109,62 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
         }
     }
 }
+
+/// The inference engine finds the values that an operator of an instance gives a variable
+/// through its parameter: a primed variable that the operator equates or bounds (#771), or a
+/// variable that an operator argument primes (#617).
+#[test]
+fn an_instance_operator_assigns_through_its_parameter() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_parameters");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Assigns.tla"),
+        "---- MODULE Assigns ----\nEXTENDS Integers\nVARIABLE u\n\
+         Is(x) == x = u + 1\nIsOneOf(x) == x \\in {u, u + 1}\nCalls(x) == IsOneOf(x)\n\
+         Named(x) == LET y == x IN y = u + 1\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Applies.tla"),
+        "---- MODULE Applies ----\nEXTENDS Integers\nAp(F(_), x) == F(x)\n\
+         Set(x) == x' = 1\n====\n",
+    )
+    .unwrap();
+    for (name, step) in [
+        ("Equal", "I!Is(a')"),
+        ("Member", "I!IsOneOf(a')"),
+        ("Called", "I!Calls(a')"),
+        ("LetName", "I!Named(a')"),
+        ("Parameterized", "P(b)!Is(a')"),
+        ("ParameterizedCalled", "P(b)!Calls(a')"),
+        ("OperatorArgument", "LET w == a IN A!Ap(Set, w)"),
+        ("OperatorOfOperator", "LET w == a IN A!Ap(SetToo, w)"),
+        ("LambdaArgument", "LET w == a IN A!Ap(LAMBDA x : x' = 1, w)"),
+        ("InstanceArgument", "LET w == a IN A!Ap(A!Set, w)"),
+        ("Parameter", "Pass(Set, a)"),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b\n\
+             I == INSTANCE Assigns WITH u <- b\nP(k) == INSTANCE Assigns WITH u <- k\n\
+             A == INSTANCE Applies\nSet(x) == x' = 1\nSetToo(x) == Set(x)\n\
+             Pass(F(_), x) == LET w == x IN A!Ap(F, w)\n\
+             Init == a = 0 /\\ b = 0\nNext == b' = 1 - b /\\ (a' = 2 \\/ ({step}))\n\
+             NotOne == a # 1\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nINVARIANT NotOne\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(12), "{name} {engine}: {printed}");
+        }
+    }
+}

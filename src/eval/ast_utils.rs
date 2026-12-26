@@ -1029,6 +1029,37 @@ fn primes_any(
             )
         }
     };
+    let is_priming_operator = |arg: &Expr| {
+        let (key, (op_params, op_body)) = match arg {
+            Expr::Var(name) => match definition(defs, name).as_deref() {
+                Some(operator) => (name.clone(), operator.clone()),
+                None => return false,
+            },
+            Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
+                match instance_operator(instance, op) {
+                    Some(operator) => operator,
+                    None => return false,
+                }
+            }
+            Expr::Lambda(lambda_params, lambda_body) => {
+                return primes_any(
+                    lambda_body,
+                    lambda_params,
+                    defs,
+                    through_instances,
+                    followed,
+                );
+            }
+            _ => return false,
+        };
+        op_params.iter().any(|param| {
+            follow(
+                Followed::Parameter(key.clone(), param.clone()),
+                param,
+                &op_body,
+            )
+        })
+    };
     let primes = |e: &Expr| match e {
         Expr::Prime(name) => is_param(name),
         Expr::Unchanged(names) => names.iter().any(is_param),
@@ -1082,6 +1113,7 @@ fn primes_any(
                 || match instance_operator(instance, op) {
                     Some((key, (op_params, op_body))) if op_params.len() == args.len() => {
                         passes_to_reaching(&key, &op_params, &op_body, args)
+                            || (args.iter().any(mentions) && args.iter().any(is_priming_operator))
                     }
                     _ => false,
                 }

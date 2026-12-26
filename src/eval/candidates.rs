@@ -546,10 +546,21 @@ struct InstanceCall<'a> {
     body: &'a Arc<Expr>,
 }
 
+/// Whether one of `args` is a primed variable, or a part of one (`x'[i]`).
+fn passes_primed_variable<T: CandidateTarget>(
+    args: &[Expr],
+    defs: &Definitions,
+    target: &T,
+) -> bool {
+    args.iter()
+        .any(|arg| extract_indexed_prime(arg, defs, target).is_some())
+}
+
 /// The candidates of a call of an instance operator: `body` with `params` bound to
 /// the values of `args` (evaluated with the caller's definitions), or with `args`
-/// substituted when `body` primes a parameter or an argument is an operator the
-/// body applies (`I!Act(Step)`). `defs` holds the caller's
+/// substituted when `body` primes a parameter, an argument is a primed variable that `body`
+/// can assign (`I!Set(x')` with `Set(v) == v = 1`) or an argument is an operator the body
+/// applies (`I!Act(Step)`). `defs` holds the caller's
 /// definitions and those the body is read with.
 fn collect_in_call<T: CandidateTarget>(
     InstanceCall { params, args, body }: InstanceCall<'_>,
@@ -560,6 +571,7 @@ fn collect_in_call<T: CandidateTarget>(
     reached: bool,
 ) -> Result<()> {
     if super::ast_utils::instance_call_passes_operator(args, env, caller_defs)?
+        || passes_primed_variable(args, caller_defs, target)
         || super::ast_utils::operator_primes_parameter(params, body, defs)
     {
         let args = super::walk::arguments_of_call(params, body, args, env, (caller_defs, defs));
@@ -841,6 +853,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
                     });
                     if let Some((params, body, merged_defs)) = called
                         && (contains_prime_ref(&body, defs)
+                            || passes_primed_variable(args, defs, target)
                             || super::ast_utils::instance_call_passes_operator(args, env, defs)?)
                     {
                         collect_in_call(
