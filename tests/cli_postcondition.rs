@@ -287,6 +287,18 @@ fn a_sweep_fails_on_a_violation() {
 }
 
 #[test]
+fn a_sweep_counts_the_violations_it_continues_past() {
+    let directives = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nINVARIANT Small";
+    let arguments = ["--sweep", "Limit=4;5", "--continue"];
+    let run = check("sweep_continue", directives, &arguments);
+    assert_eq!(run.status, Some(1), "{}", run.stdout);
+    let named = run
+        .stdout
+        .matches("  Invariant Small is violated 2 time(s)\n");
+    assert_eq!(named.count(), 2, "{}", run.stdout);
+}
+
+#[test]
 fn a_sweep_fails_on_a_violated_refinement() {
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
         .args(["test_cases/postcondition/Refines.tla", "--sweep", "N=3;5"])

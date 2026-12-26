@@ -379,6 +379,264 @@ fn modules_that_share_another_keep_their_own_local_definitions() {
     assert_value("SharedRoot", declarations, value, &others, "", "4132112");
 }
 
+/// An `INSTANCE` without a `WITH` for a constant takes the definition of that name its
+/// module sees, `LOCAL` or through a `LOCAL INSTANCE`, whatever the root or a module
+/// extended with it names so (TLC: the values given).
+#[test]
+fn an_implicit_substitution_takes_the_local_definition_of_its_module() {
+    let instanced = [
+        ("ImplicitValue", "EXTENDS Naturals\nCONSTANT p\nz == p + 1"),
+        (
+            "ImplicitOperator",
+            "EXTENDS Naturals\nCONSTANT p(_)\nz == p(1) + 1",
+        ),
+        (
+            "ImplicitParameter",
+            "EXTENDS Naturals\nCONSTANTS p, k\nz == p + 1 + k",
+        ),
+        (
+            "ImplicitInfix",
+            "EXTENDS Naturals\nCONSTANT _##_\nz == 5 ## 2",
+        ),
+        ("ImplicitSource", "p == 3"),
+        (
+            "ImplicitInfixSource",
+            "LOCAL INSTANCE Naturals\na ## b == a * 10 + b",
+        ),
+        ("ImplicitConstant", "CONSTANT p\nSeen == p"),
+    ];
+    let value = "LOCAL p == 3";
+    let source = "LOCAL INSTANCE ImplicitSource";
+    let operator = "LOCAL p(a) == a + 2";
+    let infix = "LOCAL a ## b == a * 10 + b";
+    for (name, local, uses, expected) in [
+        ("Named", value, "I == INSTANCE ImplicitValue\nr == I!z", "4"),
+        (
+            "NamedLocal",
+            value,
+            "LOCAL I == INSTANCE ImplicitValue\nr == I!z",
+            "4",
+        ),
+        ("Unnamed", value, "INSTANCE ImplicitValue\nr == z", "4"),
+        (
+            "InLet",
+            value,
+            "r == LET I == INSTANCE ImplicitValue IN I!z",
+            "4",
+        ),
+        (
+            "Parameter",
+            value,
+            "I(k) == INSTANCE ImplicitParameter\nr == I(5)!z",
+            "9",
+        ),
+        (
+            "Operator",
+            operator,
+            "I == INSTANCE ImplicitOperator\nr == I!z",
+            "4",
+        ),
+        (
+            "Infix",
+            infix,
+            "I == INSTANCE ImplicitInfix\nr == I!z",
+            "52",
+        ),
+        (
+            "InfixUnnamed",
+            infix,
+            "INSTANCE ImplicitInfix\nr == z",
+            "52",
+        ),
+        (
+            "Source",
+            source,
+            "I == INSTANCE ImplicitValue\nr == I!z",
+            "4",
+        ),
+        (
+            "SourceUnnamed",
+            source,
+            "INSTANCE ImplicitValue\nr == z",
+            "4",
+        ),
+        (
+            "SourceInfix",
+            "LOCAL INSTANCE ImplicitInfixSource",
+            "INSTANCE ImplicitInfix\nr == z",
+            "52",
+        ),
+    ] {
+        let module = format!("EXTENDS Naturals\n{local}\n{uses}");
+        let others = [&instanced[..], &[("ImplicitModule", module.as_str())]].concat();
+        for (suffix, declarations, directive) in [
+            ("", "EXTENDS ImplicitModule", ""),
+            ("Defined", "EXTENDS ImplicitModule\np == 100", ""),
+            (
+                "Declared",
+                "EXTENDS ImplicitConstant, ImplicitModule",
+                "CONSTANT p = 50",
+            ),
+        ] {
+            let name = format!("Taking{name}{suffix}");
+            assert_value(&name, declarations, "r", &others, directive, expected);
+        }
+    }
+}
+
+/// A `WITH` of an `INSTANCE` without a name uses the `LOCAL` definitions of the module that
+/// writes it, and those it sees through an earlier `LOCAL INSTANCE`, whatever the root names
+/// so (TLC: the values given).
+#[test]
+fn a_with_of_an_unnamed_instance_uses_the_local_definitions_of_its_module() {
+    let value = "EXTENDS Naturals\nCONSTANT p\nz == p + 1";
+    let operator = "EXTENDS Naturals\nCONSTANT p(_)\nz == p(3)";
+    let infix = "EXTENDS Naturals\nCONSTANT _%%_\nz == 5 %% 2";
+    let source = "EXTENDS Naturals\nCONSTANT k\nwv == 9\na ## b == a * b";
+    let cases = [
+        (
+            "Function",
+            value,
+            "LOCAL q[a \\in 0..5] == a * 2",
+            "p <- q[5]",
+            11,
+        ),
+        ("Infix", value, "LOCAL a ## b == a * b", "p <- (5 ## 2)", 11),
+        ("Passed", operator, "LOCAL q(a) == a * 2", "p <- q", 6),
+        (
+            "PassedInfix",
+            infix,
+            "LOCAL a ## b == a * b",
+            "%% <- ##",
+            10,
+        ),
+        (
+            "Instance",
+            value,
+            "LOCAL J == INSTANCE W WITH k <- 0",
+            "p <- J!wv",
+            10,
+        ),
+        (
+            "Through",
+            value,
+            "LOCAL INSTANCE W WITH k <- 0",
+            "p <- (5 ## 2)",
+            11,
+        ),
+    ];
+    let shadow = "J == INSTANCE Other\nq[a \\in 0..5] == 70\na ## b == 80";
+    for (case, instanced, local, with, expected) in cases {
+        let module = format!("EXTENDS Naturals\n{local}\nINSTANCE Y WITH {with}\ng == z");
+        let modules = [
+            ("Y", instanced),
+            ("W", source),
+            ("Other", "wv == 60"),
+            ("A", &module),
+        ];
+        for (root, definitions) in [("Alone", ""), ("Shadowed", shadow)] {
+            assert_value(
+                &format!("With{case}{root}"),
+                &format!("EXTENDS Naturals, A\n{definitions}"),
+                "g",
+                &modules,
+                "",
+                &expected.to_string(),
+            );
+        }
+    }
+}
+
+/// A variable an instance leaves out is the `LOCAL` state function of its module, also
+/// under a prime, `ENABLED` and fairness (TLC: 4 states, no error).
+#[test]
+fn a_refinement_takes_a_local_definition_for_a_variable() {
+    let others = [
+        (
+            "RefinedAbstract",
+            "EXTENDS Naturals\nVARIABLE v\nInit == v = 0\nNext == v' = 1 - v\n\
+             Spec == Init /\\ [][Next]_v /\\ WF_v(Next)",
+        ),
+        (
+            "RefinedModule",
+            "EXTENDS Naturals\nVARIABLE x\nLOCAL v == x % 2\nAbs == INSTANCE RefinedAbstract\n\
+             Start == x = 0\nStep == x' = (x + 1) % 4\n\
+             Behavior == Start /\\ [][Step]_x /\\ WF_x(Step)\nRefined == Abs!Spec",
+        ),
+    ];
+    let cfg = "SPECIFICATION Behavior\nPROPERTY Refined\n";
+    for root in ["EXTENDS RefinedModule", "EXTENDS RefinedModule\nv == 0"] {
+        for engine in ["walker", "inference"] {
+            let (code, output) = run("Refining", engine, root, &others, cfg, &[]);
+            assert_eq!(code, Some(0), "{root} {engine}\n{output}");
+            assert!(output.contains("4"), "{root} {engine}\n{output}");
+        }
+    }
+}
+
+/// A `LOCAL` definition stays private when a `RECURSIVE` declares it, where SANY exports
+/// it (TLC: 24 for the use of `Fact` here).
+#[test]
+fn a_local_recursive_definition_is_private() {
+    let others = [(
+        "RecursiveModule",
+        "EXTENDS Naturals\nRECURSIVE Fact(_)\n\
+         LOCAL Fact(n) == IF n = 0 THEN 1 ELSE n * Fact(n - 1)\nSix == Fact(3)",
+    )];
+    let extends = "EXTENDS RecursiveModule";
+    assert_unknown("RecursiveHidden", extends, "Fact(4)", &others, "`Fact`");
+    let own = "EXTENDS RecursiveModule\nFact(n) == 7";
+    let value = "<<Six, Fact(4)>>";
+    assert_value("RecursiveOwn", own, value, &others, "", "<<6, 7>>");
+}
+
+/// A step through a `LOCAL` instance is named by the instance and its action, as through
+/// one that is not `LOCAL`, in the trace, in the exports and in a scenario.
+#[test]
+fn a_step_through_a_local_instance_is_named_as_written() {
+    let others = [
+        (
+            "ChannelModule",
+            "EXTENDS Naturals\nVARIABLE q\nSend == q < 5 /\\ q' = q + 1\n\
+             LOCAL Reset == q = 5 /\\ q' = 0\nStep == Send \\/ Reset",
+        ),
+        (
+            "ChannelUser",
+            "EXTENDS Naturals\nVARIABLE v\nLOCAL Ch == INSTANCE ChannelModule WITH q <- v\n\
+             LOCAL Of(q) == INSTANCE ChannelModule\nInit == v = 0\n\
+             Direct == Ch!Step \\/ (v = 9 /\\ v' = 1)\n\
+             Applied == Of(v)!Step \\/ (v = 9 /\\ v' = 1)\nLow == v < 5",
+        ),
+    ];
+    for (next, instance) in [("Direct", "Ch"), ("Applied", "Of")] {
+        let cfg = format!("INIT Init\nNEXT {next}\nINVARIANT Low\n");
+        let named = |arguments: &[&str]| {
+            let root = "EXTENDS ChannelUser";
+            let name = format!("Channel{next}");
+            run(&name, "walker", root, &others, &cfg, arguments)
+        };
+        for arguments in [
+            &[] as &[&str],
+            &["--json"],
+            &["--export-dot", "/dev/stdout", "--dot-mode", "full"],
+            &["--trace-json", "/dev/stdout"],
+        ] {
+            let (code, output) = named(arguments);
+            assert_eq!(code, Some(VIOLATED), "{next} {arguments:?}\n{output}");
+            let label = format!("{instance}.Send");
+            let shown = output.matches(&label).count();
+            assert!(shown >= 5, "{next} {arguments:?}\n{output}");
+            assert!(!output.contains('$'), "{next} {arguments:?}\n{output}");
+        }
+        let steps = format!("action: {instance}.Send\n").repeat(5);
+        let scenario = format!("{steps}action: {instance}.Reset");
+        let (code, output) = named(&["--scenario", &scenario]);
+        assert_eq!(code, Some(0), "{next}\n{output}");
+        let completed = "Scenario completed successfully";
+        assert!(output.contains(completed), "{next}\n{output}");
+    }
+}
+
 /// A step of a `LOCAL` action shows the action by the name its module writes, and an
 /// error does not suggest a hidden name.
 #[test]
