@@ -2583,9 +2583,10 @@ impl InstanceResolver {
                 self.defer(&inst.module_name);
                 continue;
             }
-            let earlier: Vec<(Arc<str>, Expr)> = scope_around(importer.scopes, &inst.module_name)
-                .into_iter()
-                .chain(importer.own.iter().cloned())
+            let local: Vec<(Arc<str>, Expr)> = importer
+                .own
+                .iter()
+                .cloned()
                 .chain(
                     imports
                         .links
@@ -2595,10 +2596,13 @@ impl InstanceResolver {
                         .flat_map(Link::renamings),
                 )
                 .collect();
-            let substitutions: Vec<(Arc<str>, Expr)> = inst
-                .substitutions
-                .iter()
-                .cloned()
+            let written = rename_substitutions(inst, &local);
+            let earlier: Vec<(Arc<str>, Expr)> = scope_around(importer.scopes, &inst.module_name)
+                .into_iter()
+                .chain(local)
+                .collect();
+            let substitutions: Vec<(Arc<str>, Expr)> = written
+                .into_iter()
                 .chain(self.implicit_imports(importer.name, inst, &earlier))
                 .collect();
             let Some(instance) = self.instantiate(
@@ -3239,7 +3243,7 @@ fn imported_definitions<'a>(
 ) -> Vec<(Arc<str>, Expr)> {
     links
         .filter(|link| imports.scoped.contains_key(&link.key) && !own.contains_key(&link.name))
-        .map(|link| (link.name.clone(), Expr::Var(link.key.clone())))
+        .flat_map(Link::renamings)
         .collect()
 }
 

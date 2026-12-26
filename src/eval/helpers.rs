@@ -851,6 +851,7 @@ pub(crate) fn in_set_symbolic(
             match val {
                 Value::Int(number) => Ok((lo..=hi).contains(number)),
                 Value::Model(_) => Ok(false),
+                _ if lo > hi => Ok(false),
                 _ => Err(not_in_interval(val, lo, hi)),
             }
         }

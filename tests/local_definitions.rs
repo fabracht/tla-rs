@@ -484,6 +484,78 @@ fn an_implicit_substitution_takes_the_local_definition_of_its_module() {
     }
 }
 
+/// The `WITH` of an `INSTANCE`, with a name or without, uses the `LOCAL` definitions of the module that
+/// writes it, and those it sees through an earlier `LOCAL INSTANCE`, whatever the root names
+/// so (TLC: the values given).
+#[test]
+fn a_with_uses_the_local_definitions_of_its_module() {
+    let value = "EXTENDS Naturals\nCONSTANT p\nz == p + 1";
+    let operator = "EXTENDS Naturals\nCONSTANT p(_)\nz == p(3)";
+    let infix = "EXTENDS Naturals\nCONSTANT _%%_\nz == 5 %% 2";
+    let source = "EXTENDS Naturals\nCONSTANT k\nwv == 9\na ## b == a * b";
+    let cases = [
+        (
+            "Function",
+            value,
+            "LOCAL q[a \\in 0..5] == a * 2",
+            "p <- q[5]",
+            11,
+        ),
+        ("Infix", value, "LOCAL a ## b == a * b", "p <- (5 ## 2)", 11),
+        ("Passed", operator, "LOCAL q(a) == a * 2", "p <- q", 6),
+        (
+            "PassedInfix",
+            infix,
+            "LOCAL a ## b == a * b",
+            "%% <- ##",
+            10,
+        ),
+        (
+            "Instance",
+            value,
+            "LOCAL J == INSTANCE W WITH k <- 0",
+            "p <- J!wv",
+            10,
+        ),
+        (
+            "Through",
+            value,
+            "LOCAL INSTANCE W WITH k <- 0",
+            "p <- (5 ## 2)",
+            11,
+        ),
+    ];
+    let shadow = "J == INSTANCE Other\nq[a \\in 0..5] == 70\na ## b == 80";
+    for (case, instanced, local, with, expected) in cases {
+        for (kind, definitions) in [
+            ("Unnamed", format!("INSTANCE Y WITH {with}\ng == z")),
+            ("Named", format!("I == INSTANCE Y WITH {with}\ng == I!z")),
+            (
+                "Let",
+                format!("g == LET I == INSTANCE Y WITH {with} IN I!z"),
+            ),
+        ] {
+            let module = format!("EXTENDS Naturals\n{local}\n{definitions}");
+            let modules = [
+                ("Y", instanced),
+                ("W", source),
+                ("Other", "wv == 60"),
+                ("A", &module),
+            ];
+            for (root, definitions) in [("Alone", ""), ("Shadowed", shadow)] {
+                assert_value(
+                    &format!("With{case}{kind}{root}"),
+                    &format!("EXTENDS Naturals, A\n{definitions}"),
+                    "g",
+                    &modules,
+                    "",
+                    &expected.to_string(),
+                );
+            }
+        }
+    }
+}
+
 /// A variable an instance leaves out is the `LOCAL` state function of its module, also
 /// under a prime, `ENABLED` and fairness (TLC: 4 states, no error).
 #[test]

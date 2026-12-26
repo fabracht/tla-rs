@@ -1965,9 +1965,10 @@ fn custom_op_value(
         }
         eval_call(body, params, &[left, right], env, defs, defs, false)
     } else {
+        let written = crate::substitution::name_without_forward(name);
         Err(EvalError::domain_error(format!(
             "undefined custom operator: {}",
-            crate::ast::infix_display(name)
+            crate::ast::infix_display(written.strip_prefix('\\').unwrap_or(written))
         )))
     }
 }

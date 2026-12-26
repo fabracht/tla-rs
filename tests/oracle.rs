@@ -637,6 +637,17 @@ fn test_should_pass_user_infix_ops() {
 }
 
 #[test]
+fn test_should_pass_recursive_infix() {
+    for name in ["recursive_infix", "recursive_infix_action"] {
+        let path = format!("test_cases/should_pass/{name}.tla");
+        match check_spec_file_allow_deadlock(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 4, "{name}"),
+            other => panic!("{name} should pass with 4 states, got: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn test_should_pass_symbol_infix_ops() {
     let path = Path::new("test_cases/should_pass/symbol_infix_ops.tla");
     match check_spec_file(path) {
@@ -11207,6 +11218,20 @@ fn test_should_violate_let_action_name() {
                 .collect();
             assert_eq!(actions, expected, "{name} inference={inference}");
         }
+    }
+}
+
+/// A `LET` definition without parameters that uses a later operator as an action fails
+/// (#705), and the error shows the operator as the module writes it.
+#[test]
+fn test_should_error_infix_used_before_its_definition() {
+    let path = Path::new("test_cases/should_error/infix_operator_steps/InfixForward.tla");
+    match check_spec_file(path) {
+        CheckResult::NextError(error, ..) => assert!(
+            error.to_string().ends_with("undefined custom operator: ++"),
+            "got: {error}"
+        ),
+        other => panic!("expected an error, got: {other:?}"),
     }
 }
 
