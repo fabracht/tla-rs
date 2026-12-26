@@ -47,6 +47,7 @@ CONSTANT c
 Upd(f, i, G(_)) == [f EXCEPT ![i] = G(@)]
 Both == [<<70>> EXCEPT ![1] = LET k == @ IN <<k, c>>][1]
 Given == c
+Always(e) == []e
 ====
 ";
 
@@ -249,12 +250,57 @@ fn a_junction_list_of_one_item_takes_a_boolean() {
         invariant("one_formula", "Inv == /\\ \\/ x = 0", HOLDS),
         property("one_boolean", "TRUE", "Inv == \\/ x", HOLDS),
         property(
+            "one_instance_box",
+            "0",
+            "M == INSTANCE Updates WITH c <- 1\nInv == \\/ M!Always(x # 0)",
+            VIOLATED,
+        ),
+        property(
             "one_boolean_false",
             "FALSE",
             "Inv == /\\ x",
             PROPERTY_VIOLATED,
         ),
     ]);
+}
+
+/// A step through a disjunction of one item, an operator of an instance, has the name of the
+/// definition that holds it (TLC: `<M!Stay ...>`).
+#[test]
+fn a_disjunction_of_one_instance_operator_keeps_the_action_name() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("reading_action_name");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Counter.tla"),
+        "---- MODULE Counter ----\nEXTENDS Integers\nVARIABLE x\nAdd(k) == x' = x + k\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Reading.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Inv\n",
+    )
+    .unwrap();
+    for (next, name) in [("M!Add(1)", "Next"), ("step:: M!Add(1)", "step")] {
+        let module = format!(
+            "---- MODULE Reading ----\nEXTENDS Integers\nVARIABLE x\n\
+             M == INSTANCE Counter\nInit == x = 0\nNext == \\/ {next}\nInv == x < 2\n====\n"
+        );
+        std::fs::write(dir.join("Reading.tla"), module).unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .arg("Reading.tla")
+                .env("TLA_ENGINE", engine)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(VIOLATED), "{engine}: {printed}");
+            assert!(
+                printed.contains(&format!("--[ {name} ]-->")),
+                "{engine}: {printed}"
+            );
+        }
+    }
 }
 
 /// A definition that the cfg names as a `PROPERTY` is not an invariant by its name (#672).
@@ -287,6 +333,18 @@ fn an_applied_function_can_follow_the_box() {
         property("box_record", "0", "Inv == [][a |-> x = 0].a", HOLDS),
         property("box_action", "0", "Inv == [][[a |-> x' = x].a]_x", HOLDS),
         property("box_no_subscript", "0", "Inv == [][x' = x]", NO_PARSE),
+        property(
+            "box_case",
+            "0",
+            "Inv == [][CASE x = 0 -> x' = 0 [] OTHER -> x' = 1]_x",
+            HOLDS,
+        ),
+        property(
+            "box_case_value",
+            "0",
+            "Inv == [][x' = CASE x = 0 -> 0 [] OTHER -> 1]_x",
+            HOLDS,
+        ),
     ]);
 }
 

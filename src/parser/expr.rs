@@ -204,8 +204,7 @@ impl Parser {
             items += 1;
         }
         if items == 1 && can_be_no_formula(&list) {
-            let neutral = Expr::Lit(Value::Bool(matches!(kind, Token::And | Token::Land)));
-            return Ok(combine(Box::new(list), Box::new(neutral)));
+            return Ok(checked_formula(list));
         }
         Ok(list)
     }
@@ -823,12 +822,11 @@ impl Parser {
     }
 
     /// Whether the `[` at the current token opens a function, a set of functions, a record or
-    /// an `EXCEPT` rather than the action of `[A]_v`.
+    /// an `EXCEPT` rather than the action of `[A]_v`. The `->` of a `CASE` opens none.
     fn at_function_or_record(&self) -> bool {
         self.closing_bracket(self.pos).is_some_and(|close| {
-            [Token::MapsTo, Token::RightArrow, Token::Except]
-                .into_iter()
-                .any(|token| self.has_top_level(token, self.pos + 1, close))
+            let has = |token| self.has_top_level(token, self.pos + 1, close);
+            has(Token::MapsTo) || has(Token::Except) || has(Token::RightArrow) && !has(Token::Case)
         })
     }
 
@@ -1124,6 +1122,16 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
     match label {
         Some(name) => Expr::LabeledAction(name, Box::new(expr)),
         None => expr,
+    }
+}
+
+/// `item` as a conjunct, which has to be a Boolean, below its labels, which name the step.
+fn checked_formula(item: Expr) -> Expr {
+    match item {
+        Expr::LabeledAction(label, body) => {
+            Expr::LabeledAction(label, Box::new(checked_formula(*body)))
+        }
+        _ => Expr::And(Box::new(item), Box::new(Expr::Lit(Value::Bool(true)))),
     }
 }
 

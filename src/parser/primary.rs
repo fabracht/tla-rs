@@ -18,7 +18,7 @@ pub(super) enum Binder {
 
 pub(super) fn extract_binder(expr: &Expr) -> Option<Binder> {
     match expr {
-        Expr::Var(name) => Some(Binder::Name(name.clone())),
+        Expr::Var(name) if !name.starts_with('@') => Some(Binder::Name(name.clone())),
         Expr::TupleLit(elems) => {
             let mut parts = Vec::with_capacity(elems.len());
             for e in elems {
