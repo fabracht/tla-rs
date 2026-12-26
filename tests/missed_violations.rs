@@ -61,6 +61,7 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
             "(c' = 0 - 1 \\/ Replaced(Next1)) /\\ c' >= 0",
         ),
         ("OperatorInValue", "c' = Added(Next1)"),
+        ("OperatorApplied", "Applied(LAMBDA z : z, c')"),
         ("Copy", "c' = a'"),
         ("Equation", "c' = a' + b'"),
         ("Reversed", "a' + b' = c'"),
@@ -83,13 +84,14 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
              Set(x, y) == x' = y\nAdd(x, y) == x + y\n\
              Is(x, y) == (x = 0 - 1 \\/ x = a' + y) /\\ x >= 0\n\
              Next1(k) == b' + k - 1\nReplaced(F(_)) == c' = a\n\
-             Replacement(F(_)) == c' = F(1) + a'\nAdded(F(_)) == F(1) + a'\nInit == a = 0 /\\ b = 0 /\\ c = 0\n\
+             Replacement(F(_)) == c' = F(1) + a'\nAdded(F(_)) == F(1) + a'\n\
+             Applied(F(_), x) == c' = a\nAppliedTo(F(_), x) == F(x) = a' + b'\nInit == a = 0 /\\ b = 0 /\\ c = 0\n\
              Next == a = 0 /\\ a' \\in 0..20 /\\ b' \\in 0..20 /\\ {step}\n====\n"
         );
         std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
         std::fs::write(
             dir.join(format!("{name}.cfg")),
-            "CONSTANT Replaced <- Replacement\nINIT Init\nNEXT Next\n",
+            "CONSTANTS Replaced <- Replacement Applied <- AppliedTo\nINIT Init\nNEXT Next\n",
         )
         .unwrap();
         for engine in ["walker", "inference"] {
