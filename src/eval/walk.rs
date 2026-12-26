@@ -241,15 +241,24 @@ struct Run<'r> {
     /// With `WalkCtx::partial_successors`, the indices of the variables each
     /// result left unassigned, in the order of `results`.
     unassigned: Vec<Vec<usize>>,
-    /// Asked of each successor with the variables it left unassigned; once it
-    /// answers true the walk stops, as TLC's search for an enabled step does.
+    /// Asked of each successor with the variables it left unassigned; it can end the
+    /// walk, as TLC's search for an enabled step does.
     stop_at: Option<&'r StopAt<'r>>,
     stopped: bool,
 }
 
-/// A test of a successor, given with the indices of the variables it left
-/// unassigned, that ends the walk when it holds.
-pub(crate) type StopAt<'a> = dyn Fn(&Transition, &[usize]) -> Result<bool> + 'a;
+/// What becomes of a successor that was just produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Observed {
+    Keep,
+    Drop,
+    /// It is kept, and the walk ends.
+    Stop,
+}
+
+/// Decides about a successor, given with the indices of the variables it left
+/// unassigned.
+pub(crate) type StopAt<'a> = dyn Fn(&Transition, &[usize]) -> Result<Observed> + 'a;
 
 /// Walk one action (a top-level disjunct, already labelled by the caller) and
 /// append every successor it produces, asking `stop_at` about each as it is
@@ -977,11 +986,17 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
     )))
 }
 
-/// Ask `Run::stop_at` about the successor just recorded.
+/// Ask `Run::stop_at` about the successor just recorded, and leave it out if told to.
 fn check_stop(unassigned: &[usize], run: &mut Run<'_>) -> Result<()> {
     if let (Some(stop_at), Some(transition)) = (run.stop_at, run.results.last()) {
         let transition = transition.clone();
-        run.stopped = stop_at(&transition, unassigned)?;
+        match stop_at(&transition, unassigned)? {
+            Observed::Keep => {}
+            Observed::Drop => {
+                run.results.pop();
+            }
+            Observed::Stop => run.stopped = true,
+        }
     }
     Ok(())
 }

@@ -76,6 +76,7 @@ pub use self::state::{
     generate_next_states, is_action_enabled, make_primed_names, next_states,
     next_states_with_guards, state_to_env,
 };
+pub(crate) use self::walk::Observed;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;

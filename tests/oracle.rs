@@ -3476,7 +3476,8 @@ fn test_liveness_under_a_view_stops_at_its_limits() {
 }
 
 /// The memory it takes counts the length of a string, the states outside a `CONSTRAINT`, the
-/// nodes of small records and sets, and the successors of one state while they are produced.
+/// nodes of small records and sets, and the successors of one state while they are produced,
+/// one of those that are equal.
 #[test]
 fn test_liveness_under_a_view_counts_what_it_holds() {
     for (name, init, step, constraint) in [
@@ -3493,6 +3494,13 @@ fn test_liveness_under_a_view_counts_what_it_holds() {
             "Register",
             "h = 0",
             "TLCSet(1, n) /\\ h' \\in 1..(3000 * n)",
+            "TRUE",
+        ),
+        (
+            "Shared",
+            "h = <<>>",
+            "h' = Append(h, [i \\in 1..3000 |-> i + n])\n   \
+             /\\ \\E Q \\in SUBSET (1..9) : x' = (x + 1) % 4",
             "TRUE",
         ),
     ] {

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
-use crate::ast::{State, Value};
+use crate::ast::{State, Transition, Value};
+use crate::eval::{Observed, Successors};
 use crate::export::EdgeList;
 
 /// How much a search may hold.
@@ -134,6 +135,51 @@ impl HeldStates {
     }
 }
 
+/// The successors of one state, as they are produced. One that equals an earlier one is
+/// dropped, so that the search holds each once.
+#[derive(Default)]
+pub(crate) struct Produced {
+    held: HeldStates,
+    distinct: HashSet<Transition>,
+    first_generated_at: Vec<usize>,
+    generated: usize,
+}
+
+impl Produced {
+    /// Whether to keep `transition`, or to stop since it exceeds `limits` together with
+    /// what the search holds.
+    pub(crate) fn observe(
+        &mut self,
+        transition: &Transition,
+        search: &HeldStates,
+        limits: &StateLimits,
+    ) -> Observed {
+        self.generated += 1;
+        if !self.distinct.insert(transition.clone()) {
+            return Observed::Drop;
+        }
+        self.first_generated_at.push(self.generated - 1);
+        self.held.add_state(&transition.state);
+        limits.reached.set(search.exceeded(self.held.bytes, limits));
+        match limits.reached.get() {
+            Some(_) => Observed::Stop,
+            None => Observed::Keep,
+        }
+    }
+
+    /// `successors` with the ones that were dropped counted.
+    pub(crate) fn count_dropped(self, successors: Successors) -> Successors {
+        if self.generated == 0 {
+            return successors;
+        }
+        Successors {
+            transitions: successors.transitions,
+            first_generated_at: self.first_generated_at,
+            generated: self.generated,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +212,40 @@ mod tests {
             one.bytes
         );
         assert!(ten.bytes > 10 * sequence, "{}", ten.bytes);
+    }
+
+    #[test]
+    fn equal_successors_are_kept_and_measured_once() {
+        let successor = |n: i64| Transition {
+            state: State {
+                values: vec![Value::Int(n), Value::tuple(vec![Value::Bool(true); 1000])],
+            },
+            action: None,
+        };
+        let sequence = 1000 * size_of::<Value>();
+        let limits = limits(10, 3 * sequence);
+        let search = HeldStates::default();
+        let mut produced = Produced::default();
+        let answers = [1, 1, 2, 1, 2, 3].map(|n| produced.observe(&successor(n), &search, &limits));
+        assert_eq!(
+            answers,
+            [
+                Observed::Keep,
+                Observed::Drop,
+                Observed::Keep,
+                Observed::Drop,
+                Observed::Drop,
+                Observed::Stop
+            ]
+        );
+        assert_eq!(limits.reached.get(), Some(ReachedLimit::Bytes));
+        let counted = produced.count_dropped(Successors {
+            transitions: [1, 2, 3].map(successor).to_vec(),
+            first_generated_at: vec![0, 1, 2],
+            generated: 3,
+        });
+        assert_eq!(counted.first_generated_at, [0, 2, 5]);
+        assert_eq!(counted.generated, 6);
     }
 
     #[test]
