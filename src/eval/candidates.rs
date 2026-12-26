@@ -215,29 +215,46 @@ pub(crate) fn infer_all_candidates(
     Ok(result)
 }
 
-/// The positions in `vars` of the variables whose next values decide a candidate of another:
-/// those read in the value, set or index that [`collect_candidates_impl`] evaluates for one, or
+/// How the candidates of the next values depend on each other. Variables are given by their
+/// position.
+#[derive(Default)]
+pub(crate) struct CandidateDependencies {
+    /// The variables whose next values decide a candidate of another.
+    pub(crate) read: BTreeSet<usize>,
+    /// The variables that `x' = y'` gives each other's candidates.
+    pub(crate) copied: BTreeSet<(usize, usize)>,
+}
+
+impl CandidateDependencies {
+    /// The variables whose candidates another's depend on.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = usize> + '_ {
+        let copied = self.copied.iter().flat_map(|&(left, right)| [left, right]);
+        self.read.iter().copied().chain(copied)
+    }
+}
+
+/// How candidates in `action` depend on the next values of `vars`: a variable is read in the value, set or index that [`collect_candidates_impl`] evaluates for one, or
 /// in the domain, argument or `LET` value it binds on the way. A conjunct that gives no
 /// candidate (`a' < b'`) adds none.
-pub(crate) fn variables_read_by_candidates(
+pub(crate) fn candidate_dependencies(
     action: &Expr,
     vars: &[Arc<str>],
     defs: &Definitions,
-) -> BTreeSet<usize> {
+) -> CandidateDependencies {
     let mut sources = CandidateSources {
         vars,
         defs,
-        read: BTreeSet::new(),
+        found: CandidateDependencies::default(),
         expanded: BTreeSet::new(),
     };
     sources.visit(action);
-    sources.read
+    sources.found
 }
 
 struct CandidateSources<'a> {
     vars: &'a [Arc<str>],
     defs: &'a Definitions,
-    read: BTreeSet<usize>,
+    found: CandidateDependencies,
     expanded: BTreeSet<Arc<str>>,
 }
 
@@ -296,6 +313,10 @@ impl CandidateSources<'_> {
     /// Adds what `source` reads if `assigned` can be a primed variable, or a part of one with
     /// the indices that say which.
     fn visit_assignment(&mut self, assigned: &Expr, source: &Expr) {
+        if let (Some(left), Some(right)) = (self.next_value(assigned), self.next_value(source)) {
+            self.found.copied.insert((left, right));
+            return;
+        }
         let mut indices = Vec::new();
         let mut base = assigned;
         loop {
@@ -315,10 +336,20 @@ impl CandidateSources<'_> {
         }
     }
 
+    /// The variable whose next value `expr` is.
+    fn next_value(&self, expr: &Expr) -> Option<usize> {
+        let Expr::Prime(name) = expr else {
+            return None;
+        };
+        self.vars.iter().position(|var| var == name)
+    }
+
     /// Adds the variables whose next values `source` reads, all of them when its text does not
-    /// show which.
+    /// show which. An operator given as an argument reads those of its body.
     fn add(&mut self, source: &Expr) {
-        if !contains_prime_ref(source, self.defs) {
+        let is_operator = matches!(source, Expr::Var(name)
+            if self.defs.get(name).is_some_and(|(params, _)| !params.is_empty()));
+        if !is_operator && !contains_prime_ref(source, self.defs) {
             return;
         }
         let primed: Option<BTreeSet<usize>> = super::ast_utils::names_read(source, self.defs)
@@ -330,8 +361,8 @@ impl CandidateSources<'_> {
                     .collect()
             });
         match primed {
-            Some(primed) if !primed.is_empty() => self.read.extend(primed),
-            _ => self.read.extend(0..self.vars.len()),
+            Some(primed) if is_operator || !primed.is_empty() => self.found.read.extend(primed),
+            _ => self.found.read.extend(0..self.vars.len()),
         }
     }
 }

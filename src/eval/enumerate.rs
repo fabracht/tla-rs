@@ -3,7 +3,7 @@ use super::ast_utils::{
     collect_conjuncts, collect_disjuncts_with_labels, contains_prime_ref, format_expr_brief,
     infer_action_name,
 };
-use super::candidates::{infer_all_candidates, variables_read_by_candidates};
+use super::candidates::{CandidateDependencies, candidate_dependencies, infer_all_candidates};
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
@@ -14,7 +14,6 @@ use super::helpers::{eval_bool, eval_set_within_bound};
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
 use indexmap::IndexSet;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
@@ -364,16 +363,16 @@ fn enumerate_next_with_refinement(
 
     let mut all_candidates = infer_all_candidates(next, env, ctx.vars, ctx.defs, true)?;
 
-    let read = variables_read_by_candidates(next, ctx.vars, ctx.defs);
-    if !read.is_empty() {
+    let dependencies = candidate_dependencies(next, ctx.vars, ctx.defs);
+    if !dependencies.read.is_empty() || !dependencies.copied.is_empty() {
         let mut iterations = 0;
         let mut changed = true;
         while changed && iterations < ctx.vars.len() {
             iterations += 1;
-            let refined = refined_candidates(next, env, ctx, &all_candidates, &read)?;
-            changed = read
-                .iter()
-                .any(|&variable| refined[variable].len() != all_candidates[variable].len());
+            let refined = refined_candidates(next, env, ctx, &all_candidates, &dependencies)?;
+            changed = dependencies
+                .variables()
+                .any(|variable| refined[variable].len() != all_candidates[variable].len());
             all_candidates = refined;
         }
     }
@@ -381,8 +380,7 @@ fn enumerate_next_with_refinement(
     enumerate_combinations(next, env, ctx, 0, &all_candidates, &action, results)
 }
 
-/// One refinement pass: the candidates inferred with the variables `read`, those that a
-/// candidate depends on, bound to each combination of their current candidates, joined with the
+/// One refinement pass: the candidates inferred with the variables that a candidate reads bound to each combination of their current candidates, joined with the
 /// current ones, so one that depends on another primed variable (`y' = 2 * x'` with
 /// `x' \in {1, 2}`) is found for every value that variable may take. Candidates
 /// only over-approximate; [`enumerate_combinations`] keeps the combinations that
@@ -392,9 +390,10 @@ fn refined_candidates(
     env: &mut Env,
     ctx: &EnumCtx<'_>,
     current: &[Vec<Value>],
-    read: &BTreeSet<usize>,
+    dependencies: &CandidateDependencies,
 ) -> Result<Vec<Vec<Value>>> {
-    let choices: Vec<(&Arc<str>, &[Value])> = read
+    let choices: Vec<(&Arc<str>, &[Value])> = dependencies
+        .read
         .iter()
         .map(|&variable| (&ctx.primed_vars[variable], current[variable].as_slice()))
         .collect();
@@ -402,7 +401,14 @@ fn refined_candidates(
         .iter()
         .map(|known| known.iter().cloned().collect())
         .collect();
-    infer_under_bindings(next, env, ctx, &choices, &mut refined)?;
+    if !choices.is_empty() {
+        infer_under_bindings(next, env, ctx, &choices, &mut refined)?;
+    }
+    for &(left, right) in &dependencies.copied {
+        let shared: IndexSet<Value> = refined[left].union(&refined[right]).cloned().collect();
+        refined[left].extend(shared.iter().cloned());
+        refined[right].extend(shared);
+    }
     for (primed, _) in choices {
         env.remove(primed);
     }

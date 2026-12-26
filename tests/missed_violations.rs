@@ -55,6 +55,13 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("dependent_values");
     std::fs::create_dir_all(&dir).unwrap();
     for (name, step) in [
+        ("Operator", "Replaced(Next1)"),
+        (
+            "OperatorOrValue",
+            "(c' = 0 - 1 \\/ Replaced(Next1)) /\\ c' >= 0",
+        ),
+        ("OperatorInValue", "c' = Added(Next1)"),
+        ("Copy", "c' = a'"),
         ("Equation", "c' = a' + b'"),
         ("Reversed", "a' + b' = c'"),
         ("Call", "Set(c, a' + b')"),
@@ -71,10 +78,17 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
     ] {
         let text = format!(
             "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b, c\n\
-             Set(x, y) == x' = y\nAdd(x, y) == x + y\nInit == a = 0 /\\ b = 0 /\\ c = 0\n\
+             Set(x, y) == x' = y\nAdd(x, y) == x + y\n\
+             Next1(k) == b' + k - 1\nReplaced(F(_)) == c' = a\n\
+             Replacement(F(_)) == c' = F(1) + a'\nAdded(F(_)) == F(1) + a'\nInit == a = 0 /\\ b = 0 /\\ c = 0\n\
              Next == a = 0 /\\ a' \\in 0..20 /\\ b' \\in 0..20 /\\ {step}\n====\n"
         );
         std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "CONSTANT Replaced <- Replacement\nINIT Init\nNEXT Next\n",
+        )
+        .unwrap();
         for engine in ["walker", "inference"] {
             let output = Command::new(env!("CARGO_BIN_EXE_tla"))
                 .env("TLA_ENGINE", engine)
