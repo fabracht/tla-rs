@@ -661,8 +661,10 @@ impl Parser {
         self.advance();
         let rhs = self.expect_ident()?;
         self.expect(Token::EqEq)?;
+        let declared = self.instances.len();
         let body = self.parse_definition_body(column)?;
         let params = vec![lhs, rhs];
+        self.bind_around(declared..self.instances.len(), &params);
         Ok(Definition::Infix {
             symbol,
             params,
@@ -772,8 +774,9 @@ impl Parser {
             let binders = self.parse_function_binders()?;
             self.expect(Token::RBracket)?;
             self.expect(Token::EqEq)?;
+            let declared = self.instances.len();
             let body = self.parse_definition_body(column)?;
-            let body = self.function_of(binders, body)?;
+            let body = self.function_of(binders, body, declared)?;
             return Ok(Definition::Function(body));
         }
         let params = if *self.peek() == Token::LParen {
@@ -787,7 +790,9 @@ impl Parser {
         self.expect(Token::EqEq)?;
         if *self.peek() == Token::Instance {
             self.advance();
+            let declared = self.instances.len();
             let inst = self.parse_instance(Some(name.clone()), params.unwrap_or_default())?;
+            self.bind_around(declared..self.instances.len(), &inst.params);
             return Ok(Definition::Instance(inst));
         }
         let infix_params = params
@@ -798,9 +803,12 @@ impl Parser {
             .collect();
         let enclosing = std::mem::replace(&mut self.infix_params, infix_params);
         let start = self.pos;
+        let declared = self.instances.len();
         let body = self.parse_definition_body(column);
         self.infix_params = enclosing;
         let body = body?;
+        let names = params.as_deref().unwrap_or_default();
+        self.bind_around(declared..self.instances.len(), names);
         self.definition_bodies.insert(
             name.clone(),
             DefinitionBody {

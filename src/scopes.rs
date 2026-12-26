@@ -671,11 +671,6 @@ pub(crate) fn own_instance_scopes(
         next: Cell::new(next),
         read: RefCell::default(),
     });
-    let used = used_instances(body, declared);
-    let bound = match declared.iter().all(|instance| is_used(instance, &used)) {
-        true => BTreeSet::new(),
-        false => names_bound_in(params, body),
-    };
     let (params, body) = owning(params, body, &[], &scopes);
     let mut instances = declared.to_vec();
     for instance in instances.iter_mut().rev() {
@@ -705,54 +700,8 @@ pub(crate) fn own_instance_scopes(
             *with = owning(&[], with, &renames, &scopes).1;
         }
         instance.substitutions.extend(implicit);
-        if !is_used(instance, &used) {
-            let given: Vec<(Arc<str>, Expr)> = bound
-                .iter()
-                .filter(|name| instance.substitutions.iter().all(|(to, _)| to != *name))
-                .map(|name| (name.clone(), Expr::Var(name.clone())))
-                .collect();
-            instance.substitutions.extend(given);
-        }
     }
     (params, body, instances, scopes.next.get())
-}
-
-/// The instances of `declared` that `body` uses, itself or in the `WITH` of another that it
-/// uses.
-fn used_instances(body: &Expr, declared: &[InstanceDecl]) -> BTreeSet<Arc<str>> {
-    let mut used = BTreeSet::new();
-    let mut pending: Vec<Arc<str>> = let_instances(body).into_iter().collect();
-    while let Some(alias) = pending.pop() {
-        let base = declared_instance(&alias);
-        let withs = declared
-            .iter()
-            .filter(|instance| instance.alias.as_deref() == Some(base))
-            .flat_map(|instance| &instance.substitutions);
-        let more: Vec<Arc<str>> = withs.flat_map(|(_, with)| let_instances(with)).collect();
-        if used.insert(Arc::from(base)) {
-            pending.extend(more);
-        }
-    }
-    used
-}
-
-/// Whether `instance` is one of `used`, or none that a `LET` declares.
-fn is_used(instance: &InstanceDecl, used: &BTreeSet<Arc<str>>) -> bool {
-    instance
-        .alias
-        .as_ref()
-        .is_none_or(|alias| !crate::ast::is_let_instance_alias(alias) || used.contains(alias))
-}
-
-/// The parameters of an operator and the names that its body binds. Where in the body the
-/// `LET` of an instance that nothing uses stands is not known, so any of them can be the one
-/// that such an instance leaves out.
-fn names_bound_in(params: &[Arc<str>], body: &Expr) -> BTreeSet<Arc<str>> {
-    let bound = RefCell::new(BTreeSet::new());
-    visit_binders(params, body, &|names, _| {
-        bound.borrow_mut().extend(names.iter().cloned());
-    });
-    bound.into_inner()
 }
 
 /// Calls `visit` with `expr` and each part of it, as written.

@@ -1287,6 +1287,7 @@ fn missing_substitutions(
             continue;
         };
         let written = module.written_names.targets.get(&inst.site);
+        let bound = module.written_names.bound.get(&inst.site);
         let mut targets: BTreeSet<&Arc<str>> = BTreeSet::new();
         for target in written.into_iter().flatten() {
             let shown = substituted_name(target);
@@ -1313,6 +1314,7 @@ fn missing_substitutions(
         for required in &mut required.names {
             let is_unseen = required.visible_from.is_none_or(|site| site >= inst.site)
                 && required.missing_at.is_none_or(|site| inst.site < site)
+                && !bound.is_some_and(|bound| bound.contains(&required.name))
                 && !is_given_to(&required.name, inst);
             if is_unseen {
                 required.missing_at = Some(inst.site);
@@ -2718,10 +2720,17 @@ fn early_use_in<'a>(
                 Some((NameUser { what, site }, used(assume, &[], site)?))
             });
     let in_instances = module.instances.iter().filter_map(|inst| {
+        let bound = module.written_names.bound.get(&inst.site);
+        let bound: Vec<Arc<str>> = inst
+            .params
+            .iter()
+            .chain(bound.into_iter().flatten())
+            .cloned()
+            .collect();
         let link = inst
             .substitutions
             .iter()
-            .find_map(|(_, expr)| used(expr, &inst.params, inst.site))?;
+            .find_map(|(_, expr)| used(expr, &bound, inst.site))?;
         let what = format!("an INSTANCE of {}", inst.module_name);
         Some((
             NameUser {

@@ -924,6 +924,9 @@ pub struct WrittenNames {
     /// The names to the left of `<-` in the `WITH` of the `INSTANCE` at each
     /// [`InstanceDecl::site`], in order.
     pub targets: BTreeMap<(usize, usize), Vec<Arc<str>>>,
+    /// The names that a parameter, a binder or a `LET` binds around the `INSTANCE` at
+    /// each [`InstanceDecl::site`].
+    pub bound: BTreeMap<(usize, usize), BTreeSet<Arc<str>>>,
 }
 
 /// Where a nested module is written, and what it sees there.

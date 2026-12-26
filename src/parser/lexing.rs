@@ -381,8 +381,8 @@ impl Parser {
     /// Skips a theorem or proof up to the next unit. An `ASSUME ... PROVE` in it is
     /// part of the proof, not a module `ASSUME`, and a definition in a `LET` it
     /// opened, after a proof step's `DEFINE` or right after a step label
-    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is a `CONSTANT` or `VARIABLE`
-    /// declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
+    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is an
+    /// `INSTANCE` there and a `CONSTANT` or `VARIABLE` declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
     pub(super) fn skip_to_next_definition(&mut self) {
         let mut open_lets = 0usize;
         let mut defining = false;
@@ -393,6 +393,7 @@ impl Parser {
                 .is_some_and(|label| self.is_step_label(label));
             let proof_local = ((open_lets > 0 || defining || after_step)
                 && matches!(self.peek(), Token::Ident(_)))
+                || (after_step && *self.peek() == Token::Instance)
                 || self.at_instance_body();
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
             if self.at_unit_start()

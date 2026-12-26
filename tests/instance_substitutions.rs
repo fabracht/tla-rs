@@ -248,6 +248,13 @@ fn a_visible_name_is_substituted_for_itself() {
             2,
         ),
         (
+            "proof_step",
+            "THEOREM L == ASSUME NEW c PROVE TRUE\n<1> INSTANCE Constant\n\
+             <1>1. INSTANCE Constant\n<1> QED\nJ == INSTANCE Constant WITH c <- 2",
+            "J!Val",
+            2,
+        ),
+        (
             "nested",
             "c == 8\n---- MODULE In ----\nINSTANCE Constant\nZ == Val\n====\nM == INSTANCE In",
             "M!Z",
@@ -320,6 +327,31 @@ fn an_unused_let_instance_takes_the_names_around_it() {
             "Op(c) == LET I == INSTANCE Constant J == INSTANCE Constant IN J!Val",
             "Op(5)",
         ),
+        (
+            "before_an_import",
+            "Op(c) == LET I == INSTANCE Constant IN 5\nINSTANCE Defines",
+            "Op(1)",
+        ),
+        (
+            "given_before_an_import",
+            "Op(c) == LET I == INSTANCE Constant WITH c <- c IN 5\nINSTANCE Defines",
+            "Op(1)",
+        ),
+        (
+            "in_a_with",
+            "M == INSTANCE Constant WITH c <- \\E c \\in {1} : LET I == INSTANCE Constant IN TRUE",
+            "IF M!Val THEN 5 ELSE 6",
+        ),
+        (
+            "in_a_with_of_parameters",
+            "M(c) == INSTANCE Constant WITH c <- LET I == INSTANCE Constant IN 5",
+            "M(1)!Val",
+        ),
+        (
+            "set",
+            "Op == {LET I == INSTANCE Constant IN c : c \\in {5}}",
+            "CHOOSE n \\in Op : TRUE",
+        ),
     ] {
         let (status, output) = run(&format!("unused_{name}"), definition, value);
         assert_eq!(status, Some(0), "{name}: {output}");
@@ -329,6 +361,18 @@ fn an_unused_let_instance_takes_the_names_around_it() {
         "unused_without",
         "Op(d) == LET I == INSTANCE Constant IN 5",
         "Op(1)",
+        "Substitution missing for symbol c",
+    );
+    assert_rejected(
+        "unused_before_the_name",
+        "Op == LET I == INSTANCE Constant c == 3 IN 5",
+        "Op",
+        "Substitution missing for symbol c",
+    );
+    assert_rejected(
+        "unused_elsewhere",
+        "Op == (LET I == INSTANCE Constant IN 1 = 1) \\/ (\\E c \\in {1} : TRUE)",
+        "Op",
         "Substitution missing for symbol c",
     );
 }
