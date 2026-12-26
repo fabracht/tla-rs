@@ -2218,6 +2218,12 @@ fn check_prepared(
                 let recorded = RefCell::new(BTreeMap::new());
                 let constraint_env = RefCell::new(&mut constraint_env);
                 let view = RefCell::new(view.as_mut());
+                let view_at_successor = |view: &mut StateView<'_>, successor: &State| {
+                    set_checker_level(depth as i64 + 1);
+                    let key = view.key(successor, &spec.vars, &defs);
+                    set_checker_level(depth as i64);
+                    key
+                };
                 let check_generated = |transition: &Transition| -> Result<bool, EvalError> {
                     let state = &transition.state;
                     let position = emitted.replace(emitted.get() + 1);
@@ -2262,7 +2268,7 @@ fn check_prepared(
                     if within {
                         let canonical = symmetry.canonicalize(state).into_owned();
                         let fresh = match view.borrow_mut().as_mut() {
-                            Some(view) => match view.key(&canonical, &spec.vars, &defs) {
+                            Some(view) => match view_at_successor(view, &canonical) {
                                 Ok(key) => {
                                     view_key = Some(key.clone());
                                     !view.seen.contains_key(&key)
@@ -2439,6 +2445,7 @@ fn check_prepared(
                             if let Some(trace) = &trace {
                                 trace.at_successor(false);
                             }
+                            set_checker_level(depth as i64);
                             let passes = passes_action_constraints(
                                 &config.action_constraints,
                                 &unjudged,
@@ -2472,14 +2479,17 @@ fn check_prepared(
             let inserted = if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
-                match insert_state(
+                set_checker_level(depth as i64 + 1);
+                let inserted = insert_state(
                     &mut states,
                     view.as_mut(),
                     canonical,
                     known_key,
                     &spec.vars,
                     &defs,
-                ) {
+                );
+                set_checker_level(depth as i64);
+                match inserted {
                     Ok(inserted) => Some(inserted),
                     Err(e) => {
                         let (trace, actions) = successor_trace(&states, &parent, &parent_action);
