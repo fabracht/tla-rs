@@ -2221,17 +2221,8 @@ fn collect_declarations(
     let written = (module.definitions.clone(), module.assumes.clone());
     let local_names = LocalNames::of(name, module);
     let operator_arities = local_names.keyed(module.operator_arities.clone());
-    let written_conjuncts = local_names.keyed(module.written_conjuncts.clone());
+    let written_conjuncts = module.written_conjuncts.clone();
     let constant_operators = module.constant_operators.clone();
-    let instances: Vec<InstanceDecl> = instances
-        .into_iter()
-        .map(|inst| InstanceDecl {
-            alias: inst
-                .alias
-                .map(|alias| LocalNames::key(&local_names.instances, &alias)),
-            ..inst
-        })
-        .collect();
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
@@ -2244,17 +2235,32 @@ fn collect_declarations(
     .difference(&infix_symbols)
     .cloned()
     .collect();
-    let (definitions, assumes) = match inherited.is_empty() {
-        true => written,
+    let (definitions, assumes, instances, written_conjuncts) = match inherited.is_empty() {
+        true => (written.0, written.1, instances, written_conjuncts),
         false => {
             let reparsed = resolver.registry.reparse_with_infix_symbols(
                 name,
                 &resolver.spec_path,
                 inherited,
             )?;
-            (reparsed.definitions.clone(), reparsed.assumes.clone())
+            (
+                reparsed.definitions.clone(),
+                reparsed.assumes.clone(),
+                reparsed.instances.clone(),
+                reparsed.written_conjuncts.clone(),
+            )
         }
     };
+    let written_conjuncts = local_names.keyed(written_conjuncts);
+    let instances: Vec<InstanceDecl> = instances
+        .into_iter()
+        .map(|inst| InstanceDecl {
+            alias: inst
+                .alias
+                .map(|alias| LocalNames::key(&local_names.instances, &alias)),
+            ..inst
+        })
+        .collect();
     let scope_vars: Vec<Arc<str>> = vars.iter().chain(&declarations.vars).cloned().collect();
     let declared = resolver.declared_with_extends(name, declared_names, &mut Vec::new());
     let own: Vec<(Arc<str>, Expr)> = local_names
@@ -2993,13 +2999,14 @@ impl InstanceResolver {
         .difference(&infix_symbols)
         .cloned()
         .collect();
-        let definitions = match inherited.is_empty() {
-            true => definitions,
-            false => self
-                .registry
-                .reparse_with_infix_symbols(name, &self.spec_path, inherited)?
-                .definitions
-                .clone(),
+        let (definitions, instances) = match inherited.is_empty() {
+            true => (definitions, instances),
+            false => {
+                let reparsed =
+                    self.registry
+                        .reparse_with_infix_symbols(name, &self.spec_path, inherited)?;
+                (reparsed.definitions.clone(), reparsed.instances.clone())
+            }
         };
         let declared = self.declared_with_extends(name, declared_names, &mut Vec::new());
         let replaced = self.declared_with_extends(name, replaced_names, &mut Vec::new());

@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 6] = [
+const INSTANCED: [(&str, &str); 9] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -10,6 +10,13 @@ const INSTANCED: [(&str, &str); 6] = [
     ("Given", "INSTANCE Constant WITH c <- 4\nW == Val"),
     ("Missing", "INSTANCE Constant\nW == Val"),
     ("Defines", "c == 6"),
+    ("Operator", "a \\oplus b == <<b, a>>"),
+    (
+        "UsesOperator",
+        "LOCAL INSTANCE Operator\nJ == INSTANCE Constant WITH c <- <<2>> \\oplus <<5>>\n\
+         Sum == J!Val",
+    ),
+    ("ExtendsUse", "EXTENDS UsesOperator"),
 ];
 
 /// The exit code and the output of `tla` for a module with `declarations` that prints
@@ -184,5 +191,24 @@ fn a_visible_name_is_substituted_for_itself() {
         assert_eq!(code, Some(0), "{name}: {output}");
         let expected = format!("<<\"shown\", {shown}>>");
         assert!(output.contains(&expected), "{name}: {output}");
+    }
+}
+
+/// The `WITH` of a named instance uses the infix operator its module imports when the symbol
+/// is also one of the `Bags` module, however that module is used (TLC: `<<<<5>>, <<2>>>>`).
+#[test]
+fn a_with_uses_the_operator_its_module_imports_for_a_built_in_symbol() {
+    for (name, declarations, value) in [
+        ("operator_unnamed", "INSTANCE UsesOperator", "Sum"),
+        ("operator_local", "LOCAL INSTANCE UsesOperator", "Sum"),
+        ("operator_named", "M == INSTANCE UsesOperator", "M!Sum"),
+        ("operator_extended", "INSTANCE ExtendsUse", "Sum"),
+    ] {
+        let (code, output) = run(name, declarations, value);
+        assert_eq!(code, Some(0), "{name}: {output}");
+        assert!(
+            output.contains("<<\"shown\", <<<<5>>, <<2>>>>>>"),
+            "{name}: {output}"
+        );
     }
 }
