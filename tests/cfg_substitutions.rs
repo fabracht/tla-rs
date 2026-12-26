@@ -99,3 +99,176 @@ fn a_constant_takes_a_built_in_set_or_another_constant() {
         assert!(shows(&output, shown), "{name}: {output}");
     }
 }
+
+const LEAF: &str = "EXTENDS Naturals\nBase == 1\nVal == Base + 10";
+const LEAF_WITH_CONSTANT: &str = "EXTENDS Naturals\nCONSTANT N\nBase == 1\nVal == Base + 10";
+
+/// What `tla` prints for `<<"shown", shown>>` in a root with `declarations` and the
+/// constant `N`, 2 in the cfg next to `directive`, among `modules` of `(name, text)`.
+fn assert_shown(
+    name: &str,
+    modules: &[(&str, &str)],
+    declarations: &str,
+    shown: &str,
+    directive: &str,
+    expected: &str,
+) {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cfg_{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = format!(
+        "EXTENDS Naturals, TLC\nCONSTANT N\nVARIABLE x\n{declarations}\nD == 9\nInit == x = 0\n\
+         Next == UNCHANGED x\nShown == PrintT(<<\"shown\", {shown}>>)"
+    );
+    for (module, text) in modules.iter().chain(&[("Root", root.as_str())]) {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    let cfg =
+        format!("CONSTANT N = 2\nCONSTANT {directive}\nINIT Init\nNEXT Next\nINVARIANT Shown\n");
+    std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
+    for engine in ["walker", "inference"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Root.tla")
+            .env("TLA_ENGINE", engine)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(shows(&text, expected), "{name} {engine}: {text}");
+    }
+}
+
+/// A module that is instanced and has constants of its own keeps its definition for its own
+/// uses, and the root sees the replacement (TLC: the values given) (#340).
+#[test]
+fn an_instanced_module_with_constants_keeps_its_definition() {
+    let leaf = [("Lib", LEAF_WITH_CONSTANT)];
+    for (name, instance) in [
+        ("implicit", "INSTANCE Lib"),
+        ("written", "INSTANCE Lib WITH N <- 5"),
+    ] {
+        for (kind, directive, base) in [
+            ("definition", "Base <- D", 9),
+            ("constant", "Base <- N", 2),
+            ("value", "Base = 8", 8),
+        ] {
+            let name = format!("keeps_{name}_{kind}");
+            let expected = format!("{base}, 11");
+            assert_shown(&name, &leaf, instance, "Base, Val", directive, &expected);
+        }
+    }
+}
+
+/// A module without constants shares its definition with the module that instances it, so
+/// both see the replacement, also a constant of the root and through a module between them
+/// (TLC: the values given) (#340).
+#[test]
+fn an_instanced_module_without_constants_shares_its_definition() {
+    let middle = "EXTENDS Naturals\nCONSTANT K\nINSTANCE Lib\nVal2 == Base + 20";
+    for (kind, directive, base) in [
+        ("definition", "Base <- D", 9),
+        ("constant", "Base <- N", 2),
+        ("value", "Base = 8", 8),
+    ] {
+        assert_shown(
+            &format!("shares_{kind}"),
+            &[("Lib", LEAF)],
+            "INSTANCE Lib",
+            "Base, Val",
+            directive,
+            &format!("{base}, {}", base + 10),
+        );
+        assert_shown(
+            &format!("shares_through_{kind}"),
+            &[("Lib", LEAF), ("Mid", middle)],
+            "INSTANCE Mid WITH K <- 7",
+            "Base, Val, Val2",
+            directive,
+            &format!("{base}, {}, {}", base + 10, base + 20),
+        );
+    }
+}
+
+/// A `LOCAL INSTANCE` makes definitions of its own: that of the root is replaced and the
+/// module keeps its own (TLC: 9, 11), and one in a module beside another that shares the
+/// definition with the root stays as written (TLC: 9, 90, 13) (#442).
+#[test]
+fn a_local_instance_has_definitions_of_its_own() {
+    let leaf = ("Lib", LEAF);
+    let local = "LOCAL INSTANCE Lib";
+    assert_shown("local", &[leaf], local, "Base, Val", "Base <- D", "9, 11");
+    assert_shown(
+        "local_value",
+        &[leaf],
+        local,
+        "Base, Val",
+        "Base = 8",
+        "8, 11",
+    );
+    let user = "EXTENDS Naturals\nLOCAL INSTANCE Lib\nOwn == Base * 10 + 3";
+    let holder = "EXTENDS Naturals\nINSTANCE Lib\nINSTANCE User\nShared == Base * 10";
+    assert_shown(
+        "local_beside",
+        &[leaf, ("User", user), ("Holder", holder)],
+        "INSTANCE Holder",
+        "Base, Shared, Own",
+        "Base <- D",
+        "9, 90, 13",
+    );
+}
+
+/// `I!Op` names the definition as written, and the uses inside the instance the replaced one
+/// when it is shared with the root (TLC: 9, 19, 1, 19), also with a parameter (#442).
+#[test]
+fn a_named_instance_shows_the_definition_as_written() {
+    for (name, declaration, instance) in [("named", "I", "I"), ("parameterized", "I(a)", "I(1)")] {
+        assert_shown(
+            name,
+            &[("Lib", LEAF)],
+            &format!("INSTANCE Lib\n{declaration} == INSTANCE Lib"),
+            &format!("Base, Val, {instance}!Base, {instance}!Val"),
+            "Base <- D",
+            "9, 19, 1, 19",
+        );
+    }
+}
+
+/// An `INSTANCE` that leaves out a constant uses the definition of that name where it is
+/// written, so a replacement that reaches the uses there reaches it, scoped to the module or
+/// not (TLC: 7 for each) (#729).
+#[test]
+fn an_implicit_substitution_takes_the_replacement() {
+    let net = ("Net", "CONSTANT c\nU == c");
+    let leaf = ("Leaf", "c == 3");
+    let holder = "EXTENDS Naturals\nCONSTANT k\nINSTANCE Leaf\nM == INSTANCE Net\nInner == M!U";
+    for (name, instance, shown) in [
+        ("unnamed", "INSTANCE Net", "c, U"),
+        ("alias", "K == INSTANCE Net", "c, K!U"),
+        ("let", "Z == LET K == INSTANCE Net IN K!U", "c, Z"),
+    ] {
+        for (kind, directive) in [("root", "c <- Seven"), ("scoped", "c <- [Root] Seven")] {
+            assert_shown(
+                &format!("implicit_{name}_{kind}"),
+                &[net],
+                &format!("c == 3\nSeven == 7\n{instance}"),
+                shown,
+                directive,
+                "7, 7",
+            );
+        }
+    }
+    for (kind, directive) in [
+        ("root", "c <- Seven"),
+        ("scoped", "c <- [Root] Seven"),
+        ("holder", "c <- [Holder] Seven"),
+    ] {
+        assert_shown(
+            &format!("implicit_inside_{kind}"),
+            &[net, leaf, ("Holder", holder)],
+            "INSTANCE Holder WITH k <- 5\nSeven == 7",
+            "c, Inner",
+            directive,
+            "7, 7",
+        );
+    }
+}

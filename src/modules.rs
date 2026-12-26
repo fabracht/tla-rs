@@ -907,7 +907,9 @@ impl ModuleRegistry {
             };
             if parser::replacement_in(replacements, name).is_some_and(|r| r.names_for_root) {
                 let seen = match parser::scoped_replacement_in(replacements, name) {
-                    Some(scoped) => Arc::new(replacement_call(&scoped.target, &params)),
+                    Some(scoped) => {
+                        Arc::new(crate::config::replacement_call(&scoped.target, &params))
+                    }
                     None => body.clone(),
                 };
                 definitions
@@ -994,7 +996,10 @@ fn let_instance_body(
     let beside_unscoped =
         parser::replacement_in(replacements, module).is_some_and(|found| found.names_for_root);
     match (params.is_empty(), literal_writer) {
-        (false, _) if beside_unscoped => Some(Arc::new(replacement_call(&scoped.target, params))),
+        (false, _) if beside_unscoped => Some(Arc::new(crate::config::replacement_call(
+            &scoped.target,
+            params,
+        ))),
         (false, _) => None,
         (true, None) => Some(written),
         (true, Some(writer)) => Some(
@@ -1319,7 +1324,12 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .cloned()
         .collect();
     let captured = captured_names(spec);
+    let root = source_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
     let importer = Importer {
+        name: root,
         instances: &spec.instances,
         vars: &scope_vars,
         captured: &captured,
@@ -1384,7 +1394,7 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .iter_mut()
         .filter(|inst| inst.alias.is_some())
     {
-        *inst = resolver.in_scope(inst, &imported, &[], &declarations.scopes);
+        *inst = resolver.in_scope(root, inst, &imported, &[], &declarations.scopes);
     }
     declarations.add(
         &spec.vars,
@@ -1447,27 +1457,14 @@ fn replace_held_copies(spec: &mut Spec, source_path: &Path) {
         return;
     };
     for (name, replacements) in &spec.operator_overrides {
-        let Some(replaced) = parser::replacement_in(replacements, module).filter(|replaced| {
-            replaced.home.as_deref() == Some(module)
-                || (replaced.home.is_some() && !replaced.names_for_root)
-        }) else {
+        let Some(replaced) = parser::replacement_in(replacements, module)
+            .filter(|replaced| replaced.home.is_some() && !replaced.names_for_root)
+        else {
             continue;
         };
         if let Some((params, body)) = spec.definitions.get_mut(name) {
-            *body = Arc::new(replacement_call(&replaced.target, params));
+            *body = Arc::new(crate::config::replacement_call(&replaced.target, params));
         }
-    }
-}
-
-/// The body of a definition with `params` that a cfg replacement by `target`
-/// gives it.
-fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
-    match params.is_empty() {
-        true => Expr::Var(target.clone()),
-        false => Expr::FnCall(
-            target.clone(),
-            params.iter().cloned().map(Expr::Var).collect(),
-        ),
     }
 }
 
@@ -1476,28 +1473,6 @@ fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
 pub fn link_nested_modules(mut spec: Spec, spec_path: &Path) -> Spec {
     ModuleRegistry::new().link(&mut spec, spec_path);
     spec
-}
-
-/// Whether a module `spec` extends, directly or through other extended modules,
-/// defines `name`: one that shares `spec`'s constants, unlike an instanced one.
-pub fn defined_through_extends(spec: &Spec, name: &str, spec_path: &Path) -> bool {
-    let mut registry = ModuleRegistry::new();
-    let mut pending: Vec<Arc<str>> = spec.extends.clone();
-    let mut seen: Vec<Arc<str>> = Vec::new();
-    while let Some(module) = pending.pop() {
-        if seen.contains(&module) || crate::stdlib::is_stdlib_module(&module) {
-            continue;
-        }
-        seen.push(module.clone());
-        let Ok(loaded) = registry.load(&module, spec_path) else {
-            continue;
-        };
-        if loaded.definitions.contains_key(name) && !loaded.defines_local(name) {
-            return true;
-        }
-        pending.extend(loaded.extends.iter().cloned());
-    }
-    false
 }
 
 /// Where a definition that a module gets from others is held, and the module that SANY
@@ -2266,6 +2241,7 @@ fn collect_declarations(
         .chain(resolver.link_paths(local_names.instances.iter(), &instances, |key| key.clone()))
         .collect();
     let importer = Importer {
+        name,
         instances: &instances,
         vars: &scope_vars,
         captured: &captured,
@@ -2299,6 +2275,7 @@ fn collect_declarations(
             .instances
             .retain(|earlier| earlier.alias != inst.alias);
         declarations.instances.push(resolver.in_scope(
+            name,
             inst,
             &imported,
             &hidden,
@@ -2536,6 +2513,7 @@ struct Imports {
 
 /// A module whose unnamed instances are imported.
 struct Importer<'a> {
+    name: &'a str,
     instances: &'a [InstanceDecl],
     /// Its variables, with those of the modules it extends.
     vars: &'a [Arc<str>],
@@ -2621,7 +2599,7 @@ impl InstanceResolver {
                 .substitutions
                 .iter()
                 .cloned()
-                .chain(self.implicit_imports(inst, &earlier))
+                .chain(self.implicit_imports(importer.name, inst, &earlier))
                 .collect();
             let Some(instance) = self.instantiate(
                 &inst.module_name,
@@ -2779,20 +2757,21 @@ impl InstanceResolver {
         path_renames(&paths, |head| keys.get(head).map(|key| alias_of(key)), &[])
     }
 
-    /// The named instance `inst` of a module whose definitions are merged into
+    /// The named instance `inst` of the module `writer`, whose definitions are merged into
     /// those of the root, with its `WITH` expressions referring to what the module
     /// imports by the keys in `imported`, and its implicit substitutions to what the
     /// module sees `LOCAL` by those in `local`, which the root does not see under the
     /// names the implicit substitution looks up.
     fn in_scope(
         &mut self,
+        writer: &str,
         inst: &InstanceDecl,
         imported: &[(Arc<str>, Expr)],
         local: &[(Arc<str>, Expr)],
         scopes: &Scopes,
     ) -> InstanceDecl {
         let around = scope_around(scopes, &inst.module_name);
-        let implicit = self.implicit_imports(inst, &[&around, local].concat());
+        let implicit = self.implicit_imports(writer, inst, &[&around, local].concat());
         InstanceDecl {
             substitutions: rename_substitutions(inst, imported)
                 .into_iter()
@@ -2802,20 +2781,39 @@ impl InstanceResolver {
         }
     }
 
-    /// The implicit substitutions of `inst`, declared where `imported` gives the
+    /// The names the cfg replaces for the uses in the module `writer`, with what takes
+    /// their place: an implicit substitution is such a use.
+    fn replaced_for(&self, writer: &str) -> Vec<(Arc<str>, Expr)> {
+        self.registry
+            .overrides
+            .iter()
+            .filter_map(|(name, replacements)| {
+                let replaced = parser::replacement_in(replacements, writer)?;
+                Some((name.clone(), Expr::Var(replaced.target.clone())))
+            })
+            .collect()
+    }
+
+    /// The implicit substitutions of `inst`, declared in `writer` where `imported` gives the
     /// definitions that unnamed instances bring in by their keys, for the names
     /// its module declares and its `WITH` leaves out.
     fn implicit_imports(
         &mut self,
+        writer: &str,
         inst: &InstanceDecl,
         imported: &[(Arc<str>, Expr)],
     ) -> Vec<(Arc<str>, Expr)> {
-        if imported.is_empty() || crate::stdlib::is_stdlib_module(&inst.module_name) {
+        let mut seen = self.replaced_for(writer);
+        let kept = imported
+            .iter()
+            .filter(|(name, _)| !seen.iter().any(|(replaced, _)| replaced == name));
+        seen.extend(kept.cloned().collect::<Vec<_>>());
+        if seen.is_empty() || crate::stdlib::is_stdlib_module(&inst.module_name) {
             return Vec::new();
         }
         let declared =
             self.declared_with_extends(&inst.module_name, replaced_names, &mut Vec::new());
-        declared_substitutions(imported, &declared)
+        declared_substitutions(&seen, &declared)
             .into_iter()
             .filter(|(name, _)| {
                 !inst.params.contains(name)
@@ -2937,6 +2935,7 @@ impl InstanceResolver {
             None => Vec::new(),
         };
         let importer = Importer {
+            name,
             instances: &instances,
             vars: &module_vars,
             captured: &captured,
@@ -3005,9 +3004,16 @@ impl InstanceResolver {
             .chain(in_scope.iter().flat_map(|link| link.renamings()))
             .chain(path_renamings.iter().cloned())
             .collect();
+        let implicit = self.replaced_for(name);
+        let is_replaced = |target: &Arc<str>| implicit.iter().any(|(name, _)| name == target);
+        let written = in_scope
+            .iter()
+            .flat_map(|link| link.renamings())
+            .filter(|(target, _)| !is_replaced(target));
         let inherited: Vec<(Arc<str>, Expr)> = declared_substitutions(substitutions, &replaced)
             .into_iter()
-            .chain(in_scope.iter().flat_map(|link| link.renamings()))
+            .chain(written)
+            .chain(implicit.iter().cloned())
             .collect();
         let nested_instances: Vec<InstanceDecl> = own_instances
             .iter()

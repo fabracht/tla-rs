@@ -6767,20 +6767,16 @@ fn test_should_pass_constant_override_target() {
     );
 }
 
-/// A constant cannot yet replace a definition that comes from an instanced
-/// module (#281): TLC leaves the override out of a module with its own constants
-/// (#340), which tla-rs does not model, so the substitution is an error rather
-/// than a wrong value.
+/// A constant that replaces a definition of an instanced module with constants of its
+/// own replaces the copy the root sees, and the uses inside the module keep the written
+/// body, as in TLC (#340): `Base <- N` with `N = 2` makes `Base` 2 and leaves `Val` 1.
 #[test]
-fn test_should_error_constant_override_of_instanced_definition() {
+fn test_should_pass_constant_override_of_instanced_definition() {
     let path = Path::new(
-        "test_cases/should_error/constant_override_instanced/constant_override_instanced.tla",
+        "test_cases/should_pass/constant_override_instanced/constant_override_instanced.tla",
     );
     let result = check_spec_file(path);
-    assert!(
-        matches!(&result, CheckResult::PrepareError(PrepareSpecError::ConstantSubstitution(message)) if message.contains("comes from an instanced module")),
-        "got: {result:?}"
-    );
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
 
 /// A constant replacing a definition takes the constant's value, so an instance

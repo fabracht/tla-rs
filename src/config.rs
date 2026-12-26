@@ -883,23 +883,7 @@ pub fn override_operators(
             {
                 0
             }
-            _ if spec.constants.contains(target) => {
-                if !root.definitions.contains_key(name)
-                    && crate::parser::builtin_arity(name).is_none()
-                    && match spec_path {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        Some(spec_path) => {
-                            !crate::modules::defined_through_extends(&root, name, spec_path)
-                        }
-                        _ => true,
-                    }
-                {
-                    return Err(format!(
-                        "substitution '{name} <- {target}': '{name}' comes from an instanced module, where a constant as the replacement is not supported yet (#340)"
-                    ));
-                }
-                0
-            }
+            _ if spec.constants.contains(target) => 0,
             _ => match cfg_definition(&spec.definitions, &spec.theorem_names, target) {
                 Some((params, _)) => params.len(),
                 None => {
@@ -972,6 +956,7 @@ pub fn override_operators(
         Some(spec_path) => crate::modules::merge_extended_declarations(&mut overridden, spec_path)?,
         _ => crate::scopes::separate_names(&mut overridden),
     }
+    show_replacements(&mut overridden);
     for (name, value) in valued {
         let literal = Arc::new(Expr::Lit(value));
         let params = match overridden.definitions.get_mut(&name) {
@@ -1006,6 +991,39 @@ pub fn override_operators(
             .insert(scoped.definition, (scoped.params, literal));
     }
     Ok(overridden)
+}
+
+/// The body of a definition with `params` that a cfg replacement by `target`
+/// gives it.
+pub(crate) fn replacement_call(target: &Arc<str>, params: &[Arc<str>]) -> Expr {
+    match params.is_empty() {
+        true => Expr::Var(target.clone()),
+        false => Expr::FnCall(
+            target.clone(),
+            params.iter().cloned().map(Expr::Var).collect(),
+        ),
+    }
+}
+
+/// Gives each definition the root sees that a cfg substitution without a module
+/// replaces the replacement as its body, so a directive that names it (`INIT
+/// Op`) means the replacement. The module that writes it keeps the body as
+/// written, for the instances of that module that TLC does not replace it in.
+fn show_replacements(overridden: &mut Spec) {
+    let shown: Vec<(Arc<str>, Arc<str>)> = overridden
+        .operator_overrides
+        .iter()
+        .filter_map(|(name, replacements)| {
+            let replaced = replacements.iter().find(|r| r.names_for_root)?;
+            Some((name.clone(), replaced.target.clone()))
+        })
+        .collect();
+    for (name, target) in shown {
+        if let Some((params, body)) = overridden.definitions.get_mut(&name) {
+            *body = Arc::new(replacement_call(&target, params));
+            overridden.written_conjuncts.remove(&name);
+        }
+    }
 }
 
 /// Points each of `overrides` whose uses are in a module that sees another
