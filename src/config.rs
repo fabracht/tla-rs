@@ -855,19 +855,20 @@ pub fn override_operators(
         )
         .cloned()
         .collect();
+    let is_given = |name: &Arc<str>| cli_constants.iter().any(|(given, _)| given == name);
     let mut valued: Vec<(Arc<str>, Value)> = assigned
         .iter()
         .filter(|(name, _)| {
             !spec.constants.contains(name)
                 && (cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
                     || crate::parser::builtin_arity(name).is_some())
-                && !cfg.substitutions.iter().any(|(other, _)| other == name)
+                && (is_given(name) || !cfg.substitutions.iter().any(|(other, _)| other == name))
         })
         .cloned()
         .collect();
     let replaced: Vec<(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
         .into_iter()
-        .filter(|(name, _)| !spec.constants.contains(name))
+        .filter(|(name, _)| !spec.constants.contains(name) && !is_given(name))
         .cloned()
         .chain(
             valued

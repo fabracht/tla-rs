@@ -556,6 +556,54 @@ fn a_nested_module_keeps_the_built_in_operators_it_does_not_share() {
     }
 }
 
+/// A nested module that extends the standard module has its operators from there, whatever the
+/// module around it holds, and a module whose first import of an operator is `LOCAL` gives it
+/// to no other (TLC: 1, 9).
+#[test]
+fn a_nested_module_shares_the_built_in_operators_it_extends() {
+    let nested = "LOCAL INSTANCE FiniteSets\n---- MODULE Inner ----\nEXTENDS FiniteSets\n\
+                  Size(S) == Cardinality(S)\n====\nI == INSTANCE Inner\nNine(S) == 9";
+    let modules = [
+        ("Public", "EXTENDS FiniteSets\nUnused == 1"),
+        ("Both", "LOCAL INSTANCE FiniteSets\nINSTANCE Public"),
+        ("User", "EXTENDS FiniteSets\nSize(S) == Cardinality(S)"),
+    ];
+    let first = "INSTANCE Both\nLOCAL INSTANCE FiniteSets\nI == INSTANCE User\nNine(S) == 9";
+    let shown = "I!Size({1}), Cardinality({1})";
+    for (kind, directive) in [
+        ("definition", "Cardinality <- Nine"),
+        ("value", "Cardinality = 9"),
+    ] {
+        for (name, declarations) in [("extends", nested), ("local_first", first)] {
+            let name = format!("nested_{name}_{kind}");
+            assert_shown(&name, &modules, declarations, shown, directive, "1, 9");
+        }
+    }
+}
+
+/// `Nat` of a module that only an instanced module imports is the set of the natural numbers,
+/// and a value the cfg gives it changes nothing (TLC: the same).
+#[test]
+fn an_instanced_module_imports_the_natural_numbers_itself() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_of_an_instance");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        ("User", "EXTENDS Naturals\nIsNatural(n) == n \\in Nat"),
+        (
+            "Root",
+            "EXTENDS TLC\nVARIABLE x\nI == INSTANCE User\nInit == x = 0\nNext == UNCHANGED x\n\
+             InvShown == PrintT(<<\"shown\", I!IsNatural(3)>>)",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    for arguments in [&[][..], &["-c", "Nat={7}"]] {
+        let output = tla_in(&dir, arguments);
+        assert!(shows(&output, "TRUE"), "{arguments:?}: {output}");
+    }
+}
+
 /// A value on the command line replaces a built-in operator as one in the cfg does, with a cfg
 /// and without one, and `--sweep` varies `Nat` and `Int` whatever the cfg gives them.
 #[test]
@@ -570,7 +618,7 @@ fn the_command_line_replaces_a_built_in_operator() {
     std::fs::write(
         dir.join("Root.tla"),
         "---- MODULE Root ----\nEXTENDS Naturals, FiniteSets, TLC, Own\nVARIABLE x\n\
-         Init == x = 0\nNext == UNCHANGED x\n\
+         Init == x = 0\nNext == UNCHANGED x\nFive(S) == 5\n\
          InvShown == PrintT(<<\"shown\", IsNatural, 3 \\in Nat, Cardinality({1}), BOOLEAN>>)\n====\n",
     )
     .unwrap();
@@ -606,6 +654,31 @@ fn the_command_line_replaces_a_built_in_operator() {
     let swept = tla_in(&dir, &["--config", "Given.cfg", "--sweep", "Nat={2};{3}"]);
     assert!(swept.to_lowercase().contains("false, 1, "), "{swept}");
     assert!(swept.to_lowercase().contains("true, 1, "), "{swept}");
+    let given = tla_in(&dir, &["-c", "Nat={2}", "--sweep", "Nat={2};{3}"]);
+    assert!(given.to_lowercase().contains("true, true, 1, "), "{given}");
+    let replaced = "CONSTANT Cardinality <- Five\nINIT Init\nNEXT Next\nINVARIANT InvShown\n";
+    std::fs::write(dir.join("Replaced.cfg"), replaced).unwrap();
+    let given = tla_in(&dir, &["--config", "Replaced.cfg", "-c", "Cardinality=9"]);
+    assert!(
+        shows(&given, &format!("TRUE, TRUE, 9, {boolean}")),
+        "{given}"
+    );
+    for (arguments, step, holds) in [
+        (vec!["-c", "Nat={7}"], "step: 3 \\in Nat", false),
+        (vec!["-c", "Nat={7}"], "step: 7 \\in Nat", true),
+        (
+            vec!["--config", "Replaced.cfg"],
+            "step: Cardinality({1}) = 5",
+            true,
+        ),
+    ] {
+        let explored = tla_in(&dir, &[&arguments[..], &["--scenario", step]].concat());
+        assert_eq!(
+            explored.contains("completed successfully"),
+            holds,
+            "{step}: {explored}"
+        );
+    }
     let refused = tla_in(&dir, &["--sweep", "Cardinality=1;2"]);
     assert!(
         refused.contains("'Cardinality' is an operator"),

@@ -17,7 +17,7 @@ use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_root};
-use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
+use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario_for};
 
 use super::SCHEMA_VERSION;
 use super::schema::{
@@ -291,7 +291,7 @@ fn replay_scenario_of_one_check(input: &ReplayScenarioInput) -> ReplayScenarioOu
         Err(failed) => return ReplayScenarioOutput::error(failed.error),
     };
 
-    let scenario = match parse_scenario(&input.scenario) {
+    let scenario = match parse_scenario_for(&input.scenario, &loaded.spec) {
         Ok(s) => s,
         Err(msg) => return ReplayScenarioOutput::error(StructuredError::parse(msg, None)),
     };

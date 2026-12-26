@@ -30,7 +30,7 @@ use tla_checker::export::DotMode;
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
 use tla_checker::parser::parse_root;
-use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario};
+use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario_for};
 
 fn is_likely_subcommand(arg: &str) -> bool {
     ["check", "run", "verify", "parse", "lint", "test"].contains(&arg.to_lowercase().as_str())
@@ -1017,6 +1017,11 @@ fn main() -> ExitCode {
         }
     });
 
+    if let Some((swept, _)) = &sweep
+        && is_replaced_set(&spec, swept)
+    {
+        constants.retain(|(name, _)| name != swept);
+    }
     let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
         let cfg_input = match fs::read_to_string(cfg_file) {
@@ -1218,7 +1223,7 @@ fn main() -> ExitCode {
         println!("Scenario exploration: {}", spec_path);
         println!();
 
-        let scenario = match parse_scenario(&scenario_text) {
+        let scenario = match parse_scenario_for(&scenario_text, &spec) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error parsing scenario: {}", e);

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::BufWriter;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -1221,6 +1221,11 @@ pub fn prepare_spec(
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    if let Some(spec_path) = spec_path {
+        load_sets_of_instances(spec, spec_path, &mut domains, &defs);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     if !spec.instances.is_empty()
         && let Some(spec_path) = spec_path
     {
@@ -1284,6 +1289,36 @@ pub fn prepare_spec(
     }
 
     Ok((domains, defs))
+}
+
+/// Puts `Nat` and `Int` in `domains` when only an instanced module of `spec` imports them.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_sets_of_instances(spec: &Spec, spec_path: &Path, domains: &mut Env, defs: &Definitions) {
+    let unbound: Vec<Arc<str>> = ["Nat", "Int"]
+        .into_iter()
+        .map(Arc::from)
+        .filter(|name| {
+            !domains.contains_key(name)
+                && !defs.contains_key(name)
+                && !spec.constants.contains(name)
+                && !spec.vars.contains(name)
+        })
+        .collect();
+    if spec.instances.is_empty() || unbound.is_empty() {
+        return;
+    }
+    let modules = crate::modules::SpecModules::new(spec, spec_path);
+    let mut imported = Env::new();
+    for module in ["Naturals", "Integers"] {
+        if modules.contains(module) {
+            stdlib::load_module(module, &mut imported);
+        }
+    }
+    for (name, value) in imported {
+        if unbound.contains(&name) {
+            domains.insert(name, value);
+        }
+    }
 }
 
 /// Whether some liveness property is checked. Without one, the fairness and the other

@@ -1810,6 +1810,8 @@ struct HeldDefinition {
     holder: Arc<str>,
     origin: Arc<str>,
     writer: Arc<str>,
+    /// Whether it comes by a `LOCAL INSTANCE`, so no module importing the holder gets it.
+    is_local: bool,
 }
 
 impl HeldDefinition {
@@ -1990,6 +1992,7 @@ impl SpecModules {
                 holder: module.clone(),
                 origin: module.clone(),
                 writer: module.clone(),
+                is_local: false,
             };
             let found = if crate::stdlib::is_stdlib_module(imported) {
                 crate::stdlib::definition_seen_through(imported, name)
@@ -2002,14 +2005,15 @@ impl SpecModules {
                 let Some(loaded) = self.load(imported) else {
                     continue;
                 };
-                let (extends, instances) = (loaded.extends.clone(), public_instances(loaded));
+                let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
                 let key = (imported.clone(), Arc::from(name));
                 match self.homes.get(&key) {
                     Some(known) => known.clone(),
                     None => {
                         visiting.push(imported.clone());
-                        let found =
-                            self.imported_home(imported, &extends, &instances, name, visiting);
+                        let found = self
+                            .imported_home(imported, &extends, &instances, name, visiting)
+                            .filter(|found| !found.is_local);
                         visiting.pop();
                         self.homes.insert(key, found.clone());
                         found
@@ -2031,10 +2035,12 @@ impl SpecModules {
                 (true, _) => HeldDefinition {
                     holder: module.clone(),
                     origin: module.clone(),
+                    is_local: instance == Some(true),
                     ..found
                 },
                 (false, Some(true)) => HeldDefinition {
                     holder: module.clone(),
+                    is_local: true,
                     ..found
                 },
                 _ => found,
@@ -2076,20 +2082,25 @@ impl SpecModules {
 
     /// The nested modules, outer ones first, that see the built-in operator `name` in a
     /// module around them, by an import written before them. As in SANY, such a module keeps
-    /// that definition, whatever it imports itself.
+    /// that definition also when it instances another, but not when it extends one.
     pub(crate) fn seeing_around(&mut self, name: &str) -> Vec<Arc<str>> {
         let modules = self.modules.clone();
         let mut seeing: Vec<Arc<str>> = modules
             .into_iter()
             .filter(|module| {
-                let Some(scope) = self.load(module).and_then(|loaded| loaded.nested.as_ref())
-                else {
+                let Some((extended, extends, instances)) = self.load(module).and_then(|loaded| {
+                    let scope = loaded.nested.as_ref()?;
+                    let (extends, instances) = (scope.extends.clone(), scope.instances.clone());
+                    Some((loaded.extends.clone(), extends, instances))
+                }) else {
                     return false;
                 };
-                let (extends, instances) = (scope.extends.clone(), scope.instances.clone());
-                let visiting = &mut vec![module.clone()];
-                self.imported_home(module, &extends, &instances, name, visiting)
-                    .is_some()
+                let mut imports = |extends: &[Arc<str>], instances: &[InstanceDecl]| {
+                    let visiting = &mut vec![module.clone()];
+                    self.imported_home(module, extends, instances, name, visiting)
+                        .is_some()
+                };
+                !imports(&extended, &[]) && imports(&extends, &instances)
             })
             .collect();
         seeing.sort_by_key(|module| module.matches('!').count());
