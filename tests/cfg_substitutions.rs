@@ -335,6 +335,51 @@ fn a_scoped_value_shows_through_a_parameterized_instance() {
     }
 }
 
+/// What `I!Op` shows of a replaced `Op` can use a definition, a recursive operator or an
+/// instance of a module that only the module of `Op` imports (TLC: the same values).
+#[test]
+fn a_written_definition_uses_what_its_module_imports() {
+    let adds = "EXTENDS Integers\nF(a) == a + 1";
+    let recursive =
+        "EXTENDS Integers\nCONSTANT k\nRECURSIVE F(_)\nF(a) == IF a = 0 THEN k ELSE F(a - 1) + 1";
+    for (name, leaf, middle, holder, used) in [
+        (
+            "extended",
+            adds,
+            "EXTENDS Leaf\nG == F(1)",
+            "INSTANCE Middle",
+            "G",
+        ),
+        (
+            "instanced",
+            adds,
+            "J == INSTANCE Leaf\nG == J!F(1)",
+            "INSTANCE Middle",
+            "G",
+        ),
+        (
+            "recursive",
+            recursive,
+            "INSTANCE Leaf WITH k <- 1\nG == F(1)",
+            "INSTANCE Middle",
+            "G",
+        ),
+    ] {
+        for (kind, declaration, instance) in
+            [("named", "I", "I"), ("parameterized", "I(p)", "I(1)")]
+        {
+            assert_shown(
+                &format!("imported_{name}_{kind}"),
+                &[("Leaf", leaf), ("Middle", middle), ("Holder", holder)],
+                &format!("INSTANCE Holder\n{declaration} == INSTANCE Holder\nE == 77"),
+                &format!("{used}, {instance}!{used}"),
+                "G <- E",
+                "77, 2",
+            );
+        }
+    }
+}
+
 /// A constant that a sweep varies is not replaced by the cfg either, so it makes no chain.
 #[test]
 fn a_swept_constant_ends_a_chain() {

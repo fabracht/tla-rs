@@ -227,6 +227,30 @@ impl ScopeNames {
 }
 
 /// Whether one of `instances` is named `name`.
+/// The names of the definitions and instances that `expr` may use.
+fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
+    let names = RefCell::new(BTreeSet::new());
+    crate::eval::visit_subexpressions(expr, &|part| {
+        match part {
+            Expr::Var(name)
+            | Expr::Prime(name)
+            | Expr::FnCall(name, _)
+            | Expr::CustomOp(name, ..) => {
+                names.borrow_mut().insert(name.clone());
+            }
+            Expr::Unchanged(used) => names.borrow_mut().extend(used.iter().cloned()),
+            Expr::QualifiedCall(instance, ..) => {
+                if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
+                    names.borrow_mut().insert(alias.clone());
+                }
+            }
+            _ => {}
+        }
+        false
+    });
+    names.into_inner()
+}
+
 fn declares_instance(instances: &[InstanceDecl], name: &Arc<str>) -> bool {
     instances
         .iter()
@@ -901,7 +925,8 @@ impl ModuleRegistry {
         crate::scopes::separate_names(&mut written);
         let mut modules = SpecModules::unlisted(base_path);
         let mut definitions = WrittenDefinitions::default();
-        for (defined, (params, body)) in written.definitions {
+        for (defined, (params, body)) in &written.definitions {
+            let (defined, params, body) = (defined.clone(), params.clone(), body.clone());
             let Some(replacements) = self.overrides.get(&defined) else {
                 continue;
             };
@@ -921,8 +946,43 @@ impl ModuleRegistry {
                 definitions.let_instance.insert(defined, (params, seen));
             }
         }
+        self.add_private_parts(name, &definitions, &written);
         self.written.insert(name.into(), definitions);
         Ok(())
+    }
+
+    /// Adds to the loaded module `name` what its `definitions` as written, read again as
+    /// `written`, use of the modules it imports: definitions and instances whose keys are of
+    /// that reading.
+    fn add_private_parts(&mut self, name: &str, definitions: &WrittenDefinitions, written: &Spec) {
+        let Some(module) = self.modules.get_mut(name) else {
+            return;
+        };
+        let seen = definitions
+            .let_instance
+            .values()
+            .chain(definitions.named_instance.values());
+        let mut pending: Vec<Arc<str>> = seen.flat_map(|(_, body)| used_names(body)).collect();
+        while let Some(used) = pending.pop() {
+            if let Some((params, body)) = written.definitions.get(&used)
+                && !module.definitions.contains_key(&used)
+            {
+                pending.extend(used_names(body));
+                module
+                    .definitions
+                    .insert(used.clone(), (params.clone(), body.clone()));
+            }
+            if !declares_instance(&module.instances, &used)
+                && let Some(instance) = written
+                    .instances
+                    .iter()
+                    .find(|instance| instance.alias.as_ref() == Some(&used))
+            {
+                let withs = instance.substitutions.iter();
+                pending.extend(withs.flat_map(|(_, with)| used_names(with)));
+                module.instances.push(instance.clone());
+            }
+        }
     }
 
     /// The definitions of the module `name`, completed by
