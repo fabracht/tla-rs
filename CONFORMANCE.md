@@ -182,6 +182,11 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   `[x |-> 1]`. TLC refuses a count below 1, and does not with a copy of the definition. A
   count that is not an integer is not covered: adding it has no specified value, so it is an
   error in both.
+- "EXCEPT with a model value on an interval": TLC takes a model value to be different from
+  every number (page 231), so it is outside the domain `0..2`, and
+  `[f EXCEPT ![m] = 1]` is `f` (page 302). TLC gives `f` when the domain is written
+  `{0, 1, 2}` and reports an error when it is written `0..2`, although it finds the two
+  functions equal, so a run can depend on which of them it stored first.
 - "literal body of an operator argument": `BagOfAll(LAMBDA x : 2, EmptyBag)` is `EmptyBag`
   by the module's definition. TLC hands an operator whose body is a numeral or a string to
   its Java code as a value, and then reports that it is not an operator; `LAMBDA x : 1 + 1`
@@ -296,6 +301,14 @@ Seven kept differences have no corpus case:
   modules `Json` and `Bitwise` write such definitions, and no spec of the TLA+ Examples uses
   one of them outside its module. Test: `a_local_recursive_definition_is_private` in
   `tests/local_definitions.rs`.
+- `@` is the old value of the `EXCEPT` it is written in: in `[f EXCEPT ![c] = e]` the
+  expression `e` can contain `@`, where it means `f[c]` (page 49), and SANY ties each `@`
+  to that `EXCEPT`. TLC takes the innermost `EXCEPT` it is evaluating instead when the `@`
+  is in a `LET` operator with parameters or a `LAMBDA`:
+  `[<<5>> EXCEPT ![1] = LET h(e) == @ + e IN [<<70>> EXCEPT ![1] = h(1)][1]]` is `<<71>>` in
+  TLC and `<<6>>` in tla-rs. With the function `h[e \in 1..2] == @ + e` in place of the
+  operator, TLC gives `<<6>>` too. Test:
+  `an_old_value_belongs_to_the_update_it_is_written_in` in `tests/readings.rs` (#682).
 
 ## Adding a corpus
 

@@ -196,10 +196,16 @@ impl Parser {
         let column = self.current_column();
         self.advance();
         let mut list = self.parse_bullet_item(column)?;
+        let mut items = 1;
         while *self.peek() == kind && self.current_column() == column {
             self.advance();
             let item = self.parse_bullet_item(column)?;
             list = combine(Box::new(list), Box::new(item));
+            items += 1;
+        }
+        if items == 1 && can_be_no_formula(&list) {
+            let neutral = Expr::Lit(Value::Bool(matches!(kind, Token::And | Token::Land)));
+            return Ok(combine(Box::new(list), Box::new(neutral)));
         }
         Ok(list)
     }
@@ -793,7 +799,7 @@ impl Parser {
             }
             Token::Always => {
                 self.advance_operator(Fixity::Prefix)?;
-                if *self.peek() == Token::LBracket {
+                if *self.peek() == Token::LBracket && !self.at_function_or_record() {
                     self.advance();
                     let action = self.parse_expr()?;
                     self.expect(Token::RBracket)?;
@@ -814,6 +820,16 @@ impl Parser {
             }
             _ => self.parse_postfix(),
         }
+    }
+
+    /// Whether the `[` at the current token opens a function, a set of functions, a record or
+    /// an `EXCEPT` rather than the action of `[A]_v`.
+    fn at_function_or_record(&self) -> bool {
+        self.closing_bracket(self.pos).is_some_and(|close| {
+            [Token::MapsTo, Token::RightArrow, Token::Except]
+                .into_iter()
+                .any(|token| self.has_top_level(token, self.pos + 1, close))
+        })
     }
 
     fn parse_parenthesized_box_action(&mut self) -> Option<Expr> {
@@ -1108,5 +1124,40 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
     match label {
         Some(name) => Expr::LabeledAction(name, Box::new(expr)),
         None => expr,
+    }
+}
+
+/// Whether `item`, the only one of a junction list, can have a value that is neither TRUE
+/// nor FALSE: the list is then an error, as one of two items is.
+fn can_be_no_formula(item: &Expr) -> bool {
+    match item {
+        Expr::Lit(value) => !matches!(value, Value::Bool(_)),
+        Expr::Var(_)
+        | Expr::OldValue
+        | Expr::FnApp(..)
+        | Expr::RecordAccess(..)
+        | Expr::Add(..)
+        | Expr::Sub(..)
+        | Expr::Mul(..)
+        | Expr::Div(..)
+        | Expr::Mod(..)
+        | Expr::Exp(..)
+        | Expr::Neg(..)
+        | Expr::SetEnum(..)
+        | Expr::SetRange(..)
+        | Expr::SetFilter(..)
+        | Expr::SetMap(..)
+        | Expr::Union(..)
+        | Expr::Intersect(..)
+        | Expr::SetMinus(..)
+        | Expr::Powerset(..)
+        | Expr::BigUnion(..)
+        | Expr::Cardinality(..)
+        | Expr::Domain(..)
+        | Expr::FnDef(..)
+        | Expr::Except(..)
+        | Expr::TupleLit(..)
+        | Expr::RecordLit(..) => true,
+        _ => false,
     }
 }

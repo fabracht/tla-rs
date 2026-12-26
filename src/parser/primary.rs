@@ -247,7 +247,7 @@ impl Parser {
             }
             Token::At => {
                 self.advance();
-                Ok(Expr::OldValue)
+                Ok(self.old_value())
             }
             Token::Ident(name) if name.starts_with("WF_") || name.starts_with("SF_") => {
                 let weak = name.starts_with("WF_");
@@ -615,6 +615,7 @@ impl Parser {
             return Ok(Expr::SetEnum(vec![]));
         }
 
+        let starts_with_binder = matches!(self.peek(), Token::Ident(_) | Token::LAngle);
         let first = self.parse_expr()?;
 
         match self.peek() {
@@ -637,7 +638,8 @@ impl Parser {
                 self.advance();
                 let after_colon_span = self.current_span();
                 let after_colon = self.parse_expr()?;
-                if let Expr::In(var_expr, domain) = &first
+                if starts_with_binder
+                    && let Expr::In(var_expr, domain) = &first
                     && let Some(binder) = extract_binder(var_expr)
                 {
                     self.expect(Token::RBrace)?;
@@ -1154,7 +1156,7 @@ impl Parser {
             params.push(self.expect_ident()?);
         }
         self.expect(Token::Colon)?;
-        let body = self.parse_expr()?;
+        let body = self.within_definition(Self::parse_expr)?;
         let (params, body) = self.own_scopes(params, body, declared);
         Ok(Expr::Lambda(params, Box::new(body)))
     }
@@ -1385,7 +1387,7 @@ impl Parser {
                 self.advance();
                 let rhs = self.expect_ident()?;
                 self.expect(Token::EqEq)?;
-                let body = self.parse_expr()?;
+                let body = self.within_definition(Self::parse_expr)?;
                 let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
                 bindings.push((
                     key,
@@ -1395,10 +1397,10 @@ impl Parser {
                 self.user_infix_ops.insert(symbol);
             } else if *self.peek() == Token::LBracket {
                 self.advance();
-                let binders = self.parse_function_binders()?;
+                let binders = self.within_definition(Self::parse_function_binders)?;
                 self.expect(Token::RBracket)?;
                 self.expect(Token::EqEq)?;
-                let body = self.parse_expr()?;
+                let body = self.within_definition(Self::parse_expr)?;
                 let fn_def = self.function_of(binders, body)?;
                 self.let_scope.push(var.clone());
                 bindings.push((var, fn_def));
@@ -1415,7 +1417,7 @@ impl Parser {
                     self.parse_let_instance(var, params)?;
                 } else {
                     let start = self.pos;
-                    let body = self.parse_expr()?;
+                    let body = self.within_definition(Self::parse_expr)?;
                     self.let_bodies.push((
                         var.clone(),
                         DefinitionBody {
@@ -1437,7 +1439,7 @@ impl Parser {
             } else {
                 self.expect(Token::EqEq)?;
                 let start = self.pos;
-                let binding = self.parse_expr()?;
+                let binding = self.within_definition(Self::parse_expr)?;
                 self.let_bodies.push((
                     var.clone(),
                     DefinitionBody {
@@ -1633,7 +1635,7 @@ impl Parser {
             );
         }
         self.expect(Token::Eq)?;
-        let val = self.parse_expr()?;
+        let val = self.parse_new_value()?;
         Ok((keys, val))
     }
 }

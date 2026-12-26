@@ -1,0 +1,242 @@
+//! Expressions that were read or evaluated as another one: the verdict of each spec is
+//! TLC's, unless its test says otherwise.
+
+use std::process::Command;
+
+struct Case {
+    name: &'static str,
+    initial: &'static str,
+    definitions: &'static str,
+    directive: &'static str,
+    exit_code: i32,
+}
+
+fn invariant(name: &'static str, definitions: &'static str, exit_code: i32) -> Case {
+    Case {
+        name,
+        initial: "0",
+        definitions,
+        directive: "INVARIANT Inv",
+        exit_code,
+    }
+}
+
+fn property(
+    name: &'static str,
+    initial: &'static str,
+    definitions: &'static str,
+    exit_code: i32,
+) -> Case {
+    Case {
+        name,
+        initial,
+        definitions,
+        directive: "PROPERTY Inv",
+        exit_code,
+    }
+}
+
+const HOLDS: i32 = 0;
+const VIOLATED: i32 = 12;
+const PROPERTY_VIOLATED: i32 = 13;
+const EVALUATION_ERROR: i32 = 75;
+const NO_PARSE: i32 = 150;
+
+fn assert_exit_codes(cases: &[Case]) {
+    for case in cases {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("reading_{}", case.name));
+        std::fs::create_dir_all(&dir).unwrap();
+        let module = format!(
+            "---- MODULE Reading ----\nEXTENDS Integers, Sequences\nVARIABLE x\n\
+             Init == x = {}\nNext == UNCHANGED x\n{}\n====\n",
+            case.initial, case.definitions
+        );
+        std::fs::write(dir.join("Reading.tla"), module).unwrap();
+        let cfg = format!("INIT Init\nNEXT Next\n{}\n", case.directive);
+        std::fs::write(dir.join("Reading.cfg"), cfg).unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .arg("Reading.tla")
+                .env("TLA_ENGINE", engine)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(case.exit_code),
+                "{} {engine}: {}{}",
+                case.name,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+/// `[f EXCEPT ![k] = e]` is `f` when `k` is outside its domain, and `e` is not evaluated
+/// (*Specifying Systems*, page 302) (#692).
+#[test]
+fn an_update_outside_the_domain_changes_nothing() {
+    assert_exit_codes(&[
+        invariant(
+            "except_sequence",
+            "Inv == [<<1, 2>> EXCEPT ![5] = 7, ![-1] = 8, ![1] = @ + 1] = <<2, 2>>",
+            HOLDS,
+        ),
+        invariant(
+            "except_function",
+            "f == [n \\in 2..4 |-> n]\nInv == [f EXCEPT ![1] = 7] = f",
+            HOLDS,
+        ),
+        invariant(
+            "except_record",
+            "r == [a |-> 1]\nInv == [r EXCEPT !.b = 7, !.a = 2] = [a |-> 2]",
+            HOLDS,
+        ),
+        invariant(
+            "except_nested",
+            "r == [a |-> <<1>>]\nInv == [r EXCEPT !.a[2] = @, !.b[1] = 1 \\div 0] = r",
+            HOLDS,
+        ),
+        invariant(
+            "except_infinite",
+            "f == [n \\in Nat |-> n]\nInv == [f EXCEPT ![-1] = 7][3] = 3",
+            HOLDS,
+        ),
+        invariant(
+            "except_kind",
+            "Inv == [<<1, 2>> EXCEPT ![\"a\"] = 7] = <<1, 2>>",
+            EVALUATION_ERROR,
+        ),
+    ]);
+}
+
+/// `@` is the old value of the update it is written in, also in a definition or a `LAMBDA`
+/// that the new value of another update uses (#682). TLC reads the `@` of that other update
+/// for an operator with parameters and for a `LAMBDA`.
+#[test]
+fn an_old_value_belongs_to_the_update_it_is_written_in() {
+    assert_exit_codes(&[
+        invariant(
+            "at_function",
+            "Inv == [<<5>> EXCEPT ![1] =\n  LET h[e \\in 1..2] == @ + e IN [<<70>> EXCEPT ![1] = h[1]][1]] = <<6>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_operator",
+            "Inv == [<<5>> EXCEPT ![1] =\n  LET h(e) == @ + e IN [<<70>> EXCEPT ![1] = h(1) + @][1]] = <<76>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_infix",
+            "Inv == [<<5>> EXCEPT ![1] =\n  LET a ++ b == a + b + @ IN [<<70>> EXCEPT ![1] = 1 ++ 2][1]] = <<8>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_lambda",
+            "Op(O(_)) == [<<70>> EXCEPT ![1] = O(1)][1]\n\
+             Inv == [<<5>> EXCEPT ![1] = Op(LAMBDA e : @ + e)] = <<6>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_inner",
+            "Inv == [<<5>> EXCEPT ![1] =\n  LET h(e) == [<<70>> EXCEPT ![1] = @ + e][1] IN h(@)] = <<75>>",
+            HOLDS,
+        ),
+    ]);
+}
+
+/// Only `{x \in S : P}` and `{<<x, y>> \in S : P}` are filters: with parentheses or a bullet
+/// before it the membership test is the value that a set map collects (#688).
+#[test]
+fn a_membership_test_in_parentheses_is_mapped() {
+    assert_exit_codes(&[
+        invariant(
+            "map_parentheses",
+            "Inv == {(x \\in {1}) : z \\in {2}} = {FALSE}",
+            HOLDS,
+        ),
+        invariant(
+            "map_bullet",
+            "Inv == {/\\ x \\in {1} : z \\in {2}} = {FALSE}",
+            HOLDS,
+        ),
+        invariant(
+            "filter_name_in_parentheses",
+            "Inv == {(a) \\in {1} : a = 1} = {1}",
+            NO_PARSE,
+        ),
+    ]);
+}
+
+/// A junction list of one item is a conjunction or disjunction too, so an item that is no
+/// Boolean is an error (#687).
+#[test]
+fn a_junction_list_of_one_item_takes_a_boolean() {
+    assert_exit_codes(&[
+        invariant("one_and", "Inv == /\\ x\n       = 0", EVALUATION_ERROR),
+        invariant("one_or", "Inv == \\/ x\n       = 0", EVALUATION_ERROR),
+        invariant(
+            "one_named",
+            "A == /\\ {1}\nInv == A = {1}",
+            EVALUATION_ERROR,
+        ),
+        invariant("one_formula", "Inv == /\\ \\/ x = 0", HOLDS),
+        property("one_boolean", "TRUE", "Inv == \\/ x", HOLDS),
+        property(
+            "one_boolean_false",
+            "FALSE",
+            "Inv == /\\ x",
+            PROPERTY_VIOLATED,
+        ),
+    ]);
+}
+
+/// A definition that the cfg names as a `PROPERTY` is not an invariant by its name (#672).
+#[test]
+fn a_property_is_no_invariant_by_its_name() {
+    assert_exit_codes(&[
+        property("property_always", "0", "Inv == [](x > 2)", VIOLATED),
+        property(
+            "property_eventually",
+            "0",
+            "Inv == <>(x > 2)",
+            PROPERTY_VIOLATED,
+        ),
+        property(
+            "property_beside_invariant",
+            "0",
+            "Inv == [](x = 0)\nInvOther == x = 1",
+            VIOLATED,
+        ),
+    ]);
+}
+
+/// `[][` starts `[][A]_v` only when a subscript follows its `]` (#680).
+#[test]
+fn an_applied_function_can_follow_the_box() {
+    let function = "Inv == [][y \\in BOOLEAN |-> y][x]";
+    assert_exit_codes(&[
+        property("box_function", "TRUE", function, HOLDS),
+        property("box_function_false", "FALSE", function, VIOLATED),
+        property("box_record", "0", "Inv == [][a |-> x = 0].a", HOLDS),
+        property("box_action", "0", "Inv == [][[a |-> x' = x].a]_x", HOLDS),
+        property("box_no_subscript", "0", "Inv == [][x' = x]", NO_PARSE),
+    ]);
+}
+
+/// The parameter of an instance is not the definition of its name that a later `INSTANCE`
+/// brings in (#711).
+#[test]
+fn an_instance_parameter_is_read_in_its_with() {
+    let fixture = "test_cases/should_pass/instance_parameter_named_as_import.tla";
+    for engine in ["walker", "inference"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg(fixture)
+            .env("TLA_ENGINE", engine)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(HOLDS), "{engine}");
+    }
+}

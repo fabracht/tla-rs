@@ -483,6 +483,16 @@ pub enum Unmatched {
 /// bound to, that of the innermost `EXCEPT` update around it.
 pub(crate) const OLD_VALUE: &str = "@";
 
+/// A name for the value that `@` has in one `EXCEPT` update.
+pub(crate) fn old_value_name(number: u64) -> Arc<str> {
+    Arc::from(format!("{OLD_VALUE}{number}"))
+}
+
+/// Whether `name` is an [`old_value_name`].
+pub(crate) fn is_old_value_name(name: &str) -> bool {
+    name.starts_with(OLD_VALUE)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     Lit(Value),

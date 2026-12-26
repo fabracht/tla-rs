@@ -1068,7 +1068,7 @@ impl Parser {
         None
     }
 
-    fn has_top_level(&self, wanted: Token, start: usize, end: usize) -> bool {
+    pub(super) fn has_top_level(&self, wanted: Token, start: usize, end: usize) -> bool {
         self.top_level_tokens(start, end)
             .any(|token| *token == wanted)
     }

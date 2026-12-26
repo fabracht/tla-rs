@@ -1734,7 +1734,10 @@ impl PrimeDistribution<'_> {
         };
         match expr {
             Var(v) => {
-                if bound.iter().any(|x| x == v) || self.constants.iter().any(|c| c == v) {
+                if bound.iter().any(|x| x == v)
+                    || self.constants.iter().any(|c| c == v)
+                    || crate::ast::is_old_value_name(v)
+                {
                     Var(v.clone())
                 } else {
                     Prime(v.clone())
