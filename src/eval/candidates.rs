@@ -215,54 +215,124 @@ pub(crate) fn infer_all_candidates(
     Ok(result)
 }
 
-pub(crate) fn action_needs_refinement(expr: &Expr, defs: &Definitions) -> bool {
-    !candidate_sources_independent(expr, defs)
+/// The positions in `vars` of the variables whose next values decide a candidate of another:
+/// those read in the value, set or index that [`collect_candidates_impl`] evaluates for one, or
+/// in the domain, argument or `LET` value it binds on the way. A conjunct that gives no
+/// candidate (`a' < b'`) adds none.
+pub(crate) fn variables_read_by_candidates(
+    action: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> BTreeSet<usize> {
+    let mut sources = CandidateSources {
+        vars,
+        defs,
+        read: BTreeSet::new(),
+        expanded: BTreeSet::new(),
+    };
+    sources.visit(action);
+    sources.read
 }
 
-fn candidate_sources_independent(expr: &Expr, defs: &Definitions) -> bool {
-    match expr {
-        Expr::Eq(l, r) => match (l.as_ref(), r.as_ref()) {
-            (Expr::Prime(_), _) => !contains_prime_ref(r, defs),
-            (_, Expr::Prime(_)) => !contains_prime_ref(l, defs),
-            _ => !contains_prime_ref(l, defs) && !contains_prime_ref(r, defs),
-        },
-        Expr::In(elem, set) => match elem.as_ref() {
-            Expr::Prime(_) => !contains_prime_ref(set, defs),
-            _ => !contains_prime_ref(elem, defs) && !contains_prime_ref(set, defs),
-        },
-        Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
-            candidate_sources_independent(l, defs) && candidate_sources_independent(r, defs)
-        }
-        Expr::Exists(_, domain, body) | Expr::Forall(_, domain, body) => {
-            !contains_prime_ref(domain, defs) && candidate_sources_independent(body, defs)
-        }
-        Expr::If(cond, then_br, else_br) => {
-            !contains_prime_ref(cond, defs)
-                && candidate_sources_independent(then_br, defs)
-                && candidate_sources_independent(else_br, defs)
-        }
-        Expr::Case(branches) => branches
-            .iter()
-            .all(|(g, r)| !contains_prime_ref(g, defs) && candidate_sources_independent(r, defs)),
-        Expr::Let(_, binding, body) => {
-            !contains_prime_ref(binding, defs) && candidate_sources_independent(body, defs)
-        }
-        Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => {
-            candidate_sources_independent(action, defs)
-        }
-        Expr::FnCall(name, args) => {
-            args.iter().all(|a| !contains_prime_ref(a, defs))
-                && match defs.get(name) {
-                    Some((_, body)) => candidate_sources_independent(body, defs),
-                    None => !contains_prime_ref(expr, defs),
+struct CandidateSources<'a> {
+    vars: &'a [Arc<str>],
+    defs: &'a Definitions,
+    read: BTreeSet<usize>,
+    expanded: BTreeSet<Arc<str>>,
+}
+
+impl CandidateSources<'_> {
+    fn visit(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Eq(l, r) => {
+                self.visit_assignment(l, r);
+                self.visit_assignment(r, l);
+            }
+            Expr::In(elem, set) => self.visit_assignment(elem, set),
+            Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
+                self.visit(l);
+                self.visit(r);
+            }
+            Expr::Exists(_, domain, body) | Expr::Forall(_, domain, body) => {
+                self.add(domain);
+                self.visit(body);
+            }
+            Expr::If(_, then_br, else_br) => {
+                self.visit(then_br);
+                self.visit(else_br);
+            }
+            Expr::Case(branches) => branches.iter().for_each(|(_, result)| self.visit(result)),
+            Expr::Let(_, binding, body) => {
+                self.add(binding);
+                self.visit(body);
+            }
+            Expr::LabeledAction(_, action) | Expr::DiamondAction(action, _) => self.visit(action),
+            Expr::Var(name) => self.visit_definition(name),
+            Expr::FnCall(name, args) => {
+                args.iter().for_each(|arg| self.add(arg));
+                if self.defs.contains_key(name) {
+                    self.visit_definition(name);
+                } else {
+                    self.add(expr);
                 }
+            }
+            Expr::CustomOp(name, left, right) if contains_prime_ref(expr, self.defs) => {
+                self.visit(&infix_call(name, left, right));
+            }
+            Expr::QualifiedCall(..) => self.add(expr),
+            _ => {}
         }
-        Expr::CustomOp(name, left, right) => {
-            !contains_prime_ref(expr, defs)
-                || candidate_sources_independent(&infix_call(name, left, right), defs)
+    }
+
+    fn visit_definition(&mut self, name: &Arc<str>) {
+        if let Some((_, body)) = self.defs.get(name)
+            && contains_prime_ref(body, self.defs)
+            && self.expanded.insert(name.clone())
+        {
+            self.visit(body);
         }
-        Expr::Unchanged(_) => true,
-        _ => !contains_prime_ref(expr, defs),
+    }
+
+    /// Adds what `source` reads if `assigned` can be a primed variable, or a part of one with
+    /// the indices that say which.
+    fn visit_assignment(&mut self, assigned: &Expr, source: &Expr) {
+        let mut indices = Vec::new();
+        let mut base = assigned;
+        loop {
+            base = match base {
+                Expr::FnApp(function, index) => {
+                    indices.push(index.as_ref());
+                    function
+                }
+                Expr::RecordAccess(record, _) => record,
+                Expr::TupleAccess(tuple, _) => tuple,
+                _ => break,
+            };
+        }
+        if matches!(base, Expr::Prime(_)) || crate::substitution::primed_call(base).is_some() {
+            self.add(source);
+            indices.into_iter().for_each(|index| self.add(index));
+        }
+    }
+
+    /// Adds the variables whose next values `source` reads, all of them when its text does not
+    /// show which.
+    fn add(&mut self, source: &Expr) {
+        if !contains_prime_ref(source, self.defs) {
+            return;
+        }
+        let primed: Option<BTreeSet<usize>> = super::ast_utils::names_read(source, self.defs)
+            .and_then(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.strip_suffix('\''))
+                    .map(|name| self.vars.iter().position(|var| var.as_ref() == name))
+                    .collect()
+            });
+        match primed {
+            Some(primed) if !primed.is_empty() => self.read.extend(primed),
+            _ => self.read.extend(0..self.vars.len()),
+        }
     }
 }
 
