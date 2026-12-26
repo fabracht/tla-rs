@@ -180,7 +180,8 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
 - "(+) on a function that is not a bag": the Bags module defines `(+)` as the function that
   adds the counts of its two arguments (page 343), so `[x |-> 1] (+) [x |-> 0]` is
   `[x |-> 1]`. TLC refuses a count below 1, and does not with a copy of the definition. A
-  count that is not an integer is not covered: adding it has no specified value (#440).
+  count that is not an integer is not covered: adding it has no specified value, so it is an
+  error in both.
 - "literal body of an operator argument": `BagOfAll(LAMBDA x : 2, EmptyBag)` is `EmptyBag`
   by the module's definition. TLC hands an operator whose body is a numeral or a string to
   its Java code as a value, and then reports that it is not an operator; `LAMBDA x : 1 + 1`

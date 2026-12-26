@@ -716,7 +716,8 @@ impl Parser {
                 self.expect(Token::Comma)?;
                 let bag = self.parse_expr()?;
                 self.expect(Token::RParen)?;
-                self.parse_postfix_ops(Expr::BagOfAll(Box::new(expr), Box::new(bag)))
+                let operator = Self::applied_to_an_element(expr);
+                self.parse_postfix_ops(Expr::BagOfAll(Box::new(operator), Box::new(bag)))
             }
             Token::BagCardinality => {
                 self.advance();
@@ -898,6 +899,16 @@ impl Parser {
             }
         }
         Ok(expr)
+    }
+
+    /// `LAMBDA e : Op(e)` for the operator name `Op`, and any other expression as it is:
+    /// a prime over the application goes into a `LAMBDA`, but not into a name.
+    fn applied_to_an_element(operator: Expr) -> Expr {
+        let element: Arc<str> = crate::substitution::ELEMENT.into();
+        match crate::eval::operator_call(&operator, vec![Expr::Var(element.clone())]) {
+            Some(call) => Expr::Lambda(vec![element], Box::new(call)),
+            None => operator,
+        }
     }
 
     /// The name `I!op` gives an infix operator of the standard modules that a
