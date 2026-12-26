@@ -764,8 +764,9 @@ fn update_trace_path(update: impl FnOnce(&mut TracePath)) {
     });
 }
 
-/// Keeps the states `Trace` reads known to the evaluator until it is dropped.
-pub(crate) struct TraceTracking(());
+/// Keeps the states `Trace` reads known to the evaluator until it is dropped, which
+/// gives back those of the search around it.
+pub(crate) struct TraceTracking(Option<TracePath>);
 
 impl TraceTracking {
     /// Stores `state`, the next state by index, first reached from `parent`.
@@ -792,7 +793,8 @@ impl TraceTracking {
 
 impl Drop for TraceTracking {
     fn drop(&mut self) {
-        TRACE_PATH.with(|cell| *cell.borrow_mut() = None);
+        let enclosing = self.0.take();
+        TRACE_PATH.with(|cell| *cell.borrow_mut() = enclosing);
     }
 }
 
@@ -809,18 +811,16 @@ pub(crate) fn evaluate_trace_at(index: usize) {
 /// `symmetric`, `Trace` fails instead: the search evaluates the representative
 /// of each state, so no path both starts in an initial state and ends there.
 pub(crate) fn track_trace(vars: &[Arc<str>], symmetric: bool) -> TraceTracking {
-    TRACE_PATH.with(|cell| {
-        *cell.borrow_mut() = Some(TracePath {
-            vars: vars.to_vec(),
-            states: Vec::new(),
-            parents: Vec::new(),
-            current: None,
-            at_successor: false,
-            left_for_next_state: Vec::new(),
-            symmetric,
-        })
-    });
-    TraceTracking(())
+    let trace = TracePath {
+        vars: vars.to_vec(),
+        states: Vec::new(),
+        parents: Vec::new(),
+        current: None,
+        at_successor: false,
+        left_for_next_state: Vec::new(),
+        symmetric,
+    };
+    TraceTracking(TRACE_PATH.with(|cell| cell.borrow_mut().replace(trace)))
 }
 
 /// Whether the spec loads `TLCExt`, through `EXTENDS` or `INSTANCE` at any depth:

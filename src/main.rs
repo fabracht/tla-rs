@@ -267,7 +267,7 @@ fn run_sweep(
 
         println!("  {}={} ...", sweep_name, label);
         let result = check(spec, &domains, config);
-        for message in tla_checker::eval::bounded_integer_warnings()
+        for message in tla_checker::eval::run_warnings()
             .into_iter()
             .chain(no_behavior_warning(spec, &result))
         {
@@ -1299,7 +1299,7 @@ fn main() -> ExitCode {
 
     let result = check(&spec, &domains, &config);
     drop(module_parses);
-    for message in tla_checker::eval::bounded_integer_warnings()
+    for message in tla_checker::eval::run_warnings()
         .into_iter()
         .chain(no_behavior_warning(&spec, &result))
     {

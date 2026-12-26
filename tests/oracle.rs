@@ -3404,6 +3404,44 @@ fn test_should_pass_view_symmetry_renamed() {
     }
 }
 
+/// Liveness under a `VIEW` that merges states has the verdict of the specification without
+/// it, on both engines, and a warning when the states do not fit the limit (#437).
+#[test]
+fn test_liveness_under_a_view_is_checked_on_all_states() {
+    use tla_checker::checker::LivenessEngine;
+    for engine in [LivenessEngine::Tableau, LivenessEngine::Legacy] {
+        for (spec, holds) in [
+            ("should_pass/view_liveness_holds", true),
+            ("should_pass/view_liveness_reached", true),
+            ("should_violate/view_liveness_violated", false),
+            ("should_violate/view_liveness_initial", false),
+        ] {
+            let path = format!("test_cases/{spec}.tla");
+            let run = |max_states: Option<usize>| {
+                let config = CheckerConfig {
+                    liveness_engine: engine,
+                    max_states,
+                    ..Default::default()
+                };
+                check_loaded(Path::new(&path), config)
+            };
+            match (run(None), holds) {
+                (CheckResult::Ok(_), true) | (CheckResult::LivenessViolation(..), false) => {}
+                (other, _) => panic!("{spec} on {engine:?}, got: {other:?}"),
+            }
+            assert!(tla_checker::eval::run_warnings().is_empty(), "{spec}");
+            run(Some(1));
+            let warnings = tla_checker::eval::run_warnings();
+            let is_limited = warnings.iter().any(|w| w.contains("states the VIEW keeps"));
+            assert_eq!(
+                is_limited,
+                spec.ends_with("initial"),
+                "{spec}: {warnings:?}"
+            );
+        }
+    }
+}
+
 /// Two actions TLC cannot evaluate and TLA+ gives a meaning: a primed equality is the
 /// equality of the primed variable (#583), and a conjunct may read what a later one
 /// assigns (#549).

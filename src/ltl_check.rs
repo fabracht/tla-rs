@@ -6,10 +6,10 @@
 //! product node pairs a state with a tableau node whose state literals hold there;
 //! a product edge follows a state-graph edge (the implicit stuttering self-loops
 //! included) on which the tableau node's step literals hold, into a successor
-//! tableau node consistent with the state the step reaches. Under a `VIEW` that can be
-//! another state than the one stored for its view value, whose successors stand for
-//! those of both and which decides the conditions on cycles, as in TLC. A behavior satisfies the formula
-//! exactly when it is the projection of an infinite product path from an initial
+//! tableau node consistent with the state the step reaches. That state can be another
+//! than the one stored when a `VIEW` merged them and there are too many states to check
+//! all: the stored one then stands for both in the steps after it and in the conditions
+//! on cycles, so the verdict can be wrong. Else a behavior satisfies the formula exactly when it is the projection of an infinite product path from an initial
 //! pair that eventually stays inside a strongly connected set of product nodes
 //! fulfilling every eventuality. Fairness is checked on those sets by the same
 //! Emerson–Lei refinement as for the state graph, through the product's projection

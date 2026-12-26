@@ -33,7 +33,11 @@ use crate::symmetry::{Permutation, SymmetryConfig};
 
 const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 
-#[derive(Debug)]
+/// How many states liveness explores without the cfg `VIEW` at least, when no
+/// `--max-states` is given.
+const VIEW_EXPANSION_STATES: usize = 10_000;
+
+#[derive(Clone, Debug)]
 pub struct CheckerConfig {
     pub max_states: Option<usize>,
     pub max_depth: Option<usize>,
@@ -1301,6 +1305,7 @@ pub fn liveness_property_error(
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
     crate::eval::reset_tlc_state();
     crate::eval::reset_bounded_integer_notes();
+    crate::eval::reset_user_notes();
     crate::eval::with_state_vars(&spec.vars, || check_with_state_vars(spec, domains, config))
 }
 
@@ -1639,6 +1644,7 @@ fn check_prepared(
     #[cfg(target_arch = "wasm32")]
     let collect_edges = config.export_dot_string || needs_liveness_check;
     let mut all_edges: Vec<EdgeList> = Vec::new();
+    let mut merged_initial = false;
     let mut renamed_successors: HashMap<(usize, usize), State> = HashMap::new();
     let mut stats = CheckStats {
         states_explored: 0,
@@ -1953,6 +1959,7 @@ fn check_prepared(
             (None, true)
         };
         if !is_new {
+            merged_initial |= stored_idx.and_then(|idx| states.get_index(idx)) != Some(&state);
             continue;
         }
         update_checker_stats(EvalCheckerStats {
@@ -2749,6 +2756,34 @@ fn check_prepared(
         if !config.quiet {
             eprintln!("  Running liveness checking...");
         }
+        let merged = config.view.is_some()
+            && symmetry.is_empty()
+            && (merged_initial || !renamed_successors.is_empty());
+        if merged {
+            let limit = config
+                .max_states
+                .unwrap_or_else(|| VIEW_EXPANSION_STATES.max(4 * states.len()));
+            let outcome =
+                liveness_without_view(spec, &domains, &defs, config, limit, elapsed_secs());
+            match outcome {
+                Some(CheckResult::LivenessViolation(violation, _)) => {
+                    return CheckResult::LivenessViolation(violation, stats);
+                }
+                Some(CheckResult::LivenessError(error, _)) => {
+                    return CheckResult::LivenessError(error, stats);
+                }
+                Some(CheckResult::MaxTimeExceeded(_)) => {
+                    return CheckResult::MaxTimeExceeded(stats);
+                }
+                Some(_) => return CheckResult::Ok(stats),
+                None => crate::eval::note_for_user(format!(
+                    "liveness was checked on the states the VIEW keeps, where a property can be \
+                     reported violated when it holds, or hold when it is violated: the states \
+                     could not all be explored within {limit}. Rerun without the VIEW, or with a \
+                     larger --max-states"
+                )),
+            }
+        }
         let ctx = LivenessContext {
             spec,
             domains: &domains,
@@ -2777,6 +2812,61 @@ fn check_prepared(
     }
 
     CheckResult::Ok(stats)
+}
+
+/// The liveness verdict over every state of `spec` instead of those its cfg `VIEW`
+/// keeps, which stand for others whose steps can differ. `None` when there are more
+/// than `limit` states, or one the `VIEW` leaves out cannot be evaluated.
+fn liveness_without_view(
+    spec: &Spec,
+    domains: &Env,
+    defs: &Definitions,
+    config: &CheckerConfig,
+    limit: usize,
+    elapsed_secs: f64,
+) -> Option<CheckResult> {
+    let spec = Spec {
+        invariants: Vec::new(),
+        invariant_names: Vec::new(),
+        safety_properties: Vec::new(),
+        ..spec.clone()
+    };
+    let config = CheckerConfig {
+        view: None,
+        max_states: Some(limit),
+        max_depth: None,
+        max_seconds: config
+            .max_seconds
+            .map(|seconds| seconds.saturating_sub(elapsed_secs as u64)),
+        allow_deadlock: true,
+        quiet: true,
+        #[cfg(not(target_arch = "wasm32"))]
+        export_dot_path: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        trace_json_path: None,
+        export_dot_string: false,
+        count_properties: Vec::new(),
+        check_refinement: None,
+        ..config.clone()
+    };
+    let search = || {
+        check_prepared(
+            &spec,
+            domains.clone(),
+            defs.clone(),
+            BTreeMap::new(),
+            &config,
+        )
+    };
+    let (result, _) = crate::eval::without_effects(search);
+    matches!(
+        result,
+        CheckResult::Ok(_)
+            | CheckResult::LivenessViolation(..)
+            | CheckResult::LivenessError(..)
+            | CheckResult::MaxTimeExceeded(_)
+    )
+    .then_some(result)
 }
 
 fn record_invariant_violation(
@@ -2876,7 +2966,8 @@ const MAX_VIEW_RENAMINGS: usize = 720;
 /// states with the same view value are one state of the search, and the first one
 /// reached stands for all of them. Under `SYMMETRY` the view is the least over every
 /// renaming of the state (`renamings`, the symmetry group), so states whose views
-/// differ only by a renaming are one state, as in TLC; `renamings` is empty without
+/// differ only by a renaming are one state; TLC takes the view of one renaming, so it
+/// can keep several of them. `renamings` is empty without
 /// symmetry, or when the group has more than [`MAX_VIEW_RENAMINGS`] elements.
 struct StateView<'a> {
     expr: &'a Expr,

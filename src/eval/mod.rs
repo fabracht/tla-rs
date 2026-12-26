@@ -18,6 +18,7 @@ mod operator_calls;
 mod recursive;
 mod set_facts;
 mod state;
+mod user_notes;
 mod walk;
 
 use std::collections::BTreeMap;
@@ -41,6 +42,8 @@ pub type ParameterizedInstances = BTreeMap<Arc<str>, Arc<ParameterizedInstance>>
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::eval_with_context;
 pub use self::core::eval;
+pub use self::user_notes::run_warnings;
+pub(crate) use self::user_notes::{note_for_user, reset_user_notes};
 
 /// [`eval`] with comparisons of values of different kinds FALSE instead of TLC's
 /// error: for predicates tested against states TLC would never compare them on,

@@ -209,6 +209,9 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   property holds (section 8.1). TLC evaluates some constants before it looks for initial
   states, and reports an invariant or property that is `FALSE`, a constant it cannot
   evaluate under `<>` and a next-state relation that is a constant. tla-rs warns that no state satisfies `Init`.
+- "liveness under a VIEW": a `VIEW` says which states the search keeps, not what a property
+  means, so tla-rs checks liveness on all the states as long as they fit its budget. TLC
+  checks it on the states kept, and can report a violation that does not exist (page 244).
 
 Ten kept differences have no corpus case:
 
@@ -229,7 +232,9 @@ Ten kept differences have no corpus case:
 - `f'[1] = 0 /\ f' = f` has the next states of `f' = f /\ f'[1] = 0`, because a conjunction
   does not depend on the order of its conjuncts. TLC evaluates them from left to right and
   reports a primed variable that is read before it is assigned, a documented limit (pages
-  238-239). A variable that no conjunct assigns is an error in both. Fixture:
+  238-239). The default engine does this for an equality or membership of a part of the
+  variable; any other early read, such as `x' > 0 /\ x' = 1`, is still an error, a limit
+  that tla-rs shares. Fixture:
   `test_cases/should_pass/prime_read_before_assigned.tla` (#549).
 - With both `SYMMETRY` and `VIEW`, a state is left out when the view of any renaming of it
   has been found (pages 243-246). TLC takes the view of one renaming only, the least one by
