@@ -32,8 +32,16 @@ pub(crate) struct Fields<'a>(&'a BTreeMap<Arc<str>, Value>);
 
 impl Ord for Fields<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
-        let names = || self.0.keys().cmp(other.0.keys());
-        self.0.len().cmp(&other.0.len()).then_with(names)
+        let compare = |(name, other): (&Arc<str>, &Arc<str>)| match Arc::ptr_eq(name, other) {
+            true => Ordering::Equal,
+            false => name.cmp(other),
+        };
+        let names = || self.0.keys().zip(other.0.keys()).map(compare);
+        self.0.len().cmp(&other.0.len()).then_with(|| {
+            names()
+                .find(|order| order.is_ne())
+                .unwrap_or(Ordering::Equal)
+        })
     }
 }
 
