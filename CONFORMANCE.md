@@ -210,7 +210,7 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   states, and reports an invariant or property that is `FALSE`, a constant it cannot
   evaluate under `<>` and a next-state relation that is a constant. tla-rs warns that no state satisfies `Init`.
 
-Six kept differences have no corpus case:
+Nine kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
@@ -222,6 +222,20 @@ Six kept differences have no corpus case:
   assigns `x`: equality is symmetric. TLC assigns only a variable on the left (page 238) and
   reports an unassigned variable. Fixture:
   `test_cases/should_pass/equality_assigns_right_prime.tla`.
+- `(x = 1)'` assigns `x'`, as `x' = 1` does: a primed expression is the expression with all
+  its variables primed (page 26), so the two are the same formula. TLC does not see an
+  assignment in it and reports an unassigned variable. Fixture:
+  `test_cases/should_pass/primed_equality_assigns.tla` (#583).
+- `f'[1] = 0 /\ f' = f` has the next states of `f' = f /\ f'[1] = 0`, because a conjunction
+  does not depend on the order of its conjuncts. TLC evaluates them from left to right and
+  reports a primed variable that is read before it is assigned, a documented limit (pages
+  238-239). A variable that no conjunct assigns is an error in both. Fixture:
+  `test_cases/should_pass/prime_read_before_assigned.tla` (#549).
+- With both `SYMMETRY` and `VIEW`, a state is left out when the view of any renaming of it
+  has been found (pages 243-246). TLC takes the view of one renaming only, the least one by
+  its order of the variables, which follows their names: in the fixture it finds 18
+  distinct states, and 10 with the names `f` and `owner` exchanged. tla-rs finds 10 with
+  either. Fixture: `test_cases/should_pass/view_symmetry_renamed.tla` (#628).
 - `\E <<p, q>> \in S : P`, `\A`, `CHOOSE` and `{<<p, q>> \in S : P}` bind only the pairs in
   `S`: they are defined by `<<p, q>> \in S` (page 294) or `y = <<p, q>>` (pages 296 and 301),
   so a member that is not equal to any pair, such as `<<1, 2, 3>>`, `[k \in {2, 3} |-> 0]` or a

@@ -971,27 +971,11 @@
   "reason": "evaluation error where TLC passes: next_error: sequence index 2 out of bounds (sequence has 0 elements)"
  },
  {
-  "id": "VL1",
-  "tlc": "pass 2",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Live",
-  "issue": 437
- },
- {
   "id": "VL4",
   "tlc": "violation property",
   "observed": "pass 1",
   "group": "miss: TLC reports a violation",
   "reason": "miss: TLC reports a violation: ok:"
- },
- {
-  "id": "VL5",
-  "tlc": "pass 1",
-  "observed": "violation property",
-  "group": "false alarm: TLC passes",
-  "reason": "false alarm: TLC passes: liveness_violation: Prop",
-  "issue": 437
  },
  {
   "id": "VR2",

@@ -88,7 +88,7 @@ Supported directives:
 - `SYMBOLIC_INTEGERS TRUE|FALSE` (same as `--symbolic-integers`)
 - `CONSTRAINT`/`CONSTRAINTS`: states outside the constraint are still checked against invariants, as in TLC, but not explored further
 - `ACTION_CONSTRAINT`/`ACTION_CONSTRAINTS`: a transition that falsifies the constraint (an action, so it may use primed variables) is not taken; its successor is still checked against invariants, as in TLC, but not explored from that transition. A constraint of either kind that is a constant equal to FALSE is an error, as in TLC (one with a quantifier, a call or anything else that could take long only when the search evaluates it)
-- `VIEW`: states with the same view value are treated as one state
+- `VIEW`: states with the same view value are treated as one state. Liveness properties are then checked on the states kept, so a violation can be missed or reported where there is none, as in TLC
 - `POSTCONDITION`/`POSTCONDITIONS`: conditions on the whole search, such as `TLCGet("distinct") = 4`, evaluated in order once it ends, also after a violation, but not after a limit; the first that is FALSE or fails gives exit status 10 when nothing else failed
 
 `ALIAS` is parsed but ignored with the warning `ALIAS 'A' is not yet supported, ignoring`.

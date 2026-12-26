@@ -3392,6 +3392,35 @@ fn test_should_pass_view_symmetry() {
     }
 }
 
+/// With `SYMMETRY`, a state whose view is a renaming of one found is left out, whatever the
+/// other variables are (TLC keeps 18 states, and 10 with the two variable names
+/// exchanged) (#628).
+#[test]
+fn test_should_pass_view_symmetry_renamed() {
+    let path = Path::new("test_cases/should_pass/view_symmetry_renamed.tla");
+    match check_spec_file(path) {
+        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 10),
+        other => panic!("view_symmetry_renamed.tla should pass, got: {other:?}"),
+    }
+}
+
+/// Two actions TLC cannot evaluate and TLA+ gives a meaning: a primed equality is the
+/// equality of the primed variable (#583), and a conjunct may read what a later one
+/// assigns (#549).
+#[test]
+fn test_should_pass_assignments_tlc_does_not_find() {
+    for (spec, distinct) in [
+        ("primed_equality_assigns", 2),
+        ("prime_read_before_assigned", 3),
+    ] {
+        let path = format!("test_cases/should_pass/{spec}.tla");
+        match check_spec_file(Path::new(&path)) {
+            CheckResult::Ok(stats) => assert_eq!(stats.states_explored, distinct, "{spec}"),
+            other => panic!("{spec} should pass, got: {other:?}"),
+        }
+    }
+}
+
 /// Under `SYMMETRY` two states are one when a renaming maps one to the other, even
 /// when variables are linked through the renamed elements: a function on the set
 /// together with one of its elements (#525, TLC: 6 distinct states) and a function
