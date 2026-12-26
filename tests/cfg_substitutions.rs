@@ -380,6 +380,40 @@ fn a_written_definition_uses_what_its_module_imports() {
     }
 }
 
+/// So do an operator that it passes by name, and an instance that it reaches through another
+/// or names in an argument (TLC: the same values).
+#[test]
+fn a_written_definition_finds_every_name_it_uses() {
+    let library = "EXTENDS Naturals\nCONSTANT k\nLt(a, b) == a > b\nBig(a) == a > 1\n\
+                   RECURSIVE R(_)\nR(n) == IF n = 0 THEN k ELSE 1 + R(n - 1)";
+    let between = "EXTENDS Naturals\nJ == INSTANCE Lib WITH k <- 3\nP(k) == INSTANCE Lib";
+    for (name, body, shown) in [
+        ("sorted", "SortSeq(<<1, 2, 3>>, Lt)", "<<3, 2, 1>>"),
+        ("selected", "SelectSeq(<<1, 2, 3>>, Big)", "<<2, 3>>"),
+        ("path", "JJ!J!R(1)", "4"),
+        ("path_parameter", "JJ!P(2)!R(1)", "3"),
+        ("argument", "P(JJ!J!R(2))!R(1)", "6"),
+    ] {
+        let middle = format!(
+            "EXTENDS Naturals, Sequences, TLC\nk == 0\nINSTANCE Lib\nJJ == INSTANCE Between\n\
+             P(k_) == INSTANCE Lib WITH k <- k_\nBase == {body}"
+        );
+        assert_shown(
+            &format!("used_{name}"),
+            &[
+                ("Lib", library),
+                ("Between", between),
+                ("Middle", &middle),
+                ("Holder", "INSTANCE Middle"),
+            ],
+            "INSTANCE Holder\nI == INSTANCE Holder\nE == 77",
+            "Base, I!Base",
+            "Base <- E",
+            &format!("77, {shown}"),
+        );
+    }
+}
+
 /// In the definition of a recursive function its own name is bound, so what `I!f` shows calls
 /// itself and not the replacement (TLC: the same values).
 #[test]

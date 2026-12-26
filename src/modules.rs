@@ -226,8 +226,8 @@ impl ScopeNames {
     }
 }
 
-/// Whether one of `instances` is named `name`.
-/// The names of the definitions and instances that `expr` may use.
+/// The names of the definitions and instances that `expr` may use. For an instance reached
+/// through others, `I!J`, they are `I` and `I!J`.
 fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
     let names = RefCell::new(BTreeSet::new());
     crate::eval::visit_subexpressions(expr, &|part| {
@@ -239,10 +239,18 @@ fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
                 names.borrow_mut().insert(name.clone());
             }
             Expr::Unchanged(used) => names.borrow_mut().extend(used.iter().cloned()),
-            Expr::QualifiedCall(instance, ..) => {
-                if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
-                    names.borrow_mut().insert(alias.clone());
+            Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
+                if let Expr::Var(name) = operator.as_ref() {
+                    names.borrow_mut().insert(name.clone());
                 }
+            }
+            Expr::QualifiedCall(instance, ..) => {
+                let used = used_names(instance);
+                let outer = used
+                    .iter()
+                    .flat_map(|name| name.match_indices('!').map(|(end, _)| name[..end].into()));
+                let outer: Vec<Arc<str>> = outer.collect();
+                names.borrow_mut().extend(used.into_iter().chain(outer));
             }
             _ => {}
         }
@@ -251,6 +259,7 @@ fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
     names.into_inner()
 }
 
+/// Whether one of `instances` is named `name`.
 fn declares_instance(instances: &[InstanceDecl], name: &Arc<str>) -> bool {
     instances
         .iter()
