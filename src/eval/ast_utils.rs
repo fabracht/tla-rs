@@ -328,12 +328,12 @@ pub(crate) fn infer_action_name(expr: &Expr, defs: &Definitions) -> Option<Arc<s
         Expr::DiamondAction(action, _) => {
             infer_action_name(action, defs).or_else(|| match_def_body(expr, defs))
         }
-        _ => crate::ast::checked_item(expr)
-            .and_then(|item| match item {
-                Expr::Let(_, _, _) => infer_name_from_let_chain(item, expr, defs),
-                _ => infer_action_name(item, defs),
-            })
-            .or_else(|| match_def_body(expr, defs)),
+        _ => match crate::ast::checked_item(expr) {
+            Some(item @ Expr::Let(_, _, _)) => infer_name_from_let_chain(item, expr, defs),
+            Some(item @ (Expr::Var(_) | Expr::FnCall(_, _))) => infer_action_name(item, defs),
+            Some(item) => match_def_body(expr, defs).or_else(|| infer_action_name(item, defs)),
+            None => match_def_body(expr, defs),
+        },
     }
 }
 

@@ -335,6 +335,12 @@ fn a_disjunction_of_one_operator_keeps_the_name_of_the_operator() {
             "Add",
         ),
         (
+            "Same == IF x < 5 THEN Add(1) ELSE One\nListed == \\/ IF x < 5 THEN Add(1) ELSE One\n\
+             Next == Listed \\/ (x = 9 /\\ x' = x)",
+            "Listed",
+        ),
+        ("Next == One /\\ (TRUE /\\ TRUE)", "Next"),
+        (
             "RECURSIVE Rec(_)\nRec(n) == x < 5 /\\ x' = x + n\nNext == \\/ Rec(1)",
             "Rec",
         ),
@@ -362,6 +368,36 @@ fn a_disjunction_of_one_operator_keeps_the_name_of_the_operator() {
             let pinned = run(&["--scenario", &scenario]);
             assert_eq!(pinned.status.code(), Some(0), "{next} {engine}");
         }
+    }
+}
+
+/// A quantifier over a list of one item that only tests a step is no choice of steps: it gives
+/// one successor, as in TLC.
+#[test]
+fn a_quantified_list_of_one_item_gives_one_step() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("reading_one_step");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Reading.tla"),
+        "---- MODULE Reading ----\nEXTENDS Integers\nVARIABLES x, f\n\
+         Init == x = 0 /\\ f = [i \\in 1..9 |-> TRUE]\n\
+         Next == (x < 3 /\\ x' = x + 1 /\\ f' = f /\\ \\E n \\in 1..9 : \\/ f'[n])\n\
+             \\/ (x = 3 /\\ x' = 0 /\\ f' = f)\n====\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("Reading.cfg"), "INIT Init\nNEXT Next\n").unwrap();
+    for engine in ["walker", "inference"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Reading.tla")
+            .env("TLA_ENGINE", engine)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            printed.contains("5 states generated, 4 distinct"),
+            "{engine}: {printed}"
+        );
     }
 }
 

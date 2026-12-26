@@ -878,19 +878,25 @@ pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
 }
 
-/// `item`, the only one of a junction list, as a formula: its value has to be a Boolean. It is
-/// a conjunct of `TRUE /\ TRUE`, a shape of its own for [`checked_item`] to find it in.
+/// The string that the second conjunct in [`checked_formula`] compares with itself. No module
+/// can write it: a string has no escape for its first character.
+const ITEM_CHECK: &str = "\0item";
+
+/// `item`, the only one of a junction list, as a formula: a conjunct, whose value has to be a
+/// Boolean.
 pub(crate) fn checked_formula(item: Expr) -> Expr {
-    let holds = || Box::new(Expr::Lit(Value::Bool(true)));
-    Expr::And(Box::new(item), Box::new(Expr::And(holds(), holds())))
+    let mark = || Box::new(Expr::Lit(Value::Str(ITEM_CHECK.into())));
+    Expr::And(Box::new(item), Box::new(Expr::Eq(mark(), mark())))
 }
 
 /// The item that [`checked_formula`] made `expr` of.
 pub(crate) fn checked_item(expr: &Expr) -> Option<&Expr> {
-    let is_true = |side: &Expr| matches!(side, Expr::Lit(Value::Bool(true)));
     match expr {
         Expr::And(item, check) => match check.as_ref() {
-            Expr::And(left, right) if is_true(left) && is_true(right) => Some(item),
+            Expr::Eq(mark, _) => match mark.as_ref() {
+                Expr::Lit(Value::Str(text)) if text.as_ref() == ITEM_CHECK => Some(item),
+                _ => None,
+            },
             _ => None,
         },
         _ => None,
