@@ -1,4 +1,5 @@
 mod ast_utils;
+mod bags;
 mod bounded_integers;
 mod candidates;
 mod combinatorics;
@@ -17,6 +18,7 @@ mod init;
 mod operator_calls;
 mod recursive;
 mod set_facts;
+mod shape;
 mod state;
 mod walk;
 
@@ -86,7 +88,7 @@ pub(crate) use self::ast_utils::{
 };
 pub(crate) use self::bounded_integers::enumerations_ever;
 pub(crate) use self::constant_expressions::keep_constant_expressions;
-pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE};
+pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, operator_call};
 pub(crate) use self::global_state::copy_let_instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::global_state::definitions_of_instances;

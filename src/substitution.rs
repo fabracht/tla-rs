@@ -159,10 +159,17 @@ pub(crate) fn is_owned(name: &str) -> bool {
     name.contains(OWNED)
 }
 
-/// Whether the name of a binder is one a module writes, which can be exchanged for
-/// another, rather than one the parser or an instance gives a meaning.
+/// The parameter of the `LAMBDA` that the parser writes for an operator given by name, which
+/// no name of a module can be.
+pub(crate) const ELEMENT: &str = "$element";
+
+/// The second parameter of such a `LAMBDA`.
+const SECOND_ELEMENT: &str = "$element2";
+
+/// Whether the name of a binder is one a module writes, or [`ELEMENT`], which can be
+/// exchanged for another, rather than one the parser or an instance gives a meaning.
 pub(crate) fn is_exchangeable(name: &str) -> bool {
-    is_identifier(name) && !name.ends_with('$')
+    is_identifier(name) && !name.ends_with('$') || name.starts_with(ELEMENT)
 }
 
 /// The names to give the binders of `names`, which are in one scope around `inside`, when
@@ -1712,6 +1719,18 @@ pub(crate) fn prime_distribute(expr: &Expr, constants: &[Arc<str>]) -> Expr {
     PrimeDistribution { constants }.distribute(expr, &mut Vec::new())
 }
 
+/// `LAMBDA e : Op(e)` for the operator name `Op`, with a parameter for each of `elements`,
+/// and any other expression as it is: a prime over the application goes into a `LAMBDA`,
+/// but not into a name.
+pub(crate) fn applied_to(operator: &Expr, elements: &[&str]) -> Expr {
+    let params: Vec<Arc<str>> = elements.iter().map(|&element| element.into()).collect();
+    let arguments = params.iter().cloned().map(Expr::Var).collect();
+    match crate::eval::operator_call(operator, arguments) {
+        Some(call) => Expr::Lambda(params, Box::new(call)),
+        None => operator.clone(),
+    }
+}
+
 /// The names [`prime_distribute`] leaves rigid besides the bound ones.
 struct PrimeDistribution<'a> {
     constants: &'a [Arc<str>],
@@ -1815,11 +1834,14 @@ impl PrimeDistribution<'_> {
             FunctionSet(l, r) => FunctionSet(un(l, bound), un(r, bound)),
             Append(l, r) => Append(un(l, bound), un(r, bound)),
             Concat(l, r) => Concat(un(l, bound), un(r, bound)),
-            SelectSeq(l, r) => SelectSeq(un(l, bound), un(r, bound)),
+            SelectSeq(l, r) => SelectSeq(un(l, bound), un(&applied_to(r, &[ELEMENT]), bound)),
             Print(l, r) => Print(un(l, bound), un(r, bound)),
             Assert(l, r) => Assert(un(l, bound), un(r, bound)),
             TLCSet(l, r) => TLCSet(un(l, bound), un(r, bound)),
-            SortSeq(l, r) => SortSeq(un(l, bound), un(r, bound)),
+            SortSeq(l, r) => SortSeq(
+                un(l, bound),
+                un(&applied_to(r, &[ELEMENT, SECOND_ELEMENT]), bound),
+            ),
             BagIn(l, r) => BagIn(un(l, bound), un(r, bound)),
             BagAdd(l, r) => BagAdd(un(l, bound), un(r, bound)),
             BagSub(l, r) => BagSub(un(l, bound), un(r, bound)),

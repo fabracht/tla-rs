@@ -716,7 +716,9 @@ impl Parser {
                 self.expect(Token::Comma)?;
                 let bag = self.parse_expr()?;
                 self.expect(Token::RParen)?;
-                self.parse_postfix_ops(Expr::BagOfAll(Box::new(expr), Box::new(bag)))
+                let operator =
+                    crate::substitution::applied_to(&expr, &[crate::substitution::ELEMENT]);
+                self.parse_postfix_ops(Expr::BagOfAll(Box::new(operator), Box::new(bag)))
             }
             Token::BagCardinality => {
                 self.advance();

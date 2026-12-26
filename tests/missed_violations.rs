@@ -26,6 +26,17 @@ fn a_fairness_action_reads_the_level_of_its_state() {
     }
 }
 
+/// `SelectSeq(s, Op)'` and `SortSeq(s, Op)'` read the next state in the operator that `Op`
+/// names (#752), as with a `LAMBDA`.
+#[test]
+fn a_primed_sequence_operator_applies_a_named_operator_in_the_next_state() {
+    for engine in ["walker", "inference"] {
+        let (status, printed) = check("should_pass/sequence_operator_primed", engine);
+        assert_eq!(status, Some(0), "{engine}: {printed}");
+        assert!(printed.contains("3 distinct"), "{engine}: {printed}");
+    }
+}
+
 /// Both engines explore every combination of the values a step allows, however many there
 /// are (#614).
 #[test]
