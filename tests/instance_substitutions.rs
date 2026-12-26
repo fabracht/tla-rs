@@ -279,3 +279,56 @@ fn a_with_uses_the_operator_its_module_imports_for_a_built_in_symbol() {
         );
     }
 }
+
+/// A `LET` instance that nothing uses takes the names bound around it as one that is used
+/// does, and is an error without them (TLC: the same).
+#[test]
+fn an_unused_let_instance_takes_the_names_around_it() {
+    for (name, definition, value) in [
+        (
+            "parameter",
+            "Op(c) == LET I == INSTANCE Constant IN 5",
+            "Op(1)",
+        ),
+        (
+            "quantifier",
+            "Op == \\E c \\in {1} : LET I == INSTANCE Constant IN 5 = 5",
+            "IF Op THEN 5 ELSE 6",
+        ),
+        (
+            "earlier",
+            "Op == LET c == 3 I == INSTANCE Constant IN 5",
+            "Op",
+        ),
+        (
+            "outer_let",
+            "Op == LET c == 3 IN LET I == INSTANCE Constant IN 5",
+            "Op",
+        ),
+        (
+            "function",
+            "f[c \\in {1}] == LET I == INSTANCE Constant IN 5",
+            "f[1]",
+        ),
+        (
+            "unused_with",
+            "Op(c) == LET I == INSTANCE Constant J == INSTANCE Constant WITH c <- I!Val IN 5",
+            "Op(1)",
+        ),
+        (
+            "one_of_two",
+            "Op(c) == LET I == INSTANCE Constant J == INSTANCE Constant IN J!Val",
+            "Op(5)",
+        ),
+    ] {
+        let (status, output) = run(&format!("unused_{name}"), definition, value);
+        assert_eq!(status, Some(0), "{name}: {output}");
+        assert!(output.contains("<<\"shown\", 5>>"), "{name}: {output}");
+    }
+    assert_rejected(
+        "unused_without",
+        "Op(d) == LET I == INSTANCE Constant IN 5",
+        "Op(1)",
+        "Substitution missing for symbol c",
+    );
+}

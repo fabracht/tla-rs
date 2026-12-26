@@ -1255,6 +1255,19 @@ struct MissingName {
     instance: usize,
 }
 
+/// A line and column of a module.
+type Site = (usize, usize);
+
+/// The site of what is visible in the whole module.
+const EVERYWHERE: Site = (0, 0);
+
+/// The names that a module gets from those it extends and those it instances without a name,
+/// the latter with the place and the module of each `INSTANCE`, in their order.
+struct ImportedNames {
+    extended: Vec<Arc<ScopeNames>>,
+    instanced: Vec<(Site, Arc<str>, Arc<ScopeNames>)>,
+}
+
 fn substitution_error(inst: &InstanceDecl, path: &Path, message: String) -> String {
     let (line, column) = inst.site;
     format!("{}:{line}:{column}: {message}", path.display())
@@ -1268,6 +1281,7 @@ fn missing_substitutions(
     declarations: &InstancedDeclarations,
 ) -> Result<Vec<MissingName>, String> {
     let mut missing = Vec::new();
+    let mut required: BTreeMap<&Arc<str>, RequiredNames> = BTreeMap::new();
     for (instance, inst) in module.instances.iter().enumerate() {
         let Some(declared) = declarations.get(&inst.module_name) else {
             continue;
@@ -1289,41 +1303,101 @@ fn missing_substitutions(
                 return Err(substitution_error(inst, path, message));
             }
         }
-        let required = declared.constants.iter().chain(&declared.variables);
-        let unseen = required.filter(|name| !is_given_at(name, module, inst));
-        missing.extend(unseen.map(|name| MissingName {
-            name: name.clone(),
-            instance,
-        }));
+        let required = required.entry(&inst.module_name).or_insert_with(|| {
+            let names = declared.constants.iter().chain(&declared.variables);
+            RequiredNames::of(names, module)
+        });
+        if required.are_visible_at(inst.site) {
+            continue;
+        }
+        for required in &mut required.names {
+            let is_unseen = required.visible_from.is_none_or(|site| site >= inst.site)
+                && required.missing_at.is_none_or(|site| inst.site < site)
+                && !is_given_to(&required.name, inst);
+            if is_unseen {
+                required.missing_at = Some(inst.site);
+                missing.push(MissingName {
+                    name: required.name.clone(),
+                    instance,
+                });
+            }
+        }
     }
     Ok(missing)
 }
 
-/// Whether `inst`, written in `module`, substitutes `name`, a constant or variable of its
-/// module, or `module` declares or defines `name` before it. Any infix operator counts in a
-/// `LET`, since a `LET` around `inst` may define it.
-fn is_given_at(name: &Arc<str>, module: &Spec, inst: &InstanceDecl) -> bool {
-    let is_earlier = |site: &(usize, usize)| *site < inst.site;
-    let declared_at = module.written_names.declarations.get(name);
-    let is_declared = match declared_at {
-        Some(site) => is_earlier(site),
-        None => module.vars.contains(name) || module.constants.contains(name),
-    };
-    let is_infix_in_scope = |symbol: &str| {
-        let alias = inst.alias.as_ref();
-        alias.is_some_and(|alias| crate::ast::is_let_instance_alias(alias))
-            || module.nested.as_ref().is_some_and(|scope| {
-                scope.captured.contains(symbol) || scope.captured.contains(name)
+/// What an instanced module declares.
+struct RequiredNames {
+    names: Vec<RequiredName>,
+    /// The place from which all of them are.
+    all_visible_from: Option<Site>,
+}
+
+struct RequiredName {
+    name: Arc<str>,
+    /// The place in the instancing module from which it is visible there without an import.
+    visible_from: Option<Site>,
+    /// The first `INSTANCE` found so far that leaves it out. If it is imported there, it is
+    /// for every later one too.
+    missing_at: Option<Site>,
+}
+
+impl RequiredNames {
+    fn of<'a>(names: impl Iterator<Item = &'a Arc<str>>, module: &Spec) -> Self {
+        let names: Vec<RequiredName> = names
+            .map(|name| RequiredName {
+                name: name.clone(),
+                visible_from: visible_from(name, module),
+                missing_at: None,
             })
+            .collect();
+        let all_visible_from = names.iter().try_fold(EVERYWHERE, |latest, required| {
+            Some(latest.max(required.visible_from?))
+        });
+        Self {
+            names,
+            all_visible_from,
+        }
+    }
+
+    fn are_visible_at(&self, site: Site) -> bool {
+        self.all_visible_from.is_some_and(|from| from < site)
+    }
+}
+
+/// Where in `module` the declaration or definition of `name` is that it writes or that is
+/// visible around it.
+fn visible_from(name: &Arc<str>, module: &Spec) -> Option<Site> {
+    let declared = match module.written_names.declarations.get(name) {
+        Some(site) => Some(*site),
+        None => {
+            (module.vars.contains(name) || module.constants.contains(name)).then_some(EVERYWHERE)
+        }
     };
     let symbol = name.strip_prefix('\\');
     let defined = symbol.unwrap_or(name);
+    let definition = module.definitions.contains_key(defined).then(|| {
+        let site = module.definition_sites.get(defined);
+        site.copied().unwrap_or(EVERYWHERE)
+    });
+    let captured = module.nested.as_ref().is_some_and(|scope| {
+        symbol
+            .is_some_and(|symbol| scope.captured.contains(symbol) || scope.captured.contains(name))
+    });
+    let captured = captured.then_some(EVERYWHERE);
+    declared.into_iter().chain(definition).chain(captured).min()
+}
+
+/// Whether `inst` substitutes `name`, or it is a parameter of `inst`. Any infix operator
+/// counts in a `LET`, since a `LET` around `inst` may define it.
+fn is_given_to(name: &Arc<str>, inst: &InstanceDecl) -> bool {
+    let is_in_let = || {
+        let alias = inst.alias.as_ref();
+        alias.is_some_and(|alias| crate::ast::is_let_instance_alias(alias))
+    };
     inst.params.contains(name)
         || inst.substitutions.iter().any(|(target, _)| target == name)
-        || is_declared
-        || symbol.is_some_and(is_infix_in_scope)
-        || (module.definitions.contains_key(defined)
-            && module.definition_sites.get(defined).is_none_or(is_earlier))
+        || (name.starts_with('\\') && is_in_let())
 }
 
 /// SANY's errors for an `INSTANCE` in `spec`, or in a module it reaches, whose `WITH` names
@@ -2818,9 +2892,22 @@ impl InstanceResolver {
         path: &Path,
         missing: &[MissingName],
     ) -> Result<(), String> {
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let imports = self.imports_of(module);
+        let mut known: BTreeMap<&Arc<str>, Option<Site>> = BTreeMap::new();
         for MissingName { name, instance } in missing {
             let inst = &module.instances[*instance];
-            if !self.is_imported_at(name, module, inst) {
+            let from = match known.get(name) {
+                Some(from) => *from,
+                None => {
+                    let from = self.imported_from(name, module, &imports);
+                    known.insert(name, from);
+                    from
+                }
+            };
+            if from.is_none_or(|from| from >= inst.site) {
                 return Err(substitution_error(
                     inst,
                     path,
@@ -2835,48 +2922,75 @@ impl InstanceResolver {
         Ok(())
     }
 
-    /// Whether `module`, or one around it, imports `name` where `inst` is written.
-    fn is_imported_at(&mut self, name: &str, module: &Spec, inst: &InstanceDecl) -> bool {
+    /// The place in `module` from which `name` is imported there, or [`EVERYWHERE`] if a
+    /// module around it imports it. `imports` is [`Self::imports_of`] `module`.
+    fn imported_from(
+        &mut self,
+        name: &str,
+        module: &Spec,
+        imports: &ImportedNames,
+    ) -> Option<Site> {
         let defined = name.strip_prefix('\\').unwrap_or(name);
-        let spec_path = &self.spec_path;
-        let registry = &mut self.registry;
-        let earlier: Vec<Arc<str>> = module
-            .instances
-            .iter()
-            .filter(|other| other.alias.is_none() && other.site < inst.site)
-            .map(|other| other.module_name.clone())
-            .collect();
-        let is_extended = module.extends.iter().any(|extended| {
-            let names = registry.exported_names(extended, spec_path);
+        let is_extended = imports.extended.iter().any(|names| {
             names.variables.contains(defined)
                 || names.constants.contains(name)
                 || names.definitions.contains(defined)
         });
-        let mut instanced = earlier.iter();
-        if is_extended
-            || instanced.any(|other| {
-                let names = registry.exported_names(other, spec_path);
-                names.definitions.contains(defined)
-            })
-        {
-            return true;
+        if is_extended {
+            return Some(EVERYWHERE);
         }
         let around = module.nested.as_ref().map(|scope| {
             let unnamed = scope.instances.iter().filter(|other| other.alias.is_none());
             let instanced = unnamed.map(|other| other.module_name.clone());
             scope.extends.iter().cloned().chain(instanced)
         });
-        let imported: Vec<Arc<str>> = module
+        let everywhere: Vec<Arc<str>> = module
             .extends
             .iter()
             .cloned()
-            .chain(earlier)
             .chain(around.into_iter().flatten())
             .collect();
+        if self.is_exported_as_standard(defined, &everywhere) {
+            return Some(EVERYWHERE);
+        }
+        let mut seen: BTreeSet<&Arc<str>> = BTreeSet::new();
+        imports
+            .instanced
+            .iter()
+            .find(|(_, module, names)| {
+                names.definitions.contains(defined)
+                    || (seen.insert(module)
+                        && self.is_exported_as_standard(defined, std::slice::from_ref(module)))
+            })
+            .map(|(site, ..)| *site)
+    }
+
+    /// Whether `name` is an operator of a standard module that one of `modules` exports.
+    fn is_exported_as_standard(&mut self, name: &str, modules: &[Arc<str>]) -> bool {
         is_standard(
-            defined,
-            &exported_standard_modules(&imported, self, &mut Vec::new()),
+            name,
+            &exported_standard_modules(modules, self, &mut Vec::new()),
         )
+    }
+
+    /// The names that `module` imports.
+    fn imports_of(&mut self, module: &Spec) -> ImportedNames {
+        let mut names_of = |name: &Arc<str>| self.registry.exported_names(name, &self.spec_path);
+        let extended = module.extends.iter().map(&mut names_of).collect();
+        let mut instanced: Vec<_> = module
+            .instances
+            .iter()
+            .filter(|inst| inst.alias.is_none())
+            .map(|inst| {
+                let names = names_of(&inst.module_name);
+                (inst.site, inst.module_name.clone(), names)
+            })
+            .collect();
+        instanced.sort_by_key(|(site, ..)| *site);
+        ImportedNames {
+            extended,
+            instanced,
+        }
     }
 
     /// [`InstanceResolver::reject_early_uses`] of the loaded module `name`.
