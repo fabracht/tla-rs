@@ -42,6 +42,14 @@ const PROPERTY_VIOLATED: i32 = 13;
 const EVALUATION_ERROR: i32 = 75;
 const NO_PARSE: i32 = 150;
 
+const UPDATES: &str = "---- MODULE Updates ----
+CONSTANT c
+Upd(f, i, G(_)) == [f EXCEPT ![i] = G(@)]
+Both == [<<70>> EXCEPT ![1] = LET k == @ IN <<k, c>>][1]
+Given == c
+====
+";
+
 fn assert_exit_codes(cases: &[Case]) {
     for case in cases {
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -53,6 +61,7 @@ fn assert_exit_codes(cases: &[Case]) {
             case.initial, case.definitions
         );
         std::fs::write(dir.join("Reading.tla"), module).unwrap();
+        std::fs::write(dir.join("Updates.tla"), UPDATES).unwrap();
         let cfg = format!("INIT Init\nNEXT Next\n{}\n", case.directive);
         std::fs::write(dir.join("Reading.cfg"), cfg).unwrap();
         for engine in ["walker", "inference"] {
@@ -109,6 +118,19 @@ fn an_update_outside_the_domain_changes_nothing() {
             "Inv == [<<1, 2>> EXCEPT ![\"a\"] = 7] = <<1, 2>>",
             EVALUATION_ERROR,
         ),
+        invariant(
+            "except_empty_domain",
+            "f == [n \\in {} |-> n]\nInv == [f EXCEPT ![\"a\"] = 7, ![1] = 8, ![{1}] = 9] = f",
+            HOLDS,
+        ),
+        Case {
+            name: "except_model_value",
+            initial: "0",
+            definitions: "CONSTANT m\nf == [n \\in {1, 2} |-> n]\nr == [k \\in {\"a\"} |-> 1]\n\
+                          Inv == [f EXCEPT ![m] = 7] = f /\\ [r EXCEPT ![m] = 7] = r",
+            directive: "CONSTANT m = m\nINVARIANT Inv",
+            exit_code: HOLDS,
+        },
     ]);
 }
 
@@ -142,6 +164,28 @@ fn an_old_value_belongs_to_the_update_it_is_written_in() {
         invariant(
             "at_inner",
             "Inv == [<<5>> EXCEPT ![1] =\n  LET h(e) == [<<70>> EXCEPT ![1] = @ + e][1] IN h(@)] = <<75>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_argument",
+            "Upd(f, i, G(_)) == [f EXCEPT ![i] = G(@)]\n\
+             Inv == Upd(<<1, 2>>, 1, LAMBDA r : Upd(<<r, 10>>, 2, LAMBDA q : q + r)[2]) = <<11, 2>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_instance",
+            "M == INSTANCE Updates WITH c <- 0\n\
+             Inv == M!Upd(<<1, 2>>, 1, LAMBDA r : M!Upd(<<r, 10>>, 2, LAMBDA q : q + r)[2]) = <<11, 2>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_with",
+            "Inv == [<<5>> EXCEPT ![1] = LET M == INSTANCE Updates WITH c <- @ IN M!Both] = <<<<70, 5>>>>",
+            HOLDS,
+        ),
+        invariant(
+            "at_with_function",
+            "Inv == [<<5>> EXCEPT ![1] =\n  LET h[e \\in 0..1] == @ + e\n      M == INSTANCE Updates WITH c <- h[1]\n  IN M!Both] = <<<<70, 6>>>>",
             HOLDS,
         ),
     ]);
@@ -180,6 +224,26 @@ fn a_junction_list_of_one_item_takes_a_boolean() {
         invariant(
             "one_named",
             "A == /\\ {1}\nInv == A = {1}",
+            EVALUATION_ERROR,
+        ),
+        invariant(
+            "one_if",
+            "A == /\\ IF x = 0 THEN 1 ELSE 2\nInv == A = 1",
+            EVALUATION_ERROR,
+        ),
+        invariant(
+            "one_let",
+            "A == /\\ LET y == 1 IN y\nInv == A = 1",
+            EVALUATION_ERROR,
+        ),
+        invariant(
+            "one_built_in",
+            "A == \\/ Len(<<1>>)\nInv == A = 1",
+            EVALUATION_ERROR,
+        ),
+        invariant(
+            "one_call",
+            "M == INSTANCE Updates WITH c <- 1\nA == /\\ M!Given\nInv == A = 1",
             EVALUATION_ERROR,
         ),
         invariant("one_formula", "Inv == /\\ \\/ x = 0", HOLDS),

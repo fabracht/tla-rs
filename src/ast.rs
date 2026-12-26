@@ -483,9 +483,9 @@ pub enum Unmatched {
 /// bound to, that of the innermost `EXCEPT` update around it.
 pub(crate) const OLD_VALUE: &str = "@";
 
-/// A name for the value that `@` has in one `EXCEPT` update.
-pub(crate) fn old_value_name(number: u64) -> Arc<str> {
-    Arc::from(format!("{OLD_VALUE}{number}"))
+/// A name for the value that `@` has in one `EXCEPT` update, the `number`-th of `module`.
+pub(crate) fn old_value_name(module: &str, number: u64) -> Arc<str> {
+    Arc::from(format!("{OLD_VALUE}{module}{OLD_VALUE}{number}"))
 }
 
 /// Whether `name` is an [`old_value_name`].
@@ -791,7 +791,7 @@ pub fn instance_key(alias: &str, name: &str) -> Arc<str> {
 /// instance named inside the module such an instance makes (`L!J`), which reads what the
 /// `WITH` expressions of `L` read.
 pub fn is_let_instance_alias(alias: &str) -> bool {
-    alias.contains('@')
+    alias.contains('@') && !is_old_value_name(alias)
 }
 
 const USED_SUFFIX: &str = "$used";

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Selection, Spec};
+use crate::eval::mentions;
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
@@ -31,9 +32,26 @@ pub(super) struct Enclosing {
 pub(super) struct NewValue {
     /// How many definitions of a `LET` and `LAMBDA`s of it are around the current token.
     definitions: usize,
-    /// The name of the old value in them, once one reads `@`: they can be used in the new
-    /// value of another `EXCEPT`, whose `@` is not theirs.
+    /// The name of the old value, once an `@` is read.
     old_value: Option<Arc<str>>,
+    /// Whether one of those definitions reads it: they can be used in the new value of another
+    /// `EXCEPT`, whose `@` is not theirs.
+    is_read_in_definition: bool,
+}
+
+/// Whether a call, a definition or the new value of another `EXCEPT` in `value` reads `name`.
+fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
+    let reads = |part: &Expr| mentions(part, name);
+    crate::eval::visit_subexpressions(value, &|part| match part {
+        Expr::Except(_, updates) => updates.iter().any(|(_, new_value)| reads(new_value)),
+        Expr::Let(_, definition, _) => {
+            crate::eval::parameterized_let_op(definition).is_some() && reads(definition)
+        }
+        Expr::Lambda(..) | Expr::FnCall(..) | Expr::QualifiedCall(..) | Expr::CustomOp(..) => {
+            reads(part)
+        }
+        _ => false,
+    })
 }
 
 #[derive(Clone)]
@@ -290,22 +308,27 @@ impl Parser {
         let n = self.fresh_counter;
         self.fresh_counter += 1;
         crate::substitution::declares_let_instance();
-        let module = self
-            .module_name
-            .as_deref()
-            .unwrap_or_default()
-            .replace('!', ".");
-        format!("{name}@{module}@{n}").into()
+        format!("{name}@{}@{n}", self.dotted_module_name()).into()
     }
 
-    /// The new value of an `EXCEPT` update.
+    fn dotted_module_name(&self) -> String {
+        let module = self.module_name.as_deref().unwrap_or_default();
+        module.replace('!', ".")
+    }
+
+    /// The new value of an `EXCEPT` update. An `@` that a call, a definition or another
+    /// `EXCEPT` takes in gets a name, since what it is then part of can be evaluated where
+    /// `@` is the old value of another update.
     pub(super) fn parse_new_value(&mut self) -> Result<Expr> {
         self.new_values.push(NewValue::default());
         let value = self.parse_expr();
-        let old_value = self.new_values.pop().and_then(|around| around.old_value);
+        let around = self.new_values.pop().unwrap_or_default();
         let value = value?;
-        Ok(match old_value {
-            Some(name) => Expr::Let(name, Box::new(Expr::OldValue), Box::new(value)),
+        Ok(match around.old_value {
+            Some(name) if around.is_read_in_definition || is_taken_in(&name, &value) => {
+                Expr::Let(name, Box::new(Expr::OldValue), Box::new(value))
+            }
+            Some(name) => crate::substitution::substitute_expr(&value, &[(name, Expr::OldValue)]),
             None => value,
         })
     }
@@ -327,17 +350,17 @@ impl Parser {
 
     /// `@` at the current place.
     pub(super) fn old_value(&mut self) -> Expr {
-        match self.new_values.last_mut() {
-            Some(around) if around.definitions > 0 => {
-                let number = self.fresh_counter;
-                let name = around.old_value.get_or_insert_with(|| {
-                    self.fresh_counter += 1;
-                    crate::ast::old_value_name(number)
-                });
-                Expr::Var(name.clone())
-            }
-            _ => Expr::OldValue,
-        }
+        let module = self.dotted_module_name();
+        let Some(around) = self.new_values.last_mut() else {
+            return Expr::OldValue;
+        };
+        around.is_read_in_definition |= around.definitions > 0;
+        let number = self.fresh_counter;
+        let name = around.old_value.get_or_insert_with(|| {
+            self.fresh_counter += 1;
+            crate::ast::old_value_name(&module, number)
+        });
+        Expr::Var(name.clone())
     }
 
     pub(super) fn let_instance_alias(&self, name: &str) -> Option<Arc<str>> {

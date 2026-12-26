@@ -1506,7 +1506,8 @@ impl Parser {
         let span = self.current_span();
         self.expect(Token::Instance)?;
         let alias = self.fresh_instance_alias(&name);
-        let instance = self.parse_instance(Some(alias.clone()), params)?;
+        let instance =
+            self.within_definition(|parser| parser.parse_instance(Some(alias.clone()), params))?;
         let declared = self.let_instance_alias(&name).is_some()
             || self
                 .instances

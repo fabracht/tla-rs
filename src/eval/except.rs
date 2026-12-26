@@ -6,7 +6,8 @@ use crate::checker::format_value;
 
 /// `[function EXCEPT ![k1]...[kn] = new(@)]`, `keys` being `k1` to `kn`. `None` when a key is
 /// outside the domain of the function it is applied to: the function is then unchanged
-/// (*Specifying Systems*, page 302) and `new` is not evaluated, as in TLC.
+/// (*Specifying Systems*, page 302) and `new` is not evaluated, as in TLC. A model value differs
+/// from every number and string, and no key is in an empty domain.
 pub(crate) fn updated_at(
     function: &Value,
     keys: &[Value],
@@ -59,6 +60,9 @@ pub(crate) fn updated_at(
             let old = apply(function, key.clone())?;
             Ok(updated_entry(&old)?.map(|value| updated(function, key.clone(), value)))
         }
+        (_, Value::Model(_)) if matches!(function, Value::Record(_) | Value::Tuple(_)) => Ok(None),
+        (Value::Tuple(elements), _) if elements.is_empty() => Ok(None),
+        (Value::Record(fields), _) if fields.is_empty() => Ok(None),
         (Value::Record(_) | Value::Tuple(_), _) => Err(EvalError::incomparable(format!(
             "EXCEPT: {} cannot be compared with the elements of the domain of {}",
             format_value(key),

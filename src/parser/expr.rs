@@ -1132,32 +1132,46 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
 fn can_be_no_formula(item: &Expr) -> bool {
     match item {
         Expr::Lit(value) => !matches!(value, Value::Bool(_)),
-        Expr::Var(_)
-        | Expr::OldValue
-        | Expr::FnApp(..)
-        | Expr::RecordAccess(..)
-        | Expr::Add(..)
-        | Expr::Sub(..)
-        | Expr::Mul(..)
-        | Expr::Div(..)
-        | Expr::Mod(..)
-        | Expr::Exp(..)
-        | Expr::Neg(..)
-        | Expr::SetEnum(..)
-        | Expr::SetRange(..)
-        | Expr::SetFilter(..)
-        | Expr::SetMap(..)
-        | Expr::Union(..)
-        | Expr::Intersect(..)
-        | Expr::SetMinus(..)
-        | Expr::Powerset(..)
-        | Expr::BigUnion(..)
-        | Expr::Cardinality(..)
-        | Expr::Domain(..)
-        | Expr::FnDef(..)
-        | Expr::Except(..)
-        | Expr::TupleLit(..)
-        | Expr::RecordLit(..) => true,
-        _ => false,
+        Expr::If(_, first, second) => can_be_no_formula(first) || can_be_no_formula(second),
+        Expr::Case(arms) => arms.iter().any(|(_, value)| can_be_no_formula(value)),
+        Expr::Let(_, _, body) | Expr::LabeledAction(_, body) => can_be_no_formula(body),
+        Expr::And(..)
+        | Expr::Or(..)
+        | Expr::Not(..)
+        | Expr::Implies(..)
+        | Expr::Equiv(..)
+        | Expr::Eq(..)
+        | Expr::Neq(..)
+        | Expr::In(..)
+        | Expr::NotIn(..)
+        | Expr::Lt(..)
+        | Expr::Le(..)
+        | Expr::Gt(..)
+        | Expr::Ge(..)
+        | Expr::Subset(..)
+        | Expr::SqSubseteq(..)
+        | Expr::IsFiniteSet(..)
+        | Expr::IsABag(..)
+        | Expr::BagIn(..)
+        | Expr::Exists(..)
+        | Expr::Forall(..)
+        | Expr::Unbounded(..)
+        | Expr::MatchesTuple(..)
+        | Expr::PrintT(..)
+        | Expr::Assert(..)
+        | Expr::TLCSet(..)
+        | Expr::Unchanged(..)
+        | Expr::Always(..)
+        | Expr::Eventually(..)
+        | Expr::LeadsTo(..)
+        | Expr::WeakFairness(..)
+        | Expr::StrongFairness(..)
+        | Expr::BoxAction(..)
+        | Expr::DiamondAction(..)
+        | Expr::ActionCompose(..)
+        | Expr::EnabledOp(..)
+        | Expr::InstanceEnabled(..)
+        | Expr::Unparsed(_) => false,
+        _ => true,
     }
 }

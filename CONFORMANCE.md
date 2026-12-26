@@ -186,7 +186,10 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   every number (page 231), so it is outside the domain `0..2`, and
   `[f EXCEPT ![m] = 1]` is `f` (page 302). TLC gives `f` when the domain is written
   `{0, 1, 2}` and reports an error when it is written `0..2`, although it finds the two
-  functions equal, so a run can depend on which of them it stored first.
+  functions equal, so a run can depend on which of them it stored first. It does the same for
+  a tuple and a record, equal to functions on `{1, 2}` and `{"a"}`, and for any key of
+  `<<>>`, whose domain is empty: `[<<>> EXCEPT !.a = 1]` is `<<>>` here and an error in TLC,
+  which gives `<<>>` for `[[n \in {} |-> n] EXCEPT !.a = 1]`.
 - "literal body of an operator argument": `BagOfAll(LAMBDA x : 2, EmptyBag)` is `EmptyBag`
   by the module's definition. TLC hands an operator whose body is a numeral or a string to
   its Java code as a value, and then reports that it is not an operator; `LAMBDA x : 1 + 1`
