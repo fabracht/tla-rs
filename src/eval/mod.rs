@@ -20,6 +20,7 @@ mod recursive;
 mod set_facts;
 mod shape;
 mod state;
+mod user_notes;
 mod walk;
 
 use std::collections::BTreeMap;
@@ -43,6 +44,8 @@ pub type ParameterizedInstances = BTreeMap<Arc<str>, Arc<ParameterizedInstance>>
 pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::eval_with_context;
 pub use self::core::eval;
+pub use self::user_notes::run_warnings;
+pub(crate) use self::user_notes::{note_for_user, reset_user_notes};
 
 /// [`eval`] with comparisons of values of different kinds FALSE instead of TLC's
 /// error: for predicates tested against states TLC would never compare them on,
@@ -73,6 +76,7 @@ pub use self::state::{
     generate_next_states, is_action_enabled, make_primed_names, next_states,
     next_states_with_guards, state_to_env,
 };
+pub(crate) use self::walk::Observed;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
@@ -94,8 +98,8 @@ pub(crate) use self::global_state::copy_let_instance;
 pub(crate) use self::global_state::definitions_of_instances;
 pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
-    evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads, track_trace,
-    with_state_vars, without_effects,
+    EffectState, evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads,
+    track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{
     set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
