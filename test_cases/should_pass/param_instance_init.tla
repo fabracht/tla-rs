@@ -1,9 +1,9 @@
 ---- MODULE param_instance_init ----
 EXTENDS Naturals
 
-PI(val) == INSTANCE base_counter WITH start_val <- val
-
 VARIABLE x, y
+
+PI(val) == INSTANCE base_counter WITH start_val <- val
 
 Init == PI(0)!Init /\ y = 0
 
