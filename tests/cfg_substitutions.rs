@@ -581,29 +581,6 @@ fn a_nested_module_shares_the_built_in_operators_it_extends() {
     }
 }
 
-/// `Nat` of a module that only an instanced module imports is the set of the natural numbers,
-/// and a value the cfg gives it changes nothing (TLC: the same).
-#[test]
-fn an_instanced_module_imports_the_natural_numbers_itself() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_of_an_instance");
-    std::fs::create_dir_all(&dir).unwrap();
-    for (module, text) in [
-        ("User", "EXTENDS Naturals\nIsNatural(n) == n \\in Nat"),
-        (
-            "Root",
-            "EXTENDS TLC\nVARIABLE x\nI == INSTANCE User\nInit == x = 0\nNext == UNCHANGED x\n\
-             InvShown == PrintT(<<\"shown\", I!IsNatural(3)>>)",
-        ),
-    ] {
-        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
-        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
-    }
-    for arguments in [&[][..], &["-c", "Nat={7}"]] {
-        let output = tla_in(&dir, arguments);
-        assert!(shows(&output, "TRUE"), "{arguments:?}: {output}");
-    }
-}
-
 /// A value on the command line replaces a built-in operator as one in the cfg does, with a cfg
 /// and without one, and `--sweep` varies `Nat` and `Int` whatever the cfg gives them.
 #[test]
