@@ -483,7 +483,11 @@ impl Parser {
             )
         });
         let warnings = self.warnings.len();
+        let written_names = std::mem::take(&mut self.written_names);
+        let declared_before = std::mem::take(&mut self.declared_before);
         let parsed = self.parse_expr();
+        self.written_names = written_names;
+        self.declared_before = declared_before;
         let complete = *self.peek() == Token::Eof;
         self.warnings.truncate(warnings);
         if let Some((let_scope, let_instances, let_arities, let_bodies)) = scope {

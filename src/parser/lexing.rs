@@ -7,6 +7,7 @@ use crate::source::Source;
 use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
+use super::precedence::{Fixity, operator};
 
 /// What the module being parsed, nested in others, sees of them where it is
 /// written.
@@ -47,8 +48,8 @@ pub struct Parser {
     pub(super) fresh_counter: u64,
     /// How many binders have a name of [`Self::own_scopes`].
     pub(super) owned_names: usize,
-    /// The source text with its precomputed line-start index, so `line_of` and
-    /// `column_of` resolve a byte offset by binary search instead of rescanning
+    /// The source text with its precomputed line-start index, so
+    /// `column_of` resolves a byte offset by binary search instead of rescanning
     /// from the start on every token — the difference between O(n) and O(n²)
     /// parsing over a large module.
     pub(super) source: Source,
@@ -88,6 +89,9 @@ pub struct Parser {
     pub(super) enclosing: Enclosing,
     /// Where the module writes each of its definitions, by line and column.
     pub(super) definition_sites: BTreeMap<Arc<str>, (usize, usize)>,
+    pub(super) written_names: crate::ast::WrittenNames,
+    /// How many instances were declared before the one written at each site.
+    pub(super) declared_before: BTreeMap<(usize, usize), usize>,
     /// Canonical names of infix operators the module defines itself (e.g. `oplus`
     /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
     /// definition instead of the built-in, shadowing it within the module.
@@ -247,6 +251,8 @@ impl Parser {
             nested_paths: BTreeMap::new(),
             enclosing: Enclosing::default(),
             definition_sites: BTreeMap::new(),
+            written_names: Default::default(),
+            declared_before: BTreeMap::new(),
             user_infix_ops: BTreeSet::new(),
             local_infix_ops: BTreeSet::new(),
             local_definitions: BTreeSet::new(),
@@ -302,10 +308,6 @@ impl Parser {
 
     pub(super) fn column_of(&self, byte_offset: u32) -> u32 {
         self.source.layout_column(byte_offset)
-    }
-
-    pub(super) fn line_of(&self, byte_offset: u32) -> u32 {
-        self.source.line_col(byte_offset).0 as u32 - 1
     }
 
     pub(super) fn current_column(&self) -> u32 {
@@ -398,8 +400,8 @@ impl Parser {
     /// Skips a theorem or proof up to the next unit. An `ASSUME ... PROVE` in it is
     /// part of the proof, not a module `ASSUME`, and a definition in a `LET` it
     /// opened, after a proof step's `DEFINE` or right after a step label
-    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is a `CONSTANT` or `VARIABLE`
-    /// declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
+    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is an
+    /// `INSTANCE` there and a `CONSTANT` or `VARIABLE` declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
     pub(super) fn skip_to_next_definition(&mut self) {
         let mut open_lets = 0usize;
         let mut defining = false;
@@ -408,8 +410,10 @@ impl Parser {
                 .pos
                 .checked_sub(1)
                 .is_some_and(|label| self.is_step_label(label));
-            let proof_local =
-                (open_lets > 0 || defining || after_step) && matches!(self.peek(), Token::Ident(_));
+            let proof_local = ((open_lets > 0 || defining || after_step)
+                && matches!(self.peek(), Token::Ident(_)))
+                || (after_step && *self.peek() == Token::Instance)
+                || self.at_instance_body();
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
             if self.at_unit_start()
                 && !proof_local
@@ -425,6 +429,11 @@ impl Parser {
                 _ => {}
             }
         }
+    }
+
+    /// Whether the current token is the `INSTANCE` of a named instance, `I == INSTANCE M`.
+    fn at_instance_body(&self) -> bool {
+        *self.peek() == Token::Instance && self.previous_token(self.pos) == Some(&Token::EqEq)
     }
 
     /// Skips the rest of a definition that did not parse, from the token after its
@@ -469,20 +478,52 @@ impl Parser {
             .map(|token| &token.value)
     }
 
-    /// Whether the token at `index` is the label that starts a proof step: the
-    /// first token of its line, not a step named in a `BY`, `USE` or `HIDE` list
-    /// (`BY <1>2,` then `<1>3` on the next line).
+    /// Whether the token at `index` is the label that starts a proof step, not a
+    /// step named in a `BY`, `USE` or `HIDE` list (`BY <1>2,` then `<1>3` on the
+    /// next line) or in a formula (`BY x = 0 => <1>1`).
     fn is_step_label(&self, index: usize) -> bool {
-        let Some(step) = self.tokens.get(index) else {
-            return false;
-        };
-        let previous = index
-            .checked_sub(1)
-            .and_then(|previous| self.tokens.get(previous));
-        let line = self.line_of(step.span.start);
-        step.value == Token::ProofStep
-            && !self.lists_steps(index)
-            && previous.is_none_or(|previous| self.line_of(previous.span.end) != line)
+        let step = self.tokens.get(index).map(|token| &token.value);
+        step == Some(&Token::ProofStep) && !self.lists_steps(index) && !self.is_operand(index)
+    }
+
+    /// Whether the token before `index` is one that an expression follows.
+    fn is_operand(&self, index: usize) -> bool {
+        self.previous_token(index).is_some_and(|token| {
+            matches!(
+                token,
+                Token::LParen
+                    | Token::LBracket
+                    | Token::LBrace
+                    | Token::LAngle
+                    | Token::Colon
+                    | Token::LabelSep
+                    | Token::EqEq
+                    | Token::RightArrow
+                    | Token::If
+                    | Token::Then
+                    | Token::Else
+                    | Token::Case
+                    | Token::Def
+                    | Token::Prove
+                    | Token::Assume
+            ) || (operator(token, Fixity::Prefix).is_some()
+                || operator(token, Fixity::Infix).is_some())
+                && !index
+                    .checked_sub(1)
+                    .is_some_and(|at| self.names_operator(at))
+        })
+    }
+
+    /// Whether the operator symbol at `index` only names the operator, as in `BY DEF \prec`,
+    /// `BY DEF Q, ++` or `BY DEF N!\prec`.
+    fn names_operator(&self, index: usize) -> bool {
+        match self.previous_token(index) {
+            Some(Token::ProofDef | Token::Bang) => true,
+            Some(Token::Comma) => self.tokens.get(index).is_some_and(|token| {
+                token.value == Token::Minus || operator(&token.value, Fixity::Prefix).is_none()
+            }),
+            _ => false,
+        }
     }
 
     /// Whether the token before `index` opens or continues a list that names
