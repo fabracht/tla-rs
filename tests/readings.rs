@@ -303,6 +303,63 @@ fn a_disjunction_of_one_instance_operator_keeps_the_action_name() {
     }
 }
 
+/// A step through a disjunction of one item that names an operator of an extended module, or a
+/// recursive one, has that operator's name (TLC: the same names), also for a scenario.
+#[test]
+fn a_disjunction_of_one_operator_keeps_the_name_of_the_operator() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("reading_operator_name");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Steps.tla"),
+        "---- MODULE Steps ----\nEXTENDS Integers\nVARIABLE x\nAdd(k) == x < 5 /\\ x' = x + k\n\
+         One == x < 5 /\\ x' = x + 1\nEither(k) == Add(k) \\/ (x = 9 /\\ x' = x)\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Reading.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Small\n",
+    )
+    .unwrap();
+    for (next, name) in [
+        ("Next == \\/ Add(1)", "Add"),
+        ("Next == \\/ One", "One"),
+        ("Next == \\/ Either(1)", "Either"),
+        ("Next == \\E k \\in 1..2 : \\/ Add(k)", "Add"),
+        (
+            "Step == \\/ Add(1)\nNext == Step \\/ (x = 9 /\\ x' = x)",
+            "Add",
+        ),
+        (
+            "RECURSIVE Rec(_)\nRec(n) == x < 5 /\\ x' = x + n\nNext == \\/ Rec(1)",
+            "Rec",
+        ),
+    ] {
+        let module = format!(
+            "---- MODULE Reading ----\nEXTENDS Steps\n{next}\nInit == x = 0\nSmall == x < 3\n====\n"
+        );
+        std::fs::write(dir.join("Reading.tla"), module).unwrap();
+        for engine in ["walker", "inference"] {
+            let scenario = format!("action: {name}");
+            let run = |arguments: &[&str]| {
+                Command::new(env!("CARGO_BIN_EXE_tla"))
+                    .arg("Reading.tla")
+                    .args(arguments)
+                    .env("TLA_ENGINE", engine)
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap()
+            };
+            let printed = String::from_utf8_lossy(&run(&[]).stdout).into_owned();
+            assert!(
+                printed.contains(&format!("--[ {name} ]-->")),
+                "{next} {engine}: {printed}"
+            );
+            let pinned = run(&["--scenario", &scenario]);
+            assert_eq!(pinned.status.code(), Some(0), "{next} {engine}");
+        }
+    }
+}
+
 /// A definition that the cfg names as a `PROPERTY` is not an invariant by its name (#672).
 #[test]
 fn a_property_is_no_invariant_by_its_name() {

@@ -878,6 +878,25 @@ pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
 }
 
+/// `item`, the only one of a junction list, as a formula: its value has to be a Boolean. It is
+/// a conjunct of `TRUE /\ TRUE`, a shape of its own for [`checked_item`] to find it in.
+pub(crate) fn checked_formula(item: Expr) -> Expr {
+    let holds = || Box::new(Expr::Lit(Value::Bool(true)));
+    Expr::And(Box::new(item), Box::new(Expr::And(holds(), holds())))
+}
+
+/// The item that [`checked_formula`] made `expr` of.
+pub(crate) fn checked_item(expr: &Expr) -> Option<&Expr> {
+    let is_true = |side: &Expr| matches!(side, Expr::Lit(Value::Bool(true)));
+    match expr {
+        Expr::And(item, check) => match check.as_ref() {
+            Expr::And(left, right) if is_true(left) && is_true(right) => Some(item),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn infix_display(name: &str) -> String {
     if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
         format!("\\{name}")

@@ -204,7 +204,7 @@ impl Parser {
             items += 1;
         }
         if items == 1 && can_be_no_formula(&list) {
-            return Ok(checked_formula(list));
+            return Ok(checked_below_labels(list));
         }
         Ok(list)
     }
@@ -1127,13 +1127,13 @@ pub(super) fn wrap_with_label(expr: Expr, label: Option<Arc<str>>) -> Expr {
     }
 }
 
-/// `item` as a conjunct, which has to be a Boolean, below its labels, which name the step.
-fn checked_formula(item: Expr) -> Expr {
+/// `item` as a formula, below its labels, which name the step.
+fn checked_below_labels(item: Expr) -> Expr {
     match item {
         Expr::LabeledAction(label, body) => {
-            Expr::LabeledAction(label, Box::new(checked_formula(*body)))
+            Expr::LabeledAction(label, Box::new(checked_below_labels(*body)))
         }
-        _ => Expr::And(Box::new(item), Box::new(Expr::Lit(Value::Bool(true)))),
+        _ => crate::ast::checked_formula(item),
     }
 }
 

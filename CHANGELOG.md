@@ -27,7 +27,7 @@
 ### Fixed
 
 - `[f EXCEPT ![k] = e]` with `k` outside the domain of `f` was an error (#692). It is `f` now, as TLA+ defines it and as in TLC, and `e` is not evaluated.
-- `@` in a `LET` function, operator or `LAMBDA` that another `EXCEPT` applies was the old value of that other `EXCEPT` (#682), and so was an `@` given to an operator parameter or in the `WITH` of a `LET` instance. It is now that of the `EXCEPT` it is written in. TLC does the same for a function, not for an operator with parameters or a `LAMBDA`.
+- `@` in a `LET` function, operator or `LAMBDA` that another `EXCEPT` applies was the old value of that other `EXCEPT` (#682), and so was an `@` given to an operator parameter or in the `WITH` of a `LET` instance. It is now that of the `EXCEPT` it is written in. TLC does the same for a function, not for an operator with parameters, a `LAMBDA` or a `LET` instance.
 - `{(x \in S) : y \in T}` was read as the filter `{x \in S : ...}` (#688). It is now the set of the values of the membership test.
 - A junction list of one item that is no Boolean, such as `/\ 1`, gave the item (#687). It is now an error, as in TLC.
 - `[][y \in S |-> e][x]`, a function applied after the box, did not parse (#680).

@@ -326,7 +326,8 @@ Ten kept differences have no corpus case:
 - `@` is the old value of the `EXCEPT` it is written in: in `[f EXCEPT ![c] = e]` the
   expression `e` can contain `@`, where it means `f[c]` (page 49), and SANY ties each `@`
   to that `EXCEPT`. TLC takes the innermost `EXCEPT` it is evaluating instead when the `@`
-  is in a `LET` operator with parameters or a `LAMBDA`:
+  is in a `LET` operator with parameters, in a `LAMBDA`, or in the `WITH` of a `LET`
+  instance or an argument of its operators:
   `[<<5>> EXCEPT ![1] = LET h(e) == @ + e IN [<<70>> EXCEPT ![1] = h(1)][1]]` is `<<71>>` in
   TLC and `<<6>>` in tla-rs. With the function `h[e \in 1..2] == @ + e` in place of the
   operator, TLC gives `<<6>>` too. Test:
