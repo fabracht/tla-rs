@@ -1336,8 +1336,9 @@ impl Parser {
                 for (name, arity, span) in self.parse_recursive_declaration()? {
                     if defined.contains(&name) || declared.iter().any(|(other, ..)| *other == name)
                     {
+                        let symbol = crate::ast::definition_name_shown(&name);
                         return Err(ParseError::new(format!(
-                            "multiple declarations or definitions for symbol {name}"
+                            "multiple declarations or definitions for symbol {symbol}"
                         ))
                         .with_span(span));
                     }
@@ -1372,13 +1373,22 @@ impl Parser {
             }
 
             if let Some(symbol) = self.infix_definition_at(0) {
+                let key = crate::ast::infix_key(&symbol);
+                if defined.contains(&key) {
+                    return Err(ParseError::new(format!(
+                        "operator {} already defined or declared",
+                        crate::ast::infix_display(&symbol)
+                    ))
+                    .with_span(name_span));
+                }
+                defined.push(key.clone());
                 self.advance();
                 let rhs = self.expect_ident()?;
                 self.expect(Token::EqEq)?;
                 let body = self.parse_expr()?;
                 let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
                 bindings.push((
-                    crate::ast::infix_key(&symbol),
+                    key,
                     Expr::Let("_params".into(), Box::new(params), Box::new(body)),
                 ));
                 self.slash_defined |= symbol.as_ref() == "/";
@@ -1461,8 +1471,9 @@ impl Parser {
         }
 
         if let Some((name, _, span)) = declared.iter().find(|(name, ..)| !defined.contains(name)) {
+            let symbol = crate::ast::definition_name_shown(name);
             return Err(ParseError::new(format!(
-                "symbol {name} declared in RECURSIVE statement but not defined"
+                "symbol {symbol} declared in RECURSIVE statement but not defined"
             ))
             .with_span(*span));
         }
@@ -1518,9 +1529,19 @@ impl Parser {
         let mut declared = Vec::new();
         loop {
             let span = self.current_span();
-            let name = self.expect_ident()?;
+            let symbol = self.infix_param();
+            let name = match &symbol {
+                Some(symbol) => {
+                    self.pos += 3;
+                    self.slash_defined |= symbol.as_ref() == "/";
+                    self.user_infix_ops.insert(symbol.clone());
+                    crate::ast::infix_key(symbol)
+                }
+                None => self.expect_ident()?,
+            };
             self.recursive_names.insert(name.clone());
             let arity = match self.peek() {
+                _ if symbol.is_some() => 2,
                 Token::LParen => {
                     let close = self.closing_bracket(self.pos).ok_or_else(|| {
                         ParseError::new("unclosed `(` in RECURSIVE declaration")

@@ -845,6 +845,12 @@ pub fn infix_display(name: &str) -> String {
     }
 }
 
+/// `name`, an identifier or an [`infix_key`], as it is written in a module.
+pub(crate) fn definition_name_shown(name: &str) -> String {
+    name.strip_prefix('\\')
+        .map_or_else(|| name.to_string(), infix_display)
+}
+
 /// A liveness obligation named after the definition it came from: a cfg `PROPERTY`,
 /// or (legacy, without a cfg that defines the behavior) a `*Spec` definition whose
 /// temporal conjuncts are checked instead of assumed.
