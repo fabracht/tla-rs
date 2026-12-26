@@ -506,9 +506,24 @@ impl Parser {
                     | Token::Def
                     | Token::Prove
                     | Token::Assume
-            ) || operator(token, Fixity::Prefix).is_some()
-                || operator(token, Fixity::Infix).is_some()
+            ) || (operator(token, Fixity::Prefix).is_some()
+                || operator(token, Fixity::Infix).is_some())
+                && !index
+                    .checked_sub(1)
+                    .is_some_and(|at| self.names_operator(at))
         })
+    }
+
+    /// Whether the operator symbol at `index` only names the operator, as in `BY DEF \prec`,
+    /// `BY DEF Q, ++` or `BY DEF N!\prec`.
+    fn names_operator(&self, index: usize) -> bool {
+        match self.previous_token(index) {
+            Some(Token::ProofDef | Token::Bang) => true,
+            Some(Token::Comma) => self.tokens.get(index).is_some_and(|token| {
+                token.value == Token::Minus || operator(&token.value, Fixity::Prefix).is_none()
+            }),
+            _ => false,
+        }
     }
 
     /// Whether the token before `index` opens or continues a list that names

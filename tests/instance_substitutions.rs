@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 13] = [
+const INSTANCED: [(&str, &str); 14] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -26,6 +26,7 @@ const INSTANCED: [(&str, &str); 13] = [
         "CONSTANT _ \\oplus _, _ ++ _, _ @@ _\nVal == 1",
     ),
     ("ShowsBags", "EXTENDS Bags, TLC\na ++ b == a"),
+    ("Orders", "a \\prec b == b"),
     ("TakesNat", "CONSTANT Nat\nVal == 1"),
 ];
 
@@ -454,6 +455,29 @@ fn a_definition_is_local_to_a_proof_only_after_a_step_label() {
     ] {
         let theorem = format!("THEOREM TRUE\n <1>1. TRUE OBVIOUS\n <1>2. QED {proof}\nResult == 1");
         let (code, output) = run("cited_step", &theorem, "Result");
+        assert_eq!(code, Some(0), "{proof}: {output}");
+        assert!(output.contains("<<\"shown\", 1>>"), "{proof}: {output}");
+    }
+}
+
+/// An operator that a proof only names, at the end of a `DEF` list, takes no operand, so the
+/// step after it starts with its label (TLC: the value given).
+#[test]
+fn a_step_after_a_named_operator_has_a_label() {
+    for proof in [
+        "BY DEF \\prec",
+        "BY DEFS \\prec",
+        "BY DEF One, \\prec",
+        "BY DEF +",
+        "BY DEF One, -",
+        "BY DEF N!\\prec",
+    ] {
+        let theorem = format!(
+            "a \\prec b == a < b\nOne == 1\nN == INSTANCE Orders\nTHEOREM \\A c \\in Nat : TRUE\n \
+             <1>1. TAKE c \\in Nat\n <1>2. TRUE\n  {proof}\n <1>3. J == INSTANCE Constant\n \
+             <1>4. QED BY <1>2\nResult == 1"
+        );
+        let (code, output) = run("named_operator", &theorem, "Result");
         assert_eq!(code, Some(0), "{proof}: {output}");
         assert!(output.contains("<<\"shown\", 1>>"), "{proof}: {output}");
     }
