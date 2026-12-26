@@ -594,7 +594,12 @@ fn deferred_argument(
     }
     let closed = closed_over(expr, env);
     let calls_definition = |node: &Expr| match node {
-        Expr::Var(name) | Expr::FnCall(name, _) => defs.contains_key(name) && !name.contains('$'),
+        Expr::Var(name) | Expr::FnCall(name, _) => {
+            defs.contains_key(name)
+                && (!name.contains('$')
+                    || crate::ast::is_local_key(name)
+                    || crate::config::is_target_copy(name))
+        }
         Expr::QualifiedCall(..) | Expr::CustomOp(..) => true,
         _ => false,
     };
@@ -1952,7 +1957,7 @@ fn custom_op_value(
         if params.len() != 2 {
             return Err(EvalError::domain_error(format!(
                 "infix operator {} is defined with {} parameters, expected 2",
-                crate::ast::infix_display(crate::ast::definition_display(name)),
+                crate::ast::infix_display(&crate::ast::definition_display(name)),
                 params.len()
             )));
         }
