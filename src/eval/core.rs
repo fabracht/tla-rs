@@ -13,8 +13,8 @@ use super::except::updated_at;
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
     CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, current_trace,
-    effects_silenced, is_named_register, note_effect, note_register_read, note_stats_read,
-    tlc_config_record, tlc_get_or_default, tlc_stats_record,
+    effects_silenced, is_named_register, note_effect, note_register_read, note_register_set,
+    note_stats_read, tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
     Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_int, eval_set,
@@ -2515,6 +2515,7 @@ fn t_l_c_set_value(
             )));
         }
     };
+    note_register_set();
     TLC_STATE.with(|state| {
         state.borrow_mut().insert(register, val);
     });

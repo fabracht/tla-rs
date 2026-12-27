@@ -30,6 +30,7 @@ use super::core::{
     value_of_let_instance,
 };
 use super::error::{EvalError, Result};
+use super::global_state::without_effects;
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
@@ -326,7 +327,7 @@ pub(crate) fn walk_init(
         phase: Phase::Init,
         require_total: true,
         partial_successors: false,
-        side_effects: SideEffects::known(false),
+        side_effects: SideEffects::of(init, defs),
     };
     let mut results = Vec::new();
     {
@@ -444,8 +445,47 @@ fn walk(
     run: &mut Run<'_>,
 ) -> Result<()> {
     stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
-        walk_inner(node, cont, env, ctx, run)
+        if ctx.satisfied(run) {
+            return Ok(());
+        }
+        let has_branches =
+            ctx.side_effects.get() && branches_as_action(node, ctx.defs, &mut Vec::new());
+        let value = match has_branches {
+            true => value_of_constant_definition(node, env, ctx, run),
+            false => None,
+        };
+        match value {
+            Some(true) => advance(cont, env, ctx, run),
+            Some(false) => Ok(()),
+            None => walk_inner(node, cont, env, ctx, run),
+        }
     })
+}
+
+/// The walk of a use of a constant that the cfg replaces by `definition`. TLC walks the
+/// definition at each use, also one that [`value_of_constant_definition`] has a value for,
+/// unless [`rest_is_condition`].
+fn walk_replacement(
+    definition: &Expr,
+    cont: &Cont<'_>,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<()> {
+    let body = match definition {
+        Expr::Var(name) if ctx.side_effects.get() && !rest_is_condition(env, ctx, run) => {
+            ctx.defs.get(name)
+        }
+        _ => None,
+    };
+    match body {
+        Some((params, body)) if params.is_empty() && !contains_prime_ref(body, ctx.defs) => {
+            stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+                walk_inner(body, cont, env, ctx, run)
+            })
+        }
+        _ => walk(definition, cont, env, ctx, run),
+    }
 }
 
 fn walk_inner(
@@ -455,9 +495,6 @@ fn walk_inner(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
-    if ctx.satisfied(run) {
-        return Ok(());
-    }
     let primeless = ctx.phase == Phase::Next
         && !matches!(node, Expr::And(_, _))
         && !contains_prime_ref(node, ctx.defs);
@@ -493,7 +530,9 @@ fn walk_inner(
             walk(l, &Cont::Cons(r, mark, cont), env, ctx, run)
         }
 
-        Expr::Or(_, _) | Expr::LabeledAction(_, _) if run.action.is_none() && !walks_primeless => {
+        Expr::Or(_, _) | Expr::LabeledAction(_, _)
+            if ctx.phase == Phase::Next && run.action.is_none() && !walks_primeless =>
+        {
             for (disjunct, label) in collect_disjuncts_with_labels(node, ctx.defs) {
                 match label {
                     Some(name) => walk_named(name, disjunct.as_ref(), cont, env, ctx, run)?,
@@ -558,7 +597,9 @@ fn walk_inner(
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
         Expr::ReplacedConstant(name, definition) => {
             let cont = Cont::AfterReplacement(name, cont);
-            within_replacement(name, definition, || walk(definition, &cont, env, ctx, run))
+            within_replacement(name, definition, || {
+                walk_replacement(definition, &cont, env, ctx, run)
+            })
         }
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
@@ -748,6 +789,12 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool 
     })
 }
 
+/// Whether a definition reached here is evaluated as a condition whatever it does: TLC
+/// generates a state and has assigned every variable. `ENABLED` walks the rest too.
+fn rest_is_condition(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
+    ctx.require_total && !ctx.partial_successors && every_variable_assigned(env, ctx, run)
+}
+
 /// Whether walking `node` could name the action of the transition it yields,
 /// which the walk does when no name is set yet: a disjunct of it, or of a `\/`
 /// nested in it, is named like an action (`collect_disjuncts_with_labels`, which
@@ -771,12 +818,31 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
         })
 }
 
-/// Whether `node` is the body of a definition without arguments that reads no
-/// state, as the parser inlines it.
-fn is_constant_definition(node: &Expr, ctx: &WalkCtx<'_>) -> bool {
-    ctx.defs.values().any(|(params, body)| {
+/// The value of `node` if TLC uses one for it instead of walking it: `node` is the body of a
+/// definition without arguments, as the parser inlines it, that reads no state. TLC evaluates
+/// such a definition once, before the search, where no register can be set, so one whose
+/// evaluation runs a `TLCSet` has no value and each of its disjuncts is walked, unless
+/// [`rest_is_condition`].
+fn value_of_constant_definition(
+    node: &Expr,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> Option<bool> {
+    let is_constant = ctx.defs.values().any(|(params, body)| {
         params.is_empty() && body.as_ref() == node && !references_state(body, ctx.vars, ctx.defs)
-    })
+    });
+    if !is_constant {
+        return None;
+    }
+    if rest_is_condition(env, ctx, run) {
+        return eval_bool(node, env, ctx.defs).ok();
+    }
+    match without_effects(|| eval_bool(node, env, ctx.defs).ok()) {
+        (_, seen) if seen.register_set => None,
+        (value, seen) if !seen.effect_run => value,
+        _ => eval_bool(node, env, ctx.defs).ok(),
+    }
 }
 
 /// Whether evaluating `node` can run a side effect TLC makes observable
@@ -818,10 +884,9 @@ fn instance_performs_side_effect(instance: &Expr) -> bool {
 
 /// Whether `node` or the rest of the action after it, `cont`, can run a side
 /// effect (`performs_side_effect`): TLC runs that rest once for every disjunct and
-/// every witness of `node`, unless `node` is a constant definition, which TLC
-/// evaluates once, before the search, and uses as a value.
+/// every witness of `node`.
 fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> bool {
-    if !ctx.side_effects.get() || is_constant_definition(node, ctx) {
+    if !ctx.side_effects.get() {
         return false;
     }
     let defs = ctx.defs;

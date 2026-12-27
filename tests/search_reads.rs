@@ -1,6 +1,7 @@
 //! What reads the search, with `TLCGet` or a register, is read where TLC reads it: at each
 //! use of a constant the cfg replaces by such a definition (#790), and for each copy of a
-//! state that one step generates, in a constraint (#787). The counts and verdicts are TLC's.
+//! state that one step generates, in a constraint (#787). A definition that sets a register is
+//! walked at each use (#803). The counts and verdicts are TLC's.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -167,6 +168,68 @@ ByArgumentSecond == x = 0 \\/ ByArgument(AddRegister, 0)!Get = 2
 const HOLDS_MODULE: &str = "---- MODULE Holds ----
 CONSTANTS H(_), n
 Get == H(n)
+====
+";
+
+/// `Next` and `Init` of the cfg are `Step` or `Before` with one of the definitions.
+const SETTERS: &str = "---- MODULE Setters ----
+EXTENDS Integers, TLC, Shared
+CONSTANT c
+VARIABLE x
+Either == TLCSet(1, 1) \\/ TLCSet(1, 2)
+Chained == Either
+Within == 1 < 2 /\\ Either
+From(a) == TLCSet(1, a) \\/ TLCSet(1, a + 1)
+Applied == From(1)
+Local == LET L == TLCSet(1, 1) \\/ TLCSet(1, 2) IN L
+Some == \\E i \\in {1, 2} : TLCSet(1, i)
+Branch == IF 1 < 2 THEN Either ELSE FALSE
+Chosen == CASE 1 < 2 -> Either [] OTHER -> FALSE
+Implied == TRUE => Either
+Printed == TLCSet(1, 1) \\/ (PrintT(\"set\") /\\ TLCSet(1, 2))
+Checked == TLCSet(1, 1) \\/ (Assert(TRUE, \"set\") /\\ TLCSet(1, 2))
+LastWitness == \\E i \\in {1, 2} : i = 2 \\/ TLCSet(1, i)
+Named == INSTANCE Given WITH n <- 1
+Parameterized(n) == INSTANCE Given
+ByName == Named!Set
+ByParameter == Parameterized(1)!Set
+Unset == TRUE \\/ TLCSet(1, 2)
+UnsetWithin == 1 < 2 /\\ (TRUE \\/ TLCSet(1, 2))
+UnsetOver == TRUE \\/ Either
+UnsetWitness == 1 < 2 /\\ \\E i \\in {1, 2} : i = 1 \\/ TLCSet(1, i)
+UnsetGuarded == (1 > 2 /\\ TLCSet(1, 2)) \\/ TRUE
+UnsetByName == Named!Unset
+BesideUnset == TLCSet(1, 1) \\/ Unset
+OnlyPrints == 1 < 2 /\\ (PrintT(\"a\") \\/ PrintT(\"b\"))
+Init == x = 0 /\\ TLCSet(1, 0)
+Small == x < 2
+Always == x < 9
+Counted == TLCGet(1) < 9
+Second == x < 3 /\\ ENABLED (Either /\\ TLCGet(1) = 2 /\\ x' = 7) /\\ x' = x + 1
+SecondAfter == x < 3 /\\ ENABLED (x' = 7 /\\ Either /\\ TLCGet(1) = 2) /\\ x' = x + 1
+After == x < 1 /\\ x' = x + 1 /\\ @
+Afterwards == x < 3 /\\ x' = x + 1 /\\ Either
+Advance == x < 2 /\\ Either /\\ x' = x + TLCGet(1)
+Fair == Init /\\ [][Advance]_x /\\ WF_x(Advance)
+Reaches == <>(x >= 3)
+Step == @ /\\ x < 3 /\\ x' = TLCGet(1)
+Count == @ /\\ TLCSet(1, TLCGet(1) + 1) /\\ x < 3 /\\ x' = TLCGet(1)
+Before == TLCSet(1, 0) /\\ @ /\\ x = TLCGet(1)
+Stay == UNCHANGED x
+====
+";
+
+const SHARED: &str = "---- MODULE Shared ----
+EXTENDS Integers, TLC
+Extended == TLCSet(1, 1) \\/ TLCSet(1, 2)
+====
+";
+
+const GIVEN: &str = "---- MODULE Given ----
+EXTENDS Integers, TLC
+CONSTANT n
+Set == TLCSet(1, n) \\/ TLCSet(1, n + 1)
+Unset == TRUE \\/ TLCSet(1, n + 1)
 ====
 ";
 
@@ -752,5 +815,131 @@ fn liveness_reaches_the_states_of_a_later_copy() {
             let modules = [("Copies", COPIES), ("Reads", READS)];
             assert_outcome(&name, &modules, &cfg, PROPERTY_VIOLATED, Some(counts));
         }
+    }
+}
+
+/// Checks `Setters` with `used` as the definition that its `Step`, `Count` and `Before` use.
+fn assert_setters(name: &str, used: &str, cfg: &str, exit_code: i32, counts: (usize, usize)) {
+    let cfg = format!("CONSTANT c <- Either\n{cfg}");
+    assert_replaced(name, used, &cfg, exit_code, counts);
+}
+
+/// [`assert_setters`] with a `cfg` that replaces `c`.
+fn assert_replaced(name: &str, used: &str, cfg: &str, exit_code: i32, counts: (usize, usize)) {
+    let setters = SETTERS.replace('@', used);
+    let modules = [("Setters", &*setters), ("Shared", SHARED), ("Given", GIVEN)];
+    let cfg = format!("CHECK_DEADLOCK FALSE\n{cfg}\n");
+    assert_outcome(name, &modules, &cfg, exit_code, Some(counts));
+}
+
+/// Each disjunct of a definition that sets a register leads to a state of its own.
+#[test]
+fn a_step_takes_each_disjunct_of_a_definition_that_sets_a_register() {
+    for used in [
+        "Either",
+        "Chained",
+        "Within",
+        "Applied",
+        "Local",
+        "Some",
+        "Branch",
+        "Chosen",
+        "Implied",
+        "Printed",
+        "Checked",
+        "ByName",
+        "ByParameter",
+        "Named!Set",
+        "Parameterized(1)!Set",
+        "Extended",
+        "c",
+    ] {
+        let name = format!("set_{}", used.replace(['!', '(', ')'], "_"));
+        let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+        assert_setters(&name, used, cfg, INVARIANT_VIOLATED, (3, 3));
+    }
+    let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+    assert_setters(
+        "last_witness",
+        "LastWitness",
+        cfg,
+        INVARIANT_VIOLATED,
+        (4, 3),
+    );
+}
+
+/// A definition whose evaluation sets no register has one value, also where a part of it
+/// that is not reached would set one, and its disjuncts are not walked.
+#[test]
+fn a_definition_that_does_not_reach_a_register_has_one_value() {
+    for used in [
+        "Unset",
+        "UnsetWithin",
+        "UnsetOver",
+        "UnsetWitness",
+        "UnsetGuarded",
+        "UnsetByName",
+    ] {
+        let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+        assert_setters(&format!("one_value_{used}"), used, cfg, HOLDS, (2, 1));
+        let cfg = "INIT Before\nNEXT Stay\nINVARIANT Small";
+        assert_setters(&format!("initial_{used}"), used, cfg, HOLDS, (2, 1));
+    }
+    let cfg = "INIT Before\nNEXT Stay\nINVARIANT Small";
+    assert_setters("initial_beside", "BesideUnset", cfg, HOLDS, (3, 1));
+    let cfg = "INIT Init\nNEXT Count\nINVARIANT Always";
+    assert_setters("prints", "OnlyPrints", cfg, HOLDS, (4, 4));
+}
+
+/// A constant that the cfg replaces has no value of its own: TLC walks the definition that
+/// replaces it at each use, also in `Init`, until every variable is assigned.
+#[test]
+fn a_definition_that_replaces_a_constant_is_walked_at_each_use() {
+    for (name, cfg, exit_code, counts) in [
+        (
+            "step",
+            "INIT Init\nNEXT Step\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 2),
+        ),
+        ("initial", "INIT Before\nNEXT Stay", HOLDS, (4, 2)),
+        ("assigned", "INIT Init\nNEXT After", HOLDS, (2, 2)),
+    ] {
+        let cfg = format!("CONSTANT c <- Unset\n{cfg}");
+        assert_replaced(&format!("replaced_{name}"), "c", &cfg, exit_code, counts);
+    }
+}
+
+/// `ENABLED` and fairness walk the definition as `Next` does. Once every variable is
+/// assigned, the rest of `Next` is a condition, and its first true disjunct decides.
+#[test]
+fn a_definition_that_sets_a_register_is_walked_under_enabled_and_fairness() {
+    for (name, cfg, exit_code, counts) in [
+        (
+            "enabled",
+            "INIT Init\nNEXT Second\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "enabled_after",
+            "INIT Init\nNEXT SecondAfter\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "fair",
+            "SPECIFICATION Fair\nPROPERTY Reaches",
+            PROPERTY_VIOLATED,
+            (5, 4),
+        ),
+        (
+            "assigned",
+            "INIT Init\nNEXT Afterwards\nINVARIANT Counted",
+            HOLDS,
+            (4, 4),
+        ),
+    ] {
+        assert_setters(name, "Either", cfg, exit_code, counts);
     }
 }

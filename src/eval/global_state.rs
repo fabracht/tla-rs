@@ -90,6 +90,7 @@ thread_local! {
 thread_local! {
     static EFFECTS_SILENCED: Cell<bool> = const { Cell::new(false) };
     static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
+    static REGISTERS_SET: Cell<u64> = const { Cell::new(0) };
     static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
     static STATS_READS: Cell<u64> = const { Cell::new(0) };
     static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
@@ -143,6 +144,7 @@ pub(crate) fn noting_search_reads<T>(body: impl FnOnce() -> T) -> (T, bool) {
 #[derive(Clone, Copy)]
 pub(crate) struct EffectsSeen {
     pub(crate) effect_run: bool,
+    pub(crate) register_set: bool,
     pub(crate) register_read: bool,
     pub(crate) stats_read: bool,
 }
@@ -153,6 +155,10 @@ pub(crate) fn effects_silenced() -> bool {
 
 pub(crate) fn note_effect() {
     EFFECTS_RUN.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+pub(crate) fn note_register_set() {
+    REGISTERS_SET.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
 /// The registers of `TLCSet` and the state of `RandomElement`.
@@ -193,11 +199,13 @@ pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
         state: EffectState::now(),
     };
     let effects_before = EFFECTS_RUN.with(Cell::get);
+    let sets_before = REGISTERS_SET.with(Cell::get);
     let reads_before = REGISTER_READS.with(Cell::get);
     let stats_reads_before = STATS_READS.with(Cell::get);
     let result = body();
     let seen = EffectsSeen {
         effect_run: EFFECTS_RUN.with(Cell::get) != effects_before,
+        register_set: REGISTERS_SET.with(Cell::get) != sets_before,
         register_read: REGISTER_READS.with(Cell::get) != reads_before,
         stats_read: STATS_READS.with(Cell::get) != stats_reads_before,
     };
