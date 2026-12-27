@@ -651,14 +651,6 @@
   "reason": "evaluation error where TLC passes: invariant_error: type mismatch: expected Set, got Sequence"
  },
  {
-  "id": "SN10",
-  "tlc": "error",
-  "observed": "violation property",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: invariant_violation: Inv",
-  "issue": 441
- },
- {
   "id": "SN11",
   "tlc": "pass 15",
   "observed": "violation property",
@@ -697,14 +689,6 @@
   "group": "EXCEPT with a model value on an interval (documented difference)",
   "reason": "EXCEPT with a model value on an interval (documented difference): as SN14, [f EXCEPT ![M] = 2] is f (Specifying Systems pages 231 and 302), as TLC gives in SN3 for the equal function on the listed set {1, 2}; the run then goes on to its last state, which has no step",
   "issue": 692
- },
- {
-  "id": "SN9",
-  "tlc": "error",
-  "observed": "violation deadlock",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock:",
-  "issue": 441
  },
  {
   "id": "STK1",
