@@ -328,6 +328,7 @@ impl<'a> Parts<'a> {
             }
             Expr::ChooseUnbounded(name, part)
             | Expr::LabeledAction(name, part)
+            | Expr::ReplacedConstant(name, part)
             | Expr::RecordAccess(part, name) => Self::new(one(name), [Some(part), None, None], &[]),
             Expr::Lambda(params, body) => Self::new(params, [Some(body), None, None], &[]),
             Expr::FnCall(name, args) => Self::new(one(name), [None; 3], args),
@@ -1154,5 +1155,5 @@ pub(crate) fn load_renamed_instances(spec: &Spec, definitions: &Definitions) {
     definitions.values().for_each(|(_, body)| load(body));
     crate::eval::definitions_of_instances()
         .iter()
-        .for_each(|body| load(body));
+        .for_each(|(_, body)| load(body));
 }

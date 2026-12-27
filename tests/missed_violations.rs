@@ -138,3 +138,549 @@ fn a_next_value_is_found_for_every_one_it_is_computed_from() {
         }
     }
 }
+
+/// The inference engine finds the values that an operator of an instance gives a variable
+/// through its parameter: a primed variable that the operator equates or bounds (#771), or a
+/// variable that an operator argument primes (#617).
+#[test]
+fn an_instance_operator_assigns_through_its_parameter() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_parameters");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Assigns.tla"),
+        "---- MODULE Assigns ----\nEXTENDS Integers\nVARIABLE u\n\
+         Is(x) == x = u + 1\nIsOneOf(x) == x \\in {u, u + 1}\nCalls(x) == IsOneOf(x)\n\
+         Named(x) == LET y == x IN y = u + 1\n====\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Applies.tla"),
+        "---- MODULE Applies ----\nEXTENDS Integers\nAp(F(_), x) == F(x)\n\
+         Outer(G(_), y) == Ap(G, y)\nSet(x) == x' = 1\n\
+         Both(F(_), G(_), x) == F(x) /\\ G(x)\nSwap(F(_), G(_), x) == Both(G, F, x)\n====\n",
+    )
+    .unwrap();
+    for (name, step) in [
+        ("Equal", "I!Is(a')"),
+        ("Member", "I!IsOneOf(a')"),
+        ("Called", "I!Calls(a')"),
+        ("LetName", "I!Named(a')"),
+        ("Parameterized", "P(b)!Is(a')"),
+        ("ParameterizedCalled", "P(b)!Calls(a')"),
+        ("OperatorArgument", "LET w == a IN A!Ap(Set, w)"),
+        ("OperatorOfOperator", "LET w == a IN A!Ap(SetToo, w)"),
+        ("LambdaArgument", "LET w == a IN A!Ap(LAMBDA x : x' = 1, w)"),
+        ("InstanceArgument", "LET w == a IN A!Ap(A!Set, w)"),
+        ("Parameter", "Pass(Set, a)"),
+        ("PassedOn", "A!Outer(Set, a)"),
+        ("PassedOnInLet", "LET w == a IN A!Outer(Set, w)"),
+        (
+            "LetInstance",
+            "LET Z == INSTANCE Applies IN LET w == a IN Z!Ap(Set, w)",
+        ),
+        (
+            "TwoOperators",
+            "LET w == a IN A!Ap(Small, w) /\\ A!Ap(Set, w)",
+        ),
+        (
+            "TwoLambdas",
+            "LET w == a IN A!Outer(LAMBDA r : r < 3, w) /\\ A!Outer(LAMBDA x : x' = 1, w)",
+        ),
+        (
+            "TwoOperatorsOfLetInstance",
+            "LET Z == INSTANCE Applies IN LET w == a IN Z!Outer(Small, w) /\\ Z!Outer(Set, w)",
+        ),
+        ("Swapped", "LET w == a IN A!Swap(Small, Set, w)"),
+        (
+            "ParameterizedPassedOn",
+            "LET w == a IN Q(b)!Outer(Small, w) /\\ Q(b)!Outer(Set, w)",
+        ),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b\n\
+             I == INSTANCE Assigns WITH u <- b\nP(k) == INSTANCE Assigns WITH u <- k\n\
+             A == INSTANCE Applies\nQ(k) == INSTANCE Applies\n\
+             Set(x) == x' = 1\nSetToo(x) == Set(x)\nSmall(x) == x < 3\n\
+             Pass(F(_), x) == LET w == x IN A!Ap(F, w)\n\
+             Init == a = 0 /\\ b = 0\nNext == b' = 1 - b /\\ (a' = 2 \\/ ({step}))\n\
+             NotOne == a # 1\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nINVARIANT NotOne\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(12), "{name} {engine}: {printed}");
+        }
+    }
+}
+
+/// A step that an instance operator allows through the operator it is given satisfies an action
+/// property on both engines (TLC: no error).
+#[test]
+fn an_action_property_reads_the_next_value_through_an_instance_operator() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_property");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Applies.tla"),
+        "---- MODULE Applies ----\nAp(F(_), x) == F(x)\nOuter(G(_), y) == Ap(G, y)\n====\n",
+    )
+    .unwrap();
+    for (name, action) in [
+        ("Once", "LET w == a IN A!Ap(Set, w)"),
+        ("Twice", "A!Outer(Set, a)"),
+        (
+            "TwoOperators",
+            "LET w == a IN A!Outer(Small, w) /\\ A!Outer(Set, w)",
+        ),
+        (
+            "TwoOperatorsOfLetInstance",
+            "LET Z == INSTANCE Applies IN LET w == a IN Z!Ap(Small, w) /\\ Z!Ap(Set, w)",
+        ),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLE a\nA == INSTANCE Applies\n\
+             Set(x) == x' = 1\nSmall(x) == x < 3\nInit == a = 0\nNext == a' \\in 0..1\n\
+             Spec == Init /\\ [][Next]_a\nAllowed == [][a' = 0 \\/ ({action})]_a\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "SPECIFICATION Spec\nPROPERTY Allowed\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(0), "{name} {engine}: {printed}");
+        }
+    }
+}
+
+/// The inference engine finds the steps of an operator of another module that primes its
+/// parameter through a `LET` operator (#699) or that a parameter of the spec reaches (#613),
+/// and passes an operator of an instance to another (#511). The counts are TLC's.
+#[test]
+fn an_operator_of_another_module_reaches_the_variable_it_primes() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_primes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Primes.tla"),
+        "---- MODULE Primes ----\nEXTENDS Integers\nInc(a) == a' = (a + 1) % 3\n\
+         Direct(a) == LET f(u) == u' = (u + 1) % 3 IN f(a)\n\
+         Calls(a) == LET f(u) == Inc(u) IN f(a)\n\
+         Nested(a) == LET f(u) == LET w == u IN Inc(w) IN f(a)\n\
+         Keep(v) == UNCHANGED v\nApply(Op(_), a) == Op(a)\n====\n",
+    )
+    .unwrap();
+    for (name, next, states) in [
+        ("LetPrimes", "I!Direct(x)", 3),
+        ("LetCalls", "I!Calls(x)", 3),
+        ("LetNests", "I!Nested(x)", 3),
+        ("Imported", "Nested(x)", 3),
+        ("Passed", "Act(x)", 3),
+        ("Kept", "x < 2 /\\ (x' = x + 1 \\/ I!Apply(I!Keep, x))", 3),
+        ("KeptOnly", "x < 2 /\\ x' = x + 1 /\\ I!Apply(I!Keep, x)", 1),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Primes\nVARIABLE x\nI == INSTANCE Primes\n\
+             Act(w) == I!Inc(w)\nInit == x = 0\nNext == {next}\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let expected = format!(" {states} distinct states found");
+            assert!(printed.contains(&expected), "{name} {engine}: {printed}");
+        }
+    }
+}
+
+/// An operator that primes its parameter through an instance its module declares, or through a
+/// `LET` instance whose `WITH` reads that parameter, takes the variable it is applied to: the
+/// step reaches `a = 2` and satisfies the action property on both engines, as in TLC.
+#[test]
+fn an_operator_primes_through_the_instances_of_its_module() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_in_instance");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        ("Primes", "EXTENDS Integers\nInc(v) == v' = (v + 1) % 3"),
+        (
+            "Steps",
+            "EXTENDS Integers\nVARIABLE w\nStep == w' = (w + 1) % 3\nInc == Step",
+        ),
+        ("Takes", "CONSTANT F(_)\nIn(x) == F(x)\nDo(x) == In(x)"),
+        (
+            "Uses",
+            "J == INSTANCE Primes\nQ(m) == INSTANCE Primes\nGo(x) == J!Inc(x)\n\
+             GoToo(x) == Q(1)!Inc(x)\nInLet(x) == LET Z == INSTANCE Primes IN Z!Inc(x)",
+        ),
+        (
+            "Maps",
+            "VARIABLE z\nJ == INSTANCE Steps WITH w <- z\nGo == J!Inc",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    for (name, action) in [
+        ("Named", "LET w == a IN K(1)!Go(w)"),
+        ("Parameterized", "LET w == a IN K(1)!GoToo(w)"),
+        ("DeclaredInLet", "LET w == a IN K(1)!InLet(w)"),
+        ("Parameter", "Pass(a)"),
+        ("WithReadsParameter", "Mapped(a)"),
+        (
+            "WithReadsLetName",
+            "LET x == a IN LET M == INSTANCE Steps WITH w <- x IN M!Inc",
+        ),
+        ("ParameterizedWith", "MappedToo(a)"),
+        ("WithInWith", "MappedTwice(a)"),
+        ("OperatorInWith", "Apply(Inc, a)"),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLE a\nK(n) == INSTANCE Uses\n\
+             Inc(v) == v' = (v + 1) % 3\nPass(x) == K(2)!Go(x)\n\
+             Mapped(x) == LET M == INSTANCE Steps WITH w <- x IN M!Inc\n\
+             MappedToo(x) == LET M(n) == INSTANCE Steps WITH w <- x IN M(1)!Inc\n\
+             MappedTwice(x) == LET M == INSTANCE Maps WITH z <- x IN M!Go\n\
+             Apply(H(_), x) == LET M(n) == INSTANCE Takes WITH F <- H IN M(1)!Do(x)\n\
+             Init == a = 0\nNext == a' \\in 0..2 /\\ ({action})\nSmall == a < 2\n\
+             Turns == a' = (a + 1) % 3\nAllowed == [][{action}]_a\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        for (next, checks, code) in [
+            ("Next", "INVARIANT Small", 12),
+            ("Turns", "PROPERTY Allowed", 0),
+        ] {
+            let cfg = dir.join(format!("{name}{next}.cfg"));
+            std::fs::write(&cfg, format!("INIT Init\nNEXT {next}\n{checks}\n")).unwrap();
+            for engine in ["walker", "inference"] {
+                let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                    .env("TLA_ENGINE", engine)
+                    .arg(dir.join(format!("{name}.tla")))
+                    .arg("--config")
+                    .arg(&cfg)
+                    .output()
+                    .expect("tla runs");
+                let printed = String::from_utf8_lossy(&output.stdout);
+                assert_eq!(
+                    output.status.code(),
+                    Some(code),
+                    "{name} {next} {engine}: {printed}"
+                );
+            }
+        }
+    }
+}
+
+/// An instance that is used through another one keeps what its `WITH` gives and what it primes:
+/// an operator reference in a `WITH`, a parameterized instance whose module declares one, a
+/// `LET` instance inside an operator of an instance, an operator passed to it as a `LAMBDA`,
+/// a `LET` name of its module that is only primed, an operator in a `WITH` that primes a name
+/// around the instance, and an instance of the root with the same name. Each step has the
+/// successors TLC finds, on both engines.
+#[test]
+fn a_nested_instance_keeps_its_with_and_its_primes() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested_instance_primes");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        (
+            "Steps",
+            "EXTENDS Naturals\nVARIABLE w\nStep == w' = (w + 1) % 3",
+        ),
+        ("Takes", "CONSTANT F(_)\nDo(x) == F(x)"),
+        (
+            "Reads",
+            "EXTENDS Naturals\nVARIABLE z\nLow(e) == e < 3\nJ(n) == INSTANCE Takes WITH F <- Low\n\
+             Same == z' = z\nRead == J(1)!Do(z)",
+        ),
+        (
+            "Maps",
+            "VARIABLE z\nJ == INSTANCE Steps WITH w <- z\nGo == J!Step",
+        ),
+        (
+            "InLet",
+            "T(x) == LET M(n) == INSTANCE Steps WITH w <- x IN M(1)!Step",
+        ),
+        ("Outer", "K(n) == INSTANCE InLet\nU(x) == K(1)!T(x)"),
+        (
+            "Passes",
+            "Give(H(_), x) == LET M == INSTANCE Takes WITH F <- H IN M!Do(x)\n\
+             Keep(x) == Give(LAMBDA q : UNCHANGED q, x)\n\
+             Two(x) == Give(LAMBDA q : q' = 2, x)\n\
+             Given(x) == LET M == INSTANCE Takes WITH F <- LAMBDA q : x' = q IN M!Do(2)",
+        ),
+        ("Sets", "EXTENDS Naturals\nVARIABLE w\nSet(e) == w' = e"),
+        (
+            "SetsInside",
+            "EXTENDS Naturals\nVARIABLE z\nS == INSTANCE Sets WITH w <- z\n\
+             P(n) == INSTANCE Takes WITH F <- S!Set\nGo == P(1)!Do(2)",
+        ),
+        ("Other", "EXTENDS Naturals\nStep(x) == x < 5"),
+        (
+            "Checks",
+            "EXTENDS Naturals\nLow(e) == e < 3\nJ == INSTANCE Takes WITH F <- Low\n\
+             Both(x) == J!Do(x) /\\ LET M == INSTANCE Steps WITH w <- x IN M!Step",
+        ),
+        (
+            "Primed",
+            "EXTENDS Naturals\nVARIABLE z\nTo(v) == LET q == z IN q' = v\nGo(v) == To(v)\n\
+             Two == LET q == z IN q' = 2",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    for (name, action, code) in [
+        ("OperatorInWith", "ReadOf(a)", 12),
+        ("DeclaresOne", "Mapped(a)", 12),
+        ("LetInOperator", "LET y == a IN K(1)!T(y)", 12),
+        ("LetInOperatorOfAnother", "O!U(a)", 12),
+        ("OperatorOfParameterized", "BothOf(a)", 12),
+        ("LambdaInLet", "TwoOf(a)", 12),
+        ("OperatorThatPrimes", "GivenOf(a)", 12),
+        ("OperatorThatPrimesInside", "InsideOf(a)", 12),
+        ("LambdaThatPrimes", "LET y == a IN Q(1)!Given(y)", 12),
+        ("LambdaThatPrimesInLet", "GivenInLet(a)", 12),
+        ("SameNameAsARootInstance", "Clash(a)", 12),
+        ("SameNameWithArguments", "ClashWith(a)", 12),
+        ("LambdaAtTop", "LET y == a IN Q(1)!Two(y)", 12),
+        ("UnchangedLambda", "KeepOf(a)", 0),
+        ("PrimedByOperator", "ToOf(a)", 12),
+        (
+            "PrimedOnly",
+            "LET y == a IN LET M == INSTANCE Primed WITH z <- y IN M!Two",
+            12,
+        ),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Naturals\nVARIABLE a\n\
+             K(n) == INSTANCE InLet\nO == INSTANCE Outer\nQ(n) == INSTANCE Passes\n\
+             ReadOf(x) == LET M == INSTANCE Reads WITH z <- x IN M!Read\n\
+             Mapped(x) == LET M(n) == INSTANCE Maps WITH z <- x IN M(1)!Go\n\
+             TwoOf(x) == LET M(n) == INSTANCE Passes IN M(1)!Two(x)\n\
+             KeepOf(x) == LET M(n) == INSTANCE Passes IN M(1)!Keep(x)\n\
+             BothOf(x) == LET M(n) == INSTANCE Checks IN M(1)!Both(x)\n\
+             J == INSTANCE Other\n\
+             Clash(x) == LET M(n) == INSTANCE Maps WITH z <- x IN M(1)!Go\n\
+             R(t) == INSTANCE Maps WITH z <- t\nClashWith(x) == R(x)!Go\n\
+             GivenOf(x) == LET S == INSTANCE Sets WITH w <- x IN\n\
+             \x20 LET P(n) == INSTANCE Takes WITH F <- S!Set IN P(1)!Do(2)\n\
+             InsideOf(x) == LET M == INSTANCE SetsInside WITH z <- x IN M!Go\n\
+             GivenInLet(x) == LET M(n) == INSTANCE Passes IN M(1)!Given(x)\n\
+             ToOf(x) == LET M == INSTANCE Primed WITH z <- x IN M!Go(x + 2)\n\
+             Init == a = 0\nNext == a' \\in 0..2 /\\ {action}\nSmall == a < 2\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{name} {engine}: {printed}"
+            );
+        }
+    }
+}
+
+/// An operator of an instance is an operator argument also in a module that is instanced with
+/// a parameter, where it is written without arguments (#770): `J!Ap(J!F, 1)` in `Mid`, one of a
+/// `LET` instance, and one that assigns a variable. The values and successors are TLC's.
+#[test]
+fn an_instance_operator_is_an_argument_in_a_module_instanced_with_a_parameter() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("parameterized_arguments");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        (
+            "Leaf",
+            "CONSTANT k\nF(e) == e + k\nAp(G(_), e) == G(e)\nTo(e) == e' = k",
+        ),
+        (
+            "Mid",
+            "CONSTANT c\nJ == INSTANCE Leaf WITH k <- c\nV == J!Ap(J!F, 1)\n\
+             W(p) == LET Q == INSTANCE Leaf WITH k <- p IN Q!Ap(Q!F, 1)\n\
+             Go(e) == LET h(q) == J!Ap(J!To, q) IN h(e)",
+        ),
+        (
+            "Root",
+            "VARIABLE a\nP(n) == INSTANCE Mid WITH c <- n\nInit == a = P(1)!V\n\
+             Next == IF a = 2 THEN P(P(1)!W(5))!Go(a) ELSE UNCHANGED a\nSmall == a < 6",
+        ),
+    ] {
+        std::fs::write(
+            dir.join(format!("{module}.tla")),
+            format!("---- MODULE {module} ----\nEXTENDS Naturals\n{text}\n====\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("Root.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Small\n",
+    )
+    .unwrap();
+    for engine in ["walker", "inference"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .env("TLA_ENGINE", engine)
+            .arg(dir.join("Root.tla"))
+            .output()
+            .expect("tla runs");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(12), "{engine}: {printed}");
+        assert!(printed.contains("a = 6"), "{engine}: {printed}");
+    }
+}
+
+/// TLC 1.8.0 gives every result here. An instance named in a module is that of the module,
+/// whatever instance another module has by its name, an argument that a step only reads is
+/// evaluated once, and an operator given to an instance is followed where that passes it on.
+#[test]
+fn an_instance_is_looked_up_in_the_module_that_names_it() {
+    let library = (
+        "Lib",
+        "CONSTANT k\nF(e) == e + k\nAp(G(_), e) == G(e)\nId(e) == e",
+    );
+    let values = ("Vals", "CONSTANT m\nF == m + 1");
+    let passes = (
+        "Passes",
+        "CONSTANT k, H(_)\nAp(G(_), e) == G(e)\nInc(e) == Ap(H, e)",
+    );
+    let steps = (
+        "Steps",
+        "VARIABLES s, v\nStep == v' = v + 1\nTwice == s = s",
+    );
+    let sets = ("Sets", "Go(e) == e' = e + 1");
+    let reads = ("Reads", "Go(e) == e >= 0");
+    for (name, modules, body, code) in [
+        (
+            "own_values",
+            vec![
+                library,
+                values,
+                (
+                    "Mid",
+                    "CONSTANT c\nJ == INSTANCE Lib WITH k <- c\nP(n) == INSTANCE Vals WITH m <- n\n\
+                     V == J!Id(P(3)!F)",
+                ),
+            ],
+            "Q(n) == INSTANCE Mid WITH c <- n\nP(n) == INSTANCE Lib WITH k <- n\n\
+             Init == a = Q(1)!V\nNext == a < 6 /\\ a' = P(1)!F(a)\nInv == a < 6",
+            12,
+        ),
+        (
+            "own_operator",
+            vec![
+                library,
+                (
+                    "Mid",
+                    "CONSTANT c\nJ == INSTANCE Lib WITH k <- c\nP(n) == INSTANCE Lib WITH k <- n\n\
+                     V == J!Ap(P(3)!F, 1)",
+                ),
+            ],
+            "Q(n) == INSTANCE Mid WITH c <- n\nInit == a = Q(1)!V\n\
+             Next == a < 6 /\\ a' = a + 1\nInv == a < 9",
+            150,
+        ),
+        (
+            "read_beside_a_prime",
+            vec![steps],
+            "T(x) == LET M == INSTANCE Steps WITH s <- x, v <- a IN x = x /\\ M!Twice /\\ M!Step\n\
+             Bump == IF TLCSet(1, TLCGet(1) + 1) THEN a ELSE a\n\
+             Init == a = 0 /\\ TLCSet(1, 0)\nNext == a < 5 /\\ T(Bump)\nInv == TLCGet(1) = a",
+            0,
+        ),
+        (
+            "same_name_elsewhere",
+            vec![
+                sets,
+                reads,
+                ("Mid", "CONSTANT c\nJ == INSTANCE Sets\nDo(x) == J!Go(x)"),
+            ],
+            "J == INSTANCE Reads\nR(t) == INSTANCE Mid WITH c <- t\nT(x) == J!Go(x) /\\ x = x\n\
+             Init == a = 0\nNext == a < 5 /\\ R(1)!Do(a) /\\ T(RandomElement(1..1000000))\n\
+             Inv == a < 5",
+            12,
+        ),
+        (
+            "passed_on",
+            vec![passes],
+            "Act(y) == LET N(m) == INSTANCE Passes WITH k <- m, H <- LAMBDA q : y' = m\n\
+             \x20         IN N(2)!Inc(y)\n\
+             Init == a = 0\nNext == a = 0 /\\ Act(a)\nInv == a # 2",
+            12,
+        ),
+        (
+            "passed_on_inside",
+            vec![
+                passes,
+                (
+                    "Mid",
+                    "CONSTANT c\nAa(y) == LET Q == INSTANCE Passes WITH k <- c, H <- LAMBDA q : y' = 2\n\
+                     \x20        IN Q!Ap(Q!Inc, y)",
+                ),
+            ],
+            "P(m) == INSTANCE Mid WITH c <- m\n\
+             Init == a = 0\nNext == a = 0 /\\ P(1)!Aa(a)\nInv == a # 2",
+            12,
+        ),
+    ] {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("names_{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = format!("VARIABLE a\n{body}");
+        for (module, text) in modules.into_iter().chain([("Root", root.as_str())]) {
+            std::fs::write(
+                dir.join(format!("{module}.tla")),
+                format!("---- MODULE {module} ----\nEXTENDS Naturals, TLC\n{text}\n====\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("Root.cfg"),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join("Root.tla"))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{name} {engine}: {printed}"
+            );
+        }
+    }
+}

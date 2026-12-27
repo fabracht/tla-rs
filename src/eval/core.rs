@@ -27,6 +27,7 @@ use super::recursive::{
     FunctionDefinition, apply_function, apply_function_anew, function_definition, function_value,
     function_value_anew, with_function,
 };
+use super::search_reads::within_replacement;
 use super::set_facts;
 use crate::ast::{
     CommunityOperator, Env, Expr, OLD_VALUE, Quantifier, TlcExtOperator, TuplePattern, Unmatched,
@@ -1056,7 +1057,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                         super::with_instance_definitions(defs, instance_name, instance_defs);
                     Ok((params.clone(), body.clone(), merged_defs))
                 })?;
-                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)
                     || super::ast_utils::operator_primes_parameter(&params, &body, &merged_defs)
                     || primed_argument_read_by_enabled(&params, args, &body, &merged_defs)
                 {
@@ -1110,7 +1111,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                 }
                 let merged_defs =
                     super::with_instance_definitions(defs, instance_name, &instance_defs);
-                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)
                     || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
                     || primed_argument_read_by_enabled(params, args, body, &merged_defs)
                 {
@@ -1126,7 +1127,20 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         },
 
         Expr::LabeledAction(_label, action) => eval(action, env, defs),
+
+        Expr::ReplacedConstant(name, definition) => replaced_value(name, definition, env, defs),
     }
+}
+
+/// The value of a use of the constant `name`, which the cfg replaces by `definition`.
+#[inline(never)]
+fn replaced_value(
+    name: &Arc<str>,
+    definition: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    within_replacement(name, definition, || eval(definition, env, defs))
 }
 
 fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
