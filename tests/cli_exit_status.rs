@@ -142,6 +142,8 @@ fn a_module_cycle_exits_150() {
         "instance_cycle",
         "unnamed_instance_cycle",
         "extends_instance_cycle",
+        "nested_module_cycle",
+        "nested_infix_cycle",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_tla"))
             .arg(format!("{cycle}/{cycle}.tla"))

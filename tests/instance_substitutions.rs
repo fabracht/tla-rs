@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 30] = [
+const INSTANCED: [(&str, &str); 32] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -54,6 +54,11 @@ const INSTANCED: [(&str, &str); 30] = [
         "EXTENDS ExtendsBars\nOp(_ \\preceq _) == LET M == INSTANCE Compares IN M!Val | 1\n\
          Given(c) == LET M == INSTANCE Constant IN M!Val | 1\n\
          Infix == Op(LAMBDA a, b : <<a, b>>)\nPlain == Given(3)",
+    ),
+    ("Pair", "Both == <<4, 5>>"),
+    (
+        "AsksBesideBar",
+        "EXTENDS ExtendsBars\nI == INSTANCE Pair\nPart == 1 | I!Both!1",
     ),
     ("Compares", "CONSTANT _ \\preceq _\nVal == 1 \\preceq 2"),
     (
@@ -609,6 +614,19 @@ fn an_instance_shows_what_a_module_writes_with_symbols_it_extends() {
              \x20                   IN <<M!Val, LET Z(_ ++ _) == 1 ++ 2 IN Z(LAMBDA a, b : 3)>>",
             "5",
             "5",
+        ),
+        (
+            "unparsed_theorem",
+            "THEOREM Named == \\A c \\in {1} : LET M == INSTANCE Constant\n\
+             \x20                   IN <<M!Val, LET Z(_ ++ _) == 1 ++ 2 IN Z(LAMBDA a, b : 3)>> = 1",
+            "5",
+            "5",
+        ),
+        (
+            "part_beside_bar",
+            "J == INSTANCE AsksBesideBar",
+            "J!Part",
+            "<<4, 1>>",
         ),
     ] {
         assert_shown(name, declarations, value, shown);

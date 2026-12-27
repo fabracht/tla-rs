@@ -339,6 +339,7 @@ impl Parser {
                             }
                             _ => {
                                 self.pos = start;
+                                self.instances.truncate(declared);
                                 self.warnings.truncate(warnings);
                                 self.integer_slash = integer_slash;
                             }

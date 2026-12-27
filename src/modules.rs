@@ -427,6 +427,10 @@ impl ModuleError {
 
 pub struct ModuleRegistry {
     modules: BTreeMap<Arc<str>, Spec>,
+    /// The modules being read, each for the one before it.
+    loading: Vec<Arc<str>>,
+    /// The modules being given the infix symbols they import.
+    reparsing: Vec<Arc<str>>,
     search_paths: Vec<PathBuf>,
     overrides: parser::OperatorOverrides,
     selections: BTreeSet<Selection>,
@@ -466,6 +470,8 @@ impl ModuleRegistry {
     pub fn with_overrides(overrides: parser::OperatorOverrides) -> Self {
         Self {
             modules: BTreeMap::new(),
+            loading: Vec::new(),
+            reparsing: Vec::new(),
             search_paths: Vec::new(),
             overrides,
             selections: BTreeSet::new(),
@@ -529,14 +535,25 @@ impl ModuleRegistry {
         if self.modules.contains_key(&name) {
             return self.modules.get(&name).ok_or(ModuleError::NotFound(name));
         }
+        if self.loading.contains(&name) {
+            return Err(ModuleError::cycle(&self.loading, &name));
+        }
+        self.loading.push(name.clone());
+        let read = self.read_module(&name, base_path);
+        self.loading.pop();
+        self.modules.insert(name.clone(), read?);
+        self.modules.get(&name).ok_or(ModuleError::NotFound(name))
+    }
 
-        let file_path = self.find_module(&name, base_path)?;
+    /// The module `name` parsed from its file, naming the nested modules it sees by their paths.
+    fn read_module(&mut self, name: &Arc<str>, base_path: &Path) -> Result<Spec, ModuleError> {
+        let file_path = self.find_module(name, base_path)?;
         let content = self
             .module_source(&file_path)
             .map_err(|e| ModuleError::IoError(format!("{}: {}", file_path.display(), e)))?;
 
         let file: Arc<str> = file_path.display().to_string().into();
-        let parsed = self.parse_named(&name, &content, &BTreeSet::new(), base_path);
+        let parsed = self.parse_named(name, &content, &BTreeSet::new(), base_path);
         let parsed = parsed.map_err(|e| {
             let location = match e.span {
                 Some(span) => {
@@ -555,8 +572,7 @@ impl ModuleRegistry {
         self.link(&mut spec, base_path);
         self.declare_enclosing_imports(&mut spec, base_path);
         locate_unparsed(&mut spec, &file);
-        self.modules.insert(name.clone(), spec);
-        self.modules.get(&name).ok_or(ModuleError::NotFound(name))
+        Ok(spec)
     }
 
     /// [`ModuleRegistry::load`], with the module parsed again if it imports infix symbols it was
@@ -567,6 +583,21 @@ impl ModuleRegistry {
         name: &Arc<str>,
         base_path: &Path,
     ) -> Result<&Spec, ModuleError> {
+        if self.reparsing.contains(name) {
+            return self.load(name, base_path);
+        }
+        self.reparsing.push(name.clone());
+        let known = self.know_imported_symbols(name, base_path);
+        self.reparsing.pop();
+        known?;
+        self.load(name, base_path)
+    }
+
+    fn know_imported_symbols(
+        &mut self,
+        name: &Arc<str>,
+        base_path: &Path,
+    ) -> Result<(), ModuleError> {
         let module = self.load(name, base_path)?;
         let (extends, instances) = (module.extends.clone(), module.instances.clone());
         let known = module.infix_symbols.clone();
@@ -579,7 +610,7 @@ impl ModuleRegistry {
             self.reparse_with_infix_symbols(name, base_path, inherited)
                 .ok();
         }
-        self.load(name, base_path)
+        Ok(())
     }
 
     /// The module `name` of the text `content`, parsed with its uses of the
@@ -1342,7 +1373,10 @@ fn module_closure(spec: &Spec, resolver: &mut InstanceResolver) -> Vec<(Arc<str>
             continue;
         }
         let spec_path = resolver.spec_path.clone();
-        let Ok(module) = resolver.registry.load(&name, &spec_path) else {
+        let loaded = resolver
+            .registry
+            .load_with_imported_symbols(&name, &spec_path);
+        let Ok(module) = loaded else {
             continue;
         };
         let slash_uses = module.slash_uses;
