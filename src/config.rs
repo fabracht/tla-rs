@@ -240,7 +240,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             if word.contains(|character: char| !character.is_ascii_digit()) {
-                tokens.push(Token::Ident(word));
+                tokens.push(Token::Ident(name_with_a_letter(word)?));
                 continue;
             }
             let n: i64 = word
@@ -278,13 +278,14 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     | "ALIAS"
                     | "_PERIODIC"
                     | "_RL_REWARD"
+                    | "_POSSIBLE"
                     | "POSTCONDITION"
                     | "POSTCONDITIONS"
             );
             if is_keyword {
                 tokens.push(Token::Keyword(word));
             } else {
-                tokens.push(Token::Ident(word));
+                tokens.push(Token::Ident(name_with_a_letter(word)?));
             }
             continue;
         }
@@ -293,6 +294,14 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     }
 
     Ok(tokens)
+}
+
+/// `word` as a name, which has a letter: without this, `10_000` would be a model value.
+fn name_with_a_letter(word: String) -> Result<String, String> {
+    match word.contains(|character: char| character.is_ascii_alphabetic()) {
+        true => Ok(word),
+        false => Err(format!("expected a name or a number, got '{word}'")),
+    }
 }
 
 fn is_word_character(character: char) -> bool {
@@ -635,6 +644,9 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                         let name = expect_ident(&tokens, &mut pos)?;
                         cfg.postconditions.push(Arc::from(name.as_str()));
                     }
+                }
+                "_POSSIBLE" => {
+                    return Err(String::from("the directive _POSSIBLE is not supported"));
                 }
                 "ALIAS" | "_PERIODIC" | "_RL_REWARD" => {
                     let directive = kw.clone();
@@ -2098,6 +2110,11 @@ fn apply_parsed_config(
                         "the view function {view_name} cannot be a constant"
                     ));
                 }
+                if is_written_value(expr) {
+                    warnings.push(format!(
+                        "the view function {view_name} is a constant, so the search ends after one state"
+                    ));
+                }
                 checker_config.view = Some((**expr).clone());
                 checker_config.view_name = Some(view_name.clone());
             }
@@ -3192,7 +3209,10 @@ mod tests {
     fn a_word_that_starts_with_a_digit_is_one_value() {
         let model = |name: &str| Value::Model(Arc::from(name));
         assert_eq!(parse_constant_value("1a"), Some(model("1a")));
-        assert_eq!(parse_constant_value("1_000"), Some(model("1_000")));
+        assert_eq!(parse_constant_value("1_0a"), Some(model("1_0a")));
+        for no_name in ["10_000", "1_", "_1", "__"] {
+            assert_eq!(parse_constant_value(no_name), None, "{no_name}");
+        }
         assert_eq!(
             parse_constant_value("{2, 1e5}"),
             Some(Value::set([Value::Int(2), model("1e5")].into()))
@@ -3212,6 +3232,15 @@ mod tests {
             let error = parse_cfg(cfg).err().unwrap_or_default();
             assert!(error.starts_with("expected '=' or '<-'"), "{cfg}: {error}");
         }
+    }
+
+    #[test]
+    fn a_directive_that_would_change_the_verdict_is_an_error() {
+        let error = parse_cfg("CONSTANT c = 1\n_POSSIBLE Q").err();
+        assert_eq!(
+            error.as_deref(),
+            Some("the directive _POSSIBLE is not supported")
+        );
     }
 
     #[test]
