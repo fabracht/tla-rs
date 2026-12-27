@@ -1464,6 +1464,138 @@ pub(crate) fn varies_in_search(expr: &Expr, defs: &Definitions) -> bool {
     uses_built_in(expr, defs, &is_search_data)
 }
 
+/// Whether the replacement of the constant `name` by the definition `target` uses `name`
+/// itself: through definitions, the other `replacements`, `instances` with their `WITH`
+/// expressions, or an argument of an operator. A bound name or a parameter spelled like it
+/// is not the constant.
+pub(crate) fn replacement_reaches_itself(
+    (name, target): (&Arc<str>, &Arc<str>),
+    replacements: &[(Arc<str>, Arc<str>)],
+    defs: &Definitions,
+    instances: &crate::ast::InstanceDefinitions,
+) -> bool {
+    let argument = Expr::Var(crate::intern::intern("$argument"));
+    let mut given: HashMap<Arc<str>, Definitions> = HashMap::new();
+    let mut of_instance = |alias: &str, name: &Arc<str>| -> Option<Definition> {
+        let scoped = crate::ast::instance_key(alias, name);
+        let find = |definitions: &Definitions| {
+            let found = definitions.get(&scoped);
+            found.or_else(|| definitions.get(name)).cloned()
+        };
+        if let Some(resolved) = instances.resolved.get(alias) {
+            return find(resolved);
+        }
+        let instance = instances.parameterized.get(alias)?;
+        find(given.entry(alias.into()).or_insert_with(|| {
+            let arguments = vec![argument.clone(); instance.params.len()];
+            super::resolve_parameterized_defs_symbolic(instance, arguments)
+        }))
+    };
+    let mut seen: BTreeSet<Use> = BTreeSet::new();
+    let mut pending = vec![Use::of_name(target)];
+    while let Some(used) = pending.pop() {
+        if used.instance.is_none() && used.name == *name {
+            return true;
+        }
+        if !seen.insert(used.clone()) {
+            continue;
+        }
+        let definition = match &used.instance {
+            Some(alias) => of_instance(alias, &used.name),
+            None => defs.get(&used.name).cloned().or_else(|| {
+                let mut dots = used.name.match_indices('.');
+                dots.find_map(|(dot, _)| of_instance(&used.name[..dot], &used.name))
+            }),
+        };
+        if let Some((params, body)) = definition {
+            let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
+            add_uses(&body, &mut bound, &mut pending);
+        } else if used.instance.is_none() {
+            let replacement = replacements.iter().find(|(name, _)| *name == used.name);
+            pending.extend(replacement.map(|(_, target)| Use::of_name(target)));
+        }
+    }
+    false
+}
+
+/// A name an expression uses that nothing in the expression binds, or an operator of an
+/// instance, with the bound names that the instance reads when a `LET` declares it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Use {
+    instance: Option<Arc<str>>,
+    name: Arc<str>,
+    bound: BTreeSet<Arc<str>>,
+}
+
+impl Use {
+    fn of_name(name: &Arc<str>) -> Self {
+        Self {
+            instance: None,
+            name: name.clone(),
+            bound: BTreeSet::new(),
+        }
+    }
+}
+
+/// Adds to `uses` those of `expr`, inside binders of the names in `bound`.
+fn add_uses(expr: &Expr, bound: &mut Vec<Arc<str>>, uses: &mut Vec<Use>) {
+    let outside = bound.len();
+    match expr {
+        Expr::Forall(name, domain, body)
+        | Expr::Exists(name, domain, body)
+        | Expr::Choose(name, domain, body)
+        | Expr::FnDef(name, domain, body)
+        | Expr::SetFilter(name, domain, body)
+        | Expr::SetMap(name, domain, body) => {
+            add_uses(domain, bound, uses);
+            bound.push(name.clone());
+            add_uses(body, bound, uses);
+        }
+        Expr::ChooseUnbounded(name, body) => {
+            bound.push(name.clone());
+            add_uses(body, bound, uses);
+        }
+        Expr::Lambda(params, body) => {
+            bound.extend(params.iter().cloned());
+            add_uses(body, bound, uses);
+        }
+        Expr::Let(name, binding, body) => {
+            if let Some((params, operator)) = let_definition(binding) {
+                bound.push(name.clone());
+                bound.extend(params);
+                add_uses(operator, bound, uses);
+            } else {
+                add_uses(binding, bound, uses);
+            }
+            bound.truncate(outside);
+            bound.push(name.clone());
+            add_uses(body, bound, uses);
+        }
+        Expr::QualifiedCall(instance, operator, args) => {
+            if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
+                let reads_bound = names_let_instance(instance);
+                uses.push(Use {
+                    instance: Some(alias.clone()),
+                    name: operator.clone(),
+                    bound: bound.iter().filter(|_| reads_bound).cloned().collect(),
+                });
+            }
+            if let Expr::FnCall(_, instance_args) = instance.as_ref() {
+                instance_args
+                    .iter()
+                    .for_each(|arg| add_uses(arg, bound, uses));
+            }
+            args.iter().for_each(|arg| add_uses(arg, bound, uses));
+        }
+        _ => {
+            let free = names_of(expr).iter().filter(|name| !bound.contains(name));
+            uses.extend(free.map(Use::of_name));
+            for_each_part(expr, &mut |part| add_uses(part, bound, uses));
+        }
+    }
+    bound.truncate(outside);
+}
+
 /// Whether `expr` can have different values, or an effect each time, for the copies of a
 /// state that one step generates. The level, the configuration and the `Trace` are the same
 /// for all of them, while a register, any other statistic, a random element and the time can
@@ -1486,14 +1618,19 @@ pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
 }
 
 /// [`refers_through_definitions`], where a primed definition is looked into, and a call of an
-/// operator of an instance with parameters counts when any of these instances has such a part.
+/// operator of an instance with parameters counts when an argument of the instance, or any of
+/// these instances, has such a part.
 fn uses_built_in(expr: &Expr, defs: &Definitions, is_used: &dyn Fn(&Expr) -> bool) -> bool {
     let uses = |part: &Expr| refers_through_definitions(part, defs, is_used);
     refers_through_definitions(expr, defs, &|part| match part {
         Expr::Prime(name) => definition(defs, name).is_some_and(|primed| uses(&primed.1)),
-        Expr::QualifiedCall(instance, ..) if !matches!(instance.as_ref(), Expr::Var(_)) => {
-            super::global_state::any_in_parameterized_instances(&uses)
-        }
+        Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
+            Expr::Var(_) => false,
+            Expr::FnCall(_, args) if args.iter().any(|arg| uses_built_in(arg, defs, is_used)) => {
+                true
+            }
+            _ => super::global_state::any_in_parameterized_instances(&uses),
+        },
         _ => is_used(part),
     })
 }

@@ -27,6 +27,17 @@ Three == 3
 Instanced == INSTANCE Low WITH limit <- c
 Given(limit) == INSTANCE Low
 FromInstance == Given(0)!Level
+FromArgument == Given(Level)!Limit
+FromBinders == Given(1)!Binders
+Same(v) == v
+OwnValue == Level + c
+OwnThroughOther == Level + d
+OwnLater == IF Level < 3 THEN 1 ELSE c
+OwnInArgument == IF Level < 3 THEN 1 ELSE Same(c)
+OwnInInstance == IF Level < 3 THEN 1 ELSE Instanced!Limit
+OwnInGiven == IF Level < 3 THEN 1 ELSE Given(c)!Limit
+OwnInLet == LET I == INSTANCE Low WITH limit <- c IN IF Level < 3 THEN 1 ELSE I!Limit
+OwnCondition == Early \\/ c
 Init == x = 0
 Up == x < 5 /\\ x' = x + 1
 ToLevel == x < 5 /\\ x' \\in {c, c + 1}
@@ -51,6 +62,9 @@ EXTENDS Integers, TLC
 CONSTANT limit
 Three == 100
 Level == limit + TLCGet(\"level\")
+Limit == limit
+Shifted(c) == c + 0
+Binders == LET d == 0 IN CHOOSE c \\in 0..9 : Shifted(c) = TLCGet(\"level\") + d
 Within == \\E Early \\in {Three} : limit < 3
 ====
 ";
@@ -78,6 +92,8 @@ FirstCopy == x > 0 \\/ Register = 1
 ThirdGenerated == x < 2 \\/ TLCGet(\"generated\") % 3 = 1
 Small == x < 2
 Position == x
+Either == x < 1 /\\ h' = h /\\ \\E n \\in 1..3 : x' \\in {0, 1}
+ShortRuns == TLCGet(\"level\") < 9
 StaysLow == <>[](x < 2)
 NeverThree == <>[](x # 3)
 ====
@@ -175,6 +191,20 @@ fn a_replaced_constant_is_read_at_each_use() {
         (
             "from_instance",
             "FromInstance",
+            "INVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "from_argument",
+            "FromArgument",
+            "INVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "from_binders",
+            "FromBinders",
             "INVARIANT Small",
             INVARIANT_VIOLATED,
             (3, 3),
@@ -284,6 +314,72 @@ fn a_replaced_constant_has_a_value_outside_the_search() {
             assert!(!stdout.contains("violated"), "{run}: {stdout}");
         }
     }
+}
+
+/// Only the argument of the instance reads the search, and nothing in its module does.
+#[test]
+fn an_argument_of_an_instance_reads_the_search() {
+    let holder = "---- MODULE Holder ----\nCONSTANT held\nHeld == held\n====\n";
+    let root = |definitions: &str| {
+        format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\n{definitions}\nVARIABLE x\n\
+            Given(held) == INSTANCE Holder\nLevel == Given(TLCGet(\"level\"))!Held\n\
+            Init == x = 0 /\\ TLCSet(1, 0)\n\
+            Next == x < 3 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = x + 1\n\
+            Second == x = 0 \\/ Given(TLCGet(1))!Held = 2\n====\n"
+        )
+    };
+    let behavior = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+    let constant = root("CONSTANT c\nSmall == c < 3");
+    let modules = [("Root", constant.as_str()), ("Holder", holder)];
+    let cfg = format!("{behavior}CONSTANT c <- Level\nINVARIANT Small\n");
+    let counts = Some((4, 3));
+    assert_outcome("argument", &modules, &cfg, INVARIANT_VIOLATED, counts);
+    let plain = root("");
+    let modules = [("Root", plain.as_str()), ("Holder", holder)];
+    let cfg = format!("{behavior}CONSTRAINT Second\n");
+    assert_outcome("argument_copies", &modules, &cfg, HOLDS, Some((7, 4)));
+}
+
+/// Evaluating such a constant would never end, at once or from some level on: TLC stops with
+/// a StackOverflowError when it gets there. It is refused also where a directive names it.
+#[test]
+fn a_constant_that_its_own_replacement_uses_is_refused() {
+    let small = "INVARIANT Small";
+    for (name, replaced, other, directive) in [
+        ("own_value", "OwnValue", "= 0", small),
+        ("own_through_other", "OwnThroughOther", "<- Later", small),
+        ("own_through_both", "OwnThroughOther", "<- OwnValue", small),
+        ("own_later", "OwnLater", "= 0", small),
+        ("own_in_argument", "OwnInArgument", "= 0", small),
+        ("own_in_instance", "OwnInInstance", "= 0", small),
+        ("own_in_given", "OwnInGiven", "= 0", small),
+        ("own_in_let", "OwnInLet", "= 0", small),
+        ("own_invariant", "OwnCondition", "= 0", "INVARIANT c"),
+        ("own_constraint", "OwnCondition", "= 0", "CONSTRAINT c"),
+        ("own_property", "OwnCondition", "= 0", "PROPERTY c"),
+    ] {
+        let cfg = format!(
+            "CONSTANT c <- {replaced}\nCONSTANT d {other}\nINIT Init\nNEXT Up\n{directive}\n"
+        );
+        let modules = [("Levels", LEVELS), ("Low", LOW)];
+        for (run, output) in outcomes(name, &modules, &cfg, &["--max-states", "1000"]) {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(CONFIG_ERROR), "{run}: {stderr}");
+            let refused = stderr.contains("reads the search and uses 'c' itself");
+            assert!(refused, "{run}: {stderr}");
+        }
+    }
+}
+
+/// Neither the `VIEW` nor the `CONSTRAINT` changes between two copies, and all of them are
+/// counted.
+#[test]
+fn copies_are_counted_with_a_view_and_a_constraint_on_the_level() {
+    let cfg = "INIT Init\nNEXT Either\nVIEW Position\nCONSTRAINT ShortRuns\n\
+        CHECK_DEADLOCK FALSE\n";
+    let modules = [("Copies", COPIES), ("Reads", READS)];
+    assert_outcome("counted", &modules, cfg, HOLDS, Some((7, 2)));
 }
 
 /// A constraint that reads a register or a statistic is asked about each copy of a

@@ -1837,7 +1837,7 @@ fn apply_parsed_config(
         spec.constant_substitutions
             .push((name.clone(), target.clone()));
     }
-    define_varying_constants(spec, checker_config);
+    define_varying_constants(spec, checker_config)?;
 
     let cfg_defines_behavior =
         cfg.specification.is_some() || cfg.init.is_some() || cfg.next.is_some();
@@ -2112,8 +2112,9 @@ fn apply_parsed_config(
 /// ([`crate::eval::varies_in_search`]) a name for that definition, so that a directive can
 /// name it and a `PROPERTY` is not read as if it had one value. A definition that calls an
 /// operator of an instance counts when any instance has such a part: a constant that turns
-/// out to have one value is given it before the search.
-fn define_varying_constants(spec: &mut Spec, checker_config: &CheckerConfig) {
+/// out to have one value is given it before the search. One whose definition uses the
+/// constant itself is an error: evaluating it would never end.
+fn define_varying_constants(spec: &mut Spec, checker_config: &CheckerConfig) -> Result<(), String> {
     let calls_instance = |target: &Arc<str>, definitions: &crate::ast::DefinitionMap| {
         crate::eval::refers_through_definitions(&Expr::Var(target.clone()), definitions, &|part| {
             matches!(part, Expr::QualifiedCall(..))
@@ -2127,20 +2128,36 @@ fn define_varying_constants(spec: &mut Spec, checker_config: &CheckerConfig) {
         })
         .cloned()
         .collect();
-    let instances_vary = constants
+    let instances = match spec
+        .constant_substitutions
         .iter()
         .any(|(_, target)| calls_instance(target, &spec.definitions))
-        && temporal_instances(spec, checker_config)
-            .texts()
-            .any(|text| crate::eval::varies_in_search(text, &spec.definitions));
+    {
+        true => temporal_instances(spec, checker_config),
+        false => InstanceDefinitions::default(),
+    };
+    let instances_vary = instances
+        .texts()
+        .any(|text| crate::eval::varies_in_search(text, &spec.definitions));
     while let Some(index) = constants.iter().position(|(_, target)| {
         crate::eval::varies_in_search(&Expr::Var(target.clone()), &spec.definitions)
             || instances_vary && calls_instance(target, &spec.definitions)
     }) {
         let (name, target) = constants.swap_remove(index);
+        if crate::eval::replacement_reaches_itself(
+            (&name, &target),
+            &spec.constant_substitutions,
+            &spec.definitions,
+            &instances,
+        ) {
+            return Err(format!(
+                "substitution '{name} <- {target}': '{target}' reads the search and uses '{name}' itself, so it has no value"
+            ));
+        }
         let definition = Arc::new(Expr::Var(target));
         spec.definitions.insert(name, (Vec::new(), definition));
     }
+    Ok(())
 }
 
 /// Leaves out of the invariants detected by their names the definitions `used_otherwise`:

@@ -1648,7 +1648,12 @@ fn check_prepared(
         .iter()
         .chain(&config.state_constraints)
         .chain(&config.action_constraints)
-        .any(|expr| crate::eval::varies_within_step(expr, &defs));
+        .any(|expr| {
+            crate::eval::varies_within_step(expr, &defs)
+                || config.use_inference_engine
+                    && config.view.is_some()
+                    && evaluation_is_observable(expr, &defs)
+        });
 
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
