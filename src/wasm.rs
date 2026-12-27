@@ -845,6 +845,15 @@ Inv == count >= 0 /\\ count <= MAX
     }
 
     #[test]
+    fn test_cfg_constraint_is_no_invariant_by_its_name() {
+        let spec = format!("{COUNTER_SPEC}\nInvLow == count < 2\n");
+        let cfg = "INIT Init\nNEXT Next\nCONSTRAINT InvLow\n";
+        let result = run(&spec, serde_json::json!({ "cfg_source": cfg }));
+        assert!(result.success, "{:?}", result.error_message);
+        assert_eq!(result.states_explored, 2);
+    }
+
+    #[test]
     fn test_options_constants_override_cfg() {
         let cfg = "CONSTANT MAX = 2\n";
         let options = serde_json::json!({

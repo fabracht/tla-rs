@@ -11,7 +11,7 @@ use super::error::Result;
 use super::global_state::PROFILING_STATS;
 use super::global_state::{remember_walked_for_effects, walked_for_effects, without_effects};
 use super::helpers::{eval_bool, eval_set_within_bound};
-use super::walk::StopAt;
+use super::walk::Observer;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
 use indexmap::IndexSet;
 use std::sync::Arc;
@@ -103,7 +103,7 @@ pub(crate) fn next_states_impl(
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
-    observe: Option<&StopAt<'_>>,
+    observe: Option<Observer<'_>>,
 ) -> Result<Successors> {
     let successors = next_states_dispatch(next, base_env, vars, primed_vars, defs, observe)?;
     #[cfg(debug_assertions)]
@@ -159,7 +159,7 @@ fn next_states_dispatch(
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
     defs: &Definitions,
-    observe: Option<&StopAt<'_>>,
+    observe: Option<Observer<'_>>,
 ) -> Result<Successors> {
     let ctx = EnumCtx {
         vars,
@@ -168,7 +168,7 @@ fn next_states_dispatch(
     };
     let effective = resolve_next(next, defs);
 
-    if super::walk::walk_enabled() {
+    if super::walk::walk_enabled() || matches!(observe, Some(Observer::OfEach(_))) {
         return walk_next_states(effective, base_env, &ctx, observe);
     }
 
@@ -231,7 +231,7 @@ fn walk_next_states(
     effective: &Expr,
     env: &mut Env,
     ctx: &EnumCtx<'_>,
-    observe: Option<&StopAt<'_>>,
+    observe: Option<Observer<'_>>,
 ) -> Result<Successors> {
     use super::walk::{Phase, SideEffects, WalkCtx, walk_next};
     let wctx = WalkCtx {
@@ -247,8 +247,9 @@ fn walk_next_states(
         )),
     };
     let mut results = Vec::new();
+    let stop_at = observe.map(Observer::stop_at);
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {
-        if walk_next(disjunct.as_ref(), env, &wctx, action, &mut results, observe)? {
+        if walk_next(disjunct.as_ref(), env, &wctx, action, &mut results, stop_at)? {
             break;
         }
     }

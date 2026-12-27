@@ -6,11 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
-use indexmap::IndexSet;
-
 use crate::ast::{State, Transition, Value};
 use crate::eval::{Observed, Successors};
 use crate::export::EdgeList;
+use crate::found_states::FoundStates;
 
 /// How much a search may hold.
 #[derive(Debug)]
@@ -57,8 +56,8 @@ fn tree(entries: usize, entry: usize) -> usize {
 
 impl HeldStates {
     /// Counts the states added to `states` since the last call.
-    pub(crate) fn measure(&mut self, states: &IndexSet<State>) {
-        for state in states.iter().skip(self.measured) {
+    pub(crate) fn measure(&mut self, states: &FoundStates<'_>) {
+        for state in (self.measured..states.len()).filter_map(|index| states.get(index)) {
             self.add_state(state);
         }
         self.measured = states.len();
@@ -203,7 +202,7 @@ mod tests {
     }
 
     fn held(values: impl Fn(i64) -> Vec<Value>) -> HeldStates {
-        let states: IndexSet<State> = (0..10).map(|n| State { values: values(n) }).collect();
+        let states = FoundStates::Distinct((0..10).map(|n| State { values: values(n) }).collect());
         let mut held = HeldStates::default();
         held.measure(&states);
         held.measure(&states);
