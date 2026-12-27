@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 14] = [
+const INSTANCED: [(&str, &str); 32] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -28,11 +28,66 @@ const INSTANCED: [(&str, &str); 14] = [
     ("ShowsBags", "EXTENDS Bags, TLC\na ++ b == a"),
     ("Orders", "a \\prec b == b"),
     ("TakesNat", "CONSTANT Nat\nVal == 1"),
+    ("InfixConstants", "CONSTANTS _ \\oplus _, _ @@ _"),
+    ("ExtendsConstants", "EXTENDS InfixConstants"),
+    (
+        "UsesConstants",
+        "EXTENDS ExtendsConstants\nBag == <<6>> \\oplus <<4>>\n\
+         Function == <<1>> @@ <<5, 2>>",
+    ),
+    (
+        "SelectsConstants",
+        "EXTENDS ExtendsConstants, Naturals\nBag == <<6>> \\oplus <<4>>\nPlain == 4 + 5",
+    ),
+    (
+        "SelectsOperator",
+        "EXTENDS Operator, Naturals\nBag == <<6>> \\oplus <<4>>\nPlain == 4 + 5",
+    ),
+    ("Bars", "a | b == <<b, a>>\na $ b == <<b, a>>"),
+    ("ExtendsBars", "EXTENDS Bars, Naturals"),
+    (
+        "SelectsBars",
+        "EXTENDS ExtendsBars\nBar == 7 | 2\nDollar == 8 $ 3\nTHEOREM Holds == 7 | 2 = <<2, 7>>",
+    ),
+    (
+        "UsesBarInLet",
+        "EXTENDS ExtendsBars\nOp(_ \\preceq _) == LET M == INSTANCE Compares IN M!Val | 1\n\
+         Given(c) == LET M == INSTANCE Constant IN M!Val | 1\n\
+         Infix == Op(LAMBDA a, b : <<a, b>>)\nPlain == Given(3)",
+    ),
+    ("Pair", "Both == <<4, 5>>"),
+    (
+        "AsksBesideBar",
+        "EXTENDS ExtendsBars\nI == INSTANCE Pair\nPart == 1 | I!Both!1",
+    ),
+    ("Compares", "CONSTANT _ \\preceq _\nVal == 1 \\preceq 2"),
+    (
+        "ComparesBeside",
+        "CONSTANT _ \\preceq _\npreceq(a, b) == 7\nVal == 1 \\preceq 2",
+    ),
+    (
+        "PassesOn",
+        "CONSTANT _ \\preceq _\nM == INSTANCE Compares\nNamed == M!Val",
+    ),
+    (
+        "PassesOperator",
+        "CONSTANT _ \\preceq _\nApply(Op(_, _)) == Op(1, 2)\nVal == Apply(\\preceq)",
+    ),
+    ("DefinesInfix", "a \\preceq b == <<b, a, 3>>"),
+    ("DefinesIdentifier", "preceq(a, b) == <<b, a>>"),
+    (
+        "ExtendsInfix",
+        "EXTENDS DefinesInfix\nM == INSTANCE Compares\nNamed == M!Val",
+    ),
 ];
 
 /// The exit code and the output of `tla` for a module with `declarations` that prints
 /// `value`, next to the modules of [`INSTANCED`].
 fn run(name: &str, declarations: &str, value: &str) -> (Option<i32>, String) {
+    run_with("walker", name, declarations, value)
+}
+
+fn run_with(engine: &str, name: &str, declarations: &str, value: &str) -> (Option<i32>, String) {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("instance_{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     for (module, text) in INSTANCED {
@@ -51,6 +106,7 @@ fn run(name: &str, declarations: &str, value: &str) -> (Option<i32>, String) {
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
         .arg("Root.tla")
+        .env("TLA_ENGINE", engine)
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -66,6 +122,16 @@ fn assert_rejected(name: &str, declarations: &str, value: &str, error: &str) {
     let (code, output) = run(name, declarations, value);
     assert_eq!(code, Some(150), "{name}: {output}");
     assert!(output.contains(error), "{name}: {output}");
+}
+
+/// Fails unless [`run`] prints `shown` for `value` with each engine.
+fn assert_shown(name: &str, declarations: &str, value: &str, shown: &str) {
+    for engine in ["walker", "inference"] {
+        let (code, output) = run_with(engine, name, declarations, value);
+        assert_eq!(code, Some(0), "{name} {engine}: {output}");
+        let expected = format!("<<\"shown\", {shown}>>");
+        assert!(output.contains(&expected), "{name} {engine}: {output}");
+    }
 }
 
 /// A `WITH` can only give what the instanced module, or one it extends, declares, and each
@@ -214,6 +280,45 @@ fn a_constant_without_a_substitution_is_an_error() {
             "c(1)",
             "c",
         ),
+        ("infix", "M == INSTANCE Compares", "M!Val", "\\preceq"),
+        (
+            "infix_identifier",
+            "preceq(a, b) == a\nM == INSTANCE Compares",
+            "M!Val",
+            "\\preceq",
+        ),
+        (
+            "infix_identifier_imported",
+            "INSTANCE DefinesIdentifier\nM == INSTANCE Compares",
+            "M!Val",
+            "\\preceq",
+        ),
+        (
+            "infix_identifier_around",
+            "preceq(a, b) == a\n---- MODULE In ----\nM == INSTANCE Compares\nZ == M!Val\n====\n\
+             N == INSTANCE In",
+            "N!Z",
+            "\\preceq",
+        ),
+        (
+            "infix_in_let",
+            "Op == LET M == INSTANCE Compares IN M!Val",
+            "Op",
+            "\\preceq",
+        ),
+        (
+            "infix_later_in_let",
+            "Op == LET M == INSTANCE Compares a \\preceq b == a IN M!Val",
+            "Op",
+            "\\preceq",
+        ),
+        (
+            "infix_in_another_let",
+            "One == LET a \\preceq b == a IN 1 \\preceq 2\n\
+             Op == LET M == INSTANCE Compares IN M!Val",
+            "Op",
+            "\\preceq",
+        ),
         (
             "missing_in_nested",
             "---- MODULE In ----\nINSTANCE Constant\nZ == Val\n====\nc == 8\nM == INSTANCE In",
@@ -303,6 +408,228 @@ fn a_visible_name_is_substituted_for_itself() {
         assert_eq!(code, Some(0), "{name}: {output}");
         let expected = format!("<<\"shown\", {shown}>>");
         assert!(output.contains(&expected), "{name}: {output}");
+    }
+}
+
+/// An infix constant that a `WITH` leaves out is the operator its symbol is where the
+/// `INSTANCE` is written, and never an identifier operator of that name (#573).
+#[test]
+fn an_infix_constant_without_a_substitution_is_the_operator_around_it() {
+    let own = "a \\preceq b == <<b, a>>\n";
+    for (name, declarations, value, shown) in [
+        ("own", "M == INSTANCE Compares", "M!Val", "<<2, 1>>"),
+        (
+            "parameter",
+            "M(n) == INSTANCE Compares",
+            "M(1)!Val",
+            "<<2, 1>>",
+        ),
+        ("unnamed", "INSTANCE Compares", "Val", "<<2, 1>>"),
+        (
+            "let",
+            "Op == LET M == INSTANCE Compares IN M!Val",
+            "Op",
+            "<<2, 1>>",
+        ),
+        (
+            "nested",
+            "---- MODULE In ----\nM == INSTANCE Compares\nZ == M!Val\n====\nN == INSTANCE In",
+            "N!Z",
+            "<<2, 1>>",
+        ),
+        (
+            "constant_below",
+            "M == INSTANCE PassesOn",
+            "<<M!Named, M!M!Val>>",
+            "<<<<2, 1>>, <<2, 1>>>>",
+        ),
+        (
+            "constant_below_unnamed",
+            "INSTANCE PassesOn",
+            "Named",
+            "<<2, 1>>",
+        ),
+        (
+            "beside_identifier",
+            "M == INSTANCE ComparesBeside",
+            "<<M!Val, M!preceq(1, 2)>>",
+            "<<<<2, 1>>, 7>>",
+        ),
+        (
+            "beside_identifier_unnamed",
+            "INSTANCE ComparesBeside",
+            "Val",
+            "<<2, 1>>",
+        ),
+        (
+            "as_argument",
+            "M == INSTANCE PassesOperator",
+            "M!Val",
+            "<<2, 1>>",
+        ),
+    ] {
+        let declarations = format!("{own}{declarations}");
+        assert_shown(&format!("implicit_{name}"), &declarations, value, shown);
+    }
+    for (name, declarations, value, shown) in [
+        (
+            "imported",
+            "LOCAL INSTANCE DefinesInfix\nM == INSTANCE Compares",
+            "M!Val",
+            "<<2, 1, 3>>",
+        ),
+        (
+            "imported_around",
+            "LOCAL INSTANCE DefinesInfix\n---- MODULE In ----\nM == INSTANCE Compares\n\
+             Z == M!Val\n====\nN == INSTANCE In",
+            "N!Z",
+            "<<2, 1, 3>>",
+        ),
+        (
+            "defined_below",
+            "M == INSTANCE ExtendsInfix",
+            "M!Named",
+            "<<2, 1, 3>>",
+        ),
+        (
+            "let_definition",
+            "Op == LET a \\preceq b == <<b, a>> IN LET M == INSTANCE Compares IN M!Val",
+            "Op",
+            "<<2, 1>>",
+        ),
+        (
+            "operator_parameter",
+            "Op(_ \\preceq _) == LET M == INSTANCE Compares IN M!Val",
+            "<<Op(LAMBDA a, b : b), Op(LAMBDA a, b : a)>>",
+            "<<2, 1>>",
+        ),
+    ] {
+        assert_shown(&format!("implicit_{name}"), declarations, value, shown);
+    }
+}
+
+/// The operator around an `INSTANCE` that takes the place of an infix constant can be one of
+/// a standard module, or a definition that takes the place of that one.
+#[test]
+fn an_infix_constant_without_a_substitution_is_a_standard_operator() {
+    let bags = "LOCAL INSTANCE Bags\n";
+    for (name, declarations, value) in [
+        ("plain", "M == INSTANCE UsesConstants", "M!Bag, M!Function"),
+        (
+            "parameter",
+            "M(n) == INSTANCE UsesConstants",
+            "M(1)!Bag, M(1)!Function",
+        ),
+        ("unnamed", "INSTANCE UsesConstants", "Bag, Function"),
+        (
+            "let",
+            "Op == LET M == INSTANCE UsesConstants IN <<M!Bag, M!Function>>",
+            "Op[1], Op[2]",
+        ),
+    ] {
+        let declarations = format!("{bags}{declarations}");
+        let name = format!("standard_{name}");
+        assert_shown(&name, &declarations, value, "<<10>>, <<1, 2>>");
+    }
+    assert_shown(
+        "standard_replaced",
+        "a \\oplus b == b\nM == INSTANCE UsesConstants",
+        "M!Bag, M!Function",
+        "<<4>>, <<1, 2>>",
+    );
+}
+
+/// `\oplus` and `@@` are constants of the modules `UsesConstants` extends, and not the
+/// operators of `Bags` and `TLC`.
+#[test]
+fn an_infix_constant_of_an_extended_module_is_replaced() {
+    for (name, instance, alias) in [
+        ("infix_plain", "J", "J"),
+        ("infix_parameter", "J(n)", "J(1)"),
+    ] {
+        let declarations = format!(
+            "p ++ q == <<q, p>>\n\
+             {instance} == INSTANCE UsesConstants WITH \\oplus <- ++, @@ <- ++"
+        );
+        let value = format!("{alias}!Bag, {alias}!Function");
+        let (code, text) = run(name, &declarations, &value);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            text.contains("<<<<4>>, <<6>>>>, <<<<5, 2>>, <<1>>>>"),
+            "{text}"
+        );
+    }
+}
+
+/// A subexpression name reaches the definitions of a module that extends an infix constant or
+/// operator of a standard symbol (TLC: `<<9, 4, <<6>>, <<4>>>>`).
+#[test]
+fn a_part_is_selected_through_an_instance_of_a_module_that_extends_an_infix_symbol() {
+    for (name, declarations, alias) in [
+        (
+            "part_with",
+            "p ++ q == <<q, p>>\nJ == INSTANCE SelectsConstants WITH \\oplus <- ++, @@ <- ++",
+            "J",
+        ),
+        (
+            "part_parameter",
+            "p ++ q == <<q, p>>\n\
+             J(n) == INSTANCE SelectsConstants WITH \\oplus <- ++, @@ <- ++",
+            "J(1)",
+        ),
+        ("part_operator", "J == INSTANCE SelectsOperator", "J"),
+    ] {
+        let value = format!("{alias}!Plain, {alias}!Plain!1, {alias}!Bag!1, {alias}!Bag!2");
+        assert_shown(name, declarations, &value, "9, 4, <<6>>, <<4>>");
+    }
+}
+
+/// `|` and `$` are operators only where a module defines them, so a definition that uses one
+/// parses once the module is known to extend it, and an instance shows its parts, its theorems
+/// and what its `LET`s instance.
+#[test]
+fn an_instance_shows_what_a_module_writes_with_symbols_it_extends() {
+    for (name, declarations, value, shown) in [
+        (
+            "bar_parts",
+            "J == INSTANCE SelectsBars",
+            "J!Bar!1, J!Dollar!2, IF J!Holds THEN 1 ELSE 0",
+            "7, 3, 1",
+        ),
+        (
+            "bar_let",
+            "J == INSTANCE UsesBarInLet",
+            "J!Infix, J!Plain",
+            "<<1, <<1, 2>>>>, <<1, 3>>",
+        ),
+        (
+            "bar_let_parameter",
+            "J(n) == INSTANCE UsesBarInLet",
+            "J(1)!Infix, J(1)!Plain",
+            "<<1, <<1, 2>>>>, <<1, 3>>",
+        ),
+        (
+            "unparsed_and_unused",
+            "Op(_ \\preceq _) == LET M == INSTANCE Compares\n\
+             \x20                   IN <<M!Val, LET Z(_ ++ _) == 1 ++ 2 IN Z(LAMBDA a, b : 3)>>",
+            "5",
+            "5",
+        ),
+        (
+            "unparsed_theorem",
+            "THEOREM Named == \\A c \\in {1} : LET M == INSTANCE Constant\n\
+             \x20                   IN <<M!Val, LET Z(_ ++ _) == 1 ++ 2 IN Z(LAMBDA a, b : 3)>> = 1",
+            "5",
+            "5",
+        ),
+        (
+            "part_beside_bar",
+            "J == INSTANCE AsksBesideBar",
+            "J!Part",
+            "<<4, 1>>",
+        ),
+    ] {
+        assert_shown(name, declarations, value, shown);
     }
 }
 

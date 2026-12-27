@@ -139,7 +139,8 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
     ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|", "$"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
-/// `symbols` refer to definitions it extends.
+/// `symbols` refer to definitions it extends, or to constants it extends where a symbol
+/// is given as its [`infix_key`](crate::ast::infix_key).
 pub fn parse_with_infix_symbols(
     input: &str,
     overrides: &OperatorOverrides,
@@ -195,7 +196,12 @@ fn parse_as_written(
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
-    parser.user_infix_ops.extend(symbols.iter().cloned());
+    for symbol in symbols {
+        match symbol.strip_prefix('\\') {
+            Some(constant) => parser.infix_constants.insert(constant.into()),
+            None => parser.user_infix_ops.insert(symbol.clone()),
+        };
+    }
     parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
