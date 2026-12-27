@@ -48,7 +48,7 @@ enum Shape {
     /// Nothing but model values without a type so far.
     Any,
     /// Model values of the type that this character names.
-    TypedModel(u8),
+    TypedModel(char),
     Bool,
     Int,
     Str,
@@ -162,7 +162,7 @@ impl Texts {
 impl Part {
     /// Whether every value seen here differs from `value` as a string or model value.
     fn differs_from(&self, value: &Value) -> bool {
-        matches!(self.shape, Shape::Any | Shape::Str)
+        self.shape.holds_texts()
             && self.texts != Texts::ALL
             && self.shape.fit(value) != Fit::Unknown
             && Texts::of(value).is_some_and(|text| !self.texts.include(text))
@@ -275,8 +275,9 @@ fn telling_part(form: &Form, forms: &[Form]) -> Option<usize> {
         .filter(|other| other.parts.len() == form.parts.len() && other.fields == form.fields)
         .collect();
     let tells = |position: &usize| {
-        let mut seen = alike.iter().map(|form| &form.parts[*position]);
-        seen.all(|part| matches!(part.shape, Shape::Any | Shape::Str))
+        let shapes = || alike.iter().map(|form| &form.parts[*position].shape);
+        let typed = shapes().find(|shape| **shape != Shape::Any);
+        shapes().all(|shape| shape.holds_texts() && (*shape == Shape::Any || Some(shape) == typed))
             && alike.iter().enumerate().all(|(index, form)| {
                 let texts = form.parts[*position].texts;
                 alike[index + 1..]
@@ -302,6 +303,12 @@ fn only_kind(set: &Members) -> Option<&Value> {
 }
 
 impl Shape {
+    /// Whether the values are compared by their [`Texts`]: strings, or model values of one
+    /// type or of none.
+    fn holds_texts(&self) -> bool {
+        matches!(self, Shape::Any | Shape::Str | Shape::TypedModel(_))
+    }
+
     /// How this stands to values of the shape `atom`.
     fn fit_atom(&self, atom: Shape) -> Fit {
         match self {
@@ -832,6 +839,25 @@ mod tests {
         let mixed = (0..6).map(|n| Value::tuple(vec![Value::Int(n), Value::Str("a".into())]));
         let grown = members(union(set, Arc::new(mixed.collect())));
         assert!(known(&grown).is_none());
+    }
+
+    /// Messages whose bodies cannot be compared, told apart by their tags.
+    fn tagged(tags: [Value; 2]) -> Arc<Members> {
+        let bodies = [Value::Int(1), Value::Str("a".into())];
+        let message = |(tag, body)| Value::tuple(vec![tag, body]);
+        Arc::new(tags.into_iter().zip(bodies).map(message).collect())
+    }
+
+    #[test]
+    fn typed_model_values_tell_forms_apart_when_they_have_one_type() {
+        let model = |name: &str| Value::Model(name.into());
+        assert!(all_differ(&tagged([model("m_req"), model("m_ack")])));
+        assert!(all_differ(&tagged([model("m_req"), model("ack")])));
+        assert!(!all_differ(&tagged([model("m_req"), model("n_ack")])));
+        assert!(!all_differ(&tagged([
+            model("m_req"),
+            Value::Str("ack".into())
+        ])));
     }
 
     #[test]

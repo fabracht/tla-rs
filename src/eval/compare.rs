@@ -272,7 +272,10 @@ pub(crate) fn entry_at<'a>(
 /// TLC's error when `key`, which is not in the domain of `entries`, cannot be compared with
 /// an element of it.
 fn miss_is_comparable(entries: &BTreeMap<Value, Value>, key: &Value) -> Result<()> {
-    if mismatch_is_false() || key_kind(entries).is_some_and(|atom| compares_with(kind(key), atom)) {
+    if mismatch_is_false()
+        || is_untyped_model(key)
+        || key_kind(entries).is_some_and(|atom| compares_with(kind(key), atom))
+    {
         return Ok(());
     }
     let is_costly_to_compare = matches!(key, Value::Set(_) | Value::Fn(_));
@@ -742,15 +745,16 @@ pub(crate) enum Kind {
     /// A model value without a type.
     Model,
     /// A model value of the type that this character names.
-    TypedModel(u8),
+    TypedModel(char),
     Set,
     Function,
 }
 
 /// The kind of the model value `name`.
 fn model_kind(name: &str) -> Kind {
-    match name.as_bytes() {
-        [letter, b'_', _, ..] => Kind::TypedModel(*letter),
+    let mut characters = name.chars();
+    match (characters.next(), characters.next(), characters.next()) {
+        (Some(letter), Some('_'), Some(_)) => Kind::TypedModel(letter),
         _ => Kind::Model,
     }
 }
@@ -874,6 +878,9 @@ const ORDERED_MEMBERS: usize = 32;
 /// with. The members are compared with `value` one by one only when there are few,
 /// or when neither their order nor what all of them have in common decides it.
 fn incomparable_member<'a>(value: &Value, set: &'a Arc<BTreeSet<Value>>) -> Option<&'a Value> {
+    if is_untyped_model(value) {
+        return None;
+    }
     let incomparable = |member: &&Value| cannot_compare(member, value);
     match atom_kind(set).map(|atom| kinds_incomparable(kind(value), atom)) {
         Some(Some(false)) => None,
@@ -1188,6 +1195,25 @@ mod tests {
 
     fn text(text: &str) -> Value {
         Value::Str(text.into())
+    }
+
+    #[test]
+    fn the_type_of_a_model_value_is_its_first_character() {
+        for (name, typed) in [
+            ("p_1", true),
+            ("é_1", true),
+            ("__a", true),
+            ("p_", false),
+            ("pp_1", false),
+            ("_a", false),
+            ("p", false),
+        ] {
+            assert_eq!(
+                !is_untyped_model(&Value::Model(name.into())),
+                typed,
+                "{name}"
+            );
+        }
     }
 
     /// `{{{1}}} = {{{"a"}}}` depends on `1 = "a"`, which every level asks about again:
