@@ -3,7 +3,9 @@
 //! TLC compares an integer only with an integer, a string only with a string, a
 //! boolean only with a boolean, a set only with a set and a function (tuple,
 //! record or function) only with a function; any other pair is an error, except
-//! that a model value compares unequal with anything.
+//! that a model value compares unequal with anything. A model value whose name is a
+//! character, an underscore and more, such as `p_1`, is typed by that character: it
+//! compares only with model values of its type and with those that have none.
 //!
 //! So `1 = "a"` has no specified value, and neither has a comparison that depends
 //! on it: that is an error too. A comparison is unequal, not an error, when a
@@ -290,7 +292,7 @@ fn miss_is_comparable(entries: &BTreeMap<Value, Value>, key: &Value) -> Result<(
 /// `atom_kind` of the domain of `entries`.
 fn key_kind(entries: &BTreeMap<Value, Value>) -> Option<Kind> {
     let ((first, _), (last, _)) = (entries.first_key_value()?, entries.last_key_value()?);
-    atom_kind_between(first, last)
+    atom_kind_between(first, last, entries.keys())
 }
 
 fn compares_with(kind: Kind, atom: Kind) -> bool {
@@ -476,8 +478,8 @@ fn has_shape_of(value: &Value, shape: &Value) -> bool {
     match (value, shape) {
         (Value::Int(_), Value::Int(_))
         | (Value::Str(_), Value::Str(_))
-        | (Value::Bool(_), Value::Bool(_))
-        | (Value::Model(_), Value::Model(_)) => true,
+        | (Value::Bool(_), Value::Bool(_)) => true,
+        (Value::Model(_), Value::Model(_)) => kind(value) == kind(shape),
         (Value::Tuple(parts), Value::Tuple(shapes)) => {
             parts.len() == shapes.len()
                 && parts
@@ -548,7 +550,8 @@ pub(crate) fn value_contains(set: &Value, value: &Value) -> Result<bool> {
         {
             Ok(true)
         }
-        (Value::InfiniteSet(_), Value::Int(_) | Value::Model(_)) => Ok(false),
+        (Value::InfiniteSet(_), Value::Int(_)) => Ok(false),
+        (Value::InfiniteSet(_), _) if is_untyped_model(value) => Ok(false),
         (Value::InfiniteSet(_), _) => Err(not_in_infinite_set(value, &format_value(set))),
         (Value::LazySet(set), _) => super::infinite_sets::contains(set, value),
         _ => Err(EvalError::type_mismatch("Set", set.clone())),
@@ -575,14 +578,12 @@ pub(crate) fn every_part_contained(parts: impl IntoIterator<Item = Result<bool>>
 }
 
 /// `value \in Nat`, `Int` or `STRING`: TLC errors for a value of another kind
-/// that is not a model value.
+/// that is not an untyped model value.
 pub(crate) fn infinite_set_contains(domain: IntDomain, value: &Value) -> Result<bool> {
     let comparable = matches!(
         (domain, value),
-        (_, Value::Model(_))
-            | (IntDomain::Nat | IntDomain::Int, Value::Int(_))
-            | (IntDomain::String, Value::Str(_))
-    );
+        (IntDomain::Nat | IntDomain::Int, Value::Int(_)) | (IntDomain::String, Value::Str(_))
+    ) || is_untyped_model(value);
     if !comparable {
         return Err(not_in_infinite_set(value, domain.name()));
     }
@@ -651,7 +652,27 @@ fn mismatch(left: &Value, right: &Value, describe: bool) -> Option<String> {
     };
     let report = |text: &dyn Fn() -> String| Some(if describe { text() } else { String::new() });
     match (left, right) {
-        (Value::Model(_), _) | (_, Value::Model(_)) => None,
+        (Value::Model(_), other) | (other, Value::Model(_)) => {
+            let typed = match left {
+                Value::Model(_) => left,
+                _ => right,
+            };
+            if kinds_incomparable(kind(typed), kind(other)) != Some(true) {
+                return None;
+            }
+            report(&|| match other {
+                Value::Model(_) => format!(
+                    "Attempted to check equality of the differently-typed model values {} and {}",
+                    shown(left),
+                    shown(right)
+                ),
+                _ => format!(
+                    "Attempted to check equality of the typed model value {} and the non-model value: {}",
+                    shown(typed),
+                    shown(other)
+                ),
+            })
+        }
         (Value::Bool(_), Value::Bool(_))
         | (Value::Int(_), Value::Int(_))
         | (Value::Str(_), Value::Str(_)) => None,
@@ -718,9 +739,26 @@ pub(crate) enum Kind {
     Bool,
     Int,
     Str,
+    /// A model value without a type.
     Model,
+    /// A model value of the type that this character names.
+    TypedModel(u8),
     Set,
     Function,
+}
+
+/// The kind of the model value `name`.
+fn model_kind(name: &str) -> Kind {
+    match name.as_bytes() {
+        [letter, b'_', _, ..] => Kind::TypedModel(*letter),
+        _ => Kind::Model,
+    }
+}
+
+/// Whether `value` is a model value that differs from every other value. One with a type
+/// can only be compared with model values.
+pub(crate) fn is_untyped_model(value: &Value) -> bool {
+    kind(value) == Kind::Model
 }
 
 pub(crate) fn kind(value: &Value) -> Kind {
@@ -728,7 +766,7 @@ pub(crate) fn kind(value: &Value) -> Kind {
         Value::Bool(_) => Kind::Bool,
         Value::Int(_) => Kind::Int,
         Value::Str(_) => Kind::Str,
-        Value::Model(_) => Kind::Model,
+        Value::Model(name) => model_kind(name),
         Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_) => Kind::Set,
         Value::Tuple(_) | Value::Fn(_) | Value::Record(_) | Value::LazyFn(_) => Kind::Function,
     }
@@ -740,22 +778,33 @@ fn kinds_incomparable(left: Kind, right: Kind) -> Option<bool> {
     match (left, right) {
         (Kind::Model, _) | (_, Kind::Model) => Some(false),
         (Kind::Bool, Kind::Bool) | (Kind::Int, Kind::Int) | (Kind::Str, Kind::Str) => Some(false),
+        (Kind::TypedModel(left), Kind::TypedModel(right)) => Some(left != right),
         (Kind::Set, Kind::Set) | (Kind::Function, Kind::Function) => None,
         _ => Some(true),
     }
 }
 
 /// The kind of every member of `set`, when they are all booleans, integers,
-/// strings or model values, which `Value`'s order groups by kind.
+/// strings or model values of one type or of none, which `Value`'s order groups by kind.
 pub(crate) fn atom_kind(set: &BTreeSet<Value>) -> Option<Kind> {
-    atom_kind_between(set.first()?, set.last()?)
+    atom_kind_between(set.first()?, set.last()?, set.iter())
 }
 
-/// `atom_kind` of a set with these two as its first and its last member.
-fn atom_kind_between(first: &Value, last: &Value) -> Option<Kind> {
+/// `atom_kind` of the set of `members`, with these two as its first and its last one. The
+/// order of values puts typed model values among those that have no type.
+fn atom_kind_between<'a>(
+    first: &Value,
+    last: &Value,
+    mut members: impl Iterator<Item = &'a Value>,
+) -> Option<Kind> {
     let (first, last) = (kind(first), kind(last));
-    let atom = matches!(first, Kind::Bool | Kind::Int | Kind::Str | Kind::Model);
-    (atom && first == last).then_some(first)
+    let is_one_kind = first == last
+        && match first {
+            Kind::Bool | Kind::Int | Kind::Str | Kind::TypedModel(_) => true,
+            Kind::Model => members.all(is_untyped_model),
+            Kind::Set | Kind::Function => false,
+        };
+    is_one_kind.then_some(first)
 }
 
 /// Whether two different values cannot be compared, for a search over many members
@@ -773,7 +822,10 @@ fn holds_a_difference(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Bool(l), Value::Bool(r)) => l != r,
         (Value::Int(l), Value::Int(r)) => l != r,
-        (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l != r,
+        (Value::Str(l), Value::Str(r)) => l != r,
+        (Value::Model(l), Value::Model(r)) => {
+            l != r && kinds_incomparable(model_kind(l), model_kind(r)) == Some(false)
+        }
         (Value::Tuple(l), Value::Tuple(r)) => {
             l.len() != r.len()
                 || l.iter()
@@ -936,6 +988,9 @@ fn incomparable_in_order<'a>(
         let same_kind = after_kind.is_some_and(|after| {
             kinds_incomparable(kind(part), kind(first)) == Some(false)
                 && agreeing(after).next().is_none()
+                && (matches!(part, Value::Bool(_) | Value::Int(_))
+                    || is_untyped_model(part)
+                    || compares_with_the_models(part, |from| Some(agreeing(from).next()?.1)))
         });
         if !same_kind {
             let mut members = agreeing(least).map(|(member, _)| member);
@@ -950,6 +1005,22 @@ fn incomparable_in_order<'a>(
         }
     }
     None
+}
+
+/// Whether `value` can be compared with each of some model values, of which `next_from`
+/// gives the first one that is not before its argument.
+fn compares_with_the_models<'a>(
+    value: &Value,
+    next_from: impl Fn(Value) -> Option<&'a Value>,
+) -> bool {
+    let mut from = Arc::from("");
+    while let Some(Value::Model(name)) = next_from(Value::Model(from)) {
+        if kinds_incomparable(kind(value), model_kind(name)) != Some(false) {
+            return false;
+        }
+        from = format!("{name}\0").into();
+    }
+    true
 }
 
 /// Whether the members of `set` are all comparable, and so different values.
@@ -1186,6 +1257,10 @@ mod tests {
             Value::Str("a".into()),
             Value::Str("b".into()),
             Value::Model("m".into()),
+            Value::Model("p_1".into()),
+            Value::Model("p_2".into()),
+            Value::Model("q_1".into()),
+            Value::Model("z".into()),
             Value::set(BTreeSet::from([Value::Int(1)])),
             Value::set(BTreeSet::from([Value::Str("a".into())])),
         ]
@@ -1387,6 +1462,7 @@ mod tests {
     fn equality_of_sets_is_as_defined() {
         let atoms = choices();
         let numbers = [Value::Int(0), Value::Int(1), Value::Model("m".into())];
+        let typed = ["m", "p_1", "p_2", "z"].map(|name| Value::Model(name.into()));
         let nested: Vec<Value> = built_from(&atoms).into_iter().step_by(11).collect();
         let tags = [text("req"), text("old"), text("ack"), Value::Int(1)];
         let contents = [Value::Int(1), Value::Int(2), text("x"), text("y")];
@@ -1399,6 +1475,7 @@ mod tests {
             messages.collect(),
             atoms.clone(),
             built_from(&numbers),
+            built_from(&typed),
             built_from(&atoms),
             built_from(&nested),
         ];
@@ -1446,6 +1523,7 @@ mod tests {
     fn what_all_members_share_finds_what_comparing_every_member_finds() {
         let atoms = choices();
         let alike = [Value::Int(1), Value::Int(2), Value::Model("m".into())];
+        let typed = ["m", "p_1", "p_2", "z"].map(|name| Value::Model(name.into()));
         let nested: Vec<Value> = built_from(&alike).into_iter().step_by(3).collect();
         let message = |tag: Value, content: Value| {
             Value::Record(Arc::new(BTreeMap::from([
@@ -1470,6 +1548,11 @@ mod tests {
             sets.collect(),
             built_from(&atoms),
             built_from(&alike),
+            built_from(&typed),
+            built_from(&typed)
+                .into_iter()
+                .chain(built_from(&[Value::Model("q_1".into())]))
+                .collect(),
             built_from(&nested),
             built_from(&alike)
                 .into_iter()

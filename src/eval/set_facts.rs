@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-use super::compare::cannot_compare;
+use super::compare::{Kind, atom_kind, cannot_compare, kind};
 use crate::ast::{TuplePattern, Value};
 
 type Members = BTreeSet<Value>;
@@ -40,13 +40,15 @@ const LAST_SHAPES: usize = 8;
 /// The most positions and fields one summary describes.
 const DESCRIBED_PARTS: usize = 1024;
 
-/// Values every two of which `=` can compare, or a model value, which it compares
-/// with anything: two that differ do so in a part both have, or in their domains,
+/// Values every two of which `=` can compare, or a model value without a type, which it
+/// compares with anything: two that differ do so in a part both have, or in their domains,
 /// and the parts there are of one `Shape` again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
-    /// Nothing but model values so far.
+    /// Nothing but model values without a type so far.
     Any,
+    /// Model values of the type that this character names.
+    TypedModel(u8),
     Bool,
     Int,
     Str,
@@ -162,6 +164,7 @@ impl Part {
     fn differs_from(&self, value: &Value) -> bool {
         matches!(self.shape, Shape::Any | Shape::Str)
             && self.texts != Texts::ALL
+            && self.shape.fit(value) != Fit::Unknown
             && Texts::of(value).is_some_and(|text| !self.texts.include(text))
     }
 
@@ -295,15 +298,7 @@ fn telling_part(form: &Form, forms: &[Form]) -> Option<usize> {
 /// A member of `set` that stands for all of them, when they are atoms of one kind,
 /// which the order of values keeps together.
 fn only_kind(set: &Members) -> Option<&Value> {
-    let (first, last) = (set.first()?, set.last()?);
-    matches!(
-        (first, last),
-        (Value::Bool(_), Value::Bool(_))
-            | (Value::Int(_), Value::Int(_))
-            | (Value::Str(_), Value::Str(_))
-            | (Value::Model(_), Value::Model(_))
-    )
-    .then_some(first)
+    atom_kind(set).and(set.first())
 }
 
 impl Shape {
@@ -329,8 +324,11 @@ impl Shape {
 
     fn fit(&self, value: &Value) -> Fit {
         match (self, value) {
-            (_, Value::Model(_))
-            | (Shape::Bool, Value::Bool(_))
+            (shape, Value::Model(_)) => match kind(value) {
+                Kind::TypedModel(letter) => shape.fit_atom(Shape::TypedModel(letter)),
+                _ => Fit::Same,
+            },
+            (Shape::Bool, Value::Bool(_))
             | (Shape::Int, Value::Int(_))
             | (Shape::Str, Value::Str(_)) => Fit::Same,
             (Shape::Any, _) => Fit::New,
@@ -381,6 +379,10 @@ impl Shape {
         }
         if matches!(self, Shape::Any) {
             *self = match value {
+                Value::Model(_) => match kind(value) {
+                    Kind::TypedModel(letter) => Shape::TypedModel(letter),
+                    _ => return true,
+                },
                 Value::Bool(_) => Shape::Bool,
                 Value::Int(_) => Shape::Int,
                 Value::Str(_) => Shape::Str,
@@ -419,7 +421,7 @@ impl Shape {
 
     fn forget_texts(&mut self) {
         match self {
-            Shape::Any | Shape::Bool | Shape::Int | Shape::Str => {}
+            Shape::Any | Shape::Bool | Shape::Int | Shape::Str | Shape::TypedModel(_) => {}
             Shape::Set(members) => members.forget_texts(),
             Shape::Function(domain, values) => {
                 domain.forget_texts();

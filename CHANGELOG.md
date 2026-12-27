@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- A typed model value, such as `p_1`, compared unequal with everything else (#441). As in TLC it is now an error to compare one with a value that is no model value (`p_1 = "s"`, `p_1 \in Nat`) or with a model value of another type (`p_1 = q_1`), also inside sets, records and functions, so a spec that does so by mistake no longer passes.
 - `[f EXCEPT ![k] = e]` with `k` outside the domain of `f` was an error (#692). It is `f` now, as TLA+ defines it and as in TLC, and `e` is not evaluated.
 - `@` in a `LET` function, operator or `LAMBDA` that another `EXCEPT` applies was the old value of that other `EXCEPT` (#682), and so was an `@` given to an operator parameter or in the `WITH` of a `LET` instance. It is now that of the `EXCEPT` it is written in. TLC does the same for a function, not for an operator with parameters, a `LAMBDA` or a `LET` instance.
 - `{(x \in S) : y \in T}` was read as the filter `{x \in S : ...}` (#688). It is now the set of the values of the membership test.

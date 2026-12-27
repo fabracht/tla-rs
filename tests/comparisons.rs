@@ -64,3 +64,89 @@ fn a_comparable_difference_settles_a_comparison() {
         assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
     }
 }
+
+/// Checks `expression` in an initial state of a spec whose constants are typed model values
+/// `p_1`, `p_2` and `q_1` and `m`, which has no type.
+fn check_typed(expression: &str, use_inference_engine: bool) -> CheckResult {
+    let engine = if use_inference_engine {
+        "inference"
+    } else {
+        "default"
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("typed_model_values_{engine}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!(
+        "---- MODULE Typed ----\nEXTENDS Naturals, Sequences, TLC\nCONSTANTS p_1, p_2, q_1, m\n\
+         VARIABLE x\nInit == x = 0\nNext == UNCHANGED x\nHolds == {expression}\n====\n"
+    );
+    let path = dir.join("Typed.tla");
+    std::fs::write(&path, text).unwrap();
+    let cfg = "CONSTANTS\np_1 = p_1\np_2 = p_2\nq_1 = q_1\nm = m\nINIT Init\nNEXT Next\n\
+               INVARIANT Holds\n";
+    std::fs::write(dir.join("Typed.cfg"), cfg).unwrap();
+    let prepared = prepare_from_path(&path, None, &[]).expect("spec prepares");
+    let mut config = prepared.checker_config;
+    config.use_inference_engine = use_inference_engine;
+    config.allow_deadlock = true;
+    check(&prepared.spec, &prepared.domains, &config)
+}
+
+/// A model value whose name starts with a character and an underscore has that type. TLC
+/// compares it only with model values of the same type and with those that have none.
+#[test]
+fn a_typed_model_value_compares_only_with_model_values_of_its_type() {
+    for expression in [
+        r#""s" # p_1"#,
+        r#"p_1 # "s""#,
+        "p_1 # 1",
+        "p_1 # q_1",
+        "p_1 # {p_1}",
+        "p_1 # <<>>",
+        "{p_1} # {q_1}",
+        "[f |-> p_1] # [f |-> TRUE]",
+        "p_1 \\notin {m, q_1}",
+        "p_1 \\notin {1, 2}",
+        "1 \\notin {m, p_1}",
+        "p_1 \\notin Nat",
+        "p_1 \\notin 1..3",
+        "p_1 \\notin STRING",
+        "p_1 \\notin Seq(Nat)",
+        "p_1 \\notin [{1} -> {1}]",
+        "p_1 \\notin [f : {1}]",
+        "p_1 \\notin {1} \\X {2}",
+        "[(p_1 :> 1) EXCEPT ![q_1] = 2] = (p_1 :> 1)",
+    ] {
+        for use_inference_engine in ENGINES {
+            let result = check_typed(expression, use_inference_engine);
+            assert!(
+                matches!(
+                    &result,
+                    CheckResult::InvariantError(EvalError::Incomparable { .. }, ..)
+                ),
+                "{expression} (inference engine: {use_inference_engine}): {result:?}"
+            );
+        }
+    }
+    for expression in [
+        "p_1 # p_2",
+        "p_1 # m",
+        "m # p_1",
+        r#"m # "s""#,
+        "p_1 = p_1",
+        "p_1 \\in {m, p_1, p_2}",
+        "p_1 \\notin {m, p_2}",
+        "p_1 \\notin {}",
+        "{p_1} # {p_2}",
+        "{m} # {p_1}",
+        "m \\notin Nat",
+        "m \\notin {p_1, q_1}",
+    ] {
+        for use_inference_engine in ENGINES {
+            let result = check_typed(expression, use_inference_engine);
+            assert!(
+                matches!(&result, CheckResult::Ok(..)),
+                "{expression} (inference engine: {use_inference_engine}): {result:?}"
+            );
+        }
+    }
+}
