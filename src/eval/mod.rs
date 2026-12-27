@@ -90,7 +90,7 @@ pub(crate) use self::ast_utils::{
     mentions_enabled, names_in, names_let_instance, names_of, parameterized_let_op,
     primes_parameter, reaches_temporal, reads_variables, references_state,
     references_state_through, refers_through_definitions, uses_run_dependent_builtin,
-    uses_search_data, visit_names, visit_subexpressions,
+    uses_search_data, varies_in_search, varies_within_step, visit_names, visit_subexpressions,
 };
 pub(crate) use self::bounded_integers::enumerations_ever;
 pub(crate) use self::constant_expressions::keep_constant_expressions;

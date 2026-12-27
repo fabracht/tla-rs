@@ -982,7 +982,10 @@ fn substituted_definition<'a>(
     arity: usize,
     defs: &'a Definitions,
 ) -> Result<&'a (Vec<Arc<str>>, Arc<Expr>), String> {
-    if defs.contains_key(name) {
+    let is_operator = defs
+        .get(name)
+        .is_some_and(|(_, body)| !matches!(body.as_ref(), Expr::Var(named) if named == target));
+    if is_operator {
         return Err(format!(
             "substitution '{name} <- {target}': '{name}' is a defined operator; only a CONSTANT can be substituted"
         ));
@@ -1027,7 +1030,9 @@ fn substituted_value(
 /// declared with parameters becomes the operator `Definition` in `defs`, as in TLC.
 /// The others take the value of `Definition`, which can also be a constant or a set such
 /// as `Nat`, in passes until none makes progress, so a definition may use a constant
-/// substituted after it in the cfg.
+/// substituted after it in the cfg. One whose definition varies in the search
+/// ([`crate::eval::varies_in_search`]) stands for the definition instead, which must have a
+/// value before the search too, as in TLC. The registers it sets there are not kept.
 fn substitute_constants(
     spec: &Spec,
     domains: &mut Env,
@@ -1053,7 +1058,17 @@ fn substitute_constants(
     while !pending.is_empty() {
         let mut failures = Vec::new();
         for substitution @ (name, target) in pending.iter().copied() {
-            match substituted_value((name, target), spec, domains, defs) {
+            let definition = Expr::Var(target.clone());
+            let varies = crate::eval::varies_in_search(&definition, defs);
+            let registers = varies.then(crate::eval::EffectState::now);
+            let value = substituted_value((name, target), spec, domains, defs);
+            if let Some(registers) = registers {
+                registers.restore();
+            }
+            match value {
+                Ok(_) if varies => {
+                    defs.insert(name.clone(), (Vec::new(), Arc::new(definition)));
+                }
                 Ok(value) => {
                     domains.insert(name.clone(), value);
                 }
@@ -1628,13 +1643,12 @@ fn check_prepared(
         );
     }
     let mut states = FoundStates::new(view);
-    let view_follows_run = config.view.as_ref().is_some_and(|view| {
-        [view]
-            .into_iter()
-            .chain(&config.state_constraints)
-            .chain(&config.action_constraints)
-            .any(|expr| evaluation_is_observable(expr, &defs))
-    });
+    let asks_each_copy = config
+        .view
+        .iter()
+        .chain(&config.state_constraints)
+        .chain(&config.action_constraints)
+        .any(|expr| crate::eval::varies_within_step(expr, &defs));
 
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
@@ -1669,7 +1683,7 @@ fn check_prepared(
     };
 
     let mut initial_emissions: BTreeMap<usize, Emission> = BTreeMap::new();
-    let generated = if view_follows_run {
+    let generated = if asks_each_copy {
         let constraint_env = RefCell::new(&mut constraint_env);
         let is_within = |transition: &Transition| {
             state_passes_constraints(&transition.state, &mut constraint_env.borrow_mut())
@@ -1717,7 +1731,7 @@ fn check_prepared(
     let initial = generated.states;
     let initial_states_generated = generated.generated;
     if !config.quiet {
-        let found = match view_follows_run {
+        let found = match asks_each_copy {
             true => initial.iter().collect::<HashSet<_>>().len(),
             false => initial.len(),
         };
@@ -2161,7 +2175,7 @@ fn check_prepared(
 
     set_initial_states(initial_states_generated);
 
-    let checks_as_generated = view_follows_run
+    let checks_as_generated = asks_each_copy
         || evaluation_is_observable(next_expr, &defs)
         || spec
             .invariants
@@ -2394,10 +2408,17 @@ fn check_prepared(
                     if stops {
                         return Ok(Observed::Stop);
                     }
-                    if answer == Observed::Drop {
-                        checks.found.forget_last();
+                    if limits.is_none() {
+                        return Ok(answer);
                     }
-                    Ok(answer)
+                    let is_let_in = asks_each_copy && checks.found.is_first_within(transition);
+                    match answer {
+                        Observed::Drop if !is_let_in => {
+                            checks.found.forget_last();
+                            Ok(Observed::Drop)
+                        }
+                        _ => Ok(Observed::Keep),
+                    }
                 };
                 let generated = observed_next_states(
                     next_expr,
@@ -2406,20 +2427,21 @@ fn check_prepared(
                     &primed_vars,
                     &mut reusable_env,
                     &defs,
-                    Some(match view_follows_run {
+                    Some(match asks_each_copy {
                         true => Observer::OfEach(&observe),
                         false => Observer::OfWalker(&observe),
                     }),
                 );
+                let count = checks.found.count.get();
                 emissions = checks.found.into_emissions();
-                match view_follows_run {
-                    true => generated
-                        .map(|successors| successors_by_answer(&emissions, successors.generated)),
+                match asks_each_copy {
+                    true => generated.map(|_| successors_by_answer(&emissions, count)),
                     false => generated,
                 }
             }
         };
         let successors = match generated {
+            Ok(successors) if asks_each_copy => successors,
             Ok(successors) => produced.into_inner().count_dropped(successors),
             Err(e) => {
                 let (trace, actions) =
@@ -3069,11 +3091,24 @@ struct GeneratedStates {
     new_states: RefCell<HashSet<State>>,
     /// By the position each was generated at.
     emissions: RefCell<BTreeMap<usize, Emission>>,
+    /// The ones [`GeneratedStates::is_first_within`] found within the constraints.
+    within: RefCell<HashSet<Transition>>,
 }
 
 impl GeneratedStates {
     fn new_count(&self) -> usize {
         self.new_views.borrow().len() + self.new_states.borrow().len()
+    }
+
+    /// Whether `transition`, checked last, is within the constraints and none of its copies
+    /// checked before it was.
+    fn is_first_within(&self, transition: &Transition) -> bool {
+        let is_within = self
+            .emissions
+            .borrow()
+            .last_key_value()
+            .is_some_and(|(_, last)| last.within);
+        is_within && self.within.borrow_mut().insert(transition.clone())
     }
 
     fn forget_last(&self) {

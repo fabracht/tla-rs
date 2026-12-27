@@ -1836,6 +1836,21 @@ pub struct InstanceDefinitions {
     pub unresolved: BTreeMap<Arc<str>, String>,
 }
 
+impl InstanceDefinitions {
+    /// The bodies of the definitions of the instances and the expressions of their `WITH`.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &Expr> {
+        let parameterized = self.parameterized.values();
+        let given = parameterized
+            .clone()
+            .flat_map(|instance| instance.substitutions.iter().map(|(_, with)| with));
+        self.resolved
+            .values()
+            .chain(parameterized.map(|instance| &instance.module_defs))
+            .flat_map(|definitions| definitions.values().map(|(_, body)| body.as_ref()))
+            .chain(given)
+    }
+}
+
 /// How a `PROPERTY` is classified: rewritten into the shapes the property-shape
 /// checker supports, or taken as written for the tableau checker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

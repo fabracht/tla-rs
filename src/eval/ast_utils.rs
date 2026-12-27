@@ -1444,13 +1444,57 @@ fn refers_to_state(
 /// Whether `expr` reads or writes what the search leaves behind: the statistics of
 /// `TLCGet` and the `TLCSet` registers.
 pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &|e| {
-        matches!(
-            e,
-            Expr::TLCSet(..)
-                | Expr::TLCGet(_)
-                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-        )
+    refers_through_definitions(expr, defs, &is_search_data)
+}
+
+fn is_search_data(part: &Expr) -> bool {
+    matches!(
+        part,
+        Expr::TLCSet(..)
+            | Expr::TLCGet(_)
+            | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+    )
+}
+
+/// Whether `expr` is evaluated anew at each use in the search, as TLC does, also when a
+/// constant is replaced by it: it [`uses_search_data`]. One that only takes a
+/// `RandomElement` keeps the value it has before the search, where TLC takes another at each
+/// use, because in TLA+ a constant has a single value.
+pub(crate) fn varies_in_search(expr: &Expr, defs: &Definitions) -> bool {
+    uses_built_in(expr, defs, &is_search_data)
+}
+
+/// Whether `expr` can have different values, or an effect each time, for the copies of a
+/// state that one step generates. The level, the configuration and the `Trace` are the same
+/// for all of them, while a register, any other statistic, a random element and the time can
+/// change from one copy to the next.
+pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
+    uses_built_in(expr, defs, &|part| match part {
+        Expr::TLCGet(key) => !matches!(
+            key.as_ref(),
+            Expr::Lit(Value::Str(key)) if matches!(key.as_ref(), "level" | "config")
+        ),
+        Expr::TLCSet(..)
+        | Expr::Print(..)
+        | Expr::PrintT(_)
+        | Expr::TLCExt(TlcExtOperator::GetOrDefault, _)
+        | Expr::RandomElement(_)
+        | Expr::JavaTime
+        | Expr::SystemTime => true,
+        _ => false,
+    })
+}
+
+/// [`refers_through_definitions`], where a primed definition is looked into, and a call of an
+/// operator of an instance with parameters counts when any of these instances has such a part.
+fn uses_built_in(expr: &Expr, defs: &Definitions, is_used: &dyn Fn(&Expr) -> bool) -> bool {
+    let uses = |part: &Expr| refers_through_definitions(part, defs, is_used);
+    refers_through_definitions(expr, defs, &|part| match part {
+        Expr::Prime(name) => definition(defs, name).is_some_and(|primed| uses(&primed.1)),
+        Expr::QualifiedCall(instance, ..) if !matches!(instance.as_ref(), Expr::Var(_)) => {
+            super::global_state::any_in_parameterized_instances(&uses)
+        }
+        _ => is_used(part),
     })
 }
 
