@@ -1810,6 +1810,16 @@ struct HeldDefinition {
     holder: Arc<str>,
     origin: Arc<str>,
     writer: Arc<str>,
+    /// Whether it comes by a `LOCAL INSTANCE`, so no module importing the holder gets it.
+    is_local: bool,
+}
+
+impl HeldDefinition {
+    /// The module of the spec that holds the definition, `None` when it is the one of a
+    /// standard module.
+    fn spec_module(self) -> Option<Arc<str>> {
+        Some(self.holder).filter(|holder| !crate::stdlib::is_stdlib_module(holder))
+    }
 }
 
 /// The modules of the spec whose root module is `spec`: those it extends and
@@ -1819,7 +1829,8 @@ pub(crate) struct SpecModules {
     registry: ModuleRegistry,
     spec_path: PathBuf,
     modules: Vec<Arc<str>>,
-    /// What [`Self::imported_home`] found for a module and a name.
+    /// What [`Self::imported_home`] found for a name and a module as others import it,
+    /// which leaves out what it gets by a `LOCAL INSTANCE`.
     homes: BTreeMap<(Arc<str>, Arc<str>), Option<HeldDefinition>>,
 }
 
@@ -1922,7 +1933,8 @@ impl SpecModules {
 
     /// The module holding the definition of `name` that `module` sees: `module`
     /// itself when it defines `name` or has a copy of its own, else the one it extends
-    /// or instances without a name.
+    /// or instances without a name. `None` for the built-in operator of a standard
+    /// module, and when `module` sees no definition.
     pub(crate) fn home_seen_by(&mut self, module: &str, name: &str) -> Option<Arc<str>> {
         let loaded = self.load(module)?;
         if loaded.definitions.contains_key(name) {
@@ -1930,10 +1942,8 @@ impl SpecModules {
         }
         let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
         let visiting = &mut vec![Arc::from(module)];
-        Some(
-            self.imported_home(&Arc::from(module), &extends, &instances, name, visiting)?
-                .holder,
-        )
+        self.imported_home(&Arc::from(module), &extends, &instances, name, visiting)
+            .and_then(HeldDefinition::spec_module)
     }
 
     /// [`Self::home_seen_by`] for the root module `root`, named `root_name`.
@@ -1944,10 +1954,15 @@ impl SpecModules {
         name: &str,
     ) -> Option<Arc<str>> {
         let visiting = &mut vec![root_name.clone()];
-        Some(
-            self.imported_home(root_name, &root.extends, &root.instances, name, visiting)?
-                .holder,
-        )
+        self.imported_home(root_name, &root.extends, &root.instances, name, visiting)
+            .and_then(HeldDefinition::spec_module)
+    }
+
+    /// Whether the root module `root`, named `root_name`, imports a definition of `name`.
+    pub(crate) fn root_imports(&mut self, root: &Spec, root_name: &Arc<str>, name: &str) -> bool {
+        let visiting = &mut vec![root_name.clone()];
+        self.imported_home(root_name, &root.extends, &root.instances, name, visiting)
+            .is_some()
     }
 
     /// The definition of `name` that `module` gets from those it extends and instances
@@ -1963,10 +1978,6 @@ impl SpecModules {
         name: &str,
         visiting: &mut Vec<Arc<str>>,
     ) -> Option<HeldDefinition> {
-        let key = (module.clone(), Arc::from(name));
-        if let Some(known) = self.homes.get(&key) {
-            return known.clone();
-        }
         let shared = extends.iter().map(|module| (module, None));
         let instanced = instances
             .iter()
@@ -1977,25 +1988,42 @@ impl SpecModules {
             if visiting.contains(imported) {
                 continue;
             }
-            let Some(loaded) = self.load(imported) else {
-                continue;
+            let written_in = |module: &Arc<str>| HeldDefinition {
+                holder: module.clone(),
+                origin: module.clone(),
+                writer: module.clone(),
+                is_local: false,
             };
-            let found = if loaded.definitions.contains_key(name) {
-                (!loaded.defines_local(name)).then(|| HeldDefinition {
-                    holder: imported.clone(),
-                    origin: imported.clone(),
-                    writer: imported.clone(),
-                })
+            let found = if crate::stdlib::is_stdlib_module(imported) {
+                crate::stdlib::definition_seen_through(imported, name)
+                    .map(|writer| written_in(&Arc::from(writer)))
+            } else if let Some(loaded) = self.load(imported)
+                && loaded.definitions.contains_key(name)
+            {
+                (!loaded.defines_local(name)).then(|| written_in(imported))
             } else {
-                let (extends, instances) = (loaded.extends.clone(), public_instances(loaded));
-                visiting.push(imported.clone());
-                let found = self.imported_home(imported, &extends, &instances, name, visiting);
-                visiting.pop();
-                found
+                let Some(loaded) = self.load(imported) else {
+                    continue;
+                };
+                let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+                let key = (imported.clone(), Arc::from(name));
+                match self.homes.get(&key) {
+                    Some(known) => known.clone(),
+                    None => {
+                        visiting.push(imported.clone());
+                        let found = self
+                            .imported_home(imported, &extends, &instances, name, visiting)
+                            .filter(|found| !found.is_local);
+                        visiting.pop();
+                        self.homes.insert(key, found.clone());
+                        found
+                    }
+                }
             };
             let is_known = |found: &HeldDefinition| {
-                home.as_ref()
-                    .is_some_and(|known| known.writer == found.writer)
+                home.as_ref().is_some_and(|known| {
+                    known.writer == found.writer || crate::stdlib::is_stdlib_module(&found.writer)
+                })
             };
             let Some(found) = found.filter(|found| !is_known(found)) else {
                 continue;
@@ -2007,16 +2035,17 @@ impl SpecModules {
                 (true, _) => HeldDefinition {
                     holder: module.clone(),
                     origin: module.clone(),
+                    is_local: instance == Some(true),
                     ..found
                 },
                 (false, Some(true)) => HeldDefinition {
                     holder: module.clone(),
+                    is_local: true,
                     ..found
                 },
                 _ => found,
             });
         }
-        self.homes.insert(key, home.clone());
         home
     }
 
@@ -2030,8 +2059,52 @@ impl SpecModules {
             .filter(|module| {
                 !self.declares_constant(module, name)
                     && self.home_seen_by(module, name).as_ref() == home
+                    && (home.is_some() || self.imports(module, name))
             })
             .collect()
+    }
+
+    /// Whether `module` itself imports a definition of `name`.
+    fn imports(&mut self, module: &Arc<str>, name: &str) -> bool {
+        let Some(loaded) = self.load(module) else {
+            return false;
+        };
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        self.imported_home(
+            module,
+            &extends,
+            &instances,
+            name,
+            &mut vec![module.clone()],
+        )
+        .is_some()
+    }
+
+    /// The nested modules, outer ones first, that see the built-in operator `name` in a
+    /// module around them, by an import written before them. As in SANY, such a module keeps
+    /// that definition also when it instances another, but not when it extends one.
+    pub(crate) fn seeing_around(&mut self, name: &str) -> Vec<Arc<str>> {
+        let modules = self.modules.clone();
+        let mut seeing: Vec<Arc<str>> = modules
+            .into_iter()
+            .filter(|module| {
+                let Some((extended, extends, instances)) = self.load(module).and_then(|loaded| {
+                    let scope = loaded.nested.as_ref()?;
+                    let (extends, instances) = (scope.extends.clone(), scope.instances.clone());
+                    Some((loaded.extends.clone(), extends, instances))
+                }) else {
+                    return false;
+                };
+                let mut imports = |extends: &[Arc<str>], instances: &[InstanceDecl]| {
+                    let visiting = &mut vec![module.clone()];
+                    self.imported_home(module, extends, instances, name, visiting)
+                        .is_some()
+                };
+                !imports(&extended, &[]) && imports(&extends, &instances)
+            })
+            .collect();
+        seeing.sort_by_key(|module| module.matches('!').count());
+        seeing
     }
 
     /// The definitions of `name` the module `module` reaches, nearest first, as

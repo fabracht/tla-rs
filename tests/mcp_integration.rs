@@ -2425,3 +2425,48 @@ fn check_spec_reports_a_failed_postcondition() {
         CheckOutcome::LimitReached { .. }
     ));
 }
+
+/// A value for `Nat` in `constants` leaves the natural numbers of an instanced module that
+/// imports them when the spec itself does not.
+#[test]
+fn check_spec_with_a_value_for_the_natural_numbers_leaves_those_of_an_instanced_module() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp_nat_of_an_instance");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        (
+            "Numbers",
+            "EXTENDS Naturals\nIsNatural(n) == n \\in Nat /\\ 7 \\in Nat",
+        ),
+        (
+            "Root",
+            "VARIABLE x\nI == INSTANCE Numbers\nInit == x = 0\nNext == UNCHANGED x\n\
+             InvNatural == I!IsNatural(3)",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    let out = runner::check_spec(&CheckSpecInput {
+        spec_path: dir.join("Root.tla").to_string_lossy().into_owned(),
+        constants: [("Nat".to_string(), "{7}".to_string())]
+            .into_iter()
+            .collect(),
+        max_states: 100,
+        max_depth: 50,
+        max_seconds: 30,
+        symmetry: None,
+        allow_deadlock: Some(true),
+        check_liveness: None,
+        symbolic_integers: None,
+        count_satisfying: vec![],
+        continue_on_violation: false,
+        state_constraint: None,
+        liveness_engine: None,
+        config_path: None,
+    });
+    assert!(
+        matches!(out.outcome, CheckOutcome::Ok { .. }),
+        "{}",
+        serde_json::to_string(&out).unwrap()
+    );
+}

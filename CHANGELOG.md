@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- A cfg value for a built-in operator (`CONSTANT Cardinality = 9`) was ignored; it replaces the operator now, as in TLC (#552). A cfg replacement of a built-in operator also reached a module that gets the operator by a `LOCAL INSTANCE` of the standard module (#763), and one was accepted for a built-in operator that the spec does not import. The first keeps the operator now and the second is an error, as in TLC. A value for `BOOLEAN` or `STRING` is ignored, as in TLC, where it replaced the set. A value on the command line (`-c Nat={0,1}`) follows the same rules, with and without a cfg, and `--sweep` of a built-in operator other than `Nat` and `Int`, which changed nothing, is an error. A value on the command line also wins over a `<-` of the cfg for the same operator, and the steps of a scenario use the replacements, apart from those scoped to a module (`<- [M] Def`).
 - `[f EXCEPT ![k] = e]` with `k` outside the domain of `f` was an error (#692). It is `f` now, as TLA+ defines it and as in TLC, and `e` is not evaluated.
 - `@` in a `LET` function, operator or `LAMBDA` that another `EXCEPT` applies was the old value of that other `EXCEPT` (#682), and so was an `@` given to an operator parameter or in the `WITH` of a `LET` instance. It is now that of the `EXCEPT` it is written in. TLC does the same for a function, not for an operator with parameters, a `LAMBDA` or a `LET` instance.
 - `{(x \in S) : y \in T}` was read as the filter `{x \in S : ...}` (#688). It is now the set of the values of the membership test.
