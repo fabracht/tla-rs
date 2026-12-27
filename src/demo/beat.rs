@@ -7,7 +7,7 @@ use crate::config::parse_constant_value;
 use crate::eval::Definitions;
 use crate::load::prepare_from_path;
 use crate::parser::parse_expr;
-use crate::scenario::{ScenarioStep, compute_changes, execute_scenario_with, parse_scenario};
+use crate::scenario::{ScenarioStep, compute_changes, execute_scenario_with, parse_scenario_for};
 use crate::trace_io::json_to_state;
 
 use super::manifest::{Beat, Manifest, Variant};
@@ -143,7 +143,7 @@ fn run_scenario(
     env: &Env,
     defs: &Definitions,
 ) -> (Vec<TraceStep>, Option<String>) {
-    let scenario = match parse_scenario(&beat.scenario.join("\n")) {
+    let scenario = match parse_scenario_for(&beat.scenario.join("\n"), spec) {
         Ok(s) => s,
         Err(e) => return (Vec::new(), Some(format!("scenario parse error: {}", e))),
     };

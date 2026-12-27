@@ -206,8 +206,34 @@ fn parse_as_written(
 }
 
 pub fn parse_expr(input: &str) -> Result<Expr> {
+    parse_expr_with_overrides(input, &OperatorOverrides::new())
+}
+
+/// [`parse_expr`] for an expression about a spec: an operator that the cfg replaces in the
+/// root module refers to its replacement among `overrides`.
+pub(crate) fn parse_expr_with_overrides(
+    input: &str,
+    overrides: &OperatorOverrides,
+) -> Result<Expr> {
+    let module: Arc<str> = "expression".into();
     let mut parser = Parser::new(input)?;
-    parser.parse_expr()
+    parser.operator_overrides = overrides
+        .iter()
+        .filter_map(|(name, replacements)| {
+            let replaced = replacements.iter().find(|r| r.names_for_root)?;
+            let here = Override {
+                users: BTreeSet::from([module.clone()]),
+                ..replaced.clone()
+            };
+            Some((name.clone(), vec![here]))
+        })
+        .collect();
+    parser.module_name = Some(module);
+    let expr = parser.parse_expr()?;
+    Ok(match parser.operator_overrides.is_empty() {
+        true => expr,
+        false => parser.rename_overridden(&[], &expr).1,
+    })
 }
 
 #[cfg(test)]

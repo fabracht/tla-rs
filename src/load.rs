@@ -5,7 +5,10 @@ use std::sync::Arc;
 use crate::Source;
 use crate::ast::{Env, Spec, Value};
 use crate::checker::{CheckerConfig, LivenessEngine};
-use crate::config::{apply_config, legacy_temporal_warning, override_operators, parse_cfg};
+use crate::config::{
+    apply_config, is_replaced_set, legacy_temporal_warning, override_operators,
+    override_operators_without_cfg, parse_cfg,
+};
 use crate::parser::parse_root;
 use crate::span::{Span, Spanned};
 
@@ -110,10 +113,15 @@ pub fn prepare_from_path_with_engine(
                 .into_iter()
                 .map(|w| Spanned::new(w, Span::default())),
         );
+    } else {
+        spec = override_operators_without_cfg(spec, &contents, Some(spec_path), constants)
+            .map_err(PrepareError::Config)?;
     }
 
     for (name, value) in constants {
-        domains.insert(name.clone(), value.clone());
+        if !is_replaced_set(&spec, name) {
+            domains.insert(name.clone(), value.clone());
+        }
     }
 
     if checker_config.check_liveness {
