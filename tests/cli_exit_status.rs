@@ -156,6 +156,10 @@ fn a_module_cycle_exits_150() {
             stderr.contains("cyclic module dependency"),
             "{cycle} reports its cycle\nstderr: {stderr}"
         );
+        assert!(
+            !stderr.contains('!'),
+            "{cycle} names the files of its cycle\nstderr: {stderr}"
+        );
         assert_eq!(output.status.code(), Some(150), "{cycle} exits with 150");
     }
 }

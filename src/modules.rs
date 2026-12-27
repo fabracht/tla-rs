@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -384,6 +384,10 @@ fn parse_module_source(
     parsed
 }
 
+fn describe_circle(circle: &[Arc<str>]) -> String {
+    format!("cyclic module dependency: {}", circle.join(" -> "))
+}
+
 #[derive(Debug, Clone)]
 pub enum ModuleError {
     NotFound(Arc<str>),
@@ -415,9 +419,7 @@ impl ModuleError {
             ModuleError::NotFound(_) => {
                 format!("module {module} not found (no file {module}.tla in spec directory)")
             }
-            ModuleError::CyclicDependency(cycle) => {
-                format!("cyclic module dependency: {}", cycle.join(" -> "))
-            }
+            ModuleError::CyclicDependency(cycle) => describe_circle(cycle),
             ModuleError::IoError(message) => {
                 format!("I/O error loading module {module}: {message}")
             }
@@ -540,10 +542,7 @@ impl ModuleRegistry {
             return self.modules.get(&name).ok_or(ModuleError::NotFound(name));
         }
         if self.circle.is_none() && self.loading.contains(&name) {
-            self.circle = Some(match self.file_cycle(&name, base_path) {
-                Some(cycle) => ModuleError::CyclicDependency(cycle),
-                None => ModuleError::cycle(&self.loading, &name),
-            });
+            self.circle = Some(ModuleError::cycle(&self.loading, &name));
         }
         if let Some(circle) = &self.circle {
             return Err(circle.clone());
@@ -555,57 +554,13 @@ impl ModuleRegistry {
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
     }
 
-    /// The shortest cycle of files importing each other, also in their nested modules, from the
-    /// one that holds the module `name` back to it.
-    fn file_cycle(&self, name: &str, base_path: &Path) -> Option<Vec<Arc<str>>> {
-        let start: Arc<str> = name.split('!').next()?.into();
-        let mut importer: BTreeMap<Arc<str>, Arc<str>> = BTreeMap::new();
-        let mut pending = std::collections::VecDeque::from([start.clone()]);
-        while let Some(current) = pending.pop_front() {
-            for imported in self.files_imported(&current, base_path) {
-                if imported == start {
-                    let mut cycle = vec![start.clone(), current.clone()];
-                    while let Some(previous) = cycle.last().and_then(|last| importer.get(last)) {
-                        cycle.push(previous.clone());
-                    }
-                    cycle.reverse();
-                    return Some(cycle);
-                }
-                if !importer.contains_key(&imported) {
-                    importer.insert(imported.clone(), current.clone());
-                    pending.push_back(imported);
-                }
-            }
-        }
-        None
-    }
-
-    /// The modules that the file of the module `name` and those nested in it import and that
-    /// are not nested in it.
-    fn files_imported(&self, name: &Arc<str>, base_path: &Path) -> BTreeSet<Arc<str>> {
-        let content = self
-            .find_module(name, base_path)
-            .ok()
-            .and_then(|path| self.module_source(&path).ok());
-        let parsed = content.and_then(|content| {
-            let symbols = BTreeSet::new();
-            let parsed =
-                parse_module_source(&content, &self.overrides, &symbols, &self.selections).ok()?;
-            nested_module(parsed, name)
-        });
-        let Some((module, _)) = parsed else {
-            return BTreeSet::new();
-        };
-        let mut imported = BTreeSet::new();
-        let mut nested: BTreeSet<Arc<str>> = BTreeSet::new();
-        let mut pending = vec![&module];
-        while let Some(module) = pending.pop() {
-            imported.extend(used_modules(&module.extends, &module.instances));
-            nested.extend(module.nested_modules.keys().cloned());
-            pending.extend(module.nested_modules.values().map(Arc::as_ref));
-        }
-        imported.retain(|name| !nested.contains(name) && !crate::stdlib::is_stdlib_module(name));
-        imported
+    /// The modules that the file of the module `name` holds and those it imports.
+    fn file_imports(&self, name: &Arc<str>, base_path: &Path) -> Option<FileImports> {
+        let content = self.module_source(&self.find_module(name, base_path).ok()?);
+        let symbols = BTreeSet::new();
+        let parsed =
+            parse_module_source(&content.ok()?, &self.overrides, &symbols, &self.selections);
+        Some(FileImports::of(name, &parsed.ok()?.0))
     }
 
     /// The module `name` parsed from its file, naming the nested modules it sees by their paths.
@@ -1285,7 +1240,7 @@ impl Default for ModuleRegistry {
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
     let own_names = named(spec);
-    sharing_module_parses(|| merge_module_declarations(spec, spec_path, spec_path))?;
+    merge_root_module(spec, spec_path).1?;
     if named(spec) != own_names {
         crate::primed_bindings::substitute_in_spec(spec);
     }
@@ -1293,6 +1248,98 @@ pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<
     crate::scopes::separate_names(spec);
     spec.forget_behavior_without_variables();
     Ok(())
+}
+
+/// The modules that a file holds nested in its module, and those they all import.
+struct FileImports {
+    nested: BTreeSet<Arc<str>>,
+    imported: BTreeSet<Arc<str>>,
+}
+
+impl FileImports {
+    /// Those of the file `name`, whose module is `module`. A module nested in a file, named by
+    /// its path, stands for that file.
+    fn of(name: &str, module: &Spec) -> Self {
+        let mut nested = BTreeSet::new();
+        let mut imported = BTreeSet::new();
+        let mut pending = vec![module];
+        while let Some(module) = pending.pop() {
+            for used in used_modules(&module.extends, &module.instances) {
+                match used.split_once('!') {
+                    Some((file, _)) if file == name => {}
+                    Some((file, _)) => drop(imported.insert(file.into())),
+                    None => drop(imported.insert(used)),
+                }
+            }
+            nested.extend(module.nested_modules.keys().cloned());
+            pending.extend(module.nested_modules.values().map(Arc::as_ref));
+        }
+        imported.retain(|file: &Arc<str>| !crate::stdlib::is_stdlib_module(file));
+        Self { nested, imported }
+    }
+}
+
+/// The shortest circle of files importing each other, also in their nested modules, among
+/// those that `spec`, read from `spec_path`, imports. SANY refuses every such circle. A name
+/// that one of these files gives to a nested module can mean that one, so it closes none.
+fn file_circle(spec: &Spec, spec_path: &Path) -> Option<Vec<Arc<str>>> {
+    let root: Arc<str> = spec_path.file_stem()?.to_str()?.into();
+    let registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
+        .with_selections(spec.selections.keys().cloned().collect());
+    let of_root = FileImports::of(&root, spec);
+    let mut pending: Vec<Arc<str>> = of_root.imported.iter().cloned().collect();
+    let mut files = BTreeMap::from([(root, of_root)]);
+    while let Some(name) = pending.pop() {
+        if files.contains_key(&name) {
+            continue;
+        }
+        if let Some(file) = registry.file_imports(&name, spec_path) {
+            pending.extend(file.imported.iter().cloned());
+            files.insert(name, file);
+        }
+    }
+    let nested: BTreeSet<Arc<str>> = files
+        .values()
+        .flat_map(|file| file.nested.iter().cloned())
+        .collect();
+    files
+        .keys()
+        .filter(|name| !nested.contains(*name))
+        .filter_map(|name| circle_through(name, &files, &nested))
+        .min_by_key(Vec::len)
+}
+
+/// The shortest circle of `files` from `start` back to it.
+fn circle_through(
+    start: &Arc<str>,
+    files: &BTreeMap<Arc<str>, FileImports>,
+    nested: &BTreeSet<Arc<str>>,
+) -> Option<Vec<Arc<str>>> {
+    let mut importer: BTreeMap<&Arc<str>, &Arc<str>> = BTreeMap::new();
+    let mut pending = VecDeque::from([start]);
+    while let Some(current) = pending.pop_front() {
+        let imported = files
+            .get(current)
+            .into_iter()
+            .flat_map(|file| &file.imported);
+        for name in imported.filter(|name| !nested.contains(*name)) {
+            if name == start {
+                let mut circle = vec![start.clone(), current.clone()];
+                let mut last = current;
+                while let Some(previous) = importer.get(last) {
+                    circle.push((*previous).clone());
+                    last = previous;
+                }
+                circle.reverse();
+                return Some(circle);
+            }
+            if !importer.contains_key(name) {
+                importer.insert(name, current);
+                pending.push_back(name);
+            }
+        }
+    }
+    None
 }
 
 /// How many variables and definitions `spec` has, which only grow when a module it extends
@@ -1355,8 +1402,7 @@ pub fn merge_root_declarations(
     warnings: Vec<crate::span::Spanned<String>>,
 ) -> (Vec<crate::span::Spanned<String>>, Result<(), String>) {
     let own_names = named(spec);
-    let (reparse_warnings, merged) =
-        sharing_module_parses(|| merge_reparsing(spec, spec_path, spec_path));
+    let (reparse_warnings, merged) = merge_root_module(spec, spec_path);
     if merged.is_ok() {
         if named(spec) != own_names {
             crate::primed_bindings::substitute_in_spec(spec);
@@ -1764,6 +1810,14 @@ fn merge_module_declarations(
     merge_reparsing(spec, spec_path, source_path).1
 }
 
+/// [`merge_reparsing`] of the root `spec`, unless its files import each other in a circle.
+fn merge_root_module(spec: &mut Spec, spec_path: &Path) -> ReparsedMerge {
+    sharing_module_parses(|| match file_circle(spec, spec_path) {
+        Some(circle) => (None, Err(describe_circle(&circle))),
+        None => merge_reparsing(spec, spec_path, spec_path),
+    })
+}
+
 /// What one pass of [`merge_reparsing`] did with a module.
 enum MergePass {
     Merged,
@@ -1775,16 +1829,15 @@ enum MergePass {
     Selected,
 }
 
-/// [`merge_module_declarations`], with the warnings of the module's last parse
-/// when it had to be parsed again.
-fn merge_reparsing(
-    spec: &mut Spec,
-    spec_path: &Path,
-    source_path: &Path,
-) -> (
+/// Whether a module was merged, with the warnings of its last parse when it had to be parsed
+/// again.
+type ReparsedMerge = (
     Option<Vec<crate::span::Spanned<String>>>,
     Result<(), String>,
-) {
+);
+
+/// [`merge_module_declarations`], with the warnings of the module's last parse.
+fn merge_reparsing(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> ReparsedMerge {
     let mut reparse_warnings = None;
     loop {
         match merge_pass(spec, spec_path, source_path) {
@@ -2479,7 +2532,7 @@ pub fn module_parse_errors(spec: &Spec, spec_path: &Path) -> Vec<String> {
 pub fn import_cycle(module: &Arc<str>, spec_path: &Path) -> Option<Vec<Arc<str>>> {
     let mut registry = ModuleRegistry::new();
     let mut importer: BTreeMap<Arc<str>, Arc<str>> = BTreeMap::new();
-    let mut pending = std::collections::VecDeque::from([module.clone()]);
+    let mut pending = VecDeque::from([module.clone()]);
     while let Some(current) = pending.pop_front() {
         let Ok(loaded) = registry.load(&current, spec_path) else {
             continue;
