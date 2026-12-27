@@ -560,3 +560,127 @@ fn an_instance_operator_is_an_argument_in_a_module_instanced_with_a_parameter() 
         assert!(printed.contains("a = 6"), "{engine}: {printed}");
     }
 }
+
+/// TLC 1.8.0 gives every result here. An instance named in a module is that of the module,
+/// whatever instance another module has by its name, an argument that a step only reads is
+/// evaluated once, and an operator given to an instance is followed where that passes it on.
+#[test]
+fn an_instance_is_looked_up_in_the_module_that_names_it() {
+    let library = (
+        "Lib",
+        "CONSTANT k\nF(e) == e + k\nAp(G(_), e) == G(e)\nId(e) == e",
+    );
+    let values = ("Vals", "CONSTANT m\nF == m + 1");
+    let passes = (
+        "Passes",
+        "CONSTANT k, H(_)\nAp(G(_), e) == G(e)\nInc(e) == Ap(H, e)",
+    );
+    let steps = (
+        "Steps",
+        "VARIABLES s, v\nStep == v' = v + 1\nTwice == s = s",
+    );
+    let sets = ("Sets", "Go(e) == e' = e + 1");
+    let reads = ("Reads", "Go(e) == e >= 0");
+    for (name, modules, body, code) in [
+        (
+            "own_values",
+            vec![
+                library,
+                values,
+                (
+                    "Mid",
+                    "CONSTANT c\nJ == INSTANCE Lib WITH k <- c\nP(n) == INSTANCE Vals WITH m <- n\n\
+                     V == J!Id(P(3)!F)",
+                ),
+            ],
+            "Q(n) == INSTANCE Mid WITH c <- n\nP(n) == INSTANCE Lib WITH k <- n\n\
+             Init == a = Q(1)!V\nNext == a < 6 /\\ a' = P(1)!F(a)\nInv == a < 6",
+            12,
+        ),
+        (
+            "own_operator",
+            vec![
+                library,
+                (
+                    "Mid",
+                    "CONSTANT c\nJ == INSTANCE Lib WITH k <- c\nP(n) == INSTANCE Lib WITH k <- n\n\
+                     V == J!Ap(P(3)!F, 1)",
+                ),
+            ],
+            "Q(n) == INSTANCE Mid WITH c <- n\nInit == a = Q(1)!V\n\
+             Next == a < 6 /\\ a' = a + 1\nInv == a < 9",
+            150,
+        ),
+        (
+            "read_beside_a_prime",
+            vec![steps],
+            "T(x) == LET M == INSTANCE Steps WITH s <- x, v <- a IN x = x /\\ M!Twice /\\ M!Step\n\
+             Bump == IF TLCSet(1, TLCGet(1) + 1) THEN a ELSE a\n\
+             Init == a = 0 /\\ TLCSet(1, 0)\nNext == a < 5 /\\ T(Bump)\nInv == TLCGet(1) = a",
+            0,
+        ),
+        (
+            "same_name_elsewhere",
+            vec![
+                sets,
+                reads,
+                ("Mid", "CONSTANT c\nJ == INSTANCE Sets\nDo(x) == J!Go(x)"),
+            ],
+            "J == INSTANCE Reads\nR(t) == INSTANCE Mid WITH c <- t\nT(x) == J!Go(x) /\\ x = x\n\
+             Init == a = 0\nNext == a < 5 /\\ R(1)!Do(a) /\\ T(RandomElement(1..1000000))\n\
+             Inv == a < 5",
+            12,
+        ),
+        (
+            "passed_on",
+            vec![passes],
+            "Act(y) == LET N(m) == INSTANCE Passes WITH k <- m, H <- LAMBDA q : y' = m\n\
+             \x20         IN N(2)!Inc(y)\n\
+             Init == a = 0\nNext == a = 0 /\\ Act(a)\nInv == a # 2",
+            12,
+        ),
+        (
+            "passed_on_inside",
+            vec![
+                passes,
+                (
+                    "Mid",
+                    "CONSTANT c\nAa(y) == LET Q == INSTANCE Passes WITH k <- c, H <- LAMBDA q : y' = 2\n\
+                     \x20        IN Q!Ap(Q!Inc, y)",
+                ),
+            ],
+            "P(m) == INSTANCE Mid WITH c <- m\n\
+             Init == a = 0\nNext == a = 0 /\\ P(1)!Aa(a)\nInv == a # 2",
+            12,
+        ),
+    ] {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("names_{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = format!("VARIABLE a\n{body}");
+        for (module, text) in modules.into_iter().chain([("Root", root.as_str())]) {
+            std::fs::write(
+                dir.join(format!("{module}.tla")),
+                format!("---- MODULE {module} ----\nEXTENDS Naturals, TLC\n{text}\n====\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("Root.cfg"),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join("Root.tla"))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{name} {engine}: {printed}"
+            );
+        }
+    }
+}

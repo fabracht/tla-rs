@@ -673,12 +673,17 @@ pub(crate) fn instance_call_passes_operator(
     })
 }
 
-/// The error for a call in `text`, as written in a module, with an argument that is an operator
+/// The error for a call in `text`, as written in `module`, with an argument that is an operator
 /// with parameters of a parameterized instance (`P(3)!Inc`, `P(3)!J!Inc`): SANY rejects it, as
 /// the instance an operator argument is selected from takes no arguments. The evaluator makes
 /// such arguments itself in the definitions of a parameterized instance.
 #[cfg(not(target_arch = "wasm32"))]
-fn rejected_operator_argument(text: &Expr) -> Option<String> {
+fn rejected_operator_argument(text: &Expr, module: Option<&Arc<str>>) -> Option<String> {
+    let takes_parameters = |instance: &Expr, op: &Arc<str>| {
+        instances_meant(instance, module)
+            .iter()
+            .any(|instance| instance_operator_takes_parameters(instance, op))
+    };
     let found = RefCell::new(None);
     visit_subexpressions(text, &|part| {
         let Expr::QualifiedCall(_, _, args) = part else {
@@ -687,7 +692,7 @@ fn rejected_operator_argument(text: &Expr) -> Option<String> {
         let rejected = args.iter().find_map(|arg| match arg {
             Expr::QualifiedCall(instance, op, given) if given.is_empty() => {
                 match instance.as_ref() {
-                    Expr::FnCall(name, _) if instance_operator_takes_parameters(instance, op) => {
+                    Expr::FnCall(name, _) if takes_parameters(instance, op) => {
                         Some((crate::ast::instance_display(name), op))
                     }
                     _ => None,
@@ -713,11 +718,11 @@ pub(crate) fn rejected_argument_of_run<'a>(
 ) -> Option<String> {
     texts
         .into_iter()
-        .find_map(rejected_operator_argument)
+        .find_map(|text| rejected_operator_argument(text, None))
         .or_else(|| {
             super::global_state::definitions_of_instances()
                 .iter()
-                .find_map(|body| rejected_operator_argument(body))
+                .find_map(|(module, body)| rejected_operator_argument(body, module.as_ref()))
         })
 }
 
@@ -1012,12 +1017,20 @@ thread_local! {
 /// one `body` primes nothing. The answer for a definition is remembered as in
 /// [`operator_primes_parameter`].
 fn names_priming_form(body: &Expr, defs: &Definitions) -> bool {
-    let visited: RefCell<BTreeMap<usize, Arc<Expr>>> = RefCell::default();
+    let visited = VisitedForPriming::default();
     let found = finds_priming_form(&[], body, defs, &visited);
     if !found {
-        remember_priming(visited.into_inner().into_values(), false);
+        remember_priming(visited.bodies.into_inner().into_values(), false);
     }
     found
+}
+
+/// What one search for a priming form has looked at: bodies of definitions by their address,
+/// and the instances whose `WITH` it has read.
+#[derive(Default)]
+struct VisitedForPriming {
+    bodies: RefCell<BTreeMap<usize, Arc<Expr>>>,
+    instances: RefCell<BTreeSet<Arc<str>>>,
 }
 
 fn remember_priming(bodies: impl Iterator<Item = Arc<Expr>>, primes: bool) {
@@ -1036,7 +1049,7 @@ fn finds_priming_form(
     params: &[Arc<str>],
     body: &Expr,
     defs: &Definitions,
-    visited: &RefCell<BTreeMap<usize, Arc<Expr>>>,
+    visited: &VisitedForPriming,
 ) -> bool {
     let local: RefCell<BTreeSet<Arc<str>>> = RefCell::new(params.iter().cloned().collect());
     let in_definition = |(params, body): Definition| {
@@ -1046,7 +1059,12 @@ fn finds_priming_form(
         if let Some(primes) = known {
             return primes;
         }
-        if visited.borrow_mut().insert(key, body.clone()).is_some() {
+        if visited
+            .bodies
+            .borrow_mut()
+            .insert(key, body.clone())
+            .is_some()
+        {
             return false;
         }
         let found = finds_priming_form(&params, &body, defs, visited);
@@ -1054,6 +1072,16 @@ fn finds_priming_form(
             remember_priming(std::iter::once(body), true);
         }
         found
+    };
+    let in_substitutions = |instance: &Expr| {
+        let Some(alias) = instance_alias(instance) else {
+            return false;
+        };
+        visited.instances.borrow_mut().insert(alias.clone())
+            && super::global_state::parameterized_instance(alias).is_some_and(|instance| {
+                let mut given = instance.substitutions.iter();
+                given.any(|(_, with)| finds_priming_form(&instance.params, with, defs, visited))
+            })
     };
     visit_subexpressions(body, &|expr| {
         is_priming_form(expr)
@@ -1081,8 +1109,14 @@ fn finds_priming_form(
                     }
                 }
                 Expr::QualifiedCall(instance, op, _) => {
-                    let operators = instance_operators(instance, op);
-                    operators.is_empty() || operators.into_iter().any(in_definition)
+                    let instances = instances_meant_anywhere(instance);
+                    let operators: Vec<Definition> = instances
+                        .iter()
+                        .filter_map(|instance| Some(instance_operator(instance, op)?.1))
+                        .collect();
+                    operators.is_empty()
+                        || operators.into_iter().any(in_definition)
+                        || instances.iter().any(in_substitutions)
                 }
                 _ => false,
             }
@@ -1092,14 +1126,15 @@ fn finds_priming_form(
 /// [`definition`], or that of a parameterized instance as written in its module, whose
 /// other definitions name it by the [`instance_key`](crate::ast::instance_key).
 fn named_definition<'a>(defs: &'a Definitions, name: &Arc<str>) -> Option<Cow<'a, Definition>> {
-    definition(defs, name).or_else(|| {
-        name.match_indices('.').find_map(|(dot, _)| {
-            super::global_state::PARAMETERIZED_INSTANCES.with(|instances| {
-                let instances = instances.borrow();
-                let written = &instances.get(&name[..dot])?.module_defs;
-                written.get(name).cloned().map(Cow::Owned)
-            })
-        })
+    definition(defs, name).or_else(|| Some(Cow::Owned(written_definition(name)?.1)))
+}
+
+/// The definition that a parameterized instance keeps by the key `name`, and that instance.
+fn written_definition(name: &Arc<str>) -> Option<(Arc<str>, Definition)> {
+    name.match_indices('.').find_map(|(dot, _)| {
+        let alias = &name[..dot];
+        let instance = super::global_state::parameterized_instance(alias)?;
+        Some((alias.into(), instance.module_defs.get(name)?.clone()))
     })
 }
 
@@ -1121,17 +1156,28 @@ fn places(expr: &Expr) -> Vec<usize> {
 /// An operator passed as an argument or named by a `LET`.
 #[derive(Clone)]
 enum PassedOperator {
-    /// Its parameters and body, and the [place] of the definition it is written in.
+    /// Its parameters and body, and the owner of what it is written in.
     Written(Vec<Arc<str>>, Arc<Expr>, usize),
-    /// What the name stands for in the definition at this [place].
+    /// What the name stands for in the definition of this owner.
     Named(LocalName),
 }
 
-/// A name and the [place] of the body of the definition that it is local to.
+/// A name and the owner ([`PrimeSearch::owner_of`]) of the definition that it is local to.
 type LocalName = (usize, Arc<str>);
 
 /// In a [`LocalName`], any definition: no expression has this address.
 const ANYWHERE: usize = 0;
+
+/// The owner of what stands in a module outside its definitions, where the module is not an
+/// instance with parameters: no expression has this address either.
+const OUTSIDE_DEFINITIONS: usize = 1;
+
+/// A definition, and the instance with parameters it is written in, which tells what the
+/// instances it names are.
+type OwnedDefinition = (Definition, Option<Arc<str>>);
+
+/// Definitions of an instance, by the instance and the operator they are reached from.
+type ReachedDefinitions = HashMap<(Arc<str>, Arc<str>), Arc<Vec<OwnedDefinition>>>;
 
 /// A call of an operator that is local to a definition: what the arguments pass, and
 /// which of them mention the parameter looked at.
@@ -1144,13 +1190,22 @@ struct LocalCall {
 /// One question whether a body primes a parameter, itself or through the names it passes
 /// the parameter to. An operator that a local name stands for is looked for among all
 /// those the calls met so far give that name, not among those of one call, so each body
-/// is looked at once per name. A call that this takes for a priming one has its argument
-/// substituted, which gives the same value.
+/// is looked at once per name.
 struct PrimeSearch<'a> {
     defs: &'a Definitions,
     through_instances: bool,
-    /// The names looked at, each with the [place] of the body searched for it.
-    followed: RefCell<BTreeSet<LocalName>>,
+    /// The names looked at, each with the [place] of the body searched for it and its owner.
+    followed: RefCell<BTreeSet<(usize, LocalName)>>,
+    /// The owners of the definitions of instances with parameters, by [place] and instance.
+    owners: RefCell<HashMap<(usize, Arc<str>), usize>>,
+    /// The instance with parameters that an owner is a definition of.
+    modules: RefCell<HashMap<usize, Arc<str>>>,
+    /// Instances whose `WITH` expressions have a [place] in use.
+    held_instances: RefCell<Vec<Arc<super::ParameterizedInstance>>>,
+    /// The instances whose substitutions have been given, each with the owner of its `WITH`.
+    given: RefCell<BTreeSet<(Arc<str>, usize)>>,
+    /// What [`PrimeSearch::reached_from`] found, by instance and operator.
+    reached: RefCell<ReachedDefinitions>,
     /// Bodies whose [place] is in use.
     held: RefCell<Vec<Arc<Expr>>>,
     /// The bodies of `LAMBDA`s and `LET` operators, by the [place] they are written at.
@@ -1167,6 +1222,11 @@ impl<'a> PrimeSearch<'a> {
             defs,
             through_instances,
             followed: RefCell::default(),
+            owners: RefCell::default(),
+            modules: RefCell::default(),
+            held_instances: RefCell::default(),
+            given: RefCell::default(),
+            reached: RefCell::default(),
             held: RefCell::default(),
             written: RefCell::default(),
             origins: RefCell::default(),
@@ -1180,6 +1240,49 @@ impl<'a> PrimeSearch<'a> {
             && (self.primes_any(body, params, place(body)) || self.local_calls_prime())
     }
 
+    /// What stands for the definition with `body`, written in the instance `module`: its
+    /// [place], or another number for each such instance, as two can share a body.
+    fn owner_of(&self, body: &Arc<Expr>, module: Option<&Arc<str>>) -> usize {
+        self.held.borrow_mut().push(body.clone());
+        match module {
+            Some(module) => self.owner_in(place(body), module),
+            None => place(body),
+        }
+    }
+
+    fn owner_in(&self, place: usize, module: &Arc<str>) -> usize {
+        let mut owners = self.owners.borrow_mut();
+        let next = usize::MAX - owners.len();
+        let owner = *owners.entry((place, module.clone())).or_insert(next);
+        self.modules.borrow_mut().insert(owner, module.clone());
+        owner
+    }
+
+    /// The owner of the `WITH` of the instance `alias`, which the definition of `owner` uses:
+    /// that definition if a `LET` in it declares the instance.
+    fn owner_of_substitutions(&self, alias: &str, owner: usize) -> usize {
+        if crate::ast::is_let_instance_alias(alias) {
+            return owner;
+        }
+        let module = self.modules.borrow().get(&owner).cloned();
+        module.map_or(OUTSIDE_DEFINITIONS, |module| {
+            self.owner_in(OUTSIDE_DEFINITIONS, &module)
+        })
+    }
+
+    /// The instances that `instance`, written in the definition of `owner`, can be.
+    fn instances_in(&self, instance: &Expr, owner: usize) -> Vec<Expr> {
+        instances_meant(instance, self.modules.borrow().get(&owner))
+    }
+
+    /// The definition `name` names, unless it is local.
+    fn known_definition(&self, name: &Arc<str>) -> Option<OwnedDefinition> {
+        match definition(self.defs, name) {
+            Some(found) => Some((found.into_owned(), None)),
+            None => written_definition(name).map(|(module, found)| (found, Some(module))),
+        }
+    }
+
     /// Whether a call of a local operator primes the parameter, for every operator its
     /// name can stand for, until no call gives a name another operator.
     fn local_calls_prime(&self) -> bool {
@@ -1190,7 +1293,7 @@ impl<'a> PrimeSearch<'a> {
             for (index, call) in calls.iter().enumerate() {
                 for (params, body, owner) in self.stands_for(&call.operator) {
                     if params.len() == call.mentioning.len()
-                        && answered.insert((index, place(&body)))
+                        && answered.insert((index, place(&body), owner))
                         && self.call_primes(&params, &body, owner, &call.passed, &call.mentioning)
                     {
                         return true;
@@ -1248,8 +1351,8 @@ impl<'a> PrimeSearch<'a> {
         let known = known.entry(name).or_default();
         for operator in operators {
             let is_known = known.iter().any(|other| match (operator, other) {
-                (PassedOperator::Written(_, a, _), PassedOperator::Written(_, b, _)) => {
-                    Arc::ptr_eq(a, b)
+                (PassedOperator::Written(_, a, of), PassedOperator::Written(_, b, by)) => {
+                    Arc::ptr_eq(a, b) && of == by
                 }
                 (PassedOperator::Named(a), PassedOperator::Named(b)) => a == b,
                 _ => false,
@@ -1287,10 +1390,9 @@ impl<'a> PrimeSearch<'a> {
 
     /// The operators `arg` can be, in the definition at `owner`.
     fn passed_operators(&self, arg: &Expr, owner: usize) -> Vec<PassedOperator> {
-        let defined = |(params, body): Definition| {
-            let owner = place(&body);
+        let defined = |((params, body), module): OwnedDefinition| {
             (!params.is_empty()).then(|| {
-                self.held.borrow_mut().push(body.clone());
+                let owner = self.owner_of(&body, module.as_ref());
                 PassedOperator::Written(params, body, owner)
             })
         };
@@ -1304,57 +1406,115 @@ impl<'a> PrimeSearch<'a> {
                 let local = (owner, name.clone());
                 let known = self.is_local_operator(&local);
                 let definition = (!known)
-                    .then(|| named_definition(self.defs, name))
+                    .then(|| self.known_definition(name))
                     .flatten()
-                    .and_then(|found| defined(found.into_owned()));
+                    .and_then(defined);
                 std::iter::once(PassedOperator::Named(local))
                     .chain(definition)
                     .collect()
             }
-            Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
-                instance_operators(instance, op)
-                    .into_iter()
-                    .filter_map(defined)
-                    .collect()
-            }
+            Expr::QualifiedCall(instance, op, args) if args.is_empty() => self
+                .instances_in(instance, owner)
+                .iter()
+                .filter_map(|instance| owned_operator(instance, op))
+                .filter_map(defined)
+                .collect(),
             _ => Vec::new(),
         }
     }
 
-    /// Whether an instance that a `LET` declares, `alias`, reads one of the `names` around it
-    /// and primes something, or can through an operator it is given. What it primes is not
-    /// looked at, so this can be true where none of the `names` is primed.
-    fn let_instance_primes(&self, alias: &Arc<str>, names: &[Arc<str>]) -> bool {
-        instances_of(alias)
+    /// Whether the operator `op` of `instance`, if a `LET` declares that, primes one of the
+    /// `names` around the `LET`: in an operator its `WITH` gives the instance, or because it
+    /// primes a name of its module that stands for an expression of one of them.
+    fn let_instance_primes(
+        &self,
+        instance: &Expr,
+        op: &Arc<str>,
+        names: &[Arc<str>],
+        owner: usize,
+    ) -> bool {
+        let Some(alias) =
+            instance_alias(instance).filter(|alias| crate::ast::is_let_instance_alias(alias))
+        else {
+            return false;
+        };
+        let mut primed_there: Vec<Arc<str>> = names.to_vec();
+        if let Some(instance) = super::global_state::parameterized_instance(alias) {
+            self.held_instances.borrow_mut().push(instance.clone());
+            let given = &instance.substitutions;
+            primed_there.retain(|name| {
+                !instance.params.contains(name) && !given.iter().any(|(target, _)| target == name)
+            });
+            for (target, with) in given {
+                if names.iter().any(|name| self.follow(with, name, owner)) {
+                    return true;
+                }
+                let module = self.modules.borrow().get(&owner).cloned();
+                let reads = |name: &Arc<str>| {
+                    mentions(with, name)
+                        || used_instance_reads(with, name, &RefCell::default(), module.as_ref())
+                };
+                if names.iter().any(reads) {
+                    primed_there.push(target.clone());
+                }
+            }
+        }
+        self.reached_from(alias, op)
             .iter()
-            .filter(|alias| crate::ast::is_let_instance_alias(alias))
-            .any(|alias| {
-                names.iter().any(|name| instance_reads(alias, name)) && self.can_prime(alias)
+            .any(|((params, body), module)| {
+                let owner = self.owner_of(body, module.as_ref());
+                primed_there
+                    .iter()
+                    .filter(|name| !params.contains(name))
+                    .any(|name| self.follow(body, name, owner))
             })
     }
 
-    fn can_prime(&self, alias: &Arc<str>) -> bool {
-        let (definitions, substitutions) = definitions_of_instance(alias);
-        definitions
-            .iter()
-            .map(|(_, body)| body.as_ref())
-            .chain(substitutions.iter().map(|(_, with)| with))
-            .any(|text| names_priming_form(text, self.defs))
+    /// The definition `op` of the instance `alias`, and those of that instance it names,
+    /// directly or through others.
+    fn reached_from(&self, alias: &Arc<str>, op: &Arc<str>) -> Arc<Vec<OwnedDefinition>> {
+        let key = (alias.clone(), op.clone());
+        if let Some(known) = self.reached.borrow().get(&key) {
+            return known.clone();
+        }
+        let mut seen = BTreeSet::from([crate::ast::instance_key(alias, op)]);
+        let mut names: Vec<Arc<str>> = seen.iter().cloned().collect();
+        let mut found = Vec::new();
+        while let Some(name) = names.pop() {
+            let Some(definition) = definition_of_instance(alias, &name) else {
+                continue;
+            };
+            for named in names_called(&definition.0.1) {
+                if seen.insert(named.clone()) {
+                    names.push(named);
+                }
+            }
+            found.push(definition);
+        }
+        let found = Arc::new(found);
+        self.reached.borrow_mut().insert(key, found.clone());
+        found
     }
 
     /// Lets the constant operators of an instance with parameters stand for what its `WITH`
-    /// gives them, in the definition at `owner` that uses it.
+    /// gives them, in the definition of `owner` that uses it.
     fn give_substitutions(&self, instance: &Expr, owner: usize) {
-        let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
+        let Some(alias) = instance_alias(instance) else {
             return;
         };
-        for alias in instances_of(alias) {
-            for (target, with) in &definitions_of_instance(&alias).1 {
-                self.give(
-                    (ANYWHERE, target.clone()),
-                    &self.passed_operators(with, owner),
-                );
-            }
+        let owner = self.owner_of_substitutions(alias, owner);
+        if !self.given.borrow_mut().insert((alias.clone(), owner)) {
+            return;
+        }
+        let Some(instance) = super::global_state::parameterized_instance(alias) else {
+            return;
+        };
+        self.held_instances.borrow_mut().push(instance.clone());
+        for (target, with) in &instance.substitutions {
+            self.give(
+                (ANYWHERE, target.clone()),
+                &self.passed_operators(with, owner),
+            );
         }
     }
 
@@ -1362,7 +1522,7 @@ impl<'a> PrimeSearch<'a> {
     fn follow(&self, body: &Expr, name: &Arc<str>, owner: usize) -> bool {
         self.followed
             .borrow_mut()
-            .insert((self.origin(body), name.clone()))
+            .insert((self.origin(body), (owner, name.clone())))
             && self.primes_any(body, std::slice::from_ref(name), owner)
     }
 
@@ -1399,7 +1559,7 @@ impl<'a> PrimeSearch<'a> {
     fn called_primes(
         &self,
         callee: Option<&Arc<str>>,
-        definition: impl FnOnce() -> Option<Definition>,
+        definition: impl FnOnce() -> Option<OwnedDefinition>,
         args: &[&Expr],
         owner: usize,
         mentions: &dyn Fn(&Expr) -> bool,
@@ -1417,9 +1577,10 @@ impl<'a> PrimeSearch<'a> {
             return false;
         }
         let passed = self.all_passed(args, owner);
-        let primes = definition.is_some_and(|(params, body)| {
+        let primes = definition.is_some_and(|((params, body), module)| {
+            let owner = self.owner_of(&body, module.as_ref());
             params.len() == args.len()
-                && self.call_primes(&params, &body, place(&body), &passed, &mentioning)
+                && self.call_primes(&params, &body, owner, &passed, &mentioning)
         });
         if !primes && let Some(operator) = local {
             self.calls.borrow_mut().push(Arc::new(LocalCall {
@@ -1449,11 +1610,11 @@ impl<'a> PrimeSearch<'a> {
             }
             Expr::FnCall(callee, args) => {
                 let args: Vec<&Expr> = args.iter().collect();
-                let definition = || Some(named_definition(self.defs, callee)?.into_owned());
+                let definition = || self.known_definition(callee);
                 self.called_primes(Some(callee), definition, &args, owner, &mentions)
             }
             Expr::CustomOp(callee, l, r) => {
-                let definition = || Some(named_definition(self.defs, callee)?.into_owned());
+                let definition = || self.known_definition(callee);
                 self.called_primes(Some(callee), definition, &[l, r], owner, &mentions)
             }
             Expr::Let(name, binding, let_body) if self.through_instances => {
@@ -1476,15 +1637,13 @@ impl<'a> PrimeSearch<'a> {
                     _ => &[],
                 };
                 let args: Vec<&Expr> = args.iter().collect();
-                self.give_substitutions(instance, owner);
                 instance_args.iter().any(mentions)
-                    || matches!(instance.as_ref(), Expr::Var(alias) | Expr::FnCall(alias, _)
-                        if self.let_instance_primes(alias, params))
-                    || instance_operators(instance, op)
-                        .into_iter()
-                        .any(|operator| {
-                            self.called_primes(None, || Some(operator), &args, owner, &mentions)
-                        })
+                    || self.instances_in(instance, owner).iter().any(|instance| {
+                        self.give_substitutions(instance, owner);
+                        let operator = || owned_operator(instance, op);
+                        self.let_instance_primes(instance, op, params, owner)
+                            || self.called_primes(None, operator, &args, owner, &mentions)
+                    })
             }
             _ => false,
         };
@@ -1510,30 +1669,75 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
     }
 }
 
-/// The operators that `I!Op` or `P(args)!Op` can call, with `instance` for `I` or `P(args)`:
-/// that of [`instance_operator`], and those of the instances that a definition of an instance
-/// with parameters can mean, which names the instances of its module as they are written there.
-fn instance_operators(instance: &Expr, op: &Arc<str>) -> Vec<Definition> {
-    let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
-        return Vec::new();
+/// [`instance_operator`], with the instance whose text it is when that has parameters.
+fn owned_operator(instance: &Expr, op: &Arc<str>) -> Option<OwnedDefinition> {
+    let module = match instance {
+        Expr::FnCall(alias, _) => Some(alias.clone()),
+        _ => None,
     };
-    let named = super::global_state::instances_named(alias);
-    std::iter::once(instance)
-        .chain(&named)
-        .filter_map(|instance| Some(instance_operator(instance, op)?.1))
-        .collect()
+    Some((instance_operator(instance, op)?.1, module))
 }
 
-/// The instances of the run that `alias` can name, as [`instance_operators`] takes it.
-fn instances_of(alias: &Arc<str>) -> Vec<Arc<str>> {
-    let of_run = super::global_state::is_instance_of_run(alias).then(|| alias.clone());
-    let named = super::global_state::instances_named(alias)
-        .into_iter()
-        .filter_map(|instance| match instance {
-            Expr::Var(alias) | Expr::FnCall(alias, _) => Some(alias),
-            _ => None,
-        });
+fn instance_alias(instance: &Expr) -> Option<&Arc<str>> {
+    match instance {
+        Expr::Var(alias) | Expr::FnCall(alias, _) => Some(alias),
+        _ => None,
+    }
+}
+
+/// The instances of the run that `instance`, `I` or `P(args)`, can be where it is written. The
+/// text of `module`, an instance with parameters, names those of its module as they are
+/// written there, and all other text has the names of the run. Where the module is not known,
+/// a name that the run does not have can be one of any module.
+fn instances_meant(instance: &Expr, module: Option<&Arc<str>>) -> Vec<Expr> {
+    let Some(alias) = instance_alias(instance) else {
+        return Vec::new();
+    };
+    let of_module = module.and_then(|module| super::global_state::instance_in(module, alias));
+    match of_module {
+        Some(meant) => vec![meant],
+        None if super::global_state::is_instance_of_run(alias) => vec![instance.clone()],
+        None => super::global_state::instances_named(alias),
+    }
+}
+
+/// [`instances_meant`] by text of any module.
+fn instances_meant_anywhere(instance: &Expr) -> Vec<Expr> {
+    let Some(alias) = instance_alias(instance) else {
+        return Vec::new();
+    };
+    let of_run = super::global_state::is_instance_of_run(alias).then(|| instance.clone());
+    let named = super::global_state::instances_named(alias);
     of_run.into_iter().chain(named).collect()
+}
+
+/// The definition that a definition of the instance `alias` of the run calls by `name`, if it
+/// is one of an instance.
+fn definition_of_instance(alias: &Arc<str>, name: &Arc<str>) -> Option<OwnedDefinition> {
+    let resolved = |alias: &str, op: &str| {
+        super::global_state::RESOLVED_INSTANCES
+            .with(|instances| instances.borrow().get(alias)?.get(op).cloned())
+    };
+    let by_key = || {
+        name.match_indices('.')
+            .find_map(|(dot, _)| resolved(&name[..dot], &name[dot + 1..]))
+    };
+    match written_definition(name) {
+        Some((module, definition)) => Some((definition, Some(module))),
+        None => Some((resolved(alias, name).or_else(by_key)?, None)),
+    }
+}
+
+/// The names of definitions that `expr` calls or passes on.
+fn names_called(expr: &Expr) -> BTreeSet<Arc<str>> {
+    let names = RefCell::new(BTreeSet::new());
+    visit_subexpressions(expr, &|part| {
+        if let Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, _, _) = part {
+            names.borrow_mut().insert(name.clone());
+        }
+        false
+    });
+    names.into_inner()
 }
 
 /// The definitions of the instance `alias` of the run, and the substitutions still to be made
@@ -1556,7 +1760,7 @@ fn definitions_of_instance(alias: &Arc<str>) -> (Vec<Definition>, Vec<(Arc<str>,
 
 /// Whether an instance a `LET` declares that `expr` uses reads `name` ([`instance_reads`]).
 pub(crate) fn let_instance_reads(expr: &Expr, name: &Arc<str>) -> bool {
-    used_instance_reads(expr, name, &RefCell::default())
+    used_instance_reads(expr, name, &RefCell::default(), None)
 }
 
 /// Whether the instance `alias` of the run, one a `LET` declares, reads `name` where it is
@@ -1566,16 +1770,20 @@ pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
     instance_reads_unless_seen(alias, name, &RefCell::default())
 }
 
-/// [`let_instance_reads`] apart from the instances in `seen`, which can use one another.
-fn used_instance_reads(expr: &Expr, name: &Arc<str>, seen: &RefCell<BTreeSet<Arc<str>>>) -> bool {
+/// [`let_instance_reads`] of text of `module`, apart from the instances in `seen`, which can
+/// use one another.
+fn used_instance_reads(
+    expr: &Expr,
+    name: &Arc<str>,
+    seen: &RefCell<BTreeSet<Arc<str>>>,
+    module: Option<&Arc<str>>,
+) -> bool {
     visit_subexpressions(expr, &|part| match part {
-        Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
-            Expr::Var(alias) | Expr::FnCall(alias, _) => instances_of(alias)
-                .iter()
-                .filter(|alias| crate::ast::is_let_instance_alias(alias))
-                .any(|alias| instance_reads_unless_seen(alias, name, seen)),
-            _ => false,
-        },
+        Expr::QualifiedCall(instance, ..) => instances_meant(instance, module)
+            .iter()
+            .filter_map(instance_alias)
+            .filter(|alias| crate::ast::is_let_instance_alias(alias))
+            .any(|alias| instance_reads_unless_seen(alias, name, seen)),
         _ => false,
     })
 }
@@ -1605,8 +1813,11 @@ fn instance_reads_unless_seen(
     if is_parameter || !seen.borrow_mut().insert(alias.clone()) {
         return false;
     }
+    let module = super::global_state::parameterized_instance(alias).map(|_| alias);
     let reads = |text: &Expr| {
-        mentions(text, name) || primes_name(text, name) || used_instance_reads(text, name, seen)
+        mentions(text, name)
+            || primes_name(text, name)
+            || used_instance_reads(text, name, seen, module)
     };
     let (definitions, substitutions) = definitions_of_instance(alias);
     definitions
