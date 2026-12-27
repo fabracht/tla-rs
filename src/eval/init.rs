@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use super::Definitions;
 use super::ast_utils::infix_call;
+use super::bounded_integers::enumerations_ever;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
@@ -274,6 +275,21 @@ fn enter_call(
     CallBody::Substituted(crate::substitution::applied(body, &bindings))
 }
 
+/// The elements of the set `expr`, and whether these are all of them: of a set built from `Nat`
+/// or `Int`, only those within the bound are listed.
+fn listed_elements(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<(BTreeSet<Value>, Coverage)> {
+    let enumerations = enumerations_ever();
+    let elements = eval_set_within_bound(expr, env, defs).ok()?;
+    Some((
+        elements,
+        Coverage::when(enumerations == enumerations_ever()),
+    ))
+}
+
 impl Collector<'_> {
     /// Gathers the values `expr` gives the variable, and whether these are all the values it
     /// has where `expr` holds.
@@ -421,13 +437,11 @@ impl Collector<'_> {
                 coverage
             }
             Expr::In(elem, set) if self.is_variable(elem) => {
-                match eval_set_within_bound(set, env, defs) {
-                    Ok(elements) => {
-                        self.candidates.extend(elements);
-                        Coverage::Complete
-                    }
-                    Err(_) => Coverage::Partial,
-                }
+                let Some((elements, coverage)) = listed_elements(set, env, defs) else {
+                    return Coverage::Partial;
+                };
+                self.candidates.extend(elements);
+                coverage
             }
             Expr::And(l, r) => {
                 let outer = self.pending_error.take();
@@ -458,10 +472,10 @@ impl Collector<'_> {
                 if !may_assign(body, self.var, &[], &[], defs, &mut Vec::new()) {
                     return Coverage::Partial;
                 }
-                let Ok(domain) = eval_set_within_bound(domain, env, defs) else {
+                let Some((domain, listed)) = listed_elements(domain, env, defs) else {
                     return Coverage::Partial;
                 };
-                let mut are_complete = true;
+                let mut are_complete = listed.is_complete();
                 for value in domain {
                     let coverage =
                         self.collect_with_value((bound, value), body, env, defs, reached);

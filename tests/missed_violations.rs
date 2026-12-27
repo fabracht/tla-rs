@@ -775,6 +775,57 @@ fn an_initial_value_waits_for_the_variable_it_reads() {
     }
 }
 
+/// A variable that `Init` also restricts to `Nat`, or to a set built from it, keeps a value that
+/// another variable gives it beyond the range `Nat` is listed in. The numbers of states are TLC's.
+#[test]
+fn an_initial_value_beyond_the_listed_integers_is_kept() {
+    for (index, (init, restriction, states)) in [
+        (
+            "(a \\in {0, 5000} /\\ b = a) \\/ (FALSE /\\ a = b)",
+            "b \\in Nat",
+            2,
+        ),
+        ("b \\in {0, 5000} /\\ a = b", "a \\in Nat", 2),
+        (
+            "b \\in {0, 5000} /\\ (a = b \\/ a = b + 1)",
+            "a \\in Nat",
+            4,
+        ),
+        (
+            "a \\in {0, 5000} /\\ (a = 0 => b = 1) /\\ (a # 0 => b = a)",
+            "b \\in Nat",
+            2,
+        ),
+        (
+            "b \\in {0, 5000} /\\ a = [i \\in {1} |-> b]",
+            "a \\in [{1} -> Nat]",
+            2,
+        ),
+        ("b \\in {0, 5000} /\\ a = [x |-> b]", "a \\in [x : Nat]", 2),
+        ("b \\in {0, 5000} /\\ a = <<b, 1>>", "a \\in Nat \\X {1}", 2),
+        (
+            "b \\in {0, 5000} /\\ a = b",
+            "a \\in {n \\in Nat : n >= 0}",
+            2,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = format!(
+            "VARIABLES a, b\nInit == ({init}) /\\ {restriction}\nNext == UNCHANGED <<a, b>>"
+        );
+        let name = format!("init_beyond_{index}");
+        for (engine, code, printed) in check_root(&name, "Unused == TRUE", &root, "") {
+            assert_eq!(code, Some(0), "{root} {engine}: {printed}");
+            assert!(
+                printed.contains(&format!(" {states} distinct")),
+                "{root} {engine}: expected {states} states: {printed}"
+            );
+        }
+    }
+}
+
 /// Where `Init` leaves a variable without a value, or fails to compute one, for some values of
 /// the others, both engines report an error, as TLC does, and not the states they found.
 #[test]
