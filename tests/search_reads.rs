@@ -757,7 +757,7 @@ fn liveness_reaches_the_states_of_a_later_copy() {
 }
 
 const STEPS: &str = r#"---- MODULE Steps ----
-EXTENDS Integers, TLC, TLCExt
+EXTENDS Integers, Sequences, TLC, TLCExt
 CONSTANTS c, Members
 VARIABLE x
 Counted == TLCGetOrDefault(1, 0)
@@ -791,6 +791,9 @@ Replaced == [][c # 2]_x
 Primed == [][Register' # 2]_x
 NotSixth == [][TLCGet("generated") # 6]_x
 NotToTwo == [][x' # 2]_(IF TLCGet(1) = 1 THEN 0 ELSE x)
+QueueAtFirst == [][TLCGet("queue") # 1 \/ TLCGet(1) # 1]_x
+LevelAtSecond == [][TLCGet("level") # 1 \/ TLCGet(1) # 2]_x
+TraceAtSecond == [][Len(Trace) # 1 \/ TLCGet(1) # 2]_x
 ThirdFromOdd == [][TLCGet(1) # 3 \/ x # 1]_x
 Counts == [][TLCSet(1, TLCGet(1) + 1)]_x
 Divides == [][1 \div (2 - TLCGet(1)) # 7]_x
@@ -920,6 +923,35 @@ fn an_action_property_is_asked_about_each_copy_of_a_successor() {
             PROPERTY_VIOLATED,
             "NotFifth is violated",
             Some((6, 3)),
+        ),
+    ]);
+}
+
+/// A property reads the statistics of the step it is asked about: the level and the trace of the
+/// state the step starts from, and the queue without the successor.
+#[test]
+fn an_action_property_reads_the_statistics_of_its_step() {
+    assert_steps(&[
+        (
+            "queue",
+            "INIT Init\nNEXT Up\nPROPERTY QueueAtFirst",
+            HOLDS,
+            "",
+            Some((10, 4)),
+        ),
+        (
+            "level",
+            "INIT Init\nNEXT Up\nPROPERTY LevelAtSecond",
+            PROPERTY_VIOLATED,
+            "LevelAtSecond is violated",
+            Some((3, 2)),
+        ),
+        (
+            "trace",
+            "INIT Init\nNEXT Up\nPROPERTY TraceAtSecond",
+            PROPERTY_VIOLATED,
+            "TraceAtSecond is violated",
+            Some((3, 2)),
         ),
     ]);
 }

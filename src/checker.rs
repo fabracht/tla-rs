@@ -3395,17 +3395,26 @@ impl GeneratedChecks<'_> {
                     !violated.is_empty() && (is_initial || !self.config.continue_on_violation)
                 })
             });
-        self.found.emissions.borrow_mut().insert(
-            position,
-            Emission {
-                transition: transition.clone(),
-                within,
-                view_key,
-                outcome,
-                violated_properties,
-            },
-        );
+        if !(is_initial && outcome.is_none() && self.is_stored_as_generated(transition, &view_key))
+        {
+            self.found.emissions.borrow_mut().insert(
+                position,
+                Emission {
+                    transition: transition.clone(),
+                    within,
+                    view_key,
+                    outcome,
+                    violated_properties,
+                },
+            );
+        }
         stops
+    }
+
+    /// Whether the state that `transition` repeats is stored as the same state, with neither
+    /// a `VIEW` nor a renaming between them.
+    fn is_stored_as_generated(&self, transition: &Transition, view_key: &Option<Value>) -> bool {
+        view_key.is_none() && *self.symmetry.canonicalize(&transition.state) == transition.state
     }
 
     fn judge(
