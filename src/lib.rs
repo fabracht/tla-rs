@@ -7,6 +7,7 @@ pub mod diagnostic;
 pub mod eval;
 pub mod exit_status;
 pub mod export;
+mod found_states;
 pub mod graph;
 pub mod integer_set;
 #[cfg(not(target_arch = "wasm32"))]

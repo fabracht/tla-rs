@@ -14,6 +14,7 @@ use super::global_state::PROFILING_STATS;
 use super::global_state::{forget_walked_for_effects, without_effects};
 use super::helpers::{elements_within_bound, eval_bool, eval_set_within_bound};
 use super::infinite_sets::is_infinite;
+use super::walk::StopAt;
 use crate::ast::{Env, Expr, State, Value};
 
 pub struct InitialStates {
@@ -39,20 +40,32 @@ pub fn generate_initial_states(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<InitialStates> {
+    observed_initial_states(init, vars, domains, defs, None)
+}
+
+/// The initial states in the order TLC generates them, asking `observe` about each as it
+/// is produced, which the walker then does in either engine.
+pub(crate) fn observed_initial_states(
+    init: &Expr,
+    vars: &[Arc<str>],
+    domains: &Env,
+    defs: &Definitions,
+    observe: Option<&StopAt<'_>>,
+) -> Result<InitialStates> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
 
     let mut initial_env = domains.clone();
     forget_walked_for_effects();
-    if super::walk::walk_enabled() {
-        return super::walk::walk_init(init, &mut initial_env, vars, defs);
+    if super::walk::walk_enabled() || observe.is_some() {
+        return super::walk::walk_init(init, &mut initial_env, vars, defs, observe);
     }
     let mut results = Vec::new();
     let (enumerated, seen) = without_effects(|| {
         enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)
     });
     if super::ast_utils::needs_effects_in_order(init, defs, seen) {
-        return super::walk::walk_init(init, &mut domains.clone(), vars, defs);
+        return super::walk::walk_init(init, &mut domains.clone(), vars, defs, None);
     }
     enumerated?;
 
