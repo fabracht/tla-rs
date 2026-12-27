@@ -221,6 +221,9 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
 - "liveness under a VIEW": a `VIEW` says which states the search keeps, not what a property
   means, so tla-rs checks liveness on all the states as long as they fit its budget. TLC
   checks it on the states kept, and can report a violation that does not exist (page 244).
+  It can also miss one: when the `VIEW` and a `CONSTRAINT` read `TLCGet("level")`, the steps
+  of a cycle lead to new entries until the constraint ends them, so TLC finds no cycle.
+  Fixture: `tests/view_values.rs` (#756).
 
 Ten kept differences have no corpus case:
 

@@ -4,8 +4,6 @@ use std::io::Write;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use indexmap::IndexSet;
-
 use crate::ast::{State, Value};
 use crate::checker::format_value;
 
@@ -49,7 +47,8 @@ impl fmt::Display for DotMode {
 }
 
 pub struct DotExport<'a> {
-    pub states: &'a IndexSet<State>,
+    /// The states by index. Under a cfg `VIEW` a state can be there more than once.
+    pub states: &'a [&'a State],
     pub parents: &'a [Option<usize>],
     pub vars: &'a [Arc<str>],
     pub error_state: Option<usize>,
@@ -169,7 +168,7 @@ fn find_edge_label(all_edges: &[EdgeList], src: usize, dst: usize) -> Option<&Ar
 }
 
 fn render_full_mode<W: Write>(
-    states: &IndexSet<State>,
+    states: &[&State],
     parents: &[Option<usize>],
     vars: &[Arc<str>],
     error_state: Option<usize>,
@@ -222,7 +221,7 @@ fn render_full_mode<W: Write>(
 }
 
 fn render_trace_mode<W: Write>(
-    states: &IndexSet<State>,
+    states: &[&State],
     vars: &[Arc<str>],
     error_state: Option<usize>,
     all_edges: &[EdgeList],
@@ -234,7 +233,7 @@ fn render_trace_mode<W: Write>(
     write_header(out)?;
 
     for &idx in trace_path {
-        if let Some(state) = states.get_index(idx) {
+        if let Some(state) = states.get(idx) {
             let label = format_state_label(state, vars);
             let style = node_style(idx, error_state, &trace_nodes);
             write_node(out, idx, &label, style)?;
@@ -254,7 +253,7 @@ fn render_trace_mode<W: Write>(
 }
 
 fn render_clean_mode<W: Write>(
-    states: &IndexSet<State>,
+    states: &[&State],
     parents: &[Option<usize>],
     vars: &[Arc<str>],
     error_state: Option<usize>,
@@ -325,7 +324,7 @@ fn render_clean_mode<W: Write>(
 }
 
 fn render_choices_mode<W: Write>(
-    states: &IndexSet<State>,
+    states: &[&State],
     vars: &[Arc<str>],
     error_state: Option<usize>,
     all_edges: &[EdgeList],
@@ -348,7 +347,7 @@ fn render_choices_mode<W: Write>(
     write_header(out)?;
 
     for &idx in &visible_nodes {
-        if let Some(state) = states.get_index(idx) {
+        if let Some(state) = states.get(idx) {
             let label = format_state_label(state, vars);
             if trace_nodes.contains(&idx) {
                 let style = node_style(idx, error_state, &trace_nodes);
@@ -443,18 +442,18 @@ mod tests {
         State { values }
     }
 
-    type StatesAndEdges = (
-        IndexSet<State>,
-        Vec<Option<usize>>,
-        Vec<Arc<str>>,
-        Vec<EdgeList>,
-    );
+    fn by_index(states: &[State]) -> Vec<&State> {
+        states.iter().collect()
+    }
+
+    type StatesAndEdges = (Vec<State>, Vec<Option<usize>>, Vec<Arc<str>>, Vec<EdgeList>);
 
     fn make_states_and_edges() -> StatesAndEdges {
-        let mut states = IndexSet::new();
-        states.insert(make_state(vec![Value::Int(0)]));
-        states.insert(make_state(vec![Value::Int(1)]));
-        states.insert(make_state(vec![Value::Int(2)]));
+        let states = vec![
+            make_state(vec![Value::Int(0)]),
+            make_state(vec![Value::Int(1)]),
+            make_state(vec![Value::Int(2)]),
+        ];
 
         let parents = vec![None, Some(0), Some(1)];
         let vars = vec![Arc::from("x")];
@@ -474,7 +473,15 @@ mod tests {
         let trace_path = vec![0, 1];
 
         let mut buf = Vec::new();
-        render_trace_mode(&states, &vars, None, &all_edges, &trace_path, &mut buf).unwrap();
+        render_trace_mode(
+            &by_index(&states),
+            &vars,
+            None,
+            &all_edges,
+            &trace_path,
+            &mut buf,
+        )
+        .unwrap();
         let output = String::from_utf8(buf).unwrap();
 
         assert!(output.contains("s0"));
@@ -490,7 +497,7 @@ mod tests {
         let trace_path: Vec<usize> = vec![];
 
         let ctx = DotExport {
-            states: &states,
+            states: &by_index(&states),
             parents: &parents,
             vars: &vars,
             error_state: None,
@@ -514,7 +521,7 @@ mod tests {
 
         let mut buf = Vec::new();
         render_clean_mode(
-            &states,
+            &by_index(&states),
             &parents,
             &vars,
             None,
@@ -533,9 +540,10 @@ mod tests {
 
     #[test]
     fn render_clean_mode_merges_parallel_edges() {
-        let mut states = IndexSet::new();
-        states.insert(make_state(vec![Value::Int(0)]));
-        states.insert(make_state(vec![Value::Int(1)]));
+        let states = vec![
+            make_state(vec![Value::Int(0)]),
+            make_state(vec![Value::Int(1)]),
+        ];
 
         let parents = vec![None, Some(0)];
         let vars = vec![Arc::from("x")];
@@ -548,7 +556,16 @@ mod tests {
         ];
 
         let mut buf = Vec::new();
-        render_clean_mode(&states, &parents, &vars, None, &all_edges, &[], &mut buf).unwrap();
+        render_clean_mode(
+            &by_index(&states),
+            &parents,
+            &vars,
+            None,
+            &all_edges,
+            &[],
+            &mut buf,
+        )
+        .unwrap();
         let output = String::from_utf8(buf).unwrap();
 
         let edge_count = output.matches("s0 -> s1").count();
@@ -563,7 +580,15 @@ mod tests {
         let trace_path = vec![0, 1, 2];
 
         let mut buf = Vec::new();
-        render_choices_mode(&states, &vars, Some(2), &all_edges, &trace_path, &mut buf).unwrap();
+        render_choices_mode(
+            &by_index(&states),
+            &vars,
+            Some(2),
+            &all_edges,
+            &trace_path,
+            &mut buf,
+        )
+        .unwrap();
         let output = String::from_utf8(buf).unwrap();
 
         assert!(output.contains("s0"));
@@ -578,7 +603,7 @@ mod tests {
         let trace_path: Vec<usize> = vec![];
 
         let ctx = DotExport {
-            states: &states,
+            states: &by_index(&states),
             parents: &parents,
             vars: &vars,
             error_state: None,

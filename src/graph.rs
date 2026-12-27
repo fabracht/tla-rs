@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use indexmap::IndexSet;
-
 use crate::ast::State;
 
 #[derive(Debug, Clone)]
@@ -15,7 +13,7 @@ pub struct Edge {
 }
 
 pub struct StateGraph {
-    pub states: IndexSet<State>,
+    pub states: Vec<State>,
     pub edges: Vec<Vec<Edge>>,
     pub parents: Vec<Option<usize>>,
 }
@@ -23,19 +21,19 @@ pub struct StateGraph {
 impl StateGraph {
     pub fn new() -> Self {
         Self {
-            states: IndexSet::new(),
+            states: Vec::new(),
             edges: Vec::new(),
             parents: Vec::new(),
         }
     }
 
-    pub fn add_state(&mut self, state: State, parent: Option<usize>) -> (usize, bool) {
-        let (idx, is_new) = self.states.insert_full(state);
-        if is_new {
-            self.parents.push(parent);
-            self.edges.push(Vec::new());
-        }
-        (idx, is_new)
+    /// Adds a node for `state` and gives its index. A search under a cfg `VIEW` can
+    /// have several nodes for one state.
+    pub fn add_state(&mut self, state: State, parent: Option<usize>) -> usize {
+        self.states.push(state);
+        self.parents.push(parent);
+        self.edges.push(Vec::new());
+        self.states.len() - 1
     }
 
     pub fn add_edge(&mut self, from: usize, to: usize, action: Option<Arc<str>>) {
@@ -83,14 +81,14 @@ impl StateGraph {
     }
 
     pub fn get_state(&self, idx: usize) -> Option<&State> {
-        self.states.get_index(idx)
+        self.states.get(idx)
     }
 
     pub fn reconstruct_trace(&self, state_idx: usize) -> Vec<State> {
         let mut trace = Vec::new();
         let mut idx = Some(state_idx);
         while let Some(i) = idx {
-            if let Some(state) = self.states.get_index(i) {
+            if let Some(state) = self.states.get(i) {
                 trace.push(state.clone());
             }
             idx = self.parents.get(i).copied().flatten();
@@ -189,14 +187,10 @@ mod tests {
         let mut graph = StateGraph::new();
 
         let s0 = state_with_x(0);
-        let (idx0, is_new0) = graph.add_state(s0, None);
-        assert_eq!(idx0, 0);
-        assert!(is_new0);
+        assert_eq!(graph.add_state(s0, None), 0);
 
         let s1 = state_with_x(1);
-        let (idx1, is_new1) = graph.add_state(s1, Some(0));
-        assert_eq!(idx1, 1);
-        assert!(is_new1);
+        assert_eq!(graph.add_state(s1, Some(0)), 1);
 
         graph.add_edge(0, 1, Some("Inc".into()));
 
