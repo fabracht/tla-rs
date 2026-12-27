@@ -17,11 +17,11 @@ use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
 use crate::eval::{
-    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Observed, bind_state,
-    contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
-    expr_references, generate_initial_states, generate_next_states, loads_tlcext,
-    make_primed_names, observed_next_states, reads_variables, set_checker_level,
-    set_initial_states, track_trace, update_checker_stats,
+    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, InitialStates, Observed,
+    Observer, Successors, bind_state, contains_prime_ref, eval, eval_with_context,
+    evaluation_is_observable, expr_contains, expr_references, generate_next_states, loads_tlcext,
+    make_primed_names, observed_initial_states, observed_next_states, reads_variables,
+    set_checker_level, set_initial_states, track_trace, update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
@@ -1614,14 +1614,114 @@ fn check_prepared(
     if !config.quiet {
         eprintln!("  Computing initial states...");
     }
-    let generated = match generate_initial_states(init_expr, &spec.vars, &domains, &defs) {
+    let base_env: Env = domains.clone();
+    let view = config
+        .view
+        .as_ref()
+        .map(|expr| StateView::new(expr, &base_env, &symmetry));
+    if view.as_ref().is_some_and(StateView::leaves_renamings_out) && !config.quiet {
+        eprintln!(
+            "  Warning: the SYMMETRY group has more than {MAX_VIEW_RENAMINGS} renamings, so a \
+             VIEW is taken of each representative state rather than minimized over its \
+             renamings: states whose views differ only by a renaming may be counted \
+             separately, and the search may find more states than TLC"
+        );
+    }
+    let mut states = FoundStates::new(view);
+    let view_follows_run = config.view.as_ref().is_some_and(|view| {
+        [view]
+            .into_iter()
+            .chain(&config.state_constraints)
+            .chain(&config.action_constraints)
+            .any(|expr| evaluation_is_observable(expr, &defs))
+    });
+
+    let state_passes_constraints =
+        |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
+            if config.state_constraints.is_empty() {
+                return Ok(true);
+            }
+            for (i, var) in spec.vars.iter().enumerate() {
+                if let Some(val) = state.values.get(i) {
+                    reusable_env.insert(var.clone(), val.clone());
+                }
+            }
+            for (index, constraint) in config.state_constraints.iter().enumerate() {
+                match eval(constraint, reusable_env, &defs) {
+                    Ok(Value::Bool(true)) => continue,
+                    Ok(Value::Bool(false)) => {
+                        unjudged.note_false(index);
+                        return Ok(false);
+                    }
+                    Ok(other) => {
+                        return Err(EvalError::type_mismatch_ctx("Bool", other, "CONSTRAINT"));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(true)
+        };
+
+    let mut constraint_env = if config.state_constraints.is_empty() {
+        Env::new()
+    } else {
+        base_env.clone()
+    };
+
+    let mut initial_emissions: BTreeMap<usize, Emission> = BTreeMap::new();
+    let generated = if view_follows_run {
+        let constraint_env = RefCell::new(&mut constraint_env);
+        let is_within = |transition: &Transition| {
+            state_passes_constraints(&transition.state, &mut constraint_env.borrow_mut())
+                .map_err(|e| (SuccessorCheck::Constraint, e))
+        };
+        let checks = GeneratedChecks {
+            spec,
+            config,
+            defs: &defs,
+            base_env: &base_env,
+            symmetry: &symmetry,
+            states: &states,
+            level: 1,
+            kept_diameter: 1,
+            queued: 0,
+            generated_before: 0,
+            elapsed_secs: &|| 0,
+            is_within: &is_within,
+            found: GeneratedStates::default(),
+        };
+        let observe = |transition: &Transition, _: &[usize]| {
+            Ok(match checks.check(transition) {
+                true => Observed::Stop,
+                false => Observed::Keep,
+            })
+        };
+        let generated =
+            observed_initial_states(init_expr, &spec.vars, &domains, &defs, Some(&observe));
+        initial_emissions = checks.found.into_emissions();
+        generated.map(|initial| InitialStates {
+            states: initial_emissions
+                .values()
+                .map(|emission| emission.transition.state.clone())
+                .collect(),
+            first_generated_at: initial_emissions.keys().copied().collect(),
+            generated: initial.generated,
+        })
+    } else {
+        observed_initial_states(init_expr, &spec.vars, &domains, &defs, None)
+    };
+    let generated = match generated {
         Ok(generated) => generated,
         Err(e) => return CheckResult::InitError(e),
     };
     let initial = generated.states;
     let initial_states_generated = generated.generated;
     if !config.quiet {
-        eprintln!("  Found {} initial states", initial.len());
+        let found = match view_follows_run {
+            true => initial.iter().collect::<HashSet<_>>().len(),
+            false => initial.len(),
+        };
+        eprintln!("  Found {found} initial states");
     }
 
     if initial.is_empty() && !spec.vars.is_empty() {
@@ -1689,20 +1789,6 @@ fn check_prepared(
         postcondition_failure: None,
     };
 
-    let base_env: Env = domains.clone();
-    let view = config
-        .view
-        .as_ref()
-        .map(|expr| StateView::new(expr, &base_env, &symmetry));
-    if view.as_ref().is_some_and(StateView::leaves_renamings_out) && !config.quiet {
-        eprintln!(
-            "  Warning: the SYMMETRY group has more than {MAX_VIEW_RENAMINGS} renamings, so a \
-             VIEW is taken of each representative state rather than minimized over its \
-             renamings: states whose views differ only by a renaming may be counted \
-             separately, and the search may find more states than TLC"
-        );
-    }
-    let mut states = FoundStates::new(view);
     let primed_vars = make_primed_names(&spec.vars);
     let mut reusable_env = base_env.clone();
 
@@ -1816,38 +1902,6 @@ fn check_prepared(
         })
         .collect();
 
-    let state_passes_constraints =
-        |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
-            if config.state_constraints.is_empty() {
-                return Ok(true);
-            }
-            for (i, var) in spec.vars.iter().enumerate() {
-                if let Some(val) = state.values.get(i) {
-                    reusable_env.insert(var.clone(), val.clone());
-                }
-            }
-            for (index, constraint) in config.state_constraints.iter().enumerate() {
-                match eval(constraint, reusable_env, &defs) {
-                    Ok(Value::Bool(true)) => continue,
-                    Ok(Value::Bool(false)) => {
-                        unjudged.note_false(index);
-                        return Ok(false);
-                    }
-                    Ok(other) => {
-                        return Err(EvalError::type_mismatch_ctx("Bool", other, "CONSTRAINT"));
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(true)
-        };
-
-    let mut constraint_env = if config.state_constraints.is_empty() {
-        Env::new()
-    } else {
-        base_env.clone()
-    };
-
     let reconstruct_trace = |state_idx: usize,
                              states: &FoundStates<'_>,
                              parent: &[Option<usize>],
@@ -1944,16 +1998,30 @@ fn check_prepared(
             duration: elapsed_secs_i64(),
             generated: initial_generated as i64,
         });
-        let within_constraints = match state_passes_constraints(&state, &mut constraint_env) {
-            Ok(passes) => passes,
-            Err(e) => return CheckResult::InitError(e),
-        };
+        let (within_constraints, view_key, verdict) =
+            match initial_emissions.remove(&first_generated_at) {
+                Some(Emission {
+                    outcome: Some(Checked::Failed(_, e)),
+                    ..
+                }) => return CheckResult::InitError(e),
+                Some(emission) => {
+                    let verdict = match emission.outcome {
+                        Some(Checked::Invariants(verdict)) => Some(verdict),
+                        _ => None,
+                    };
+                    (emission.within, emission.view_key, verdict)
+                }
+                None => match state_passes_constraints(&state, &mut constraint_env) {
+                    Ok(passes) => (passes, None, None),
+                    Err(e) => return CheckResult::InitError(e),
+                },
+            };
         if let Err(error) = unjudged.judge(spec, &domains, &defs) {
             return CheckResult::PrepareError(error);
         }
         let (stored_idx, is_new) = if within_constraints {
             let canonical = symmetry.canonicalize(&state).into_owned();
-            let (idx, is_new) = match states.insert(canonical, None, &spec.vars, &defs) {
+            let (idx, is_new) = match states.insert(canonical, view_key, &spec.vars, &defs) {
                 Ok(inserted) => inserted,
                 Err(e) => return CheckResult::InitError(e),
             };
@@ -1986,7 +2054,8 @@ fn check_prepared(
             duration: elapsed_secs_i64(),
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated = first_violated_invariant(spec, &state, &base_env, &defs);
+        let violated =
+            verdict.unwrap_or_else(|| first_violated_invariant(spec, &state, &base_env, &defs));
         let violated = match violated {
             Ok(violated) => violated,
             Err(e) => {
@@ -2092,12 +2161,12 @@ fn check_prepared(
 
     set_initial_states(initial_states_generated);
 
-    let checks_invariants_as_generated = config.action_constraints.is_empty()
-        && (evaluation_is_observable(next_expr, &defs)
-            || spec
-                .invariants
-                .iter()
-                .any(|invariant| evaluation_is_observable(invariant, &defs)));
+    let checks_as_generated = view_follows_run
+        || evaluation_is_observable(next_expr, &defs)
+        || spec
+            .invariants
+            .iter()
+            .any(|invariant| evaluation_is_observable(invariant, &defs));
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.states_left_on_queue = queue.len();
@@ -2238,6 +2307,32 @@ fn check_prepared(
         let Some(current) = states.get(current_idx) else {
             continue;
         };
+        let passes_constraints =
+            |transition: &Transition, constraint_env: &mut Env, step_env: &mut Env| {
+                let passes = state_passes_constraints(&transition.state, constraint_env)
+                    .map_err(|e| (SuccessorCheck::Constraint, e))?;
+                if !passes || config.action_constraints.is_empty() {
+                    return Ok(passes);
+                }
+                if let Some(trace) = &trace {
+                    trace.at_successor(false);
+                }
+                set_checker_level(depth as i64);
+                let passes = passes_action_constraints(
+                    &config.action_constraints,
+                    &unjudged,
+                    step_env,
+                    &primed_vars,
+                    &transition.state,
+                    &defs,
+                    &ctx,
+                )
+                .map_err(|e| (SuccessorCheck::ActionConstraint, e));
+                if let Some(trace) = &trace {
+                    trace.at_successor(true);
+                }
+                passes
+            };
         let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
         let produced = RefCell::new(Produced::default());
         let within_limits = |transition: &Transition, _: &[usize]| {
@@ -2245,7 +2340,7 @@ fn check_prepared(
                 produced.borrow_mut().observe(transition, &held, limits)
             }))
         };
-        let generated = match (checks_invariants_as_generated, limits) {
+        let generated = match (checks_as_generated, limits) {
             (false, None) => generate_next_states(
                 next_expr,
                 current,
@@ -2261,110 +2356,28 @@ fn check_prepared(
                 &primed_vars,
                 &mut reusable_env,
                 &defs,
-                Some(&within_limits),
+                Some(Observer::OfWalker(&within_limits)),
             ),
             (true, _) => {
-                let emitted = Cell::new(0usize);
-                let fresh_states = RefCell::new(HashSet::new());
-                let fresh_views = RefCell::new(HashSet::new());
-                let recorded = RefCell::new(BTreeMap::new());
-                let constraint_env = RefCell::new(&mut constraint_env);
-                let view_at_successor = |successor: &State| {
-                    set_checker_level(depth as i64 + 1);
-                    let key = states.view_value(successor, &spec.vars, &defs);
-                    set_checker_level(depth as i64);
-                    key
+                let envs = RefCell::new((&mut constraint_env, &mut env));
+                let is_within = |transition: &Transition| {
+                    let (constraint_env, step_env) = &mut *envs.borrow_mut();
+                    passes_constraints(transition, constraint_env, step_env)
                 };
-                let check_generated = |transition: &Transition| -> Result<bool, EvalError> {
-                    let state = &transition.state;
-                    let position = emitted.replace(emitted.get() + 1);
-                    let kept_before = fresh_states.borrow().len() + fresh_views.borrow().len();
-                    update_checker_stats(EvalCheckerStats {
-                        distinct: (states.len() + kept_before) as i64,
-                        level: depth as i64 + 1,
-                        diameter: match kept_before {
-                            0 => kept_diameter,
-                            _ => kept_diameter.max(depth + 1),
-                        } as i64,
-                        queue: (queue.len() + kept_before) as i64,
-                        duration: elapsed_secs_i64(),
-                        generated: (stats.states_generated + position + 1) as i64,
-                    });
-                    let within = state_passes_constraints(state, &mut constraint_env.borrow_mut());
-                    set_checker_level(depth as i64);
-                    let record =
-                        |within: bool, view_key: Option<Value>, outcome: Option<Checked>| {
-                            recorded.borrow_mut().insert(
-                                position,
-                                Emission {
-                                    transition: transition.clone(),
-                                    within,
-                                    view_key,
-                                    outcome,
-                                },
-                            );
-                        };
-                    let within = match within {
-                        Ok(within) => within,
-                        Err(e) => {
-                            record(
-                                false,
-                                None,
-                                Some(Checked::Failed(SuccessorCheck::Constraint, e)),
-                            );
-                            return Ok(true);
-                        }
-                    };
-                    let mut view_key = None;
-                    if within {
-                        let canonical = symmetry.canonicalize(state).into_owned();
-                        view_key = match view_at_successor(&canonical) {
-                            Ok(key) => key,
-                            Err(e) => {
-                                record(
-                                    within,
-                                    None,
-                                    Some(Checked::Failed(SuccessorCheck::View, e)),
-                                );
-                                return Ok(true);
-                            }
-                        };
-                        let fresh = !states.contains(&canonical, view_key.as_ref())
-                            && match &view_key {
-                                Some(key) => fresh_views.borrow_mut().insert(key.clone()),
-                                None => fresh_states.borrow_mut().insert(canonical),
-                            };
-                        if !fresh {
-                            record(within, view_key, None);
-                            return Ok(false);
-                        }
-                    }
-                    let kept_so_far = fresh_states.borrow().len() + fresh_views.borrow().len();
-                    let checking = EvalCheckerStats {
-                        distinct: (states.len() + kept_so_far) as i64,
-                        level: depth as i64 + 1,
-                        diameter: match kept_so_far {
-                            0 => kept_diameter,
-                            _ => kept_diameter.max(depth + 1),
-                        } as i64,
-                        queue: (queue.len() + kept_so_far - usize::from(within)) as i64,
-                        duration: elapsed_secs_i64(),
-                        generated: (stats.states_generated + position + 1) as i64,
-                    };
-                    update_checker_stats(checking.clone());
-                    let verdict = first_violated_invariant(spec, state, &base_env, &defs);
-                    update_checker_stats(EvalCheckerStats {
-                        queue: (queue.len() + kept_so_far) as i64,
-                        ..checking
-                    });
-                    set_checker_level(depth as i64);
-                    let stops = match &verdict {
-                        Ok(None) => false,
-                        Ok(Some(_)) => !config.continue_on_violation,
-                        Err(_) => true,
-                    };
-                    record(within, view_key, Some(Checked::Invariants(verdict)));
-                    Ok(stops)
+                let checks = GeneratedChecks {
+                    spec,
+                    config,
+                    defs: &defs,
+                    base_env: &base_env,
+                    symmetry: &symmetry,
+                    states: &states,
+                    level: depth + 1,
+                    kept_diameter,
+                    queued: queue.len(),
+                    generated_before: stats.states_generated,
+                    elapsed_secs: &elapsed_secs_i64,
+                    is_within: &is_within,
+                    found: GeneratedStates::default(),
                 };
                 let observe = |transition: &Transition, at: &[usize]| {
                     let answer = within_limits(transition, at)?;
@@ -2374,15 +2387,15 @@ fn check_prepared(
                     if let Some(trace) = &trace {
                         trace.at_successor(true);
                     }
-                    let stops = check_generated(transition);
+                    let stops = checks.check(transition);
                     if let Some(trace) = &trace {
                         trace.at_successor(false);
                     }
-                    if stops? {
+                    if stops {
                         return Ok(Observed::Stop);
                     }
                     if answer == Observed::Drop {
-                        recorded.borrow_mut().remove(&(emitted.get() - 1));
+                        checks.found.forget_last();
                     }
                     Ok(answer)
                 };
@@ -2393,10 +2406,17 @@ fn check_prepared(
                     &primed_vars,
                     &mut reusable_env,
                     &defs,
-                    Some(&observe),
+                    Some(match view_follows_run {
+                        true => Observer::OfEach(&observe),
+                        false => Observer::OfWalker(&observe),
+                    }),
                 );
-                emissions = recorded.into_inner();
-                generated
+                emissions = checks.found.into_emissions();
+                match view_follows_run {
+                    true => generated
+                        .map(|successors| successors_by_answer(&emissions, successors.generated)),
+                    false => generated,
+                }
             }
         };
         let successors = match generated {
@@ -2500,31 +2520,7 @@ fn check_prepared(
             };
             let within_constraints = match &emission {
                 Some(emission) => Ok(emission.within),
-                None => state_passes_constraints(&transition.state, &mut constraint_env)
-                    .map_err(|e| (SuccessorCheck::Constraint, e))
-                    .and_then(|passes| match passes {
-                        true => {
-                            if let Some(trace) = &trace {
-                                trace.at_successor(false);
-                            }
-                            set_checker_level(depth as i64);
-                            let passes = passes_action_constraints(
-                                &config.action_constraints,
-                                &unjudged,
-                                &mut env,
-                                &primed_vars,
-                                &transition.state,
-                                &defs,
-                                &ctx,
-                            )
-                            .map_err(|e| (SuccessorCheck::ActionConstraint, e));
-                            if let Some(trace) = &trace {
-                                trace.at_successor(true);
-                            }
-                            passes
-                        }
-                        false => Ok(false),
-                    }),
+                None => passes_constraints(&transition, &mut constraint_env, &mut env),
             };
             set_checker_level(depth as i64);
             let within_constraints = match within_constraints {
@@ -3053,15 +3049,168 @@ fn expand_action_property(
     }
 }
 
-/// What checking one successor as it was generated found: whether it is within
-/// the `CONSTRAINT`, its `VIEW` value, and either its invariants' verdict, when it
-/// was checked (a new state, or one outside the `CONSTRAINT`), or the error of the
-/// `CONSTRAINT` or `VIEW` that ended generation.
+/// What checking one state as it was generated found: whether it is within the
+/// constraints, its `VIEW` value, and either its invariants' verdict, when it was checked
+/// (a new state, or one outside the constraints), or the error of the constraint or
+/// `VIEW` that ended generation.
 struct Emission {
     transition: Transition,
     within: bool,
     view_key: Option<Value>,
     outcome: Option<Checked>,
+}
+
+/// What checking the states of one step of the search as they were generated found.
+#[derive(Default)]
+struct GeneratedStates {
+    count: Cell<usize>,
+    /// The new states, told apart by their `VIEW` value or, without a `VIEW`, themselves.
+    new_views: RefCell<HashSet<Value>>,
+    new_states: RefCell<HashSet<State>>,
+    /// By the position each was generated at.
+    emissions: RefCell<BTreeMap<usize, Emission>>,
+}
+
+impl GeneratedStates {
+    fn new_count(&self) -> usize {
+        self.new_views.borrow().len() + self.new_states.borrow().len()
+    }
+
+    fn forget_last(&self) {
+        self.emissions.borrow_mut().pop_last();
+    }
+
+    fn into_emissions(self) -> BTreeMap<usize, Emission> {
+        self.emissions.into_inner()
+    }
+}
+
+/// Whether a state is within the constraints, or the error of the one that failed.
+type WithinConstraints = Result<bool, (SuccessorCheck, EvalError)>;
+
+/// Checks each state as it is generated, in TLC's order: the constraints, the `VIEW`,
+/// and the invariants when it is new or outside the constraints.
+struct GeneratedChecks<'a> {
+    spec: &'a Spec,
+    config: &'a CheckerConfig,
+    defs: &'a Definitions,
+    base_env: &'a Env,
+    symmetry: &'a SymmetryConfig,
+    states: &'a FoundStates<'a>,
+    /// The level of the generated states, 1 for the initial ones.
+    level: usize,
+    kept_diameter: usize,
+    queued: usize,
+    generated_before: usize,
+    elapsed_secs: &'a dyn Fn() -> i64,
+    is_within: &'a dyn Fn(&Transition) -> WithinConstraints,
+    found: GeneratedStates,
+}
+
+impl GeneratedChecks<'_> {
+    /// Checks and records `transition`: whether the search ends with it.
+    fn check(&self, transition: &Transition) -> bool {
+        let position = self.found.count.replace(self.found.count.get() + 1);
+        self.set_stats(position, 0);
+        let within = (self.is_within)(transition);
+        let (within, view_key, outcome) = self.judge(&transition.state, within, position);
+        set_checker_level(self.level as i64 - 1);
+        let stops = match &outcome {
+            None | Some(Checked::Invariants(Ok(None))) => false,
+            Some(Checked::Invariants(Ok(Some(_)))) => !self.config.continue_on_violation,
+            Some(Checked::Invariants(Err(_)) | Checked::Failed(..)) => true,
+        };
+        self.found.emissions.borrow_mut().insert(
+            position,
+            Emission {
+                transition: transition.clone(),
+                within,
+                view_key,
+                outcome,
+            },
+        );
+        stops
+    }
+
+    fn judge(
+        &self,
+        state: &State,
+        within: WithinConstraints,
+        position: usize,
+    ) -> (bool, Option<Value>, Option<Checked>) {
+        let within = match within {
+            Ok(within) => within,
+            Err((check, e)) => return (false, None, Some(Checked::Failed(check, e))),
+        };
+        let mut view_key = None;
+        if within {
+            let canonical = self.symmetry.canonicalize(state).into_owned();
+            set_checker_level(self.level as i64);
+            view_key = match self
+                .states
+                .view_value(&canonical, &self.spec.vars, self.defs)
+            {
+                Ok(key) => key,
+                Err(e) => {
+                    let failed = Checked::Failed(SuccessorCheck::View, e);
+                    return (within, None, Some(failed));
+                }
+            };
+            let is_new = !self.states.contains(&canonical, view_key.as_ref())
+                && match &view_key {
+                    Some(key) => self.found.new_views.borrow_mut().insert(key.clone()),
+                    None => self.found.new_states.borrow_mut().insert(canonical),
+                };
+            if !is_new {
+                return (within, view_key, None);
+            }
+        }
+        let unqueued = usize::from(within && self.level > 1);
+        self.set_stats(position, unqueued);
+        let verdict = first_violated_invariant(self.spec, state, self.base_env, self.defs);
+        self.set_stats(position, 0);
+        (within, view_key, Some(Checked::Invariants(verdict)))
+    }
+
+    /// Gives `TLCGet` the statistics at the state generated at `position`, when
+    /// `unqueued` of the new ones are not on the queue yet: TLC queues a successor after
+    /// its invariants, and an initial state before them.
+    fn set_stats(&self, position: usize, unqueued: usize) {
+        let new = self.found.new_count();
+        let generated = self.generated_before + position + 1;
+        if self.level == 1 {
+            set_initial_states(generated);
+        }
+        update_checker_stats(EvalCheckerStats {
+            distinct: (self.states.len() + new) as i64,
+            level: self.level as i64,
+            diameter: match new {
+                0 => self.kept_diameter,
+                _ => self.kept_diameter.max(self.level),
+            } as i64,
+            queue: (self.queued + new - unqueued) as i64,
+            duration: (self.elapsed_secs)(),
+            generated: generated as i64,
+        });
+    }
+}
+
+/// The successors to explore when the `VIEW` or a constraint depends on the run, and so
+/// can answer differently for two equal ones: each once for every answer.
+fn successors_by_answer(emissions: &BTreeMap<usize, Emission>, generated: usize) -> Successors {
+    let mut answers = HashSet::with_capacity(emissions.len());
+    let (first_generated_at, transitions) = emissions
+        .iter()
+        .filter(|(_, emission)| {
+            answers.insert((&emission.transition, emission.within, &emission.view_key))
+        })
+        .map(|(position, emission)| (*position, emission.transition.clone()))
+        .unzip();
+    Successors {
+        transitions,
+        first_generated_at,
+        generated,
+    }
 }
 
 /// A trace: its states and the action of each step.

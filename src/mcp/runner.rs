@@ -10,7 +10,7 @@ use crate::checker::{
     PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
 use crate::config::{
-    apply_config, detected_invariants_warning, leave_out_invariants, override_operators, parse_cfg,
+    apply_config, leave_out_invariants, names_a_definition, override_operators, parse_cfg,
     parse_constant_value,
 };
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
@@ -67,6 +67,23 @@ pub fn prepare(
     user_constants: &BTreeMap<String, String>,
     liveness_engine: LivenessEngine,
 ) -> Result<LoadedSpec, FailedLoad> {
+    prepare_constrained(
+        spec_path,
+        config_path,
+        user_constants,
+        liveness_engine,
+        None,
+    )
+}
+
+/// [`prepare`], with `state_constraint` after the constraints of the cfg.
+fn prepare_constrained(
+    spec_path: &str,
+    config_path: Option<&str>,
+    user_constants: &BTreeMap<String, String>,
+    liveness_engine: LivenessEngine,
+    state_constraint: Option<Expr>,
+) -> Result<LoadedSpec, FailedLoad> {
     crate::intern::clear();
     let path = PathBuf::from(spec_path);
     let contents = fs::read_to_string(&path)
@@ -106,6 +123,7 @@ pub fn prepare(
         config_path,
         user_constants,
         liveness_engine,
+        state_constraint,
     ) {
         Ok(configured) => {
             warnings.extend(configured.warnings.into_iter().map(|message| ParseWarning {
@@ -125,6 +143,8 @@ pub fn prepare(
     }
 }
 
+/// Applies the cfg and the constants. A `state_constraint` that is the name of a
+/// definition is a use of it like that of a cfg `CONSTRAINT`.
 fn configure(
     mut spec: Spec,
     contents: &str,
@@ -132,6 +152,7 @@ fn configure(
     config_path: Option<&str>,
     user_constants: &BTreeMap<String, String>,
     liveness_engine: LivenessEngine,
+    mut state_constraint: Option<Expr>,
 ) -> Result<ConfiguredSpec, StructuredError> {
     let mut warnings = Vec::new();
     let mut domains = Env::new();
@@ -166,10 +187,16 @@ fn configure(
         let cfg_contents = fs::read_to_string(&cfg).map_err(|e| {
             StructuredError::config(format!("failed to read cfg {}: {}", cfg.display(), e))
         })?;
-        let cfg_parsed = parse_cfg(&cfg_contents)
+        let mut cfg_parsed = parse_cfg(&cfg_contents)
             .map_err(|e| StructuredError::config(format!("cfg parse error: {}", e)))?;
         spec = override_operators(&cfg_parsed, spec, contents, Some(path), &cli_constants)
             .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
+        if let Some(Expr::Var(name)) = &state_constraint
+            && names_a_definition(&spec, name)
+        {
+            cfg_parsed.constraints.push(name.clone());
+            state_constraint = None;
+        }
         warnings = apply_config(
             &cfg_parsed,
             &mut spec,
@@ -180,6 +207,12 @@ fn configure(
             false,
         )
         .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
+    } else if let Some(Expr::Var(name)) = &state_constraint {
+        leave_out_invariants(&mut spec, std::slice::from_ref(name));
+    }
+    if let Some(expr) = state_constraint {
+        checker_config.state_constraints.push(expr);
+        checker_config.state_constraint_names.push(None);
     }
 
     for (name, value) in cli_constants {
@@ -344,11 +377,21 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
 }
 
 fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
-    let mut loaded = match prepare(
+    let (state_constraint, unparsed_constraint) = match input
+        .state_constraint
+        .as_deref()
+        .map(parse_expr)
+        .transpose()
+    {
+        Ok(constraint) => (constraint, None),
+        Err(error) => (None, Some(error)),
+    };
+    let mut loaded = match prepare_constrained(
         &input.spec_path,
         input.config_path.as_deref(),
         &input.constants,
         liveness_engine(input.liveness_engine),
+        state_constraint,
     ) {
         Ok(loaded) => loaded,
         Err(failed) => {
@@ -401,34 +444,20 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
         }
     }
 
-    if let Some(constraint_src) = &input.state_constraint {
-        match parse_expr(constraint_src) {
-            Ok(expr) => {
-                if let Expr::Var(name) = &expr
-                    && !loaded.checker_config.cfg_invariants
-                {
-                    leave_out_constraint(&mut loaded, name);
-                }
-                loaded.checker_config.state_constraints.push(expr);
-                loaded.checker_config.state_constraint_names.push(None);
-            }
-            Err(err) => {
-                let constraint_source =
-                    Source::new("<state_constraint>".to_string(), constraint_src.clone());
-                let span = err.span.and_then(|s| {
-                    (!s.is_empty()).then(|| SourceSpan::from_span(s, &constraint_source))
-                });
-                return CheckSpecOutput::new(CheckOutcome::Error {
-                    phase: ErrorPhase::Config,
-                    error: StructuredError::parse(
-                        format!("state_constraint parse error: {}", err.message),
-                        span,
-                    ),
-                    partial_stats: None,
-                })
-                .with_warnings(loaded.warnings);
-            }
-        }
+    if let (Some(source), Some(error)) = (&input.state_constraint, unparsed_constraint) {
+        let source = Source::new("<state_constraint>".to_string(), source.clone());
+        let span = error
+            .span
+            .and_then(|s| (!s.is_empty()).then(|| SourceSpan::from_span(s, &source)));
+        return CheckSpecOutput::new(CheckOutcome::Error {
+            phase: ErrorPhase::Config,
+            error: StructuredError::parse(
+                format!("state_constraint parse error: {}", error.message),
+                span,
+            ),
+            partial_stats: None,
+        })
+        .with_warnings(loaded.warnings);
     }
 
     let advisories = collect_advisories(input);
@@ -457,24 +486,6 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
     CheckSpecOutput::new(outcome)
         .with_advisories(advisories)
         .with_warnings(warnings)
-}
-
-/// Leaves the definition `name`, used as the constraint, out of the invariants detected
-/// by their names and of the warning about them.
-fn leave_out_constraint(loaded: &mut LoadedSpec, name: &Arc<str>) {
-    let outdated = detected_invariants_warning(&loaded.spec);
-    leave_out_invariants(&mut loaded.spec, std::slice::from_ref(name));
-    let current = detected_invariants_warning(&loaded.spec);
-    let warned = loaded.warnings.len();
-    loaded
-        .warnings
-        .retain(|warning| Some(&warning.message) != outdated.as_ref());
-    if loaded.warnings.len() < warned {
-        loaded.warnings.extend(current.map(|message| ParseWarning {
-            message,
-            span: None,
-        }));
-    }
 }
 
 fn collect_advisories(input: &CheckSpecInput) -> Vec<String> {

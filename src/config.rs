@@ -2012,9 +2012,16 @@ pub(crate) fn leave_out_invariants(spec: &mut Spec, used_otherwise: &[Arc<str>])
     spec.invariants = invariants;
 }
 
+/// Whether a cfg directive that takes a definition without parameters can take `name`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn names_a_definition(spec: &Spec, name: &str) -> bool {
+    cfg_definition(&spec.definitions, &spec.theorem_names, name)
+        .is_some_and(|(params, _)| params.is_empty())
+}
+
 /// What a cfg without an `INVARIANT` section is warned of: the invariants detected by
 /// their names.
-pub(crate) fn detected_invariants_warning(spec: &Spec) -> Option<String> {
+fn detected_invariants_warning(spec: &Spec) -> Option<String> {
     let detected: Vec<&str> = spec
         .invariant_names
         .iter()

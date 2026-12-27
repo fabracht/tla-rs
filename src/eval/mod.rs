@@ -72,12 +72,13 @@ pub use self::global_state::{
 pub use self::global_state::{
     ProfilingStats, get_profiling_stats, report_profiling_stats, reset_profiling_stats,
 };
+pub(crate) use self::init::observed_initial_states;
 pub use self::init::{InitialStates, generate_initial_states, init_states};
 pub use self::state::{
     generate_next_states, is_action_enabled, make_primed_names, next_states,
     next_states_with_guards, state_to_env,
 };
-pub(crate) use self::walk::Observed;
+pub(crate) use self::walk::{Observed, Observer};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;

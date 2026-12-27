@@ -126,3 +126,34 @@ fn the_mcp_server_reads_the_directives_alike() {
         CheckOutcome::InvariantViolation { .. }
     ));
 }
+
+/// The warning about the invariants detected by their names leaves the `state_constraint`
+/// out also when a `PROPERTY` adds an invariant of its own, and is absent when none is left.
+#[test]
+fn the_warning_leaves_the_mcp_constraint_out() {
+    let search = "INIT Init\nNEXT Next\nPROPERTY Bounded";
+    let bounded = "Bounded == [](x < 8)";
+    let alone = write_spec("mcp_alone", &format!("{LOW}\n{bounded}"), search);
+    let beside = format!("{LOW}\nInvAny == x < 9\n{bounded}");
+    let beside = write_spec("mcp_beside", &beside, search);
+    for (path, detected) in [(&alone, None), (&beside, Some("InvAny checked as"))] {
+        let output = check_spec(path, Some("InvLow"));
+        assert!(
+            matches!(output.outcome, CheckOutcome::Ok { .. }),
+            "{:?}",
+            output.outcome
+        );
+        let about_names: Vec<&str> = output
+            .warnings
+            .iter()
+            .map(|warning| warning.message.as_str())
+            .filter(|message| message.contains("naming convention"))
+            .collect();
+        assert_eq!(about_names.len(), usize::from(detected.is_some()));
+        assert!(
+            about_names
+                .iter()
+                .all(|message| { detected.is_some_and(|detected| message.starts_with(detected)) })
+        );
+    }
+}

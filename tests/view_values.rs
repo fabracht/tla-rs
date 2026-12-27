@@ -51,6 +51,33 @@ Early == TLCGet(\"level\") < 3
 ====
 ";
 
+const COPIES: &str = "---- MODULE Copies ----
+EXTENDS Integers, TLC
+VARIABLE x
+Init == x = 0 /\\ TLCSet(1, 0) /\\ TLCSet(2, 0)
+InitTwice == \\E n \\in 1..2 : TLCSet(1, n) /\\ x = 0
+Up == x < 2 /\\ x' = x + 1
+Twice == \\/ x = 0 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = 1
+         \\/ x = 1 /\\ TLCSet(2, TLCGet(2) + 1) /\\ x' = 1 + TLCGet(2)
+Repeated == \\/ x = 0 /\\ x' \\in {1}
+            \\/ x = 0 /\\ x' \\in {2}
+            \\/ x = 0 /\\ x' \\in {1}
+            \\/ x > 0 /\\ x' = 0
+Steps == x < 4 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = x + n
+ByRegister == <<x, TLCGet(1)>>
+ByCount == <<x, TLCGet(\"distinct\")>>
+RegisterAlone == TLCGet(1)
+Itself == x
+FourLevels == TLCGet(\"level\") < 5
+SecondCopy == x = 0 \\/ TLCGet(1) = 2
+Grows == x' >= x
+Small == x < 3
+BelowTwo == x < 2
+TwoOrSecond == x \\in {0, 2} \\/ TLCGet(1) = 2
+FewStates == TLCGet(\"distinct\") < 11
+====
+";
+
 struct Outcome {
     exit_code: Option<i32>,
     stdout: String,
@@ -189,4 +216,78 @@ fn a_representative_state_is_explored_for_each_of_its_view_values() {
     assert_outcome("symmetric", CHOICE, &symmetric, HOLDS, (8, 3));
     let late = format!("{symmetric}INVARIANT Early\n");
     assert_outcome("symmetric_late", CHOICE, &late, INVARIANT_VIOLATED, (5, 3));
+}
+
+/// A successor or an initial state generated twice is taken twice when the register or the
+/// statistics its `VIEW` or `CONSTRAINT` reads changed in between.
+#[test]
+fn equal_states_of_one_step_are_told_apart() {
+    for (name, cfg, exit_code, counts) in [
+        (
+            "initial",
+            "INIT InitTwice\nNEXT Up\nVIEW ByRegister",
+            HOLDS,
+            (5, 4),
+        ),
+        (
+            "registers",
+            "INIT Init\nNEXT Twice\nVIEW ByRegister",
+            HOLDS,
+            (5, 5),
+        ),
+        (
+            "registers_small",
+            "INIT Init\nNEXT Twice\nVIEW ByRegister\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (5, 5),
+        ),
+        (
+            "count",
+            "INIT Init\nNEXT Repeated\nVIEW ByCount\nCONSTRAINT FourLevels",
+            HOLDS,
+            (25, 16),
+        ),
+        (
+            "count_few",
+            "INIT Init\nNEXT Repeated\nVIEW ByCount\nCONSTRAINT FourLevels\nINVARIANT FewStates",
+            INVARIANT_VIOLATED,
+            (11, 11),
+        ),
+        (
+            "second_copy",
+            "INIT Init\nNEXT Twice\nVIEW Itself\nCONSTRAINT SecondCopy",
+            HOLDS,
+            (4, 3),
+        ),
+    ] {
+        let cfg = format!("{cfg}\nCHECK_DEADLOCK FALSE\n");
+        assert_outcome(name, COPIES, &cfg, exit_code, counts);
+    }
+}
+
+/// The `VIEW` and the invariants are evaluated for each successor as it is generated also
+/// with an `ACTION_CONSTRAINT`, so one that always holds changes nothing.
+#[test]
+fn an_action_constraint_that_holds_changes_nothing() {
+    for (name, view, exit_code, counts) in [
+        ("register", "VIEW ByRegister", HOLDS, (13, 9)),
+        (
+            "register_alone",
+            "VIEW RegisterAlone\nINVARIANT BelowTwo",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "without_view",
+            "INVARIANT TwoOrSecond",
+            INVARIANT_VIOLATED,
+            (2, 2),
+        ),
+    ] {
+        for constraint in ["", "ACTION_CONSTRAINT Grows"] {
+            let cfg =
+                format!("INIT Init\nNEXT Steps\n{view}\n{constraint}\nCHECK_DEADLOCK FALSE\n");
+            assert_outcome(name, COPIES, &cfg, exit_code, counts);
+        }
+    }
 }
