@@ -384,7 +384,7 @@ fn parse_module_source(
     parsed
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ModuleError {
     NotFound(Arc<str>),
     ParseError(String),
@@ -429,6 +429,9 @@ pub struct ModuleRegistry {
     modules: BTreeMap<Arc<str>, Spec>,
     /// The modules being read, each for the one before it.
     loading: Vec<Arc<str>>,
+    /// The first circle of modules found. No other module is read after it, because each path
+    /// through the circle would read them again.
+    circle: Option<ModuleError>,
     /// The modules being given the infix symbols they import.
     reparsing: Vec<Arc<str>>,
     search_paths: Vec<PathBuf>,
@@ -471,6 +474,7 @@ impl ModuleRegistry {
         Self {
             modules: BTreeMap::new(),
             loading: Vec::new(),
+            circle: None,
             reparsing: Vec::new(),
             search_paths: Vec::new(),
             overrides,
@@ -535,14 +539,73 @@ impl ModuleRegistry {
         if self.modules.contains_key(&name) {
             return self.modules.get(&name).ok_or(ModuleError::NotFound(name));
         }
-        if self.loading.contains(&name) {
-            return Err(ModuleError::cycle(&self.loading, &name));
+        if self.circle.is_none() && self.loading.contains(&name) {
+            self.circle = Some(match self.file_cycle(&name, base_path) {
+                Some(cycle) => ModuleError::CyclicDependency(cycle),
+                None => ModuleError::cycle(&self.loading, &name),
+            });
+        }
+        if let Some(circle) = &self.circle {
+            return Err(circle.clone());
         }
         self.loading.push(name.clone());
         let read = self.read_module(&name, base_path);
         self.loading.pop();
         self.modules.insert(name.clone(), read?);
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
+    }
+
+    /// The shortest cycle of files importing each other, also in their nested modules, from the
+    /// one that holds the module `name` back to it.
+    fn file_cycle(&self, name: &str, base_path: &Path) -> Option<Vec<Arc<str>>> {
+        let start: Arc<str> = name.split('!').next()?.into();
+        let mut importer: BTreeMap<Arc<str>, Arc<str>> = BTreeMap::new();
+        let mut pending = std::collections::VecDeque::from([start.clone()]);
+        while let Some(current) = pending.pop_front() {
+            for imported in self.files_imported(&current, base_path) {
+                if imported == start {
+                    let mut cycle = vec![start.clone(), current.clone()];
+                    while let Some(previous) = cycle.last().and_then(|last| importer.get(last)) {
+                        cycle.push(previous.clone());
+                    }
+                    cycle.reverse();
+                    return Some(cycle);
+                }
+                if !importer.contains_key(&imported) {
+                    importer.insert(imported.clone(), current.clone());
+                    pending.push_back(imported);
+                }
+            }
+        }
+        None
+    }
+
+    /// The modules that the file of the module `name` and those nested in it import and that
+    /// are not nested in it.
+    fn files_imported(&self, name: &Arc<str>, base_path: &Path) -> BTreeSet<Arc<str>> {
+        let content = self
+            .find_module(name, base_path)
+            .ok()
+            .and_then(|path| self.module_source(&path).ok());
+        let parsed = content.and_then(|content| {
+            let symbols = BTreeSet::new();
+            let parsed =
+                parse_module_source(&content, &self.overrides, &symbols, &self.selections).ok()?;
+            nested_module(parsed, name)
+        });
+        let Some((module, _)) = parsed else {
+            return BTreeSet::new();
+        };
+        let mut imported = BTreeSet::new();
+        let mut nested: BTreeSet<Arc<str>> = BTreeSet::new();
+        let mut pending = vec![&module];
+        while let Some(module) = pending.pop() {
+            imported.extend(used_modules(&module.extends, &module.instances));
+            nested.extend(module.nested_modules.keys().cloned());
+            pending.extend(module.nested_modules.values().map(Arc::as_ref));
+        }
+        imported.retain(|name| !nested.contains(name) && !crate::stdlib::is_stdlib_module(name));
+        imported
     }
 
     /// The module `name` parsed from its file, naming the nested modules it sees by their paths.
