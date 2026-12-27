@@ -1250,6 +1250,13 @@ pub fn prepare_spec(
                 set_parameterized_instances(param_instances);
                 crate::eval::set_resolved_instance_vars(instance_vars);
                 crate::scopes::load_renamed_instances(spec, &defs);
+                let written = defs.values().map(|(_, body)| body.as_ref());
+                let invariants = spec.init.iter().chain(&spec.next).chain(&spec.invariants);
+                if let Some(message) =
+                    crate::eval::rejected_argument_of_run(written.chain(invariants))
+                {
+                    return Err(PrepareSpecError::ModuleParse(message));
+                }
             }
             Err(e) => {
                 if !quiet {

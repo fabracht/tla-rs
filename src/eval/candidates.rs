@@ -597,7 +597,7 @@ fn collect_in_call<T: CandidateTarget>(
     expanding: &mut Vec<Arc<str>>,
     reached: bool,
 ) -> Result<()> {
-    if super::ast_utils::instance_call_passes_operator(args, env, caller_defs)?
+    if super::ast_utils::instance_call_passes_operator(args, env, caller_defs)
         || passes_primed_variable(args, caller_defs, target)
         || super::ast_utils::operator_primes_parameter(params, body, defs)
     {
@@ -881,7 +881,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
                     if let Some((params, body, merged_defs)) = called
                         && (contains_prime_ref(&body, defs)
                             || passes_primed_variable(args, defs, target)
-                            || super::ast_utils::instance_call_passes_operator(args, env, defs)?)
+                            || super::ast_utils::instance_call_passes_operator(args, env, defs))
                     {
                         collect_in_call(
                             InstanceCall {

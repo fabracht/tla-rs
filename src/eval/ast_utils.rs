@@ -659,44 +659,64 @@ pub(crate) fn operator_read_by_instance(
 /// the callee applies and which is put in place of its parameter: a `LAMBDA`, the
 /// name of an operator with parameters that no value in `env` shadows, or an
 /// instance's operator with parameters (`I!Inc`, `I!J!Inc`). An instance's
-/// operator without parameters (`K!Big`) is a value, evaluated once. An argument
-/// [`rejected_operator_argument`] rejects is an error.
+/// operator without parameters (`K!Big`) is a value, evaluated once.
 pub(crate) fn instance_call_passes_operator(
     args: &[Expr],
     env: &crate::ast::Env,
     defs: &Definitions,
-) -> super::error::Result<bool> {
-    if let Some(error) = rejected_operator_argument(args) {
-        return Err(error);
-    }
-    Ok(args.iter().any(|arg| match arg {
+) -> bool {
+    args.iter().any(|arg| match arg {
         Expr::QualifiedCall(instance, op, instance_args) if instance_args.is_empty() => {
             instance_operator_takes_parameters(instance, op)
         }
         other => is_operator_reference(other, env, defs),
-    }))
+    })
 }
 
-/// The error for an argument that is an operator with parameters of a
-/// parameterized instance (`P(3)!Inc`, `P(3)!J!Inc`): SANY rejects it, as the
-/// instance an operator argument is selected from takes no arguments.
-pub(crate) fn rejected_operator_argument(args: &[Expr]) -> Option<super::error::EvalError> {
-    args.iter().find_map(|arg| match arg {
-        Expr::QualifiedCall(instance, op, instance_args) if instance_args.is_empty() => {
-            match instance.as_ref() {
-                Expr::FnCall(name, _) if instance_operator_takes_parameters(instance, op) => {
-                    let alias = crate::ast::instance_display(name);
-                    Some(super::error::EvalError::domain_error(format!(
-                        "the operator {alias}(...)!{op} of a parameterized instance cannot be \
-                         passed as an operator argument: SANY allows no arguments on `{alias}` \
-                         here"
-                    )))
+/// The error for a call in `text`, as written in a module, with an argument that is an operator
+/// with parameters of a parameterized instance (`P(3)!Inc`, `P(3)!J!Inc`): SANY rejects it, as
+/// the instance an operator argument is selected from takes no arguments. The evaluator makes
+/// such arguments itself in the definitions of a parameterized instance.
+fn rejected_operator_argument(text: &Expr) -> Option<String> {
+    let found = RefCell::new(None);
+    visit_subexpressions(text, &|part| {
+        let Expr::QualifiedCall(_, _, args) = part else {
+            return false;
+        };
+        let rejected = args.iter().find_map(|arg| match arg {
+            Expr::QualifiedCall(instance, op, given) if given.is_empty() => {
+                match instance.as_ref() {
+                    Expr::FnCall(name, _) if instance_operator_takes_parameters(instance, op) => {
+                        Some((crate::ast::instance_display(name), op))
+                    }
+                    _ => None,
                 }
-                _ => None,
             }
-        }
-        _ => None,
-    })
+            _ => None,
+        });
+        *found.borrow_mut() = rejected.map(|(alias, op)| {
+            format!(
+                "the operator {alias}(...)!{op} of a parameterized instance cannot be passed as \
+                 an operator argument: SANY allows no arguments on `{alias}` here"
+            )
+        });
+        found.borrow().is_some()
+    });
+    found.into_inner()
+}
+
+/// [`rejected_operator_argument`] for `texts` and the definitions of the instances of the run.
+pub(crate) fn rejected_argument_of_run<'a>(
+    texts: impl IntoIterator<Item = &'a Expr>,
+) -> Option<String> {
+    texts
+        .into_iter()
+        .find_map(rejected_operator_argument)
+        .or_else(|| {
+            super::global_state::definitions_of_instances()
+                .iter()
+                .find_map(|body| rejected_operator_argument(body))
+        })
 }
 
 /// Whether the operator `op` of the instance `I` or `P(args)` takes parameters.
@@ -1299,30 +1319,25 @@ impl<'a> PrimeSearch<'a> {
         }
     }
 
-    /// Whether a definition of an instance that a `LET` declares, `alias`, primes one of the
-    /// `names` around it, which its `WITH` expressions can read.
+    /// Whether an instance that a `LET` declares, `alias`, reads one of the `names` around it
+    /// and primes something, or can through an operator it is given. What it primes is not
+    /// looked at, so this can be true where none of the `names` is primed.
     fn let_instance_primes(&self, alias: &Arc<str>, names: &[Arc<str>]) -> bool {
         instances_of(alias)
             .iter()
             .filter(|alias| crate::ast::is_let_instance_alias(alias))
-            .any(|alias| self.instance_primes(alias, names))
+            .any(|alias| {
+                names.iter().any(|name| instance_reads(alias, name)) && self.can_prime(alias)
+            })
     }
 
-    fn instance_primes(&self, alias: &Arc<str>, names: &[Arc<str>]) -> bool {
+    fn can_prime(&self, alias: &Arc<str>) -> bool {
         let (definitions, substitutions) = definitions_of_instance(alias);
-        let read = substitutions
+        definitions
             .iter()
-            .filter(|(_, with)| names.iter().any(|name| mentions(with, name)))
-            .map(|(target, _)| target);
-        let names: Vec<Arc<str>> = names.iter().chain(read).cloned().collect();
-        definitions.into_iter().any(|(params, body)| {
-            let owner = place(&body);
-            self.held.borrow_mut().push(body.clone());
-            names
-                .iter()
-                .filter(|name| !params.contains(name))
-                .any(|name| self.follow(&body, name, owner))
-        })
+            .map(|(_, body)| body.as_ref())
+            .chain(substitutions.iter().map(|(_, with)| with))
+            .any(|text| names_priming_form(text, self.defs))
     }
 
     /// Lets the constant operators of an instance with parameters stand for what its `WITH`
@@ -1494,34 +1509,29 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
 }
 
 /// The operators that `I!Op` or `P(args)!Op` can call, with `instance` for `I` or `P(args)`:
-/// that of [`instance_operator`], or, in a definition of an instance with parameters, which
-/// names the instances of its module as they are written there, those of the instances with
-/// that name.
+/// that of [`instance_operator`], and those of the instances that a definition of an instance
+/// with parameters can mean, which names the instances of its module as they are written there.
 fn instance_operators(instance: &Expr, op: &Arc<str>) -> Vec<Definition> {
-    if let Some((_, operator)) = instance_operator(instance, op) {
-        return vec![operator];
-    }
     let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
         return Vec::new();
     };
-    super::global_state::instances_named(alias)
-        .iter()
+    let named = super::global_state::instances_named(alias);
+    std::iter::once(instance)
+        .chain(&named)
         .filter_map(|instance| Some(instance_operator(instance, op)?.1))
         .collect()
 }
 
 /// The instances of the run that `alias` can name, as [`instance_operators`] takes it.
 fn instances_of(alias: &Arc<str>) -> Vec<Arc<str>> {
-    if super::global_state::is_instance_of_run(alias) {
-        return vec![alias.clone()];
-    }
-    super::global_state::instances_named(alias)
+    let of_run = super::global_state::is_instance_of_run(alias).then(|| alias.clone());
+    let named = super::global_state::instances_named(alias)
         .into_iter()
         .filter_map(|instance| match instance {
             Expr::Var(alias) | Expr::FnCall(alias, _) => Some(alias),
             _ => None,
-        })
-        .collect()
+        });
+    of_run.into_iter().chain(named).collect()
 }
 
 /// The definitions of the instance `alias` of the run, and the substitutions still to be made
@@ -1558,10 +1568,10 @@ pub(crate) fn instance_reads(alias: &Arc<str>, name: &Arc<str>) -> bool {
 fn used_instance_reads(expr: &Expr, name: &Arc<str>, seen: &RefCell<BTreeSet<Arc<str>>>) -> bool {
     visit_subexpressions(expr, &|part| match part {
         Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
-            Expr::Var(alias) | Expr::FnCall(alias, _) => {
-                crate::ast::is_let_instance_alias(alias)
-                    && instance_reads_unless_seen(alias, name, seen)
-            }
+            Expr::Var(alias) | Expr::FnCall(alias, _) => instances_of(alias)
+                .iter()
+                .filter(|alias| crate::ast::is_let_instance_alias(alias))
+                .any(|alias| instance_reads_unless_seen(alias, name, seen)),
             _ => false,
         },
         _ => false,
@@ -1584,26 +1594,23 @@ fn instance_reads_unless_seen(
     name: &Arc<str>,
     seen: &RefCell<BTreeSet<Arc<str>>>,
 ) -> bool {
-    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
-    if !seen.borrow_mut().insert(alias.clone()) {
+    let is_parameter = super::global_state::PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        instances
+            .get(alias)
+            .is_some_and(|instance| instance.params.contains(name))
+    });
+    if is_parameter || !seen.borrow_mut().insert(alias.clone()) {
         return false;
     }
     let reads = |text: &Expr| {
         mentions(text, name) || primes_name(text, name) || used_instance_reads(text, name, seen)
     };
-    let defines_read = |definitions: &Definitions| {
-        definitions
-            .values()
-            .any(|(params, body)| !params.contains(name) && reads(body))
-    };
-    RESOLVED_INSTANCES.with(|instances| instances.borrow().get(alias).is_some_and(defines_read))
-        || PARAMETERIZED_INSTANCES.with(|instances| {
-            instances.borrow().get(alias).is_some_and(|instance| {
-                !instance.params.contains(name)
-                    && (defines_read(&instance.module_defs)
-                        || instance.substitutions.iter().any(|(_, with)| reads(with)))
-            })
-        })
+    let (definitions, substitutions) = definitions_of_instance(alias);
+    definitions
+        .iter()
+        .any(|(params, body)| !params.contains(name) && reads(body))
+        || substitutions.iter().any(|(_, with)| reads(with))
 }
 
 /// Whether `expr` can take different values in different states: it refers to a

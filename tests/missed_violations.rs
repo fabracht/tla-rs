@@ -397,8 +397,9 @@ fn an_operator_primes_through_the_instances_of_its_module() {
 /// An instance that is used through another one keeps what its `WITH` gives and what it primes:
 /// an operator reference in a `WITH`, a parameterized instance whose module declares one, a
 /// `LET` instance inside an operator of an instance, an operator passed to it as a `LAMBDA`,
-/// and a `LET` name of its module that is only primed. Each step has the successors TLC finds,
-/// on both engines.
+/// a `LET` name of its module that is only primed, an operator in a `WITH` that primes a name
+/// around the instance, and an instance of the root with the same name. Each step has the
+/// successors TLC finds, on both engines.
 #[test]
 fn a_nested_instance_keeps_its_with_and_its_primes() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested_instance_primes");
@@ -427,8 +428,16 @@ fn a_nested_instance_keeps_its_with_and_its_primes() {
             "Passes",
             "Give(H(_), x) == LET M == INSTANCE Takes WITH F <- H IN M!Do(x)\n\
              Keep(x) == Give(LAMBDA q : UNCHANGED q, x)\n\
-             Two(x) == Give(LAMBDA q : q' = 2, x)",
+             Two(x) == Give(LAMBDA q : q' = 2, x)\n\
+             Given(x) == LET M == INSTANCE Takes WITH F <- LAMBDA q : x' = q IN M!Do(2)",
         ),
+        ("Sets", "EXTENDS Naturals\nVARIABLE w\nSet(e) == w' = e"),
+        (
+            "SetsInside",
+            "EXTENDS Naturals\nVARIABLE z\nS == INSTANCE Sets WITH w <- z\n\
+             P(n) == INSTANCE Takes WITH F <- S!Set\nGo == P(1)!Do(2)",
+        ),
+        ("Other", "EXTENDS Naturals\nStep(x) == x < 5"),
         (
             "Checks",
             "EXTENDS Naturals\nLow(e) == e < 3\nJ == INSTANCE Takes WITH F <- Low\n\
@@ -450,6 +459,12 @@ fn a_nested_instance_keeps_its_with_and_its_primes() {
         ("LetInOperatorOfAnother", "O!U(a)", 12),
         ("OperatorOfParameterized", "BothOf(a)", 12),
         ("LambdaInLet", "TwoOf(a)", 12),
+        ("OperatorThatPrimes", "GivenOf(a)", 12),
+        ("OperatorThatPrimesInside", "InsideOf(a)", 12),
+        ("LambdaThatPrimes", "LET y == a IN Q(1)!Given(y)", 12),
+        ("LambdaThatPrimesInLet", "GivenInLet(a)", 12),
+        ("SameNameAsARootInstance", "Clash(a)", 12),
+        ("SameNameWithArguments", "ClashWith(a)", 12),
         ("LambdaAtTop", "LET y == a IN Q(1)!Two(y)", 12),
         ("UnchangedLambda", "KeepOf(a)", 0),
         ("PrimedByOperator", "ToOf(a)", 12),
@@ -467,6 +482,13 @@ fn a_nested_instance_keeps_its_with_and_its_primes() {
              TwoOf(x) == LET M(n) == INSTANCE Passes IN M(1)!Two(x)\n\
              KeepOf(x) == LET M(n) == INSTANCE Passes IN M(1)!Keep(x)\n\
              BothOf(x) == LET M(n) == INSTANCE Checks IN M(1)!Both(x)\n\
+             J == INSTANCE Other\n\
+             Clash(x) == LET M(n) == INSTANCE Maps WITH z <- x IN M(1)!Go\n\
+             R(t) == INSTANCE Maps WITH z <- t\nClashWith(x) == R(x)!Go\n\
+             GivenOf(x) == LET S == INSTANCE Sets WITH w <- x IN\n\
+             \x20 LET P(n) == INSTANCE Takes WITH F <- S!Set IN P(1)!Do(2)\n\
+             InsideOf(x) == LET M == INSTANCE SetsInside WITH z <- x IN M!Go\n\
+             GivenInLet(x) == LET M(n) == INSTANCE Passes IN M(1)!Given(x)\n\
              ToOf(x) == LET M == INSTANCE Primed WITH z <- x IN M!Go(x + 2)\n\
              Init == a = 0\nNext == a' \\in 0..2 /\\ {action}\nSmall == a < 2\n====\n"
         );
@@ -489,5 +511,52 @@ fn a_nested_instance_keeps_its_with_and_its_primes() {
                 "{name} {engine}: {printed}"
             );
         }
+    }
+}
+
+/// An operator of an instance is an operator argument also in a module that is instanced with
+/// a parameter, where it is written without arguments (#770): `J!Ap(J!F, 1)` in `Mid`, one of a
+/// `LET` instance, and one that assigns a variable. The values and successors are TLC's.
+#[test]
+fn an_instance_operator_is_an_argument_in_a_module_instanced_with_a_parameter() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("parameterized_arguments");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        (
+            "Leaf",
+            "CONSTANT k\nF(e) == e + k\nAp(G(_), e) == G(e)\nTo(e) == e' = k",
+        ),
+        (
+            "Mid",
+            "CONSTANT c\nJ == INSTANCE Leaf WITH k <- c\nV == J!Ap(J!F, 1)\n\
+             W(p) == LET Q == INSTANCE Leaf WITH k <- p IN Q!Ap(Q!F, 1)\n\
+             Go(e) == LET h(q) == J!Ap(J!To, q) IN h(e)",
+        ),
+        (
+            "Root",
+            "VARIABLE a\nP(n) == INSTANCE Mid WITH c <- n\nInit == a = P(1)!V\n\
+             Next == IF a = 2 THEN P(P(1)!W(5))!Go(a) ELSE UNCHANGED a\nSmall == a < 6",
+        ),
+    ] {
+        std::fs::write(
+            dir.join(format!("{module}.tla")),
+            format!("---- MODULE {module} ----\nEXTENDS Naturals\n{text}\n====\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("Root.cfg"),
+        "INIT Init\nNEXT Next\nINVARIANT Small\n",
+    )
+    .unwrap();
+    for engine in ["walker", "inference"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .env("TLA_ENGINE", engine)
+            .arg(dir.join("Root.tla"))
+            .output()
+            .expect("tla runs");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(12), "{engine}: {printed}");
+        assert!(printed.contains("a = 6"), "{engine}: {printed}");
     }
 }

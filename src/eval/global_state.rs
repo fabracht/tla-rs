@@ -75,6 +75,9 @@ thread_local! {
     pub(super) static CHECKER_STATS: RefCell<CheckerStats> = const { RefCell::new(CheckerStats::new()) };
     pub(super) static RESOLVED_INSTANCES: RefCell<ResolvedInstances> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static PARAMETERIZED_INSTANCES: RefCell<ParameterizedInstances> = const { RefCell::new(BTreeMap::new()) };
+    /// [`written_instance_names`] of `PARAMETERIZED_INSTANCES`, until these change.
+    static WRITTEN_INSTANCE_NAMES: RefCell<Option<BTreeMap<Arc<str>, Vec<Expr>>>> =
+        const { RefCell::new(None) };
     /// The declared variables of each non-parameterized `INSTANCE` alias's
     /// abstract module — needed by refinement checking to detect a stutter over
     /// *all* abstract variables, including those left to the implicit same-name
@@ -588,6 +591,7 @@ fn add_copy(
         PARAMETERIZED_INSTANCES.with(|instances| {
             instances.borrow_mut().insert(copy.clone(), instance);
         });
+        WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
     }
 }
 
@@ -595,23 +599,45 @@ fn add_copy(
 /// module are renamed there when the instance is given its arguments.
 pub(super) fn instances_named(alias: &Arc<str>) -> Vec<Expr> {
     let written = crate::substitution::instance_without_renames(alias);
-    let reference = |with: &Expr| match with {
-        Expr::Lambda(_, reference) => (**reference).clone(),
-        other => other.clone(),
-    };
-    let named: Vec<Expr> = PARAMETERIZED_INSTANCES.with(|instances| {
-        let instances = instances.borrow();
-        instances
-            .values()
-            .flat_map(|instance| &instance.substitutions)
-            .filter(|(target, _)| **target == *written)
-            .map(|(_, with)| reference(with))
-            .collect()
+    let named = WRITTEN_INSTANCE_NAMES.with(|names| {
+        names
+            .borrow_mut()
+            .get_or_insert_with(written_instance_names)
+            .get(written)
+            .cloned()
     });
     named
         .into_iter()
+        .flatten()
         .map(|instance| crate::substitution::with_renames_of(alias, instance))
         .collect()
+}
+
+/// What each `WITH` target of the instances with parameters stands for, where that is an
+/// instance.
+fn written_instance_names() -> BTreeMap<Arc<str>, Vec<Expr>> {
+    let instance = |with: &Expr| match with {
+        Expr::Lambda(_, reference) => (**reference).clone(),
+        other => other.clone(),
+    };
+    PARAMETERIZED_INSTANCES.with(|instances| {
+        instances
+            .borrow()
+            .values()
+            .flat_map(|parameterized| &parameterized.substitutions)
+            .map(|(target, with)| (target, instance(with)))
+            .filter(|(_, with)| match with {
+                Expr::Var(alias) | Expr::FnCall(alias, _) => is_instance_of_run(alias),
+                _ => false,
+            })
+            .fold(BTreeMap::new(), |mut names, (target, with)| {
+                names
+                    .entry(target.clone())
+                    .or_insert_with(Vec::new)
+                    .push(with);
+                names
+            })
+    })
 }
 
 /// The definitions of the parameterized instance `alias` of the run for the arguments
@@ -648,12 +674,14 @@ pub fn clear_resolved_instances() {
     super::operator_calls::forget_calls();
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
+    WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
 }
 
 pub fn set_parameterized_instances(instances: ParameterizedInstances) {
     super::operator_calls::forget_calls();
     PARAMETERIZED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
+    WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
 }
 
 /// The instances of the run: those without parameters resolved, and the others as
