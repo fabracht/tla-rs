@@ -223,6 +223,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 num.push(chars[i]);
                 i += 1;
             }
+            if chars.get(i).is_some_and(|next| is_word_character(*next)) {
+                return Err(format!("expected a number, got -{num}{}", chars[i]));
+            }
             let n: i64 = num
                 .parse()
                 .map_err(|_| format!("invalid integer: -{}", num))?;
@@ -231,21 +234,25 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         }
 
         if chars[i].is_ascii_digit() {
-            let mut num = String::new();
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                num.push(chars[i]);
+            let mut word = String::new();
+            while i < chars.len() && is_word_character(chars[i]) {
+                word.push(chars[i]);
                 i += 1;
             }
-            let n: i64 = num
+            if word.contains(|character: char| !character.is_ascii_digit()) {
+                tokens.push(Token::Ident(name_with_a_letter(word)?));
+                continue;
+            }
+            let n: i64 = word
                 .parse()
-                .map_err(|_| format!("invalid integer: {}", num))?;
+                .map_err(|_| format!("invalid integer: {word}"))?;
             tokens.push(Token::Int(n));
             continue;
         }
 
         if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
             let mut word = String::new();
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            while i < chars.len() && is_word_character(chars[i]) {
                 word.push(chars[i]);
                 i += 1;
             }
@@ -269,13 +276,16 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     | "ACTION_CONSTRAINTS"
                     | "VIEW"
                     | "ALIAS"
+                    | "_PERIODIC"
+                    | "_RL_REWARD"
+                    | "_POSSIBLE"
                     | "POSTCONDITION"
                     | "POSTCONDITIONS"
             );
             if is_keyword {
                 tokens.push(Token::Keyword(word));
             } else {
-                tokens.push(Token::Ident(word));
+                tokens.push(Token::Ident(name_with_a_letter(word)?));
             }
             continue;
         }
@@ -284,6 +294,18 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     }
 
     Ok(tokens)
+}
+
+/// `word` as a name, which has a letter: without this, `10_000` would be a model value.
+fn name_with_a_letter(word: String) -> Result<String, String> {
+    match word.contains(|character: char| character.is_ascii_alphabetic()) {
+        true => Ok(word),
+        false => Err(format!("expected a name or a number, got '{word}'")),
+    }
+}
+
+fn is_word_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
 }
 
 fn is_keyword(tok: &Token) -> bool {
@@ -468,7 +490,7 @@ fn parse_constant_primary(tokens: &[Token], pos: &mut usize) -> Result<Value, St
             }
             Ok(Value::record(fields))
         }
-        Token::Ident(s) => {
+        Token::Ident(s) | Token::Keyword(s) => {
             let val = Value::Model(Arc::from(s.as_str()));
             *pos += 1;
             Ok(val)
@@ -588,7 +610,7 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                                 None => cfg.substitutions.push((name, target)),
                             }
                         } else {
-                            cfg.constants.push((name.clone(), Value::Str(name)));
+                            return Err(format!("expected '=' or '<-' after '{name}'"));
                         }
                     }
                 }
@@ -623,7 +645,10 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                         cfg.postconditions.push(Arc::from(name.as_str()));
                     }
                 }
-                "ALIAS" => {
+                directive @ ("_POSSIBLE" | "_PERIODIC") => {
+                    return Err(format!("the directive {directive} is not supported"));
+                }
+                "ALIAS" | "_RL_REWARD" => {
                     let directive = kw.clone();
                     pos += 1;
                     let name = expect_ident(&tokens, &mut pos)?;
@@ -2086,7 +2111,13 @@ fn apply_parsed_config(
                         "the view function {view_name} cannot be a constant"
                     ));
                 }
+                if is_written_value(expr) {
+                    warnings.push(format!(
+                        "the view function {view_name} is a constant, so the search ends after one state"
+                    ));
+                }
                 checker_config.view = Some((**expr).clone());
+                checker_config.view_name = Some(view_name.clone());
             }
             Some(_) => {
                 return Err(format!(
@@ -3063,14 +3094,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_constant_no_assignment() {
-        let input = "CONSTANT\nX";
-        let cfg = parse_cfg(input).unwrap();
-        assert_eq!(cfg.constants[0].0.as_ref(), "X");
-        assert_eq!(cfg.constants[0].1, Value::Str("X".into()));
-    }
-
-    #[test]
     fn parse_invariants() {
         let input = "INVARIANT TypeOK\nInvSafety";
         let cfg = parse_cfg(input).unwrap();
@@ -3096,8 +3119,10 @@ mod tests {
 
     #[test]
     fn parse_view_ends_the_preceding_list() {
-        let cfg =
-            parse_cfg("INVARIANT Small\nVIEW Project\nALIAS Show\nPOSTCONDITION Done").unwrap();
+        let cfg = parse_cfg(
+            "INVARIANT Small\nVIEW Project\nALIAS Show\n_RL_REWARD Tick\nPOSTCONDITION Done",
+        )
+        .unwrap();
         assert_eq!(cfg.invariants, [Arc::from("Small")]);
         assert_eq!(cfg.view.as_deref(), Some("Project"));
         let unsupported: Vec<(&str, &str)> = cfg
@@ -3105,7 +3130,7 @@ mod tests {
             .iter()
             .map(|(directive, name)| (directive.as_str(), name.as_ref()))
             .collect();
-        assert_eq!(unsupported, [("ALIAS", "Show")]);
+        assert_eq!(unsupported, [("ALIAS", "Show"), ("_RL_REWARD", "Tick")]);
         assert_eq!(cfg.postconditions, [Arc::from("Done")]);
     }
 
@@ -3231,6 +3256,61 @@ mod tests {
         assert_eq!(parse_constant_value("42"), Some(Value::Int(42)));
         assert_eq!(parse_constant_value("-5"), Some(Value::Int(-5)));
         assert_eq!(parse_constant_value("0"), Some(Value::Int(0)));
+    }
+
+    #[test]
+    fn a_word_that_starts_with_a_digit_is_one_value() {
+        let model = |name: &str| Value::Model(Arc::from(name));
+        assert_eq!(parse_constant_value("1a"), Some(model("1a")));
+        assert_eq!(parse_constant_value("1_0a"), Some(model("1_0a")));
+        for no_name in ["10_000", "1_", "_1", "__"] {
+            assert_eq!(parse_constant_value(no_name), None, "{no_name}");
+        }
+        assert_eq!(
+            parse_constant_value("{2, 1e5}"),
+            Some(Value::set([Value::Int(2), model("1e5")].into()))
+        );
+        assert_eq!(parse_constant_value("007"), Some(Value::Int(7)));
+        assert_eq!(parse_constant_value("-1a"), None);
+    }
+
+    #[test]
+    fn a_name_left_over_after_a_value_is_an_error() {
+        for cfg in [
+            "CONSTANT c = a b",
+            "CONSTANT c = 1 a",
+            "CONSTANT c",
+            "CONSTANTS c d = 1",
+        ] {
+            let error = parse_cfg(cfg).err().unwrap_or_default();
+            assert!(error.starts_with("expected '=' or '<-'"), "{cfg}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_directive_that_would_change_the_verdict_is_an_error() {
+        for directive in ["_POSSIBLE", "_PERIODIC"] {
+            for before in ["", "CONSTANT c = 1\n"] {
+                assert_eq!(
+                    parse_cfg(&format!("{before}{directive} Q")).err(),
+                    Some(format!("the directive {directive} is not supported"))
+                );
+            }
+        }
+    }
+
+    /// TLC 1.8.0 prints `c` as the model value of that name for each.
+    #[test]
+    fn a_directive_name_is_a_model_value_where_a_value_is_expected() {
+        for name in ["INIT", "ALIAS", "_PERIODIC", "_POSSIBLE"] {
+            let model = Value::Model(Arc::from(name));
+            assert_eq!(parse_constant_value(name), Some(model.clone()));
+            assert_eq!(
+                parse_constant_value(&format!("{{{name}}}")),
+                Some(Value::set([model].into_iter().collect()))
+            );
+            assert!(parse_cfg(&format!("CONSTANT c = {name}\nINIT Init")).is_ok());
+        }
     }
 
     #[test]

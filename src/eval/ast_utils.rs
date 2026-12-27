@@ -1447,13 +1447,20 @@ pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
     refers_through_definitions(expr, defs, &is_search_data)
 }
 
-fn is_search_data(part: &Expr) -> bool {
+/// [`uses_search_data`] without `TLCSet`, whose value is a constant.
+pub(crate) fn reads_search_data(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &reads_search_itself)
+}
+
+fn reads_search_itself(expr: &Expr) -> bool {
     matches!(
-        part,
-        Expr::TLCSet(..)
-            | Expr::TLCGet(_)
-            | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+        expr,
+        Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
     )
+}
+
+fn is_search_data(part: &Expr) -> bool {
+    reads_search_itself(part) || matches!(part, Expr::TLCSet(..))
 }
 
 /// Whether `expr` is evaluated anew at each use in the search, as TLC does, also when a
