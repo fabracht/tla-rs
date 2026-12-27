@@ -591,6 +591,25 @@ fn add_copy(
     }
 }
 
+/// The instances that the definitions of an instance with parameters name `alias`: those of a
+/// module are renamed there when the instance is given its arguments.
+pub(super) fn instances_named(alias: &Arc<str>) -> Vec<Expr> {
+    let written = crate::substitution::instance_without_renames(alias);
+    let reference = |with: &Expr| match with {
+        Expr::Lambda(_, reference) => (**reference).clone(),
+        other => other.clone(),
+    };
+    PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        instances
+            .values()
+            .flat_map(|instance| &instance.substitutions)
+            .filter(|(target, _)| **target == *written)
+            .map(|(_, with)| reference(with))
+            .collect()
+    })
+}
+
 /// The definitions of the parameterized instance `alias` of the run for the arguments
 /// `args`, if it takes as many. They can use copies of `LET` instances, which are added to
 /// the instances of the run then.

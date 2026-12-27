@@ -316,3 +316,80 @@ fn an_operator_of_another_module_reaches_the_variable_it_primes() {
         }
     }
 }
+
+/// An operator that primes its parameter through an instance its module declares, or through a
+/// `LET` instance whose `WITH` reads that parameter, takes the variable it is applied to: the
+/// step reaches `a = 2` and satisfies the action property on both engines, as in TLC.
+#[test]
+fn an_operator_primes_through_the_instances_of_its_module() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("instance_in_instance");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        ("Primes", "EXTENDS Integers\nInc(v) == v' = (v + 1) % 3"),
+        (
+            "Steps",
+            "EXTENDS Integers\nVARIABLE w\nStep == w' = (w + 1) % 3\nInc == Step",
+        ),
+        ("Takes", "CONSTANT F(_)\nIn(x) == F(x)\nDo(x) == In(x)"),
+        (
+            "Uses",
+            "J == INSTANCE Primes\nQ(m) == INSTANCE Primes\nGo(x) == J!Inc(x)\n\
+             GoToo(x) == Q(1)!Inc(x)\nInLet(x) == LET Z == INSTANCE Primes IN Z!Inc(x)",
+        ),
+        (
+            "Maps",
+            "VARIABLE z\nJ == INSTANCE Steps WITH w <- z\nGo == J!Inc",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    for (name, action) in [
+        ("Named", "LET w == a IN K(1)!Go(w)"),
+        ("Parameterized", "LET w == a IN K(1)!GoToo(w)"),
+        ("DeclaredInLet", "LET w == a IN K(1)!InLet(w)"),
+        ("Parameter", "Pass(a)"),
+        ("WithReadsParameter", "Mapped(a)"),
+        (
+            "WithReadsLetName",
+            "LET x == a IN LET M == INSTANCE Steps WITH w <- x IN M!Inc",
+        ),
+        ("ParameterizedWith", "MappedToo(a)"),
+        ("WithInWith", "MappedTwice(a)"),
+        ("OperatorInWith", "Apply(Inc, a)"),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLE a\nK(n) == INSTANCE Uses\n\
+             Inc(v) == v' = (v + 1) % 3\nPass(x) == K(2)!Go(x)\n\
+             Mapped(x) == LET M == INSTANCE Steps WITH w <- x IN M!Inc\n\
+             MappedToo(x) == LET M(n) == INSTANCE Steps WITH w <- x IN M(1)!Inc\n\
+             MappedTwice(x) == LET M == INSTANCE Maps WITH z <- x IN M!Go\n\
+             Apply(H(_), x) == LET M(n) == INSTANCE Takes WITH F <- H IN M(1)!Do(x)\n\
+             Init == a = 0\nNext == a' \\in 0..2 /\\ ({action})\nSmall == a < 2\n\
+             Turns == a' = (a + 1) % 3\nAllowed == [][{action}]_a\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        for (next, checks, code) in [
+            ("Next", "INVARIANT Small", 12),
+            ("Turns", "PROPERTY Allowed", 0),
+        ] {
+            let cfg = dir.join(format!("{name}{next}.cfg"));
+            std::fs::write(&cfg, format!("INIT Init\nNEXT {next}\n{checks}\n")).unwrap();
+            for engine in ["walker", "inference"] {
+                let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                    .env("TLA_ENGINE", engine)
+                    .arg(dir.join(format!("{name}.tla")))
+                    .arg("--config")
+                    .arg(&cfg)
+                    .output()
+                    .expect("tla runs");
+                let printed = String::from_utf8_lossy(&output.stdout);
+                assert_eq!(
+                    output.status.code(),
+                    Some(code),
+                    "{name} {next} {engine}: {printed}"
+                );
+            }
+        }
+    }
+}

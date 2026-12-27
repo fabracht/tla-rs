@@ -1058,8 +1058,10 @@ fn finds_priming_form(
                         None => !local.borrow().contains(name),
                     }
                 }
-                Expr::QualifiedCall(instance, op, _) => instance_operator(instance, op)
-                    .is_none_or(|(_, operator)| in_definition(operator)),
+                Expr::QualifiedCall(instance, op, _) => {
+                    let operators = instance_operators(instance, op);
+                    operators.is_empty() || operators.into_iter().any(in_definition)
+                }
                 _ => false,
             }
     })
@@ -1082,6 +1084,16 @@ fn named_definition<'a>(defs: &'a Definitions, name: &Arc<str>) -> Option<Cow<'a
 /// The address of an expression, which names it while it is held.
 fn place(expr: &Expr) -> usize {
     std::ptr::from_ref(expr) as usize
+}
+
+/// The [place] of `expr` and of each expression in it, in the same order for a copy of it.
+fn places(expr: &Expr) -> Vec<usize> {
+    let found = RefCell::new(Vec::new());
+    visit_subexpressions(expr, &|part| {
+        found.borrow_mut().push(place(part));
+        false
+    });
+    found.into_inner()
 }
 
 /// An operator passed as an argument or named by a `LET`.
@@ -1121,6 +1133,8 @@ struct PrimeSearch<'a> {
     held: RefCell<Vec<Arc<Expr>>>,
     /// The bodies of `LAMBDA`s and `LET` operators, by the [place] they are written at.
     written: RefCell<HashMap<usize, Arc<Expr>>>,
+    /// The [place] each part of those bodies has where it is written, by its own.
+    origins: RefCell<HashMap<usize, usize>>,
     operators: RefCell<HashMap<LocalName, Vec<PassedOperator>>>,
     calls: RefCell<Vec<Arc<LocalCall>>>,
 }
@@ -1133,6 +1147,7 @@ impl<'a> PrimeSearch<'a> {
             followed: RefCell::default(),
             held: RefCell::default(),
             written: RefCell::default(),
+            origins: RefCell::default(),
             operators: RefCell::default(),
             calls: RefCell::default(),
         }
@@ -1224,11 +1239,28 @@ impl<'a> PrimeSearch<'a> {
     }
 
     fn written_body(&self, body: &Expr) -> Arc<Expr> {
-        self.written
-            .borrow_mut()
-            .entry(place(body))
-            .or_insert_with(|| Arc::new(body.clone()))
-            .clone()
+        let origin = self.origin(body);
+        if let Some(held) = self.written.borrow().get(&origin) {
+            return held.clone();
+        }
+        let held = Arc::new(body.clone());
+        let origins: Vec<(usize, usize)> = places(&held)
+            .into_iter()
+            .zip(places(body))
+            .map(|(copy, written)| (copy, self.origin_of(written)))
+            .collect();
+        self.origins.borrow_mut().extend(origins);
+        self.written.borrow_mut().insert(origin, held.clone());
+        held
+    }
+
+    /// The [place] at which `expr`, which can be in a body held here, is written.
+    fn origin(&self, expr: &Expr) -> usize {
+        self.origin_of(place(expr))
+    }
+
+    fn origin_of(&self, place: usize) -> usize {
+        self.origins.borrow().get(&place).copied().unwrap_or(place)
     }
 
     /// The operators `arg` can be, in the definition at `owner`.
@@ -1258,12 +1290,47 @@ impl<'a> PrimeSearch<'a> {
                     .collect()
             }
             Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
-                instance_operator(instance, op)
-                    .and_then(|(_, operator)| defined(operator))
+                instance_operators(instance, op)
                     .into_iter()
+                    .filter_map(defined)
                     .collect()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Whether a definition of an instance that a `LET` declares, `alias`, primes one of the
+    /// `names` around it, which its `WITH` expressions can read.
+    fn let_instance_primes(&self, alias: &Arc<str>, names: &[Arc<str>]) -> bool {
+        if !crate::ast::is_let_instance_alias(alias) {
+            return false;
+        }
+        let (definitions, substitutions) = definitions_of_instance(alias);
+        let read = substitutions
+            .iter()
+            .filter(|(_, with)| names.iter().any(|name| mentions(with, name)))
+            .map(|(target, _)| target);
+        let names: Vec<Arc<str>> = names.iter().chain(read).cloned().collect();
+        definitions.into_iter().any(|(params, body)| {
+            let owner = place(&body);
+            self.held.borrow_mut().push(body.clone());
+            names
+                .iter()
+                .filter(|name| !params.contains(name))
+                .any(|name| self.follow(&body, name, owner))
+        })
+    }
+
+    /// Lets the constant operators of an instance with parameters stand for what its `WITH`
+    /// gives them, in the definition at `owner` that uses it.
+    fn give_substitutions(&self, instance: &Expr, owner: usize) {
+        if let Expr::FnCall(alias, _) = instance {
+            for (target, with) in &definitions_of_instance(alias).1 {
+                self.give(
+                    (ANYWHERE, target.clone()),
+                    &self.passed_operators(with, owner),
+                );
+            }
         }
     }
 
@@ -1271,7 +1338,7 @@ impl<'a> PrimeSearch<'a> {
     fn follow(&self, body: &Expr, name: &Arc<str>, owner: usize) -> bool {
         self.followed
             .borrow_mut()
-            .insert((place(body), name.clone()))
+            .insert((self.origin(body), name.clone()))
             && self.primes_any(body, std::slice::from_ref(name), owner)
     }
 
@@ -1385,14 +1452,15 @@ impl<'a> PrimeSearch<'a> {
                     _ => &[],
                 };
                 let args: Vec<&Expr> = args.iter().collect();
+                self.give_substitutions(instance, owner);
                 instance_args.iter().any(mentions)
-                    || self.called_primes(
-                        None,
-                        || Some(instance_operator(instance, op)?.1),
-                        &args,
-                        owner,
-                        &mentions,
-                    )
+                    || matches!(instance.as_ref(), Expr::Var(alias) | Expr::FnCall(alias, _)
+                        if self.let_instance_primes(alias, params))
+                    || instance_operators(instance, op)
+                        .into_iter()
+                        .any(|operator| {
+                            self.called_primes(None, || Some(operator), &args, owner, &mentions)
+                        })
             }
             _ => false,
         };
@@ -1416,6 +1484,41 @@ pub(super) fn instance_operator(instance: &Expr, op: &Arc<str>) -> Option<(Arc<s
         }),
         _ => None,
     }
+}
+
+/// The operators that `I!Op` or `P(args)!Op` can call, with `instance` for `I` or `P(args)`:
+/// that of [`instance_operator`], or, in a definition of an instance with parameters, which
+/// names the instances of its module as they are written there, those of the instances with
+/// that name.
+fn instance_operators(instance: &Expr, op: &Arc<str>) -> Vec<Definition> {
+    if let Some((_, operator)) = instance_operator(instance, op) {
+        return vec![operator];
+    }
+    let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
+        return Vec::new();
+    };
+    super::global_state::instances_named(alias)
+        .iter()
+        .filter_map(|instance| Some(instance_operator(instance, op)?.1))
+        .collect()
+}
+
+/// The definitions of the instance `alias` of the run, and the substitutions still to be made
+/// in them.
+fn definitions_of_instance(alias: &Arc<str>) -> (Vec<Definition>, Vec<(Arc<str>, Expr)>) {
+    use super::global_state::{PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES};
+    let all = |definitions: &Definitions| definitions.values().cloned().collect();
+    let resolved = RESOLVED_INSTANCES.with(|instances| instances.borrow().get(alias).map(all));
+    if let Some(definitions) = resolved {
+        return (definitions, Vec::new());
+    }
+    PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        let instance = instances.get(alias);
+        instance.map_or_else(Default::default, |instance| {
+            (all(&instance.module_defs), instance.substitutions.clone())
+        })
+    })
 }
 
 /// Whether an instance a `LET` declares that `expr` uses reads `name` ([`instance_reads`]).
@@ -3346,5 +3449,44 @@ mod enabled_reads_tests {
     fn a_chain_of_lets_rebinding_the_name_is_walked_once() {
         assert_eq!(read_within_a_second(let_chain, unread()), Some(false));
         assert_eq!(read_within_a_second(let_chain, read()), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod prime_search_tests {
+    use super::*;
+
+    /// `LET K1(q1) == LET K2(q2) == ... IN K2(q1) IN K1(y)`, `depth` deep.
+    fn nested_operators(depth: usize) -> Expr {
+        let operator = |level: usize| -> Arc<str> { Arc::from(format!("K{level}")) };
+        let parameter = |level: usize| -> Arc<str> { Arc::from(format!("q{level}")) };
+        let innermost = Expr::Lt(
+            Box::new(Expr::Var(parameter(depth))),
+            Box::new(Expr::Lit(Value::Int(9))),
+        );
+        (1..=depth).rev().fold(innermost, |body, level| {
+            let argument = Expr::Var(parameter(level - 1));
+            Expr::Let(
+                operator(level),
+                Box::new(crate::substitution::let_binding(&Expr::Lambda(
+                    vec![parameter(level)],
+                    Box::new(body),
+                ))),
+                Box::new(Expr::FnCall(operator(level), vec![argument])),
+            )
+        })
+    }
+
+    #[test]
+    fn operators_in_operators_are_looked_at_once_each() {
+        let defs = Definitions::new();
+        let search = PrimeSearch::new(&defs, true);
+        let step = Expr::And(
+            Box::new(nested_operators(8)),
+            Box::new(Expr::Prime(Arc::from("a"))),
+        );
+        assert!(!search.finds(&step, &[Arc::from("q0")]));
+        let followed = search.followed.borrow().len();
+        assert!(followed <= 32, "{followed} names followed");
     }
 }
