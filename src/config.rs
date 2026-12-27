@@ -949,8 +949,15 @@ pub fn override_operators(
         return Err(format!("the next state action {next} cannot be a constant"));
     }
     let mut overrides = crate::parser::OperatorOverrides::new();
+    let mut unseen: Vec<(Arc<str>, Arc<str>)> = Vec::new();
     for (name, target) in replaced {
         if view.misses(&name) {
+            if let Some(set) = set_of_numbers(&name) {
+                for (_, value) in valued.iter_mut().filter(|(valued, _)| *valued == name) {
+                    *value = set.clone();
+                }
+                unseen.push((name, target));
+            }
             continue;
         }
         let home = view.root_home(&name);
@@ -958,6 +965,14 @@ pub fn override_operators(
         overrides.entry(name).or_default().push(replacement);
     }
     let scoped_values = add_module_scoped(cfg, &spec, &assigned, &mut view, &mut overrides)?;
+    for (name, target) in unseen {
+        let mut replacement = view.replacement_beside_root(&name, target);
+        let scoped = overrides.entry(name).or_default();
+        replacement
+            .users
+            .retain(|module| crate::parser::replacement_in(scoped, module).is_none());
+        scoped.push(replacement);
+    }
     let copied_targets = separate_targets(&spec, &mut view, &mut overrides);
     let has_scoped = overrides
         .values()
@@ -1514,6 +1529,22 @@ impl<'a> ModuleView<'a> {
         }
     }
 
+    /// The replacement by `target` of the built-in `name`, which the root module does not
+    /// see, in every other module that sees it or has a copy of it.
+    fn replacement_beside_root(
+        &mut self,
+        name: &Arc<str>,
+        target: Arc<str>,
+    ) -> crate::parser::Override {
+        let seeing = self.replacement(name, target.clone(), None).users;
+        let mut replacement = self.scoped_replacement(name, target, None);
+        replacement.users.extend(seeing);
+        if let Some(root_name) = &self.root_name {
+            replacement.users.remove(root_name);
+        }
+        replacement
+    }
+
     /// The replacement of the definition of `name` in `home` by `target`, used
     /// by every module that sees that definition.
     fn replacement(
@@ -1695,21 +1726,11 @@ fn postcondition(spec: &Spec, name: &Arc<str>) -> Result<Postcondition, ConfigEr
     }
 }
 
-/// What `name` is in the modules of `spec` when it is given `value`: the value of a constant, and
-/// none for a built-in set that the value replaces or that ignores it ([`is_replaced_set`]).
-/// `Nat` and `Int` stay the sets of the numbers when the root module does not see them, for the
-/// instanced modules that import them, as in TLC.
-pub fn constant_given(spec: &Spec, name: &str, value: &Value) -> Option<Value> {
-    if !is_replaced_set(spec, name) {
-        return Some(value.clone());
-    }
-    let is_replaced = spec
-        .operator_overrides
-        .get(name)
-        .is_some_and(|replacements| replacements.iter().any(|r| r.names_for_root));
+/// The set that `Nat` or `Int` is in the standard modules.
+fn set_of_numbers(name: &str) -> Option<Value> {
     match name {
-        "Nat" if !is_replaced => Some(Value::IntSet(crate::ast::IntDomain::Nat)),
-        "Int" if !is_replaced => Some(Value::IntSet(crate::ast::IntDomain::Int)),
+        "Nat" => Some(Value::IntSet(crate::ast::IntDomain::Nat)),
+        "Int" => Some(Value::IntSet(crate::ast::IntDomain::Int)),
         _ => None,
     }
 }
@@ -1772,8 +1793,8 @@ fn apply_parsed_config(
             ));
             continue;
         }
-        if let Some(value) = constant_given(spec, name, val) {
-            domains.insert(name.clone(), value);
+        if !is_replaced_set(spec, name) {
+            domains.insert(name.clone(), val.clone());
         }
     }
 

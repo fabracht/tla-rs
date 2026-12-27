@@ -588,10 +588,13 @@ fn a_value_for_the_natural_numbers_leaves_those_of_an_instanced_module() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_of_an_instance");
     std::fs::create_dir_all(&dir).unwrap();
     for (module, text) in [
-        ("User", "EXTENDS Naturals\nIsNatural(n) == n \\in Nat"),
+        (
+            "User",
+            "LOCAL INSTANCE Naturals\nIsNatural(n) == n \\in Nat",
+        ),
         (
             "Root",
-            "EXTENDS TLC\nVARIABLE x\nI == INSTANCE User\nInit == x = 0\nNext == UNCHANGED x\n\
+            "EXTENDS TLC\nVARIABLE x\nFour == {4}\nI == INSTANCE User\nInit == x = 0\nNext == UNCHANGED x\n\
              InvShown == PrintT(<<\"shown\", I!IsNatural(3)>>)",
         ),
     ] {
@@ -600,9 +603,36 @@ fn a_value_for_the_natural_numbers_leaves_those_of_an_instanced_module() {
     }
     let directives = "CONSTANT Nat = {7}\nINIT Init\nNEXT Next\nINVARIANT InvShown\n";
     std::fs::write(dir.join("Valued.cfg"), directives).unwrap();
-    for arguments in [["-c", "Nat={7}"], ["--config", "Valued.cfg"]] {
+    let scoped = "Nat = {7} Nat <- [User] Four";
+    let directives = format!("CONSTANT {scoped}\nINIT Init\nNEXT Next\nINVARIANT InvShown\n");
+    std::fs::write(dir.join("Scoped.cfg"), directives).unwrap();
+    for (arguments, shown) in [
+        (["-c", "Nat={7}"], "TRUE"),
+        (["--config", "Valued.cfg"], "TRUE"),
+        (["--config", "Scoped.cfg"], "FALSE"),
+    ] {
         let output = tla_in(&dir, &arguments);
-        assert!(shows(&output, "TRUE"), "{arguments:?}: {output}");
+        assert!(shows(&output, shown), "{arguments:?}: {output}");
+    }
+}
+
+/// A value for `Nat` does not define it in a spec that uses it without importing it, which
+/// is no valid spec (SANY: unknown operator).
+#[test]
+fn a_value_for_the_natural_numbers_does_not_import_them() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_not_imported");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "---- MODULE Root ----\nVARIABLE x\nInit == x = 0\nNext == UNCHANGED x\n\
+                InvNat == x \\in Nat\n====\n";
+    std::fs::write(dir.join("Root.tla"), text).unwrap();
+    let directives = "CONSTANT Nat = {0}\nINIT Init\nNEXT Next\nINVARIANT InvNat\n";
+    std::fs::write(dir.join("Valued.cfg"), directives).unwrap();
+    for arguments in [["-c", "Nat={0}"], ["--config", "Valued.cfg"]] {
+        let output = tla_in(&dir, &arguments);
+        assert!(
+            output.contains("undefined variable `Nat`"),
+            "{arguments:?}: {output}"
+        );
     }
 }
 
