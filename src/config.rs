@@ -1496,6 +1496,24 @@ impl<'a> ModuleView<'a> {
         }
     }
 
+    /// Makes each module that sees the built-in `name` of the module around it one of
+    /// `users` exactly when that module is.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_modules_around(&mut self, name: &str, users: &mut BTreeSet<Arc<str>>) {
+        if let Some(modules) = self.modules.as_mut()
+            && crate::parser::builtin_arity(name).is_some()
+        {
+            for module in modules.seeing_around(name) {
+                let outer = module.rsplit_once('!').map(|(outer, _)| outer);
+                if outer.is_some_and(|outer| users.contains(outer)) {
+                    users.insert(module);
+                } else {
+                    users.remove(&module);
+                }
+            }
+        }
+    }
+
     /// The replacement of the definition of `name` in `home` by `target` that a
     /// cfg substitution scoped to a module makes: as in TLC, it replaces the
     /// definition's body, so it reaches every module whose definition of `name`
@@ -1521,6 +1539,8 @@ impl<'a> ModuleView<'a> {
             }
         }
         self.add_capturing(name, &mut users);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_modules_around(name, &mut users);
         crate::parser::Override {
             target,
             home,
@@ -1542,6 +1562,8 @@ impl<'a> ModuleView<'a> {
         if let Some(root_name) = &self.root_name {
             replacement.users.remove(root_name);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_modules_around(name, &mut replacement.users);
         replacement
     }
 
@@ -1569,18 +1591,7 @@ impl<'a> ModuleView<'a> {
         }
         self.add_capturing(name, &mut users);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(modules) = self.modules.as_mut()
-            && crate::parser::builtin_arity(name).is_some()
-        {
-            for module in modules.seeing_around(name) {
-                let outer = module.rsplit_once('!').map(|(outer, _)| outer);
-                if outer.is_some_and(|outer| users.contains(outer)) {
-                    users.insert(module);
-                } else {
-                    users.remove(&module);
-                }
-            }
-        }
+        self.follow_modules_around(name, &mut users);
         crate::parser::Override {
             target,
             home,

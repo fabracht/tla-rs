@@ -636,6 +636,53 @@ fn a_value_for_the_natural_numbers_does_not_import_them() {
     }
 }
 
+/// A module nested in another that takes `Nat` from it sees what that module sees, also when
+/// that one has a copy of its own (`LOCAL INSTANCE`): the natural numbers beside a value for
+/// `Nat` in a spec that does not import them, and the replacement scoped to that module.
+#[test]
+fn a_nested_module_sees_the_natural_numbers_of_the_module_around_it() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cfg_nat_of_outer");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, import) in [
+        ("Copying", "LOCAL INSTANCE Naturals"),
+        ("Sharing", "EXTENDS Naturals"),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\n{import}\n---- MODULE Deep ----\n\
+             Seen == <<3 \\in Nat, 7 \\in Nat>>\n====\nD == INSTANCE Deep\nSeen == D!Seen\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        let root = format!(
+            "---- MODULE Root{name} ----\nEXTENDS TLC\nVARIABLE x\nI == INSTANCE {name}\n\
+             Four == {{4, 3}}\nInit == x = 0\nNext == UNCHANGED x\n\
+             InvShown == PrintT(<<\"seen\", I!Seen>>)\n====\n"
+        );
+        std::fs::write(dir.join(format!("Root{name}.tla")), root).unwrap();
+        for (scoped, seen) in [
+            (String::new(), "<<true, true>>"),
+            (
+                format!("CONSTANT Nat <- [{name}] Four\n"),
+                "<<true, false>>",
+            ),
+        ] {
+            let directives =
+                format!("CONSTANT Nat = {{7}}\n{scoped}INIT Init\nNEXT Next\nINVARIANT InvShown\n");
+            std::fs::write(dir.join("Given.cfg"), directives).unwrap();
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_tla"))
+                .current_dir(&dir)
+                .args([&format!("Root{name}.tla"), "--config", "Given.cfg"])
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                format!("{printed}{errors}").contains(&format!("<<\"seen\", {seen}>>")),
+                "{name} {scoped}: {printed}{errors}"
+            );
+        }
+    }
+}
+
 /// A value on the command line replaces a built-in operator as one in the cfg does, with a cfg
 /// and without one, and `--sweep` varies `Nat` and `Int` whatever the cfg gives them.
 #[test]
