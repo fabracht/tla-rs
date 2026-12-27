@@ -175,14 +175,6 @@
   "issue": 424
  },
  {
-  "id": "FzConstView",
-  "tlc": "error",
-  "observed": "pass 1",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 438
- },
- {
   "id": "FzLivePredErrorStats",
   "tlc": "error",
   "observed": "violation property",

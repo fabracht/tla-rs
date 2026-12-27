@@ -223,6 +223,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 num.push(chars[i]);
                 i += 1;
             }
+            if chars.get(i).is_some_and(|next| is_word_character(*next)) {
+                return Err(format!("expected a number, got -{num}{}", chars[i]));
+            }
             let n: i64 = num
                 .parse()
                 .map_err(|_| format!("invalid integer: -{}", num))?;
@@ -231,21 +234,25 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         }
 
         if chars[i].is_ascii_digit() {
-            let mut num = String::new();
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                num.push(chars[i]);
+            let mut word = String::new();
+            while i < chars.len() && is_word_character(chars[i]) {
+                word.push(chars[i]);
                 i += 1;
             }
-            let n: i64 = num
+            if word.contains(|character: char| !character.is_ascii_digit()) {
+                tokens.push(Token::Ident(word));
+                continue;
+            }
+            let n: i64 = word
                 .parse()
-                .map_err(|_| format!("invalid integer: {}", num))?;
+                .map_err(|_| format!("invalid integer: {word}"))?;
             tokens.push(Token::Int(n));
             continue;
         }
 
         if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
             let mut word = String::new();
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            while i < chars.len() && is_word_character(chars[i]) {
                 word.push(chars[i]);
                 i += 1;
             }
@@ -284,6 +291,10 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     }
 
     Ok(tokens)
+}
+
+fn is_word_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
 }
 
 fn is_keyword(tok: &Token) -> bool {
@@ -588,7 +599,7 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                                 None => cfg.substitutions.push((name, target)),
                             }
                         } else {
-                            cfg.constants.push((name.clone(), Value::Str(name)));
+                            return Err(format!("expected '=' or '<-' after '{name}'"));
                         }
                     }
                 }
@@ -2094,6 +2105,7 @@ fn apply_parsed_config(
                     ));
                 }
                 checker_config.view = Some((**expr).clone());
+                checker_config.view_name = Some(view_name.clone());
             }
             Some(_) => {
                 return Err(format!(
@@ -2976,14 +2988,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_constant_no_assignment() {
-        let input = "CONSTANT\nX";
-        let cfg = parse_cfg(input).unwrap();
-        assert_eq!(cfg.constants[0].0.as_ref(), "X");
-        assert_eq!(cfg.constants[0].1, Value::Str("X".into()));
-    }
-
-    #[test]
     fn parse_invariants() {
         let input = "INVARIANT TypeOK\nInvSafety";
         let cfg = parse_cfg(input).unwrap();
@@ -3144,6 +3148,32 @@ mod tests {
         assert_eq!(parse_constant_value("42"), Some(Value::Int(42)));
         assert_eq!(parse_constant_value("-5"), Some(Value::Int(-5)));
         assert_eq!(parse_constant_value("0"), Some(Value::Int(0)));
+    }
+
+    #[test]
+    fn a_word_that_starts_with_a_digit_is_one_value() {
+        let model = |name: &str| Value::Model(Arc::from(name));
+        assert_eq!(parse_constant_value("1a"), Some(model("1a")));
+        assert_eq!(parse_constant_value("1_000"), Some(model("1_000")));
+        assert_eq!(
+            parse_constant_value("{2, 1e5}"),
+            Some(Value::set([Value::Int(2), model("1e5")].into()))
+        );
+        assert_eq!(parse_constant_value("007"), Some(Value::Int(7)));
+        assert_eq!(parse_constant_value("-1a"), None);
+    }
+
+    #[test]
+    fn a_name_left_over_after_a_value_is_an_error() {
+        for cfg in [
+            "CONSTANT c = a b",
+            "CONSTANT c = 1 a",
+            "CONSTANT c",
+            "CONSTANTS c d = 1",
+        ] {
+            let error = parse_cfg(cfg).err().unwrap_or_default();
+            assert!(error.starts_with("expected '=' or '<-'"), "{cfg}: {error}");
+        }
     }
 
     #[test]
