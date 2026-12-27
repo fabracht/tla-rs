@@ -88,7 +88,7 @@ pub(crate) use self::ast_utils::{
     for_each_part, format_expr_brief, hides_temporal_operator, highest_level_inside,
     instance_reads, is_seen_to_read_variables, let_definition, let_instance_reads, mentions,
     mentions_enabled, names_in, names_let_instance, names_of, parameterized_let_op,
-    primes_parameter, reaches_temporal, reads_variables, references_state,
+    primes_parameter, reaches_temporal, reads_search_data, reads_variables, references_state,
     references_state_through, refers_through_definitions, uses_run_dependent_builtin,
     uses_search_data, visit_names, visit_subexpressions,
 };

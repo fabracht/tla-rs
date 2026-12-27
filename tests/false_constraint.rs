@@ -135,3 +135,80 @@ fn a_false_conjunct_of_an_instance_with_parameters_is_an_error_without_variables
     let error = "the spec is trivially false because Above is false";
     assert!(text.contains(error), "{text}");
 }
+
+fn check_module(name: &str, definition: &str, directives: &str) -> (Option<i32>, String) {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let module = format!(
+        "---- MODULE Counter ----\nEXTENDS Integers, TLC\nCONSTANT c\nVARIABLE x\n{definition}\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\n====\n"
+    );
+    std::fs::write(folder.join("Counter.tla"), module).unwrap();
+    let cfg = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{directives}\n");
+    std::fs::write(folder.join("Counter.cfg"), cfg).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg(folder.join("Counter.tla"))
+        .output()
+        .expect("tla runs");
+    let text = [output.stdout, output.stderr].concat();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+#[test]
+fn a_view_that_is_a_constant_is_an_error() {
+    for (index, view) in [
+        "V == <<1>>",
+        "V == c",
+        "W == 1\nV == LET y == W IN {y}",
+        "V == RandomElement(1..3)",
+        "V == LET y == TLCSet(3, 4) IN 5",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, text) = check_module(
+            &format!("constant_view_{index}"),
+            view,
+            "CONSTANT c = 3\nVIEW V",
+        );
+        assert_eq!(status, Some(151), "{view}: {text}");
+        assert!(
+            text.contains("the view function V cannot be a constant"),
+            "{view}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_view_that_reads_the_search_or_a_variable_is_kept() {
+    for (index, (view, states)) in [
+        ("V == TLCGet(\"level\")", 3),
+        ("V == x - x", 1),
+        ("V == 3", 1),
+        ("V == TLCSet(1, 2)", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, text) = check_module(
+            &format!("kept_view_{index}"),
+            view,
+            "CONSTANT c = 3\nVIEW V",
+        );
+        assert_eq!(status, Some(0), "{view}: {text}");
+        let found = format!("{states} distinct states found");
+        assert!(text.contains(&found), "{view}: {text}");
+    }
+}
+
+#[test]
+fn a_cfg_value_that_starts_with_a_digit_is_read_whole() {
+    let (status, text) = check_module(
+        "digit_value",
+        "Inv == c # 1 /\\ ToString(c) = \"1a\"",
+        "CONSTANT c = 1a\nINVARIANT Inv",
+    );
+    assert_eq!(status, Some(0), "{text}");
+}
