@@ -1,8 +1,8 @@
 use super::Definitions;
 use super::bounded_integers::Listing;
 use super::compare::{
-    MembersKind, every_part_contained, not_a_member_kind, not_in_interval, operand, set_contains,
-    set_values_equal, value_contains,
+    MembersKind, every_part_contained, is_untyped_model, not_a_member_kind, not_in_interval,
+    operand, set_contains, set_values_equal, value_contains,
 };
 use super::constant_expressions::{constant_value, in_constant_filter, known_in_filter};
 use super::core::{eval, with_written_domain, written_domain};
@@ -115,7 +115,7 @@ pub(crate) fn value_in_function_set(
             in_functions(val, &domain, &codomain)
         }
         AsFunction::NotAFunction => match val {
-            Value::Model(_) => Ok(false),
+            _ if is_untyped_model(val) => Ok(false),
             _ => Err(not_a_member_kind(val, MembersKind::Functions)),
         },
     }
@@ -822,7 +822,7 @@ pub(crate) fn in_set_symbolic(
             if let Some(seq) = seq {
                 let domain = operand(resolved(domain_expr, env, defs))?;
                 every_part_contained(seq.iter().map(|e| domain.contains(e, env, defs)))
-            } else if let Value::Model(_) = val {
+            } else if is_untyped_model(val) {
                 Ok(false)
             } else {
                 Err(not_a_member_or_undecided(val, MembersKind::Sequences))
@@ -837,9 +837,7 @@ pub(crate) fn in_set_symbolic(
                     Some(field_val) => in_set_symbolic(field_val, type_expr, env, defs),
                     None => Ok(false),
                 }))
-            } else if matches!(val, Value::Model(_))
-                || matches!(val, Value::Tuple(t) if t.is_empty())
-            {
+            } else if is_untyped_model(val) || matches!(val, Value::Tuple(t) if t.is_empty()) {
                 Ok(false)
             } else {
                 Err(not_a_member_or_undecided(val, MembersKind::Records))
@@ -850,7 +848,7 @@ pub(crate) fn in_set_symbolic(
             let hi = operand(eval_int(hi, env, defs))?;
             match val {
                 Value::Int(number) => Ok((lo..=hi).contains(number)),
-                Value::Model(_) => Ok(false),
+                _ if is_untyped_model(val) => Ok(false),
                 _ if lo > hi => Ok(false),
                 _ => Err(not_in_interval(val, lo, hi)),
             }
