@@ -8,6 +8,7 @@ use super::compare::{
 };
 use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
+use super::except::updated_at;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
@@ -17,8 +18,8 @@ use super::global_state::{
 };
 use super::helpers::{
     Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_int, eval_set,
-    eval_set_within_bound, eval_tuple, function_map, get_nested, in_set_symbolic,
-    is_structural_set_expr, is_symbolic_set_expr, subseq_range, update_nested_value,
+    eval_set_within_bound, eval_tuple, function_map, in_set_symbolic, is_structural_set_expr,
+    is_symbolic_set_expr, subseq_range,
 };
 use super::infinite_sets::{self, is_infinite, undecided};
 use super::operator_calls::{applied_call, repeated_parameters};
@@ -1981,34 +1982,30 @@ fn except_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let base = eval(f, env, defs)?;
-    let mut result = base.clone();
-
+    let mut result = eval(f, env, defs)?;
+    if !result.is_function() {
+        return Err(EvalError::domain_error(
+            "EXCEPT requires a record, function or sequence",
+        ));
+    }
     for (keys, val) in updates {
         let mut key_vals = Vec::new();
         for k in keys {
             key_vals.push(eval(k, env, defs)?);
         }
-
-        let old_val = get_nested(&result, &key_vals)?;
-        let at_key: Arc<str> = OLD_VALUE.into();
-        let prev_at = env.insert(at_key.clone(), old_val);
-        let v = eval(val, env, defs)?;
-        match prev_at {
-            Some(old) => {
-                env.insert(at_key, old);
-            }
-            None => {
-                env.remove(&at_key);
-            }
+        let mut new_value = |old: Value| {
+            let at_key: Arc<str> = OLD_VALUE.into();
+            let prev_at = env.insert(at_key.clone(), old);
+            let new = eval(val, env, defs);
+            match prev_at {
+                Some(old) => env.insert(at_key, old),
+                None => env.remove(&at_key),
+            };
+            new
+        };
+        if let Some(updated) = updated_at(&result, &key_vals, &mut new_value)? {
+            result = updated;
         }
-
-        if !result.is_function() {
-            return Err(EvalError::domain_error(
-                "EXCEPT requires a record, function or sequence",
-            ));
-        }
-        result = update_nested_value(&result, &key_vals, v)?;
     }
     Ok(result)
 }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Selection, Spec};
+use crate::eval::mentions;
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
@@ -27,6 +28,33 @@ pub(super) struct Enclosing {
     pub(super) declared: BTreeSet<Arc<str>>,
 }
 
+/// The new value of an `EXCEPT` update that is being parsed.
+#[derive(Clone, Default)]
+pub(super) struct NewValue {
+    /// How many definitions of a `LET` and `LAMBDA`s of it are around the current token.
+    definitions: usize,
+    /// The name of the old value, once an `@` is read.
+    old_value: Option<Arc<str>>,
+    /// Whether one of those definitions reads it: they can be used in the new value of another
+    /// `EXCEPT`, whose `@` is not theirs.
+    is_read_in_definition: bool,
+}
+
+/// Whether a call, a definition or the new value of another `EXCEPT` in `value` reads `name`.
+fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
+    let reads = |part: &Expr| mentions(part, name);
+    crate::eval::visit_subexpressions(value, &|part| match part {
+        Expr::Except(_, updates) => updates.iter().any(|(_, new_value)| reads(new_value)),
+        Expr::Let(_, definition, _) => {
+            crate::eval::parameterized_let_op(definition).is_some() && reads(definition)
+        }
+        Expr::Lambda(..) | Expr::FnCall(..) | Expr::QualifiedCall(..) | Expr::CustomOp(..) => {
+            reads(part)
+        }
+        _ => false,
+    })
+}
+
 #[derive(Clone)]
 pub struct Parser {
     pub(super) unclosed_module: Option<ParseError>,
@@ -46,6 +74,8 @@ pub struct Parser {
     pub(super) specification_names: Vec<(Arc<str>, crate::span::Span)>,
     pub(super) warnings: Vec<Spanned<String>>,
     pub(super) fresh_counter: u64,
+    /// The new values of the `EXCEPT` updates around the current token, innermost last.
+    pub(super) new_values: Vec<NewValue>,
     /// How many binders have a name of [`Self::own_scopes`].
     pub(super) owned_names: usize,
     /// The source text with its precomputed line-start index, so
@@ -236,6 +266,7 @@ impl Parser {
             specification_names: Vec::new(),
             warnings: Vec::new(),
             fresh_counter: 0,
+            new_values: Vec::new(),
             owned_names: 0,
             let_scope: Vec::new(),
             named_levels: std::cell::Cell::new(0),
@@ -283,12 +314,59 @@ impl Parser {
         let n = self.fresh_counter;
         self.fresh_counter += 1;
         crate::substitution::declares_let_instance();
-        let module = self
-            .module_name
-            .as_deref()
-            .unwrap_or_default()
-            .replace('!', ".");
-        format!("{name}@{module}@{n}").into()
+        format!("{name}@{}@{n}", self.dotted_module_name()).into()
+    }
+
+    fn dotted_module_name(&self) -> String {
+        let module = self.module_name.as_deref().unwrap_or_default();
+        module.replace('!', ".")
+    }
+
+    /// The new value of an `EXCEPT` update. An `@` that a call, a definition or another
+    /// `EXCEPT` takes in gets a name, since what it is then part of can be evaluated where
+    /// `@` is the old value of another update.
+    pub(super) fn parse_new_value(&mut self) -> Result<Expr> {
+        self.new_values.push(NewValue::default());
+        let value = self.parse_expr();
+        let around = self.new_values.pop().unwrap_or_default();
+        let value = value?;
+        Ok(match around.old_value {
+            Some(name) if around.is_read_in_definition || is_taken_in(&name, &value) => {
+                Expr::Let(name, Box::new(Expr::OldValue), Box::new(value))
+            }
+            Some(name) => crate::substitution::substitute_expr(&value, &[(name, Expr::OldValue)]),
+            None => value,
+        })
+    }
+
+    /// What `parse` reads of a definition of a `LET` or of a `LAMBDA`.
+    pub(super) fn within_definition<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(around) = self.new_values.last_mut() {
+            around.definitions += 1;
+        }
+        let parsed = parse(self);
+        if let Some(around) = self.new_values.last_mut() {
+            around.definitions -= 1;
+        }
+        parsed
+    }
+
+    /// `@` at the current place.
+    pub(super) fn old_value(&mut self) -> Expr {
+        let module = self.dotted_module_name();
+        let Some(around) = self.new_values.last_mut() else {
+            return Expr::OldValue;
+        };
+        around.is_read_in_definition |= around.definitions > 0;
+        let number = self.fresh_counter;
+        let name = around.old_value.get_or_insert_with(|| {
+            self.fresh_counter += 1;
+            crate::ast::old_value_name(&module, number)
+        });
+        Expr::Var(name.clone())
     }
 
     pub(super) fn let_instance_alias(&self, name: &str) -> Option<Arc<str>> {

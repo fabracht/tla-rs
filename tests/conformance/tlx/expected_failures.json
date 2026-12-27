@@ -21,13 +21,6 @@
   "reason": "evaluation error where TLC reports a violation: next_error: division by zero"
  },
  {
-  "id": "B3",
-  "tlc": "pass 1",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: sequence index 5 out of bounds (sequence has 2 elements)"
- },
- {
   "id": "BG2",
   "tlc": "error",
   "observed": "pass 1",
@@ -50,13 +43,6 @@
   "group": "stopped at the memory limit",
   "reason": "stopped at the memory limit: stopped at 60 s or 1024 MiB",
   "flaky": true
- },
- {
-  "id": "C7",
-  "tlc": "pass 7200",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: sequence index 0 out of bounds (sequence has 0 elements)"
  },
  {
   "id": "C8",
@@ -120,6 +106,14 @@
   "group": "TLC reports an error, tla-rs passes",
   "reason": "TLC reports an error, tla-rs passes: ok:",
   "issue": 335
+ },
+ {
+  "id": "EmptyMapExcept",
+  "tlc": "error",
+  "observed": "pass 3",
+  "group": "EXCEPT with a model value on an interval (documented difference)",
+  "reason": "EXCEPT with a model value on an interval (documented difference): no key is in the domain of <<>>, which is empty, so [<<>> EXCEPT ![\"m\"] = 2] is <<>> (Specifying Systems page 302); TLC 1.8.0 gives <<>> for the equal function [n \\in {} |-> n] and reports an error for the tuple",
+  "issue": 692
  },
  {
   "id": "FIXDSymViewCommunity",
@@ -492,6 +486,14 @@
   "reason": "operator of a shipped standard module is not supported: Assertion failed: \"TLCExt!TLCFP is not supported by tla-rs\""
  },
  {
+  "id": "MemoFcnDomain",
+  "tlc": "error",
+  "observed": "pass 2",
+  "group": "EXCEPT with a model value on an interval (documented difference)",
+  "reason": "EXCEPT with a model value on an interval (documented difference): a model value differs from every number, so it is outside the domain and [f EXCEPT ![absent] = 8] is f (Specifying Systems pages 231 and 302); TLC 2026.10.03 and v1.8.0 (7c00e6c) give f when the domain is a listed set and report an error when it is an interval, for equal functions; with listed domains TLC finds the same 2 states",
+  "issue": 692
+ },
+ {
   "id": "N1",
   "tlc": "pass 1",
   "observed": "violation property",
@@ -586,27 +588,6 @@
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
-  "id": "ReprEmptyFcn",
-  "tlc": "pass 10",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: sequence index 1 out of bounds (sequence has 0 elements)"
- },
- {
-  "id": "ReprExceptEffects",
-  "tlc": "pass 7",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: key [id |-> 7, log |-> <<7>>] not in function domain"
- },
- {
-  "id": "ReprMissingPath",
-  "tlc": "pass 10",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: field 'c' not found"
- },
- {
   "id": "SA1",
   "tlc": "violation property",
   "observed": "error",
@@ -663,13 +644,6 @@
   "reason": "operator of a shipped standard module is not supported: assume_error: IOUtils!IOExec is not supported by tla-rs: TLC evaluates it only through a Java override in CommunityModules"
  },
  {
-  "id": "SM2",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: cannot access into this value"
- },
- {
   "id": "SM3",
   "tlc": "pass 3",
   "observed": "error",
@@ -701,11 +675,12 @@
   "issue": 440
  },
  {
-  "id": "SN3",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: invariant_error: cannot access into this value"
+  "id": "SN14",
+  "tlc": "error",
+  "observed": "pass 16",
+  "group": "EXCEPT with a model value on an interval (documented difference)",
+  "reason": "EXCEPT with a model value on an interval (documented difference): a model value differs from every number, so it is outside the domain and [f EXCEPT ![M] = 2] is f (Specifying Systems pages 231 and 302); TLC 2026.10.03 and v1.8.0 (7c00e6c) give f when the domain is a listed set and report an error when it is an interval, for equal functions; with listed domains TLC finds the same 16 states",
+  "issue": 692
  },
  {
   "id": "SN4",
@@ -714,6 +689,14 @@
   "group": "tuple binder over a function equal to a tuple (documented difference)",
   "reason": "tuple binder over a function equal to a tuple (documented difference): a tuple is a function with domain 1..n (Specifying Systems section 16.1.9, page 306), so [k \\in {1, 2} |-> 0] = <<0, 0>>, as TLC also finds, and \\E <<x, y>> \\in S : p is \\E x, y : <<x, y>> \\in S /\\ p (page 294); TLC 2026.10.03 and v1.8.0 (7c00e6c) refuse the function in \\E, \\A and {e : <<x, y>> \\in S} and accept it in CHOOSE and in a function constructor; TLC's own test ValueSemanticsCases!ExistsTupleFcn states the value tla-rs gives (tlaplus/tlaplus commit bb32f4a25)",
   "issue": 444
+ },
+ {
+  "id": "SN5",
+  "tlc": "error",
+  "observed": "violation deadlock",
+  "group": "EXCEPT with a model value on an interval (documented difference)",
+  "reason": "EXCEPT with a model value on an interval (documented difference): as SN14, [f EXCEPT ![M] = 2] is f (Specifying Systems pages 231 and 302), as TLC gives in SN3 for the equal function on the listed set {1, 2}; the run then goes on to its last state, which has no step",
+  "issue": 692
  },
  {
   "id": "SN9",
@@ -804,13 +787,6 @@
   "observed": "error",
   "group": "cfg syntax not accepted",
   "reason": "cfg syntax not accepted: error parsing TSFPossibleOk.cfg: expected directive keyword, got Ident(\"_POSSIBLE\")"
- },
- {
-  "id": "TSRPropForallInv",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "temporal operator reaches the evaluator",
-  "reason": "temporal operator reaches the evaluator: invariant_error: temporal operator [] (always) reached eval — it should be part of a spec body resolved via cfg SPECIFICATION, not evaluated as a state expression. Use INVARIANT for state-only safety"
  },
  {
   "id": "TSRSubstTLCGet",
@@ -930,13 +906,6 @@
   "observed": "pass 1",
   "group": "state count differs",
   "reason": "state count differs: ok:"
- },
- {
-  "id": "VG2",
-  "tlc": "pass 1",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: sequence index 2 out of bounds (sequence has 0 elements)"
  },
  {
   "id": "VL2",
