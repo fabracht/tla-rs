@@ -1,0 +1,756 @@
+//! What reads the search, with `TLCGet` or a register, is read where TLC reads it: at each
+//! use of a constant the cfg replaces by such a definition (#790), and for each copy of a
+//! state that one step generates, in a constraint (#787). The counts and verdicts are TLC's.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const HOLDS: i32 = 0;
+const ASSUMPTION_VIOLATED: i32 = 10;
+const INVARIANT_VIOLATED: i32 = 12;
+const PROPERTY_VIOLATED: i32 = 13;
+const STEP_ERROR: i32 = 75;
+const INVARIANT_ERROR: i32 = 76;
+const CONFIG_ERROR: i32 = 151;
+
+const ENGINES: [&str; 2] = ["walker", "inference"];
+
+const LEVELS: &str = "---- MODULE Levels ----
+EXTENDS Integers, TLC, TLCExt
+CONSTANTS c, d
+VARIABLE x
+Level == TLCGet(\"level\")
+Early == Level < 3
+Later == c + 1
+Stored == TLCGetOrDefault(1, 0)
+Unset == TLCGet(1)
+Sets == TLCSet(1, 5)
+Three == 3
+Instanced == INSTANCE Low WITH limit <- c
+Given(limit) == INSTANCE Low
+FromInstance == Given(0)!Level
+FromArgument == Given(Level)!Limit
+FromBinders == Given(1)!Binders
+Same(v) == v
+OwnValue == Level + c
+OwnThroughOther == Level + d
+OwnLater == IF Level < 3 THEN 1 ELSE c
+OwnInArgument == IF Level < 3 THEN 1 ELSE Same(c)
+OwnInInstance == IF Level < 3 THEN 1 ELSE Instanced!Limit
+OwnInGiven == IF Level < 3 THEN 1 ELSE Given(c)!Limit
+OwnInLet == LET I == INSTANCE Low WITH limit <- c IN IF Level < 3 THEN 1 ELSE I!Limit
+OwnCondition == Early \\/ c
+Positive == Level >= 0
+Recorded == TLCSet(1, 2) \\/ FALSE
+Init == x = 0
+Often == \\A i, j \\in 1..40 : c
+OftenInit == Often /\\ Init
+Up == x < 5 /\\ x' = x + 1
+OftenUp == Often /\\ Up
+ToLevel == x < 5 /\\ x' \\in {c, c + 1}
+Store == x < 5 /\\ TLCSet(1, x) /\\ x' = c + 1
+SetAgain == x < 2 /\\ TLCSet(1, 0) /\\ c /\\ x' = x + 1
+Small == c < 3
+SmallNext == d < 4
+SmallInstance == Instanced!Within
+IsSet == x = 0 \\/ TLCGet(1) = 5
+FirstThree == x < 3
+AlwaysSmall == [](c < 3)
+SmallSteps == [][c < 2]_x
+Value == c
+Reaches == <>(x > c)
+Fair == Init /\\ [][Up]_x /\\ WF_x(Up)
+ASSUME TLCGetOrDefault(1, 0) = 0
+====
+";
+
+const LOW: &str = "---- MODULE Low ----
+EXTENDS Integers, TLC
+CONSTANT limit
+Three == 100
+Level == limit + TLCGet(\"level\")
+Limit == limit
+Shifted(c) == c + 0
+Binders == LET d == 0 IN CHOOSE c \\in 0..9 : Shifted(c) = TLCGet(\"level\") + d
+Within == \\E Early \\in {Three} : limit < 3
+====
+";
+
+const COPIES: &str = "---- MODULE Copies ----
+EXTENDS Integers, TLC
+VARIABLES x, h
+Init == x = 0 /\\ h = 0 /\\ TLCSet(1, 0) /\\ TLCSet(2, 0)
+InitTwice == h = 0 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x = 0
+Up == x < 3 /\\ x' = x + 1 /\\ h' = h
+Twice == /\\ h' = h
+         /\\ \\/ x = 0 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = 1
+            \\/ x = 1 /\\ TLCSet(2, TLCGet(2) + 1) /\\ x' = 1 + TLCGet(2)
+Repeated == x < 6 /\\ h' = h /\\ \\E n \\in 1..4 : x' = x + (IF n = 3 THEN 2 ELSE 1)
+Ways == \\/ x < 3 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = x + 1 /\\ h' = h
+        \\/ x < 3 /\\ h = 0 /\\ TLCSet(1, 2) /\\ h' = 1 /\\ x' = x
+        \\/ x = 3 /\\ TLCSet(1, 2) /\\ UNCHANGED <<x, h>>
+Fair == Init /\\ [][Ways]_<<x, h>> /\\ WF_<<x, h>>(Ways)
+Register == TLCGet(1)
+Counter(k) == INSTANCE Reads
+SecondCopy == x = 0 \\/ Register = 2
+SecondByInstance == x = 0 \\/ Counter(1)!Next = 3
+SecondStep == Register' = 2
+FirstCopy == x > 0 \\/ Register = 1
+ThirdGenerated == x < 2 \\/ TLCGet(\"generated\") % 3 = 1
+Small == x < 2
+Position == x
+Either == x < 1 /\\ h' = h /\\ \\E n \\in 1..3 : x' \\in {0, 1}
+ShortRuns == TLCGet(\"level\") < 9
+StaysLow == <>[](x < 2)
+NeverThree == <>[](x # 3)
+====
+";
+
+const READS: &str = "---- MODULE Reads ----
+EXTENDS Integers, TLC
+CONSTANT k
+Next == TLCGet(1) + k
+====
+";
+
+/// `F` and `Applied` are constant operators, which the cfg replaces too.
+const OPERATORS: &str = "---- MODULE Operators ----
+EXTENDS Integers, TLC, TLCExt
+CONSTANTS c, F(_)
+VARIABLE x
+Level == TLCGet(\"level\")
+Plain(n) == n
+AddLevel(n) == Level + n
+AddRegister(n) == TLCGet(1) + n
+AddLater(n) == IF Level < 3 THEN 1 ELSE c
+First(a, b) == a
+Apply(G(_)) == G(0)
+Called == F(1)
+Passed == Apply(F)
+IsEarly == F(0) < 3
+ByWith(n) == INSTANCE Holds WITH H <- AddLevel
+ByWithReplaced(n) == INSTANCE Holds WITH H <- F
+ByArgument(H(_), n) == INSTANCE Holds
+Registers(n) == INSTANCE Holds WITH H <- AddRegister
+Quiet(n) == INSTANCE Holds WITH H <- Plain
+Unnamed == INSTANCE Holds WITH H <- F, n <- 0
+FromWith == ByWith(0)!Get
+FromReplaced == ByWithReplaced(1)!Get
+FromArgument == ByArgument(AddLevel, 0)!Get
+FromNamed == Unnamed!Get
+FromLet == LET I(n) == INSTANCE Holds WITH H <- F IN I(1)!Get
+OwnBranch == IF Level >= 0 THEN Level ELSE c
+OwnBefore == IF Level < 1 THEN c ELSE Level
+OwnLet == LET unused == c IN Level
+OwnLetValue == LET unused == c IN 7
+OwnArgument == First(Level, c)
+OwnParameter == ByWith(First(0, c))!Get
+OwnTwice == IF Level < 3 THEN 1 ELSE First(1, c) + First(1, c) + c + c
+OwnSet == IF Level < 3 THEN 1 ELSE CHOOSE n \\in {c} \\cup 0..c : TRUE
+OwnUntilSet == IF TLCGetOrDefault(1, 0) > 0 THEN 1 ELSE IF TLCSet(1, 1) THEN c ELSE 0
+NotRandom == IF Quiet(1)!Get = 1 THEN RandomElement(1..1000000) ELSE 0
+Init == x = 0 /\\ TLCSet(1, 0) /\\ TLCSet(2, 0)
+Up == x < 5 /\\ x' = x + 1
+ToConstant == x < 5 /\\ x' \\in {c, c + 1}
+Twice == \\/ x = 0 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = 1
+         \\/ x = 1 /\\ TLCSet(2, TLCGet(2) + 1) /\\ x' = 1 + TLCGet(2)
+Small == c < 3
+SameValue == c = c
+FirstTwo == x < 2
+FirstThree == x < 3
+SetAgain == TLCSet(1, 0) /\\ c = 1
+ByWithSecond == x = 0 \\/ Registers(0)!Get = 2
+ByArgumentSecond == x = 0 \\/ ByArgument(AddRegister, 0)!Get = 2
+====
+";
+
+const HOLDS_MODULE: &str = "---- MODULE Holds ----
+CONSTANTS H(_), n
+Get == H(n)
+====
+";
+
+/// The outcome of `tla` for the first of `modules` with each state generation engine.
+fn outcomes(
+    name: &str,
+    modules: &[(&str, &str)],
+    cfg: &str,
+    options: &[&str],
+) -> Vec<(String, Output)> {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("search_reads_{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, source) in modules {
+        std::fs::write(dir.join(format!("{module}.tla")), source).unwrap();
+    }
+    let root = modules[0].0;
+    std::fs::write(dir.join(format!("{root}.cfg")), cfg).unwrap();
+    ENGINES
+        .map(|engine| {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .arg(format!("{root}.tla"))
+                .args(options)
+                .env("TLA_ENGINE", engine)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            (format!("{name} {engine}"), output)
+        })
+        .into()
+}
+
+fn assert_outcome(
+    name: &str,
+    modules: &[(&str, &str)],
+    cfg: &str,
+    exit_code: i32,
+    counts: Option<(usize, usize)>,
+) {
+    for (run, output) in outcomes(name, modules, cfg, &["--max-states", "1000"]) {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(exit_code),
+            "{run}: {stdout}{stderr}"
+        );
+        if let Some((generated, distinct)) = counts {
+            let found = format!("{generated} states generated, {distinct} distinct states found");
+            assert!(stdout.contains(&found), "{run}: {stdout}");
+        }
+    }
+}
+
+/// Checks `Levels` with `replaced` as the cfg's replacement of `c`.
+fn assert_levels(
+    name: &str,
+    replaced: &str,
+    directives: &str,
+    exit_code: i32,
+    counts: Option<(usize, usize)>,
+) {
+    let cfg = format!("CONSTANT c <- {replaced}\nCHECK_DEADLOCK FALSE\n{directives}\n");
+    let modules = [("Levels", LEVELS), ("Low", LOW)];
+    assert_outcome(name, &modules, &cfg, exit_code, counts);
+}
+
+/// The constant is read in every place a definition can use it, and where the cfg names it.
+#[test]
+fn a_replaced_constant_is_read_at_each_use() {
+    let up = "CONSTANT d = 0\nINIT Init\nNEXT Up\n";
+    for (name, replaced, directives, exit_code, counts) in [
+        (
+            "invariant",
+            "Level",
+            "INVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "instance",
+            "Level",
+            "INVARIANT SmallInstance",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "from_instance",
+            "FromInstance",
+            "INVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "from_argument",
+            "FromArgument",
+            "INVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "from_binders",
+            "FromBinders",
+            "INVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        ("constraint", "Level", "CONSTRAINT Small", HOLDS, (3, 2)),
+        (
+            "action_constraint",
+            "Level",
+            "ACTION_CONSTRAINT Small",
+            HOLDS,
+            (4, 3),
+        ),
+        (
+            "view",
+            "Level",
+            "VIEW Value\nINVARIANT FirstThree",
+            INVARIANT_VIOLATED,
+            (4, 4),
+        ),
+        (
+            "always",
+            "Level",
+            "PROPERTY AlwaysSmall",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "steps",
+            "Level",
+            "PROPERTY SmallSteps",
+            PROPERTY_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "named_invariant",
+            "Early",
+            "INVARIANT c",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        ("named_constraint", "Early", "CONSTRAINT c", HOLDS, (3, 2)),
+        ("named_view", "Level", "VIEW c", HOLDS, (6, 6)),
+        ("postcondition", "Early", "POSTCONDITION c", HOLDS, (6, 6)),
+    ] {
+        let directives = format!("{up}{directives}");
+        assert_levels(name, replaced, &directives, exit_code, Some(counts));
+    }
+}
+
+#[test]
+fn a_step_reads_the_replaced_constant() {
+    for (name, replaced, next, counts) in [
+        ("next", "Level", "ToLevel", (11, 6)),
+        ("register", "Stored", "Store", (6, 6)),
+    ] {
+        let directives = format!("CONSTANT d = 0\nINIT Init\nNEXT {next}");
+        assert_levels(name, replaced, &directives, HOLDS, Some(counts));
+    }
+}
+
+/// The definition of `d` uses `c`, which the cfg replaces before or after it.
+#[test]
+fn a_constant_defined_by_a_replaced_one_is_read_at_each_use() {
+    let behavior = "INIT Init\nNEXT Up\nINVARIANT SmallNext\nCHECK_DEADLOCK FALSE\n";
+    for (name, constants) in [
+        ("after", "CONSTANT c <- Level\nCONSTANT d <- Later\n"),
+        ("before", "CONSTANT d <- Later\nCONSTANT c <- Level\n"),
+    ] {
+        assert_outcome(
+            name,
+            &[("Levels", LEVELS), ("Low", LOW)],
+            &format!("{constants}{behavior}"),
+            INVARIANT_VIOLATED,
+            Some((3, 3)),
+        );
+    }
+}
+
+/// As in TLC, the definition must have a value before the search, and a register it sets
+/// there is not kept: the `ASSUME` finds none, and the step sets it again.
+#[test]
+fn a_replacing_definition_is_evaluated_before_the_search_too() {
+    let up = "CONSTANT d = 0\nINIT Init\nNEXT Up";
+    assert_levels("unset", "Unset", up, CONFIG_ERROR, None);
+    assert_levels("sets", "Sets", up, HOLDS, Some((6, 6)));
+    let again = "CONSTANT d = 0\nINIT Init\nNEXT SetAgain\nINVARIANT IsSet";
+    assert_levels("sets_again", "Sets", again, HOLDS, Some((3, 3)));
+}
+
+/// `ASSUME` reads level 0. A value given on the command line or by a sweep replaces the
+/// definition, so a liveness property can use the constant, which cannot read the search.
+#[test]
+fn a_replaced_constant_has_a_value_outside_the_search() {
+    let assumes = LEVELS.replace("TLCGetOrDefault(1, 0) = 0\n=", "c = 1\n=");
+    let modules = [("Levels", assumes.as_str()), ("Low", LOW)];
+    let cfg = "CONSTANT c <- Level\nCONSTANT d = 0\nINIT Init\nNEXT Up\nCHECK_DEADLOCK FALSE\n";
+    assert_outcome("assume", &modules, cfg, ASSUMPTION_VIOLATED, None);
+    let cfg = "CONSTANT c <- Level\nCONSTANT d = 0\nSPECIFICATION Fair\nINVARIANT Small\n\
+        PROPERTY Reaches\nCHECK_DEADLOCK FALSE\n";
+    let modules = [("Levels", LEVELS), ("Low", LOW)];
+    assert_outcome("refused", &modules, cfg, CONFIG_ERROR, None);
+    for (name, options) in [("given", ["-c", "c=1"]), ("swept", ["--sweep", "c=1;2"])] {
+        for (run, output) in outcomes(name, &modules, cfg, &options) {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(HOLDS), "{run}: {stdout}{stderr}");
+            assert!(!stdout.contains("violated"), "{run}: {stdout}");
+        }
+    }
+}
+
+/// Only the argument of the instance reads the search, and nothing in its module does.
+#[test]
+fn an_argument_of_an_instance_reads_the_search() {
+    let holder = "---- MODULE Holder ----\nCONSTANT held\nHeld == held\n====\n";
+    let root = |definitions: &str| {
+        format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\n{definitions}\nVARIABLE x\n\
+            Given(held) == INSTANCE Holder\nLevel == Given(TLCGet(\"level\"))!Held\n\
+            Init == x = 0 /\\ TLCSet(1, 0)\n\
+            Next == x < 3 /\\ \\E n \\in 1..2 : TLCSet(1, n) /\\ x' = x + 1\n\
+            Second == x = 0 \\/ Given(TLCGet(1))!Held = 2\n====\n"
+        )
+    };
+    let behavior = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+    let constant = root("CONSTANT c\nSmall == c < 3");
+    let modules = [("Root", constant.as_str()), ("Holder", holder)];
+    let cfg = format!("{behavior}CONSTANT c <- Level\nINVARIANT Small\n");
+    let counts = Some((4, 3));
+    assert_outcome("argument", &modules, &cfg, INVARIANT_VIOLATED, counts);
+    let plain = root("");
+    let modules = [("Root", plain.as_str()), ("Holder", holder)];
+    let cfg = format!("{behavior}CONSTRAINT Second\n");
+    assert_outcome("argument_copies", &modules, &cfg, HOLDS, Some((7, 4)));
+}
+
+/// Such a constant is an error where its evaluation does not end: before the search, or from
+/// some level on, where TLC stops with a StackOverflowError.
+#[test]
+fn a_constant_that_its_own_replacement_uses_fails_where_it_does_not_end() {
+    let small = "INVARIANT Small";
+    for (name, replaced, other, directive, exit_code) in [
+        ("own_value", "OwnValue", "= 0", small, CONFIG_ERROR),
+        (
+            "own_other",
+            "OwnThroughOther",
+            "<- Later",
+            small,
+            CONFIG_ERROR,
+        ),
+        (
+            "own_both",
+            "OwnThroughOther",
+            "<- OwnValue",
+            small,
+            CONFIG_ERROR,
+        ),
+        ("own_plain", "Later", "= 0", small, CONFIG_ERROR),
+        ("own_later", "OwnLater", "= 0", small, INVARIANT_ERROR),
+        (
+            "own_argument",
+            "OwnInArgument",
+            "= 0",
+            small,
+            INVARIANT_ERROR,
+        ),
+        (
+            "own_instance",
+            "OwnInInstance",
+            "= 0",
+            small,
+            INVARIANT_ERROR,
+        ),
+        ("own_given", "OwnInGiven", "= 0", small, INVARIANT_ERROR),
+        ("own_let", "OwnInLet", "= 0", small, INVARIANT_ERROR),
+        (
+            "own_invariant",
+            "OwnCondition",
+            "= 0",
+            "INVARIANT c",
+            INVARIANT_ERROR,
+        ),
+        (
+            "own_constraint",
+            "OwnCondition",
+            "= 0",
+            "CONSTRAINT c",
+            STEP_ERROR,
+        ),
+        (
+            "own_action",
+            "OwnCondition",
+            "= 0",
+            "ACTION_CONSTRAINT c",
+            STEP_ERROR,
+        ),
+        (
+            "own_steps",
+            "OwnLater",
+            "= 0",
+            "PROPERTY SmallSteps",
+            STEP_ERROR,
+        ),
+    ] {
+        let cfg = format!(
+            "CONSTANT c <- {replaced}\nCONSTANT d {other}\nINIT Init\nNEXT Up\n{directive}\n"
+        );
+        let modules = [("Levels", LEVELS), ("Low", LOW)];
+        assert_uses_itself(name, &modules, &cfg, exit_code);
+    }
+}
+
+fn assert_uses_itself(name: &str, modules: &[(&str, &str)], cfg: &str, exit_code: i32) {
+    for (run, output) in outcomes(name, modules, cfg, &["--max-states", "1000"]) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(exit_code), "{run}: {stderr}");
+        let is_explained = stderr.contains("itself, and its evaluation does not end");
+        assert!(is_explained, "{run}: {stderr}");
+    }
+}
+
+/// Checks `Operators` with `directives` as the end of the cfg.
+fn assert_operators(name: &str, directives: &str, exit_code: i32, counts: (usize, usize)) {
+    let modules = [("Operators", OPERATORS), ("Holds", HOLDS_MODULE)];
+    let cfg = format!("{directives}\nCHECK_DEADLOCK FALSE\n");
+    assert_outcome(name, &modules, &cfg, exit_code, Some(counts));
+}
+
+/// The operator is a constant operator the cfg replaces, or is passed to an instance or to
+/// another operator by its name.
+#[test]
+fn a_replaced_constant_reads_the_search_through_an_operator() {
+    for (name, constants, behavior, exit_code, counts) in [
+        (
+            "called",
+            "c <- Called\nF <- AddLevel",
+            "NEXT Up\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (2, 2),
+        ),
+        (
+            "with",
+            "c <- FromWith\nF <- Plain",
+            "NEXT Up\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "with_step",
+            "c <- FromWith\nF <- Plain",
+            "NEXT ToConstant",
+            HOLDS,
+            (11, 6),
+        ),
+        (
+            "with_replaced",
+            "c <- FromReplaced\nF <- AddLevel",
+            "NEXT Up\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (2, 2),
+        ),
+        (
+            "named_instance",
+            "c <- FromNamed\nF <- AddLevel",
+            "NEXT Up\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "let_instance",
+            "c <- FromLet\nF <- AddLevel",
+            "NEXT Up\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (2, 2),
+        ),
+        (
+            "view_by_operator",
+            "c <- Called\nF <- AddLevel",
+            "NEXT Up\nVIEW c\nINVARIANT FirstThree",
+            INVARIANT_VIOLATED,
+            (4, 4),
+        ),
+        (
+            "invariant_by_operator",
+            "c <- IsEarly\nF <- AddLevel",
+            "NEXT Up\nINVARIANT c",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+    ] {
+        let cfg = format!("CONSTANTS {constants}\nINIT Init\n{behavior}");
+        assert_operators(name, &cfg, exit_code, counts);
+    }
+}
+
+/// TLC takes the level for a constant when it is reached only through an operator given as an
+/// argument, and evaluates it once.
+#[test]
+fn an_operator_given_as_an_argument_is_read_at_each_use() {
+    for (name, constants, counts) in [
+        ("passed", "c <- Passed\nF <- AddLevel", (3, 3)),
+        ("argument_operator", "c <- FromArgument\nF <- Plain", (3, 3)),
+    ] {
+        let cfg = format!("CONSTANTS {constants}\nINIT Init\nNEXT Up\nINVARIANT Small");
+        assert_operators(name, &cfg, INVARIANT_VIOLATED, counts);
+    }
+}
+
+#[test]
+fn a_constraint_reads_a_register_through_an_operator_of_an_instance() {
+    for constraint in ["ByWithSecond", "ByArgumentSecond"] {
+        let cfg =
+            format!("CONSTANTS c = 0\nF <- Plain\nINIT Init\nNEXT Twice\nCONSTRAINT {constraint}");
+        assert_operators(constraint, &cfg, HOLDS, (4, 3));
+        let name = format!("{constraint}_violates");
+        let cfg = format!("{cfg}\nINVARIANT FirstTwo");
+        assert_operators(&name, &cfg, INVARIANT_VIOLATED, (4, 3));
+    }
+}
+
+/// The definition names the constant, and has a value without it.
+#[test]
+fn a_replacement_that_does_not_evaluate_the_constant_itself_is_no_error() {
+    let small = "NEXT Up\nINVARIANT Small";
+    for (name, replaced, behavior, exit_code, counts) in [
+        ("branch", "OwnBranch", small, INVARIANT_VIOLATED, (3, 3)),
+        ("before", "OwnBefore", small, INVARIANT_VIOLATED, (3, 3)),
+        ("let", "OwnLet", small, INVARIANT_VIOLATED, (3, 3)),
+        (
+            "let_value",
+            "OwnLetValue",
+            "NEXT Up\nINVARIANT SameValue",
+            HOLDS,
+            (6, 6),
+        ),
+        ("unused", "OwnArgument", small, INVARIANT_VIOLATED, (3, 3)),
+        (
+            "parameter",
+            "OwnParameter",
+            small,
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "until_set",
+            "OwnUntilSet",
+            "NEXT Up\nINVARIANT SetAgain",
+            HOLDS,
+            (6, 6),
+        ),
+    ] {
+        let cfg = format!("CONSTANTS c <- {replaced}\nF <- Plain\nINIT Init\n{behavior}");
+        let name = format!("no_need_{name}");
+        assert_operators(&name, &cfg, exit_code, counts);
+    }
+}
+
+/// 1,600 uses of the constant that follow one another in a conjunction are not nested. TLC
+/// ends the search with these steps with a StackOverflowError.
+#[test]
+fn a_constant_can_be_used_many_times_in_a_conjunction() {
+    for (name, replaced, behavior) in [
+        ("often_init", "Positive", "INIT OftenInit\nNEXT Up"),
+        ("often_step", "Recorded", "INIT Init\nNEXT OftenUp"),
+    ] {
+        let cfg =
+            format!("CONSTANT c <- {replaced}\nCONSTANT d = 0\n{behavior}\nCHECK_DEADLOCK FALSE\n");
+        let modules = [("Levels", LEVELS), ("Low", LOW)];
+        assert_outcome(name, &modules, &cfg, HOLDS, Some((6, 6)));
+    }
+}
+
+/// One that uses itself several times fails as soon as the others.
+#[test]
+fn a_constant_that_uses_itself_through_an_operator_fails_where_it_does_not_end() {
+    let modules = [("Operators", OPERATORS), ("Holds", HOLDS_MODULE)];
+    for (name, constants) in [
+        ("called", "c <- Called\nF <- AddLater"),
+        ("passed", "c <- Passed\nF <- AddLater"),
+        ("named", "c <- FromNamed\nF <- AddLater"),
+        ("given", "c <- FromReplaced\nF <- AddLater"),
+        ("let", "c <- FromLet\nF <- AddLater"),
+        ("twice", "c <- OwnTwice\nF <- Plain"),
+        ("set", "c <- OwnSet\nF <- Plain"),
+    ] {
+        let cfg = format!("CONSTANTS {constants}\nINIT Init\nNEXT Up\nINVARIANT Small\n");
+        let name = format!("operator_{name}");
+        assert_uses_itself(&name, &modules, &cfg, INVARIANT_ERROR);
+    }
+}
+
+/// The instance reads the search, and the definition of the constant calls another one.
+#[test]
+fn an_instance_that_the_definition_does_not_use_does_not_matter() {
+    let unrelated = "Counter(k) == INSTANCE Reads\nInit ==";
+    let root = OPERATORS.replacen("Init ==", unrelated, 1);
+    let modules = [
+        ("Operators", root.as_str()),
+        ("Holds", HOLDS_MODULE),
+        ("Reads", READS),
+    ];
+    let cfg = "CONSTANTS c <- NotRandom\nF <- Plain\nINIT Init\nNEXT Up\nINVARIANT SameValue\n\
+        CHECK_DEADLOCK FALSE\n";
+    assert_outcome("one_random_value", &modules, cfg, HOLDS, Some((6, 6)));
+}
+
+/// Neither the `VIEW` nor the `CONSTRAINT` changes between two copies, and all of them are
+/// counted.
+#[test]
+fn copies_are_counted_with_a_view_and_a_constraint_on_the_level() {
+    let cfg = "INIT Init\nNEXT Either\nVIEW Position\nCONSTRAINT ShortRuns\n\
+        CHECK_DEADLOCK FALSE\n";
+    let modules = [("Copies", COPIES), ("Reads", READS)];
+    assert_outcome("counted", &modules, cfg, HOLDS, Some((7, 2)));
+}
+
+/// A constraint that reads a register or a statistic is asked about each copy of a
+/// successor or an initial state, since what it reads can change between two of them.
+#[test]
+fn a_constraint_is_asked_about_each_copy_of_a_state() {
+    for (name, behavior, conditions, exit_code, counts) in [
+        (
+            "second",
+            "INIT Init\nNEXT Twice",
+            "CONSTRAINT SecondCopy",
+            HOLDS,
+            (4, 3),
+        ),
+        (
+            "second_violates",
+            "INIT Init\nNEXT Twice",
+            "CONSTRAINT SecondCopy\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (4, 3),
+        ),
+        (
+            "second_by_instance",
+            "INIT Init\nNEXT Twice",
+            "CONSTRAINT SecondByInstance",
+            HOLDS,
+            (4, 3),
+        ),
+        (
+            "second_step",
+            "INIT Init\nNEXT Twice",
+            "ACTION_CONSTRAINT SecondStep",
+            HOLDS,
+            (4, 3),
+        ),
+        (
+            "initial",
+            "INIT InitTwice\nNEXT Up",
+            "CONSTRAINT FirstCopy",
+            HOLDS,
+            (5, 4),
+        ),
+        (
+            "generated",
+            "INIT Init\nNEXT Repeated",
+            "CONSTRAINT ThirdGenerated",
+            HOLDS,
+            (21, 6),
+        ),
+    ] {
+        let cfg = format!("{behavior}\n{conditions}\nCHECK_DEADLOCK FALSE\n");
+        let modules = [("Copies", COPIES), ("Reads", READS)];
+        assert_outcome(name, &modules, &cfg, exit_code, Some(counts));
+    }
+}
+
+/// A liveness property is checked on the states that only a later copy leads to, also when a
+/// `VIEW` leaves some of them out of the search.
+#[test]
+fn liveness_reaches_the_states_of_a_later_copy() {
+    for (view, counts) in [("", (18, 8)), ("VIEW Position\n", (11, 4))] {
+        for property in ["StaysLow", "NeverThree"] {
+            let cfg = format!(
+                "SPECIFICATION Fair\nCONSTRAINT SecondCopy\n{view}PROPERTY {property}\nCHECK_DEADLOCK FALSE\n"
+            );
+            let name = format!("{property}_{}", view.len());
+            let modules = [("Copies", COPIES), ("Reads", READS)];
+            assert_outcome(&name, &modules, &cfg, PROPERTY_VIOLATED, Some(counts));
+        }
+    }
+}

@@ -530,6 +530,15 @@ pub fn set_checker_level(level: i64) {
     CHECKER_STATS.with(|s| s.borrow_mut().level = level);
 }
 
+/// `evaluate` where `TLCGet("level")` is `level`.
+pub(crate) fn at_level<T>(level: i64, evaluate: impl FnOnce() -> T) -> T {
+    let outside = CHECKER_STATS.with(|stats| stats.borrow().level);
+    set_checker_level(level);
+    let result = evaluate();
+    set_checker_level(outside);
+    result
+}
+
 pub fn set_resolved_instances(instances: ResolvedInstances) {
     super::constant_expressions::forget_constant_expressions();
     super::operator_calls::forget_calls();

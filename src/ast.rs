@@ -633,6 +633,10 @@ pub enum Expr {
     QualifiedCall(Box<Expr>, Arc<str>, Vec<Expr>),
 
     LabeledAction(Arc<str>, Box<Expr>),
+
+    /// What a constant stands for that the cfg replaces by a definition whose value changes
+    /// during the search: its name, and the definition, evaluated at each use.
+    ReplacedConstant(Arc<str>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]

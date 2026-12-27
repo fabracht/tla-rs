@@ -180,13 +180,8 @@ pub fn check_spec_with_cfg(
         Err(e) => return wasm_error("ConfigError", e),
     };
 
-    let mut spec = match override_operators(
-        &cfg,
-        spec,
-        spec_source,
-        None,
-        &constants_from_json(constants_json),
-    ) {
+    let given_constants = constants_from_json(constants_json);
+    let mut spec = match override_operators(&cfg, spec, spec_source, None, &given_constants) {
         Ok(spec) => spec,
         Err(e) => return wasm_error("ConfigError", e),
     };
@@ -199,7 +194,7 @@ pub fn check_spec_with_cfg(
         &mut spec,
         &mut domains,
         &mut config,
-        &[],
+        &given_constants,
         &[],
         allow_deadlock,
     ) {
@@ -273,7 +268,7 @@ pub fn check_spec_with_options(spec_source: &str, options_json: &str) -> String 
             &mut spec,
             &mut domains,
             &mut config,
-            &[],
+            &option_constants,
             &[],
             cli_allow_deadlock,
         ) {
@@ -592,14 +587,17 @@ fn prepare_explorer(
     let mut config = CheckerConfig::default();
     if !cfg_source.trim().is_empty() {
         let cfg = parse_cfg(cfg_source)?;
-        spec = override_operators(
+        let given = constants_from_json(constants_json);
+        spec = override_operators(&cfg, spec, spec_source, None, &given)?;
+        apply_config(
             &cfg,
-            spec,
-            spec_source,
-            None,
-            &constants_from_json(constants_json),
+            &mut spec,
+            &mut domains,
+            &mut config,
+            &given,
+            &[],
+            false,
         )?;
-        apply_config(&cfg, &mut spec, &mut domains, &mut config, &[], &[], false)?;
     }
     apply_constants_json(&mut domains, constants_json);
 
@@ -890,6 +888,47 @@ Inv == count >= 0 /\\ count <= MAX
         let result = parse_result(&check_spec_with_options(spec, &options));
         assert!(result.success);
         assert_eq!(result.states_explored, 5);
+    }
+
+    const LEVEL_SPEC: &str = "---- MODULE M ----\nEXTENDS Naturals, TLC\nCONSTANT c\nVARIABLE x\nInit == x = 0\nNext == x < 5 /\\ x' = x + 1\nD == TLCGet(\"level\")\nSmall == c < 3\nFair == Init /\\ [][Next]_x /\\ WF_x(Next)\nReaches == <>(x = c)\n====\n";
+
+    const LEVEL_CFG: &str =
+        "CONSTANT c <- D\nINIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n";
+
+    #[test]
+    fn test_given_constant_wins_over_a_replacement_that_reads_the_search() {
+        let property = "CONSTANT c <- D\nSPECIFICATION Fair\nPROPERTY Reaches\n";
+        for (cfg, constants, is_kept, states) in [
+            (LEVEL_CFG, "{}", false, 2),
+            (LEVEL_CFG, r#"{"c": 1}"#, true, 6),
+            (property, "{}", false, 0),
+            (property, r#"{"c": 3}"#, true, 6),
+        ] {
+            let options = format!(
+                r#"{{"cfg_source": {cfg:?}, "constants": {constants}, "allow_deadlock": true}}"#
+            );
+            for text in [
+                check_spec_with_options(LEVEL_SPEC, &options),
+                check_spec_with_cfg(LEVEL_SPEC, cfg, constants, 100, 100, true, false),
+            ] {
+                let result = parse_result(&text);
+                assert_eq!(result.success, is_kept, "{cfg}{constants}: {text}");
+                assert_eq!(result.states_explored, states, "{cfg}{constants}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_explorer_takes_a_given_constant_instead_of_its_replacement() {
+        let spec = LEVEL_SPEC.replace("x < 5", "x < c");
+        for constants in [r#"{"c": 1}"#, r#"{"c": 0}"#] {
+            let (parsed, env, defs) =
+                prepare_explorer(&spec, LEVEL_CFG, constants).expect("the spec is accepted");
+            let given = constants_from_json(constants);
+            assert_eq!(env.get(&Arc::from("c")), Some(&given[0].1), "{constants}");
+            assert!(!defs.contains_key("c"), "{constants}");
+            assert!(!parsed.definitions.contains_key("c"), "{constants}");
+        }
     }
 
     #[test]

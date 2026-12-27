@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
@@ -1280,16 +1281,17 @@ impl FileImports {
 }
 
 /// The shortest circle of files importing each other, also in their nested modules, among
-/// those that `spec`, read from `spec_path`, imports. SANY refuses every such circle. A name
+/// those that `spec`, read from `spec_path`, imports, from the first of its files that `spec`
+/// reaches. SANY refuses every such circle. A name
 /// that one of these files gives to a nested module can mean that one, so it closes none.
 fn file_circle(spec: &Spec, spec_path: &Path) -> Option<Vec<Arc<str>>> {
     let root: Arc<str> = spec_path.file_stem()?.to_str()?.into();
     let registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
         .with_selections(spec.selections.keys().cloned().collect());
     let of_root = FileImports::of(&root, spec);
-    let mut pending: Vec<Arc<str>> = of_root.imported.iter().cloned().collect();
-    let mut files = BTreeMap::from([(root, of_root)]);
-    while let Some(name) = pending.pop() {
+    let mut pending: VecDeque<Arc<str>> = of_root.imported.iter().cloned().collect();
+    let mut files = IndexMap::from([(root, of_root)]);
+    while let Some(name) = pending.pop_front() {
         if files.contains_key(&name) {
             continue;
         }
@@ -1312,7 +1314,7 @@ fn file_circle(spec: &Spec, spec_path: &Path) -> Option<Vec<Arc<str>>> {
 /// The shortest circle of `files` from `start` back to it.
 fn circle_through(
     start: &Arc<str>,
-    files: &BTreeMap<Arc<str>, FileImports>,
+    files: &IndexMap<Arc<str>, FileImports>,
     nested: &BTreeSet<Arc<str>>,
 ) -> Option<Vec<Arc<str>>> {
     let mut importer: BTreeMap<&Arc<str>, &Arc<str>> = BTreeMap::new();
