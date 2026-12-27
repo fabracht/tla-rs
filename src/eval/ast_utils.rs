@@ -677,6 +677,7 @@ pub(crate) fn instance_call_passes_operator(
 /// with parameters of a parameterized instance (`P(3)!Inc`, `P(3)!J!Inc`): SANY rejects it, as
 /// the instance an operator argument is selected from takes no arguments. The evaluator makes
 /// such arguments itself in the definitions of a parameterized instance.
+#[cfg(not(target_arch = "wasm32"))]
 fn rejected_operator_argument(text: &Expr) -> Option<String> {
     let found = RefCell::new(None);
     visit_subexpressions(text, &|part| {
@@ -706,6 +707,7 @@ fn rejected_operator_argument(text: &Expr) -> Option<String> {
 }
 
 /// [`rejected_operator_argument`] for `texts` and the definitions of the instances of the run.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn rejected_argument_of_run<'a>(
     texts: impl IntoIterator<Item = &'a Expr>,
 ) -> Option<String> {

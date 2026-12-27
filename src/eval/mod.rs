@@ -81,6 +81,8 @@ pub use self::state::{
 pub(crate) use self::walk::{Observed, Observer};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::ast_utils::rejected_argument_of_run;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
@@ -89,8 +91,8 @@ pub(crate) use self::ast_utils::{
     instance_reads, is_seen_to_read_variables, let_definition, let_instance_reads, mentions,
     mentions_enabled, names_in, names_let_instance, names_of, parameterized_let_op,
     primes_parameter, reaches_temporal, reads_variables, references_state,
-    references_state_through, refers_through_definitions, rejected_argument_of_run,
-    uses_run_dependent_builtin, uses_search_data, visit_names, visit_subexpressions,
+    references_state_through, refers_through_definitions, uses_run_dependent_builtin,
+    uses_search_data, visit_names, visit_subexpressions,
 };
 pub(crate) use self::bounded_integers::enumerations_ever;
 pub(crate) use self::constant_expressions::keep_constant_expressions;
