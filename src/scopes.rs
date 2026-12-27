@@ -566,7 +566,7 @@ impl InstanceScopes {
     pub(crate) fn names(&self, names: &[Arc<str>], inside: &[&Expr]) -> Vec<Arc<str>> {
         let used: BTreeSet<Arc<str>> = inside.iter().flat_map(|expr| let_instances(expr)).collect();
         let name = |name: &Arc<str>| {
-            let is_read = is_exchangeable(name)
+            let is_read = (is_exchangeable(name) || name.starts_with('\\'))
                 && !is_owned(name)
                 && used.iter().any(|alias| self.can_read(alias, name));
             match is_read {
