@@ -747,14 +747,14 @@
   "tlc": "violation assumption",
   "observed": "error",
   "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing TSFPossible.cfg: expected directive keyword, got Ident(\"_POSSIBLE\")"
+  "reason": "cfg syntax not accepted: error parsing TSFPossible.cfg: the directive _POSSIBLE is not supported"
  },
  {
   "id": "TSFPossibleOk",
   "tlc": "pass 3",
   "observed": "error",
   "group": "cfg syntax not accepted",
-  "reason": "cfg syntax not accepted: error parsing TSFPossibleOk.cfg: expected directive keyword, got Ident(\"_POSSIBLE\")"
+  "reason": "cfg syntax not accepted: error parsing TSFPossibleOk.cfg: the directive _POSSIBLE is not supported"
  },
  {
   "id": "TSRSubstTLCGet",

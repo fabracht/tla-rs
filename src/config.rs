@@ -490,7 +490,7 @@ fn parse_constant_primary(tokens: &[Token], pos: &mut usize) -> Result<Value, St
             }
             Ok(Value::record(fields))
         }
-        Token::Ident(s) => {
+        Token::Ident(s) | Token::Keyword(s) => {
             let val = Value::Model(Arc::from(s.as_str()));
             *pos += 1;
             Ok(val)
@@ -645,10 +645,10 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                         cfg.postconditions.push(Arc::from(name.as_str()));
                     }
                 }
-                "_POSSIBLE" => {
-                    return Err(String::from("the directive _POSSIBLE is not supported"));
+                directive @ ("_POSSIBLE" | "_PERIODIC") => {
+                    return Err(format!("the directive {directive} is not supported"));
                 }
-                "ALIAS" | "_PERIODIC" | "_RL_REWARD" => {
+                "ALIAS" | "_RL_REWARD" => {
                     let directive = kw.clone();
                     pos += 1;
                     let name = expect_ident(&tokens, &mut pos)?;
@@ -3067,7 +3067,7 @@ mod tests {
     #[test]
     fn parse_view_ends_the_preceding_list() {
         let cfg = parse_cfg(
-            "INVARIANT Small\nVIEW Project\nALIAS Show\n_PERIODIC Tick\nPOSTCONDITION Done",
+            "INVARIANT Small\nVIEW Project\nALIAS Show\n_RL_REWARD Tick\nPOSTCONDITION Done",
         )
         .unwrap();
         assert_eq!(cfg.invariants, [Arc::from("Small")]);
@@ -3077,7 +3077,7 @@ mod tests {
             .iter()
             .map(|(directive, name)| (directive.as_str(), name.as_ref()))
             .collect();
-        assert_eq!(unsupported, [("ALIAS", "Show"), ("_PERIODIC", "Tick")]);
+        assert_eq!(unsupported, [("ALIAS", "Show"), ("_RL_REWARD", "Tick")]);
         assert_eq!(cfg.postconditions, [Arc::from("Done")]);
     }
 
@@ -3236,11 +3236,28 @@ mod tests {
 
     #[test]
     fn a_directive_that_would_change_the_verdict_is_an_error() {
-        let error = parse_cfg("CONSTANT c = 1\n_POSSIBLE Q").err();
-        assert_eq!(
-            error.as_deref(),
-            Some("the directive _POSSIBLE is not supported")
-        );
+        for directive in ["_POSSIBLE", "_PERIODIC"] {
+            for before in ["", "CONSTANT c = 1\n"] {
+                assert_eq!(
+                    parse_cfg(&format!("{before}{directive} Q")).err(),
+                    Some(format!("the directive {directive} is not supported"))
+                );
+            }
+        }
+    }
+
+    /// TLC 1.8.0 prints `c` as the model value of that name for each.
+    #[test]
+    fn a_directive_name_is_a_model_value_where_a_value_is_expected() {
+        for name in ["INIT", "ALIAS", "_PERIODIC", "_POSSIBLE"] {
+            let model = Value::Model(Arc::from(name));
+            assert_eq!(parse_constant_value(name), Some(model.clone()));
+            assert_eq!(
+                parse_constant_value(&format!("{{{name}}}")),
+                Some(Value::set([model].into_iter().collect()))
+            );
+            assert!(parse_cfg(&format!("CONSTANT c = {name}\nINIT Init")).is_ok());
+        }
     }
 
     #[test]
