@@ -142,6 +142,9 @@ fn a_module_cycle_exits_150() {
         "instance_cycle",
         "unnamed_instance_cycle",
         "extends_instance_cycle",
+        "nested_module_cycle",
+        "nested_infix_cycle",
+        "nested_paths_cycle",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_tla"))
             .arg(format!("{cycle}/{cycle}.tla"))
@@ -152,6 +155,10 @@ fn a_module_cycle_exits_150() {
         assert!(
             stderr.contains("cyclic module dependency"),
             "{cycle} reports its cycle\nstderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains('!'),
+            "{cycle} names the files of its cycle\nstderr: {stderr}"
         );
         assert_eq!(output.status.code(), Some(150), "{cycle} exits with 150");
     }
