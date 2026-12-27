@@ -1,6 +1,7 @@
 //! What reads the search, with `TLCGet` or a register, is read where TLC reads it: at each
 //! use of a constant the cfg replaces by such a definition (#790), and for each copy of a
-//! state that one step generates, in a constraint (#787). The counts and verdicts are TLC's.
+//! state that one step generates, in a constraint (#787) or a property (#564). The counts and
+//! verdicts are TLC's.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -751,6 +752,358 @@ fn liveness_reaches_the_states_of_a_later_copy() {
             let name = format!("{property}_{}", view.len());
             let modules = [("Copies", COPIES), ("Reads", READS)];
             assert_outcome(&name, &modules, &cfg, PROPERTY_VIOLATED, Some(counts));
+        }
+    }
+}
+
+const STEPS: &str = r#"---- MODULE Steps ----
+EXTENDS Integers, Sequences, TLC, TLCExt
+CONSTANTS c, Members
+VARIABLE x
+Counted == TLCGetOrDefault(1, 0)
+Register == TLCGet(1)
+Init == x = 0 /\ TLCSet(1, 0)
+InitTwice == \E n \in 1..2 : TLCSet(1, n) /\ x = n
+InitCopies == \E n \in 1..2 : TLCSet(1, n) /\ x \in {0, 1}
+Choice == x = 0 /\ x' \in {1, 2} /\ TLCSet(1, x')
+Up == x < 3 /\ \E n \in 1..3 : TLCSet(1, n) /\ x' = x + 1
+Stay == x' = x
+StayOrUp == Stay \/ (x < 2 /\ x' = x + 1)
+Fails == \/ x' = x + 1 /\ TLCSet(1, 1)
+         \/ x' = 1 \div 0
+Reads(limit) == INSTANCE Never
+InitSet == x = {} /\ TLCSet(1, 0)
+Add == \E m \in Members \ x : TLCSet(1, TLCGet(1) + 1) /\ x' = x \cup {m}
+Renamings == Permutations(Members)
+Parity == x % 2
+AtStart == x < 1
+Within == x < 2
+FirstCopy == TLCGet(1) = 1
+FewSteps == TLCGet(1) < 3
+IsLast == [][TLCGet(1) = x']_x
+NotFirst == [][TLCGet(1) # 1]_x
+NotSecond == [][TLCGet(1) # 2]_x
+NotThird == [][TLCGet(1) # 3]_x
+NotFifth == [][TLCGet(1) # 5]_x
+NoneOf == \A n \in {5, 2} : [][TLCGet(1) # n]_x
+ByInstance == Reads(2)!Never
+Replaced == [][c # 2]_x
+Primed == [][Register' # 2]_x
+NotSixth == [][TLCGet("generated") # 6]_x
+NotToTwo == [][x' # 2]_(IF TLCGet(1) = 1 THEN 0 ELSE x)
+QueueAtFirst == [][TLCGet("queue") # 1 \/ TLCGet(1) # 1]_x
+LevelAtSecond == [][TLCGet("level") # 1 \/ TLCGet(1) # 2]_x
+TraceAtSecond == [][Len(Trace) # 1 \/ TLCGet(1) # 2]_x
+ThirdFromOdd == [][TLCGet(1) # 3 \/ x # 1]_x
+Counts == [][TLCSet(1, TLCGet(1) + 1)]_x
+Divides == [][1 \div (2 - TLCGet(1)) # 7]_x
+StartsAtCopy == TLCGet(1) = x
+StartsFirst == TLCGet(1) = 1
+StartsLater == TLCGet(1) # 1
+InitOverlap == x \in {0} \/ x \in {0, 1}
+FewGenerated == x = 0 \/ TLCGet("generated") < 3
+Both == TLCGet(1) = x /\ [][TLCGet(1) # 3]_x
+====
+"#;
+
+const NEVER: &str = "---- MODULE Never ----
+EXTENDS Integers, TLC
+CONSTANT limit
+VARIABLE x
+Never == [][TLCGet(1) # limit]_x
+====
+";
+
+/// The exit status and the output of `Steps` with each engine.
+fn steps(name: &str, directives: &str, options: &[&str]) -> Vec<(String, Option<i32>, String)> {
+    let cfg = format!(
+        "{directives}\nCHECK_DEADLOCK FALSE\nCONSTANT c <- Counted\nCONSTANT Members = {{p, q, r}}\n"
+    );
+    let name = format!("steps_{name}");
+    outcomes(&name, &[("Steps", STEPS), ("Never", NEVER)], &cfg, options)
+        .into_iter()
+        .map(|(run, output)| {
+            let text = [output.stdout, output.stderr].concat();
+            let text = String::from_utf8_lossy(&text).into_owned();
+            (run, output.status.code(), text)
+        })
+        .collect()
+}
+
+/// A run of `Steps` as TLC does it: its name, the cfg directives, the exit status, what is
+/// reported as violated, and the states generated and distinct, which are not printed when an
+/// initial state violates something.
+type StepsCase<'a> = (&'a str, &'a str, i32, &'a str, Option<(usize, usize)>);
+
+fn assert_steps(cases: &[StepsCase<'_>]) {
+    for (name, directives, exit_code, violated, counts) in cases {
+        for (run, status, text) in steps(name, directives, &["--max-states", "1000"]) {
+            assert_eq!(status, Some(*exit_code), "{run}: {text}");
+            assert!(text.contains(violated), "{run}: {text}");
+            if let Some((generated, distinct)) = counts {
+                let found =
+                    format!("{generated} states generated, {distinct} distinct states found");
+                assert!(text.contains(&found), "{run}: {text}");
+            }
+        }
+    }
+}
+
+/// An action property is asked about each copy of a successor right after it is generated,
+/// before a later one changes what the property reads.
+#[test]
+fn an_action_property_is_asked_about_each_copy_of_a_successor() {
+    assert_steps(&[
+        (
+            "later_value",
+            "INIT Init\nNEXT Choice\nPROPERTY IsLast",
+            HOLDS,
+            "",
+            Some((3, 3)),
+        ),
+        (
+            "middle_copy",
+            "INIT Init\nNEXT Up\nPROPERTY NotSecond",
+            PROPERTY_VIOLATED,
+            "NotSecond is violated",
+            Some((3, 2)),
+        ),
+        (
+            "quantified",
+            "INIT Init\nNEXT Up\nPROPERTY NoneOf",
+            PROPERTY_VIOLATED,
+            "NoneOf is violated",
+            Some((3, 2)),
+        ),
+        (
+            "instance",
+            "INIT Init\nNEXT Up\nPROPERTY ByInstance",
+            PROPERTY_VIOLATED,
+            "ByInstance is violated",
+            Some((3, 2)),
+        ),
+        (
+            "replaced",
+            "INIT Init\nNEXT Up\nPROPERTY Replaced",
+            PROPERTY_VIOLATED,
+            "Replaced is violated",
+            Some((3, 2)),
+        ),
+        (
+            "primed",
+            "INIT Init\nNEXT Up\nPROPERTY Primed",
+            PROPERTY_VIOLATED,
+            "Primed is violated",
+            Some((3, 2)),
+        ),
+        (
+            "generated",
+            "INIT Init\nNEXT Up\nPROPERTY NotSixth",
+            PROPERTY_VIOLATED,
+            "NotSixth is violated",
+            Some((6, 3)),
+        ),
+        (
+            "subscript",
+            "INIT Init\nNEXT Up\nPROPERTY NotToTwo",
+            PROPERTY_VIOLATED,
+            "NotToTwo is violated",
+            Some((6, 3)),
+        ),
+        (
+            "view",
+            "INIT Init\nNEXT Up\nVIEW Parity\nPROPERTY ThirdFromOdd",
+            PROPERTY_VIOLATED,
+            "ThirdFromOdd is violated",
+            Some((7, 2)),
+        ),
+        (
+            "symmetry",
+            "INIT InitSet\nNEXT Add\nSYMMETRY Renamings\nPROPERTY NotFifth",
+            PROPERTY_VIOLATED,
+            "NotFifth is violated",
+            Some((6, 3)),
+        ),
+    ]);
+}
+
+/// A property reads the statistics of the step it is asked about: the level and the trace of the
+/// state the step starts from, and the queue without the successor.
+#[test]
+fn an_action_property_reads_the_statistics_of_its_step() {
+    assert_steps(&[
+        (
+            "queue",
+            "INIT Init\nNEXT Up\nPROPERTY QueueAtFirst",
+            HOLDS,
+            "",
+            Some((10, 4)),
+        ),
+        (
+            "level",
+            "INIT Init\nNEXT Up\nPROPERTY LevelAtSecond",
+            PROPERTY_VIOLATED,
+            "LevelAtSecond is violated",
+            Some((3, 2)),
+        ),
+        (
+            "trace",
+            "INIT Init\nNEXT Up\nPROPERTY TraceAtSecond",
+            PROPERTY_VIOLATED,
+            "TraceAtSecond is violated",
+            Some((3, 2)),
+        ),
+    ]);
+}
+
+/// The constraint comes before the invariants and these before the properties, of which
+/// `A` comes before the subscript, and the first violation ends the step.
+#[test]
+fn a_step_is_checked_in_the_order_of_tlc() {
+    assert_steps(&[
+        (
+            "outside",
+            "INIT Init\nNEXT Up\nCONSTRAINT Within\nPROPERTY ThirdFromOdd",
+            PROPERTY_VIOLATED,
+            "ThirdFromOdd is violated",
+            Some((7, 2)),
+        ),
+        (
+            "outside_copy",
+            "INIT Init\nNEXT Up\nACTION_CONSTRAINT FirstCopy\nPROPERTY NotSecond",
+            PROPERTY_VIOLATED,
+            "NotSecond is violated",
+            Some((3, 2)),
+        ),
+        (
+            "before_invariant",
+            "INIT Init\nNEXT Up\nINVARIANT Within\nPROPERTY NotThird",
+            PROPERTY_VIOLATED,
+            "NotThird is violated",
+            Some((4, 2)),
+        ),
+        (
+            "after_invariant",
+            "INIT Init\nNEXT Up\nINVARIANT AtStart\nPROPERTY NotFirst",
+            INVARIANT_VIOLATED,
+            "Invariant 0 (AtStart) violated",
+            Some((2, 2)),
+        ),
+        (
+            "before_plain",
+            "INIT Init\nNEXT Up\nPROPERTY NotThird NotToTwo",
+            PROPERTY_VIOLATED,
+            "NotThird is violated",
+            Some((4, 2)),
+        ),
+        (
+            "stuttering",
+            "INIT Init\nNEXT StayOrUp\nINVARIANT FewSteps\nPROPERTY Counts",
+            INVARIANT_VIOLATED,
+            "Invariant 0 (FewSteps) violated",
+            Some((5, 3)),
+        ),
+        (
+            "before_error",
+            "INIT Init\nNEXT Up\nPROPERTY NotSecond Divides",
+            PROPERTY_VIOLATED,
+            "NotSecond is violated",
+            Some((3, 2)),
+        ),
+        (
+            "before_next_error",
+            "INIT Init\nNEXT Fails\nPROPERTY NotFirst",
+            PROPERTY_VIOLATED,
+            "NotFirst is violated",
+            Some((2, 2)),
+        ),
+    ]);
+}
+
+/// The part of a property on the initial states is asked about each as it is generated.
+#[test]
+fn an_initial_property_is_asked_about_each_state_as_it_is_generated() {
+    assert_steps(&[
+        (
+            "init_each",
+            "INIT InitTwice\nNEXT Stay\nPROPERTY StartsAtCopy",
+            HOLDS,
+            "",
+            Some((4, 2)),
+        ),
+        (
+            "init_repeat",
+            "INIT InitCopies\nNEXT Stay\nPROPERTY StartsFirst",
+            HOLDS,
+            "",
+            Some((6, 2)),
+        ),
+        (
+            "init_outside",
+            "INIT InitCopies\nNEXT Stay\nCONSTRAINT AtStart\nPROPERTY StartsFirst",
+            PROPERTY_VIOLATED,
+            "StartsFirst is violated",
+            None,
+        ),
+        (
+            "init_and_step",
+            "INIT InitTwice\nNEXT Up\nPROPERTY Both",
+            PROPERTY_VIOLATED,
+            "Both is violated",
+            Some((5, 2)),
+        ),
+    ]);
+}
+
+/// An invariant is asked about each initial state as it is generated.
+#[test]
+fn an_invariant_is_asked_about_each_initial_state_as_it_is_generated() {
+    assert_steps(&[
+        (
+            "invariant_each",
+            "INIT InitTwice\nNEXT Stay\nINVARIANT StartsAtCopy",
+            HOLDS,
+            "",
+            Some((4, 2)),
+        ),
+        (
+            "invariant_first",
+            "INIT InitTwice\nNEXT Stay\nINVARIANT StartsLater",
+            INVARIANT_VIOLATED,
+            "Invariant 0 (StartsLater) violated",
+            None,
+        ),
+        (
+            "invariant_generated",
+            "INIT InitOverlap\nNEXT Stay\nINVARIANT FewGenerated",
+            INVARIANT_VIOLATED,
+            "Invariant 0 (FewGenerated) violated",
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn the_violations_of_each_copy_are_counted() {
+    for (run, status, text) in steps(
+        "continued",
+        "INIT Init\nNEXT Up\nPROPERTY NotSecond NotFirst\nINVARIANT Within",
+        &["--continue"],
+    ) {
+        assert_eq!(status, Some(INVARIANT_VIOLATED), "{run}: {text}");
+        for count in ["NotSecond: 3", "NotFirst: 3", "Within: 2"] {
+            assert!(text.contains(count), "{run}: {text}");
+        }
+    }
+}
+
+#[test]
+fn an_error_of_a_property_on_a_later_copy_is_reported() {
+    for options in [&["--max-states", "1000"][..], &["--continue"]] {
+        let directives = "INIT Init\nNEXT Up\nPROPERTY Divides";
+        for (run, status, text) in steps("error", directives, options) {
+            assert_eq!(status, Some(STEP_ERROR), "{run}: {text}");
+            assert!(text.contains("an action PROPERTY"), "{run}: {text}");
         }
     }
 }
