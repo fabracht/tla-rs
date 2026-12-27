@@ -593,9 +593,7 @@ fn main() -> ExitCode {
             "--allow-unassigned-stutter" => {
                 config.allow_unassigned_stutter = true;
             }
-            "--symbolic-integers" => {
-                config.symbolic_integers = true;
-            }
+            "--symbolic-integers" => {}
             "--check-liveness" => {
                 config.check_liveness = true;
             }
@@ -820,7 +818,7 @@ fn main() -> ExitCode {
                     "  --allow-unassigned-stutter Treat a variable an action leaves unassigned as UNCHANGED"
                 );
                 println!(
-                    "  --symbolic-integers        Treat Nat/Int as infinite sets (membership only; enumeration errors)"
+                    "  --symbolic-integers        No effect: Nat and Int are always infinite, enumerating them is an error"
                 );
                 println!("  --check-liveness           Check liveness and fairness properties");
                 println!(
@@ -902,7 +900,6 @@ fn main() -> ExitCode {
 
     tla_checker::eval::set_use_inference_engine(config.use_inference_engine);
     tla_checker::eval::set_allow_unassigned_stutter(config.allow_unassigned_stutter);
-    tla_checker::eval::set_symbolic_integers(config.symbolic_integers);
 
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(manifest_path) = present_path {

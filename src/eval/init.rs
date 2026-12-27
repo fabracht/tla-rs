@@ -11,8 +11,8 @@ use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{forget_walked_for_effects, without_effects};
-use super::helpers::{elements_within_bound, eval_bool, eval_set_within_bound};
+use super::global_state::{forget_walked_in_order, without_effects};
+use super::helpers::{eval_bool, eval_elements, every_element};
 use super::infinite_sets::is_infinite;
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, State, Value};
@@ -56,7 +56,7 @@ pub(crate) fn observed_initial_states(
     let _start = Instant::now();
 
     let mut initial_env = domains.clone();
-    forget_walked_for_effects();
+    forget_walked_in_order();
     if super::walk::walk_enabled() || observe.is_some() {
         return super::walk::walk_init(init, &mut initial_env, vars, defs, observe);
     }
@@ -64,7 +64,7 @@ pub(crate) fn observed_initial_states(
     let (enumerated, seen) = without_effects(|| {
         enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)
     });
-    if super::ast_utils::needs_effects_in_order(init, defs, seen) {
+    if super::ast_utils::needs_walk_in_order(init, defs, seen) {
         return super::walk::walk_init(init, &mut domains.clone(), vars, defs, None);
     }
     enumerated?;
@@ -323,7 +323,7 @@ impl Collector<'_> {
                 {
                     match eval(set, env, defs).and_then(|value| match value {
                         _ if matches!(value, Value::Set(_)) || is_infinite(&value) => {
-                            elements_within_bound(&value).map(Ok)
+                            every_element(&value).map(Ok)
                         }
                         other => Ok(Err(other)),
                     }) {
@@ -429,7 +429,7 @@ impl Collector<'_> {
             }
             Expr::Exists(bound, domain, body) => {
                 if may_assign(body, var, &[], &[], defs, &mut Vec::new())
-                    && let Ok(domain) = eval_set_within_bound(domain, env, defs)
+                    && let Ok(domain) = eval_elements(domain, env, defs)
                 {
                     let prev = env.get(bound).cloned();
                     let mut collected = Ok(());
@@ -580,11 +580,11 @@ fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions
         Expr::Eq(l, r) => {
             (is_var(l) && eval(r, env, defs).is_ok()) || (is_var(r) && eval(l, env, defs).is_ok())
         }
-        Expr::In(elem, set) => is_var(elem) && eval_set_within_bound(set, env, defs).is_ok(),
+        Expr::In(elem, set) => is_var(elem) && eval_elements(set, env, defs).is_ok(),
         Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
         Expr::Or(l, r) => fixes_variable(l, var, env, defs) && fixes_variable(r, var, env, defs),
         Expr::Exists(bound, domain, body) => {
-            let Ok(domain) = eval_set_within_bound(domain, env, defs) else {
+            let Ok(domain) = eval_elements(domain, env, defs) else {
                 return false;
             };
             let outer = env.get(bound).cloned();

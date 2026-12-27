@@ -429,8 +429,11 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
                 span: None,
             }));
     }
-    if let Some(symbolic_integers) = input.symbolic_integers {
-        loaded.checker_config.symbolic_integers = symbolic_integers;
+    if input.symbolic_integers == Some(false) {
+        loaded.warnings.push(ParseWarning {
+            message: crate::config::BOUNDED_INTEGERS_WARNING.to_string(),
+            span: None,
+        });
     }
     loaded.checker_config.continue_on_violation = input.continue_on_violation;
     loaded.checker_config.count_properties = input

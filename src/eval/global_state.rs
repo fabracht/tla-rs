@@ -92,20 +92,21 @@ thread_local! {
     static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
     static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
     static STATS_READS: Cell<u64> = const { Cell::new(0) };
-    static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
+    static ENUMERATIONS_REFUSED: Cell<u64> = const { Cell::new(0) };
+    static WALKED_IN_ORDER: Cell<usize> = const { Cell::new(0) };
     static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
 }
 
-pub(crate) fn walked_for_effects(action: &Expr) -> bool {
-    WALKED_FOR_EFFECTS.with(Cell::get) == std::ptr::from_ref(action) as usize
+pub(crate) fn walked_in_order(action: &Expr) -> bool {
+    WALKED_IN_ORDER.with(Cell::get) == std::ptr::from_ref(action) as usize
 }
 
-pub(crate) fn remember_walked_for_effects(action: &Expr) {
-    WALKED_FOR_EFFECTS.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
+pub(crate) fn remember_walked_in_order(action: &Expr) {
+    WALKED_IN_ORDER.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
 }
 
-pub(crate) fn forget_walked_for_effects() {
-    WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
+pub(crate) fn forget_walked_in_order() {
+    WALKED_IN_ORDER.with(|cell| cell.set(0));
     ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
 }
 
@@ -131,6 +132,11 @@ pub(crate) fn note_stats_read() {
     STATS_READS.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
+/// Notes that the elements of a set were asked for and it cannot be enumerated.
+pub(crate) fn note_enumeration_refused() {
+    ENUMERATIONS_REFUSED.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
 /// `body`, and whether it read a `TLCSet` register or the statistics of `TLCGet`, whose
 /// values change during the search.
 pub(crate) fn noting_search_reads<T>(body: impl FnOnce() -> T) -> (T, bool) {
@@ -145,6 +151,7 @@ pub(crate) struct EffectsSeen {
     pub(crate) effect_run: bool,
     pub(crate) register_read: bool,
     pub(crate) stats_read: bool,
+    pub(crate) enumeration_refused: bool,
 }
 
 pub(crate) fn effects_silenced() -> bool {
@@ -195,11 +202,13 @@ pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
     let effects_before = EFFECTS_RUN.with(Cell::get);
     let reads_before = REGISTER_READS.with(Cell::get);
     let stats_reads_before = STATS_READS.with(Cell::get);
+    let refused_before = ENUMERATIONS_REFUSED.with(Cell::get);
     let result = body();
     let seen = EffectsSeen {
         effect_run: EFFECTS_RUN.with(Cell::get) != effects_before,
         register_read: REGISTER_READS.with(Cell::get) != reads_before,
         stats_read: STATS_READS.with(Cell::get) != stats_reads_before,
+        enumeration_refused: ENUMERATIONS_REFUSED.with(Cell::get) != refused_before,
     };
     drop(undo);
     (result, seen)
@@ -416,7 +425,6 @@ pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
 }
 
 thread_local! {
-    static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
     static CHECKS_DEADLOCK: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -463,14 +471,6 @@ pub(crate) fn tlc_config_record() -> Value {
             Value::Bool(CHECKS_DEADLOCK.with(|c| c.get())),
         ),
     ]))
-}
-
-pub fn set_symbolic_integers(on: bool) {
-    SYMBOLIC_INTEGERS.with(|c| c.set(on));
-}
-
-pub fn symbolic_integers() -> bool {
-    SYMBOLIC_INTEGERS.with(|c| c.get())
 }
 
 /// Maximum sizes for the eager set-enumeration operators that would otherwise

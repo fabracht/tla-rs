@@ -160,8 +160,7 @@ fn test_should_pass_domain_of_a_function_of_the_old_value() {
     }
 }
 
-/// A value found for `0..100` is not the one for `Nat`, which holds 500 as well and is
-/// enumerated within that range: as an operand, inside a tuple and as the argument of a
+/// A value found for `0..100` is not the one for `Nat`, which holds 500 as well: as an operand, inside a tuple and as the argument of a
 /// function definition, also when the two are applied in turn. The counts are TLC's, but for `points` and `alternating`: TLC cannot decide
 /// `Nat \in SUBSET Int`, which is TRUE.
 #[test]
@@ -202,20 +201,25 @@ fn test_should_violate_a_limit_that_becomes_nat() {
     }
 }
 
-/// The quantifier over `Nat` in the fifth state enumerates `Nat` even after the same one
-/// over `0..100`, so the search warns about it.
+/// The limit is `0..100` in the first four states and `Nat` in the fifth, where TLC
+/// reports that it cannot enumerate it.
 #[test]
-fn test_enumerating_nat_after_an_equal_interval_is_noted() {
-    let path = Path::new("test_cases/should_pass/nat_value_reuse/enumerated.tla");
-    tla_checker::eval::reset_bounded_integer_notes();
-    let result = check_spec_file(path);
-    assert!(matches!(result, CheckResult::Ok(_)), "{result:?}");
-    let warnings = tla_checker::eval::bounded_integer_warnings();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].starts_with("Nat was enumerated"),
-        "{warnings:?}"
-    );
+fn test_should_error_enumerating_nat_after_an_interval() {
+    let path = "test_cases/should_error/nat_value_reuse/enumerated.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        match result {
+            CheckResult::InvariantError(error, trace, ..) => {
+                assert_eq!(trace.len(), 5, "inference={inference}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("cannot enumerate the infinite set Nat"),
+                    "inference={inference}: {error}"
+                );
+            }
+            other => panic!("inference={inference}: expected an error, got: {other:?}"),
+        }
+    }
 }
 
 /// Evaluating the constants of this spec again in each of its 2001 states takes
@@ -4778,80 +4782,36 @@ fn test_official_paxos_bounded() {
     );
 }
 
+/// `SYMBOLIC_INTEGERS TRUE` in a cfg is accepted: it asks for what every run does.
 #[test]
 fn test_should_pass_symbolic_nat() {
-    let path = Path::new("test_cases/should_pass/symbolic_nat.tla");
-    let config = CheckerConfig {
-        allow_deadlock: true,
-        symbolic_integers: true,
-        ..Default::default()
-    };
-    let result = check_spec_file_with_config(path, config);
-    assert!(
-        matches!(result, CheckResult::Ok(_)),
-        "symbolic_nat.tla should pass under --symbolic-integers, got: {:?}",
-        result
-    );
+    let path = "test_cases/should_pass/symbolic_nat.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(result, CheckResult::Ok(_)),
+            "inference={inference}: {result:?}"
+        );
+    }
 }
 
-#[test]
-fn test_should_pass_symbolic_nat_via_cfg_directive() {
-    // No manual config: the adjacent .cfg's `SYMBOLIC_INTEGERS TRUE` alone must
-    // enable symbolic Nat/Int.
-    let path = Path::new("test_cases/should_pass/symbolic_nat.tla");
-    let result = check_spec_file(path);
-    assert!(
-        matches!(result, CheckResult::Ok(_)),
-        "symbolic_nat.tla should pass via the SYMBOLIC_INTEGERS cfg directive, got: {:?}",
-        result
-    );
-}
-
-fn bounded_integer_warnings_after(
-    path: &str,
-    symbolic_integers: bool,
-) -> (CheckResult, Vec<String>) {
-    let config = CheckerConfig {
-        allow_deadlock: true,
-        symbolic_integers,
-        ..Default::default()
-    };
-    let result = check_spec_file_with_config(Path::new(path), config);
-    (result, tla_checker::eval::bounded_integer_warnings())
-}
-
-fn assert_one_bounded_integer_warning(warnings: &[String], expected: &str) {
-    assert_eq!(warnings.len(), 1, "expected one warning, got: {warnings:?}");
-    assert!(
-        warnings[0].contains(expected) && warnings[0].contains("--symbolic-integers"),
-        "expected a warning about {expected}, got: {warnings:?}"
-    );
-}
-
-/// `1000 \in Nat` is TRUE although the run bounds `Nat` to `0..100`: membership
-/// is decided exactly, as in TLC (1 distinct state, no error), without a warning
-/// (#600).
+/// `1000 \in Nat` is TRUE, as in TLC (1 distinct state, no error) (#600).
 #[test]
 fn test_bounded_nat_membership_is_exact() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_membership.tla",
-        false,
-    );
+    let result = check_integers("test_cases/bounded_integers/bounded_nat_membership.tla");
     assert!(
         matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
         "TLC finds 1 distinct state, got: {result:?}"
     );
-    assert!(warnings.is_empty(), "got: {warnings:?}");
+    let result = check_integers("test_cases/should_pass/bounded_integers_in_bound.tla");
+    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
 }
 
-#[test]
-fn test_bounded_nat_membership_does_not_warn_with_symbolic_integers() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_membership.tla",
-        true,
-    );
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
-    assert!(warnings.is_empty(), "got: {warnings:?}");
+fn check_integers(path: &str) -> CheckResult {
+    let config = CheckerConfig {
+        allow_deadlock: true,
+        ..Default::default()
+    };
+    check_spec_file_with_config(Path::new(path), config)
 }
 
 /// Membership in a `UNION`, in a filter over a function set or `SUBSET`, or in
@@ -4859,18 +4819,14 @@ fn test_bounded_nat_membership_does_not_warn_with_symbolic_integers() {
 /// the set, as TLC does, so `Nat` in them is never enumerated (#233).
 #[test]
 fn test_lazy_set_membership_does_not_build_the_set() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/should_pass/lazy_set_membership/lazy_set_membership.tla",
-        false,
-    );
+    let result =
+        check_integers("test_cases/should_pass/lazy_set_membership/lazy_set_membership.tla");
     match result {
         CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
         other => panic!("lazy_set_membership.tla should pass, got: {other:?}"),
     }
-    assert!(warnings.is_empty(), "got: {warnings:?}");
-    let (result, warnings) = bounded_integer_warnings_after(
+    let result = check_integers(
         "test_cases/should_violate/lazy_set_membership/lazy_set_membership_violated.tla",
-        false,
     );
     match result {
         CheckResult::InvariantViolation(cex, _) => {
@@ -4879,7 +4835,6 @@ fn test_lazy_set_membership_does_not_build_the_set() {
         }
         other => panic!("lazy_set_membership_violated.tla should violate at x = 3, got: {other:?}"),
     }
-    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
 /// A `UNION` of two or more sets is built, as TLC builds every member when it
@@ -4909,15 +4864,11 @@ fn test_lazy_set_membership_reports_errors_tlc_reports() {
 /// distinct states, no error) (#600).
 #[test]
 fn test_bounded_nat_reached_through_a_definition_is_exact() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_through_definition.tla",
-        false,
-    );
+    let result = check_integers("test_cases/bounded_integers/bounded_nat_through_definition.tla");
     assert!(
         matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 4),
         "TLC finds 4 distinct states, got: {result:?}"
     );
-    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
 /// The last state of a violation of `bounded_int_notin.tla` or
@@ -4935,30 +4886,24 @@ fn violating_x(result: &CheckResult) -> Option<&Value> {
 /// TLC (3 distinct states) (#600).
 #[test]
 fn test_bounded_int_notin_is_exact() {
-    let (result, warnings) =
-        bounded_integer_warnings_after("test_cases/bounded_integers/bounded_int_notin.tla", false);
+    let result = check_integers("test_cases/bounded_integers/bounded_int_notin.tla");
     assert_eq!(
         violating_x(&result),
         Some(&Value::Int(-120)),
         "got: {result:?}"
     );
-    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
 /// `{200, 1} \subseteq Nat` is TRUE, so `InvLarge` is violated at `x = 200`, as
 /// in TLC (3 distinct states) (#600).
 #[test]
 fn test_bounded_nat_subseteq_is_exact() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_subseteq.tla",
-        false,
-    );
+    let result = check_integers("test_cases/bounded_integers/bounded_nat_subseteq.tla");
     assert_eq!(
         violating_x(&result),
         Some(&Value::Int(200)),
         "got: {result:?}"
     );
-    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
 /// Membership of integers outside `0..100` in `Nat` and `Int` is exact in `Init`,
@@ -4991,8 +4936,6 @@ fn test_should_pass_infinite_set_operators() {
             "inference engine: {inference}: TLC finds 2 distinct states, got: {result:?}"
         );
     }
-    let (_, warnings) = bounded_integer_warnings_after(path, false);
-    assert!(warnings.is_empty(), "got: {warnings:?}");
 }
 
 /// A variable cannot hold `{n \in Nat : P}`, whose elements beyond the bound would
@@ -5036,39 +4979,18 @@ fn test_subset_symbols_are_user_defined() {
     }
 }
 
+/// A conjunct of `Next` without primed variables is a value, decided by its first true
+/// disjunct. TLC evaluates the second one and reports its error; the states are the same
+/// (#342, a documented difference).
 #[test]
-fn test_bounded_nat_quantifier_warns_once() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_quantifier.tla",
-        false,
-    );
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
-    assert_one_bounded_integer_warning(&warnings, "Nat was enumerated as 0..100");
-}
-
-#[test]
-fn test_in_bound_and_non_integer_membership_does_not_warn() {
-    let (result, warnings) = bounded_integer_warnings_after(
-        "test_cases/should_pass/bounded_integers_in_bound.tla",
-        false,
-    );
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
-    assert!(warnings.is_empty(), "got: {warnings:?}");
-}
-
-#[test]
-fn test_bounded_integer_warning_does_not_carry_into_the_next_run() {
-    let (_, first) = bounded_integer_warnings_after(
-        "test_cases/bounded_integers/bounded_nat_quantifier.tla",
-        false,
-    );
-    assert_eq!(first.len(), 1, "got: {first:?}");
-    let (result, second) = bounded_integer_warnings_after(
-        "test_cases/should_pass/bounded_integers_in_bound.tla",
-        false,
-    );
-    assert!(matches!(result, CheckResult::Ok(_)), "got: {result:?}");
-    assert!(second.is_empty(), "got: {second:?}");
+fn test_should_pass_decided_conjunct_skips_a_disjunct() {
+    let path = "test_cases/should_pass/decided_conjunct_skips_disjunct.tla";
+    for (inference, result) in check_on_both_engines(path) {
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.distinct_states == 3),
+            "inference={inference}: {result:?}"
+        );
+    }
 }
 
 #[test]

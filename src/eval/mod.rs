@@ -1,6 +1,5 @@
 mod ast_utils;
 mod bags;
-mod bounded_integers;
 mod candidates;
 mod combinatorics;
 mod community;
@@ -43,7 +42,6 @@ pub struct ParameterizedInstance {
 
 pub type ParameterizedInstances = BTreeMap<Arc<str>, Arc<ParameterizedInstance>>;
 
-pub use self::bounded_integers::{bounded_integer_warnings, reset_bounded_integer_notes};
 pub use self::context::eval_with_context;
 pub use self::core::eval;
 pub use self::user_notes::run_warnings;
@@ -66,8 +64,7 @@ pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
     resolved_instance_def_names, resolved_instance_definitions, resolved_instance_vars,
     set_checker_level, set_enum_caps, set_initial_states, set_parameterized_instances,
-    set_random_seed, set_resolved_instance_vars, set_resolved_instances, set_symbolic_integers,
-    symbolic_integers, update_checker_stats,
+    set_random_seed, set_resolved_instance_vars, set_resolved_instances, update_checker_stats,
 };
 #[cfg(feature = "profiling")]
 pub use self::global_state::{
@@ -94,7 +91,6 @@ pub(crate) use self::ast_utils::{
     primes_parameter, reaches_temporal, reads_variables, references_state,
     references_state_through, refers_through_definitions, visit_names, visit_subexpressions,
 };
-pub(crate) use self::bounded_integers::enumerations_ever;
 pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, operator_call};
 pub(crate) use self::global_state::copy_let_instance;
@@ -108,7 +104,7 @@ pub(crate) use self::global_state::{
 pub(crate) use self::global_state::{
     set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
 };
-pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
+pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
@@ -646,11 +642,9 @@ mod tests {
                 Box::new(lit_bool(true)),
             ),
         ];
-        set_symbolic_integers(true);
         for expr in enumerating {
             assert!(eval(&expr, &mut env, &d).is_err());
         }
-        set_symbolic_integers(false);
     }
 
     #[test]

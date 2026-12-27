@@ -80,12 +80,23 @@ fn a_constraint_that_is_true_or_no_constant_is_left_to_the_search() {
         ("CONSTRAINT InstancedTwice", 3),
         ("CONSTRAINT Selecting", 3),
         ("CONSTRAINT Printing", 0),
-        ("CONSTRAINT OverNat", 0),
     ] {
         let (status, text) = check(directive, "walker");
         assert_eq!(status, Some(0), "{directive}: {text}");
         let found = format!("{states} distinct states found");
         assert!(text.contains(&found), "{directive}: {text}");
+    }
+}
+
+#[test]
+fn a_constraint_that_enumerates_nat_is_an_error_of_the_search() {
+    for engine in ["walker", "inference"] {
+        let (status, text) = check("CONSTRAINT OverNat", engine);
+        assert_eq!(status, Some(75), "{text}");
+        assert!(
+            text.contains("cannot enumerate the infinite set Nat"),
+            "{text}"
+        );
     }
 }
 

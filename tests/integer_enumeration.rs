@@ -1,0 +1,203 @@
+//! `Nat` and `Int` are infinite: an expression that needs all their elements is an error
+//! that names the set, as in TLC, and one that only asks what is in them has its value
+//! (#430). Every expected outcome is TLC's (v1.8.0), on both engines.
+
+use std::path::Path;
+
+use tla_checker::ast::Env;
+use tla_checker::checker::{CheckResult, CheckerConfig, check};
+use tla_checker::config::{apply_config, override_operators, parse_cfg};
+use tla_checker::parser::parse;
+
+/// What a run ends with: the number of distinct states, or an error for a set that
+/// cannot be enumerated.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Outcome {
+    States(usize),
+    NotEnumerable,
+}
+use Outcome::{NotEnumerable, States};
+
+const BEHAVIOR: &str = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+
+fn result(body: &str, cfg: &str, use_inference_engine: bool) -> CheckResult {
+    let source =
+        format!("---- MODULE Case ----\nEXTENDS Integers, Sequences, FiniteSets\n{body}\n====\n");
+    let path = Path::new("Case.tla");
+    let mut spec = parse(&source).unwrap_or_else(|error| panic!("{source}\n{}", error.message));
+    tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
+    let cfg = parse_cfg(cfg).expect("the cfg parses");
+    let mut spec =
+        override_operators(&cfg, spec, &source, Some(path), &[]).expect("the overrides apply");
+    let mut domains = Env::new();
+    let mut config = CheckerConfig {
+        spec_path: Some(path.to_path_buf()),
+        use_inference_engine,
+        quiet: true,
+        ..Default::default()
+    };
+    apply_config(&cfg, &mut spec, &mut domains, &mut config, &[], &[], false)
+        .expect("the cfg applies");
+    check(&spec, &domains, &config)
+}
+
+fn assert_outcome(body: &str, cfg: &str, expected: Outcome) {
+    for use_inference_engine in [false, true] {
+        let result = result(body, cfg, use_inference_engine);
+        let agrees = match (&result, expected) {
+            (CheckResult::Ok(stats), States(states)) => stats.distinct_states == states,
+            (
+                CheckResult::InitError(error)
+                | CheckResult::NextError(error, ..)
+                | CheckResult::InvariantError(error, ..),
+                NotEnumerable,
+            ) => error.to_string().contains("enumerate"),
+            _ => false,
+        };
+        assert!(
+            agrees,
+            "inference={use_inference_engine}: expected {expected:?}, got {result:?}\n{body}"
+        );
+    }
+}
+
+#[test]
+fn an_initial_predicate_that_lists_the_integers_is_an_error() {
+    for (init, expected) in [
+        (r"x \in Int", NotEnumerable),
+        (r"x \in Nat /\ x < 3", NotEnumerable),
+        (r"x \in Nat /\ x = 3", NotEnumerable),
+        (r"x = 3 /\ x \in Nat", States(1)),
+        (r"x \in 0..5 /\ x \in Nat \ {0}", States(5)),
+        (r"x \in Nat \ {0}", NotEnumerable),
+        (r"x \in {n \in Nat : n < 3}", NotEnumerable),
+        (r"x \in {n + 1 : n \in Nat}", NotEnumerable),
+        (r"x \in [{1} -> Nat]", NotEnumerable),
+        (r"x \in [a : Nat]", NotEnumerable),
+        (r"x \in Nat \cap 0..3", States(4)),
+        (r"x = 1 \/ x \in Nat", NotEnumerable),
+        (r"x = 1 \/ \E n \in Nat : x = n", NotEnumerable),
+        (r"x = CHOOSE n \in Nat : n > 3", NotEnumerable),
+        (r"x = CHOOSE n \in 0..9 : n \in Nat /\ n > 3", States(1)),
+        (r"x = 0 /\ (TRUE \/ x \in Nat)", States(1)),
+    ] {
+        let body = format!("VARIABLE x\nInit == {init}\nNext == UNCHANGED x");
+        assert_outcome(&body, BEHAVIOR, expected);
+    }
+}
+
+#[test]
+fn a_next_state_action_that_lists_the_integers_is_an_error() {
+    for (next, expected) in [
+        (r"x' = IF \A q \in Int : FALSE THEN 1 ELSE 0", NotEnumerable),
+        (r"x' \in Nat /\ UNCHANGED x", NotEnumerable),
+        (r"UNCHANGED x /\ x' \in Nat", States(1)),
+        (r"x' \in Nat /\ x' = x", NotEnumerable),
+        (r"x' = x /\ x' \in Nat", States(1)),
+        (r"x' = 1000 /\ x' \in Nat", States(2)),
+        (r"x' \in 0..3 /\ x' \in Nat", States(4)),
+        (r"(x' = 1 \/ x' \in Nat) /\ UNCHANGED x", NotEnumerable),
+        (r"x' = 1 /\ (x' \in Nat \/ x' = 2)", States(2)),
+        (r"x' = 1 \/ \E n \in Nat : x' = n", NotEnumerable),
+        (r"x = 1 /\ x' \in Nat", States(1)),
+        (r"x' \in Nat /\ x = 5", NotEnumerable),
+        (r"x' = x /\ x' \in Nat /\ x = 5", States(1)),
+        (r"x' = 1 /\ x' = 2 /\ x' \in Nat /\ x = 5", States(1)),
+        (r"x' = 1 /\ (\A n \in Nat : n = n) /\ x = 5", NotEnumerable),
+        (r"\A i \in {1} : x' \in Nat /\ UNCHANGED x", NotEnumerable),
+        (r"LET S == Nat IN x' \in S /\ UNCHANGED x", NotEnumerable),
+        (r"x' \in {n \in Nat : n < 3} /\ UNCHANGED x", NotEnumerable),
+        (r"x' \in Seq(Nat) /\ x' = <<1>>", NotEnumerable),
+        (r"x' = <<1>> /\ x' \in Seq(Nat)", States(2)),
+        (r"x' \in Nat \cap 0..3", States(4)),
+        (r"x' = CHOOSE n \in Nat : n = 1", NotEnumerable),
+    ] {
+        let body = format!("VARIABLE x\nInit == x = 0\nNext == {next}");
+        assert_outcome(&body, BEHAVIOR, expected);
+    }
+}
+
+/// `f'[1] \in Nat` tests a function that has its value, also one above any range that
+/// was once listed for `Nat`.
+#[test]
+fn a_part_of_an_assigned_variable_is_tested() {
+    for (next, expected) in [
+        (r"f' = [f EXCEPT ![1] = 500] /\ f'[1] \in Nat", States(2)),
+        (r"f' = f /\ \A i \in 1..2 : f'[i] \in Nat", States(1)),
+        (r"f' = f /\ f'[1] \in 1..2", States(1)),
+        (r"f'[1] \in Nat /\ f' = f", NotEnumerable),
+        (r"f' \in [1..2 -> Nat] /\ f' = f", NotEnumerable),
+        (r"f' = f /\ f' \in [1..2 -> Nat]", States(1)),
+    ] {
+        let body = format!("VARIABLE f\nInit == f = [i \\in 1..2 |-> 0]\nNext == {next}");
+        assert_outcome(&body, BEHAVIOR, expected);
+    }
+}
+
+#[test]
+fn an_invariant_that_lists_the_integers_is_an_error() {
+    for (invariant, expected) in [
+        (r"\A n \in Nat : n >= 0", NotEnumerable),
+        (r"\E n \in Nat : n = 5", NotEnumerable),
+        (r"(CHOOSE n \in Nat : n > 3) = 4", NotEnumerable),
+        (r"\E p \in Nat \X {1} : TRUE", NotEnumerable),
+        (r"\E n \in Nat \cup {-1} : TRUE", NotEnumerable),
+        (r"\A f \in [{1} -> Nat] : TRUE", NotEnumerable),
+        (r"\A n \in Nat \cap 0..5 : n < 9", States(1)),
+        (r"5 \in Nat /\ -5 \notin Nat /\ 1000 \in Nat", States(1)),
+        (r"5 \in {n \in Nat : n > 3}", States(1)),
+        (r"<<1, 2>> \in Seq(Nat)", States(1)),
+        (r"[i \in 1..2 |-> i] \in [1..2 -> Nat]", States(1)),
+        (r"[n \in Nat |-> n + 1][4] = 5", States(1)),
+        (r"~IsFiniteSet(Nat) /\ 1..3 \subseteq Nat", States(1)),
+        (r"TRUE \/ \A n \in Nat : FALSE", States(1)),
+        (r"ENABLED (x' \in Nat /\ UNCHANGED x)", NotEnumerable),
+    ] {
+        let body = format!("VARIABLE x\nInit == x = 0\nNext == UNCHANGED x\nInv == {invariant}");
+        assert_outcome(&body, &format!("{BEHAVIOR}INVARIANT Inv\n"), expected);
+    }
+}
+
+#[test]
+fn a_replaced_set_of_integers_is_listed() {
+    let body = "VARIABLE x\nSmall == 0..3\nInit == x \\in Nat\nNext == \\E n \\in Nat : x' = n\n\
+                Inv == \\A n \\in Nat : n < 4";
+    let cfg = format!("{BEHAVIOR}INVARIANT Inv\n");
+    assert_outcome(body, &cfg, NotEnumerable);
+    for replacement in ["Nat <- Small", "Nat = {0, 1, 2, 3}"] {
+        assert_outcome(body, &format!("{cfg}CONSTANT {replacement}\n"), States(4));
+    }
+}
+
+/// The directive that asked for this behavior has no effect, and turning it off warns.
+#[test]
+fn symbolic_integers_cannot_be_turned_off() {
+    for (directive, warnings) in [
+        ("", 0),
+        ("SYMBOLIC_INTEGERS TRUE\n", 0),
+        ("SYMBOLIC_INTEGERS FALSE\n", 1),
+    ] {
+        let source = "---- MODULE Case ----\nEXTENDS Integers\nVARIABLE x\nInit == x \\in Nat\n\
+                      Next == UNCHANGED x\n====\n";
+        let cfg = format!("{BEHAVIOR}{directive}");
+        let given = apply_config(
+            &parse_cfg(&cfg).expect("the cfg parses"),
+            &mut parse(source).expect("the spec parses"),
+            &mut Env::new(),
+            &mut CheckerConfig::default(),
+            &[],
+            &[],
+            false,
+        )
+        .expect("the cfg applies");
+        let given = given
+            .iter()
+            .filter(|warning| warning.contains("symbolic integers cannot be turned off"));
+        assert_eq!(given.count(), warnings, "{directive}");
+        assert_outcome(
+            "VARIABLE x\nInit == x \\in Nat\nNext == UNCHANGED x",
+            &cfg,
+            NotEnumerable,
+        );
+    }
+}

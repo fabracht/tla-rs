@@ -2145,12 +2145,17 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
     )
 }
 
-pub(crate) fn needs_effects_in_order(
+/// Whether the inference engine leaves `expr` to the walker, having `seen` this while it
+/// looked for candidate values: an effect, or a set that cannot be enumerated. The
+/// candidates come from every conjunct and disjunct, so only the walker, which takes them
+/// in order as TLC does, tells whether the elements of the set are needed.
+pub(crate) fn needs_walk_in_order(
     expr: &Expr,
     defs: &Definitions,
     seen: super::global_state::EffectsSeen,
 ) -> bool {
     seen.effect_run
+        || seen.enumeration_refused
         || (seen.register_read
             && refers_through_defs(
                 expr,

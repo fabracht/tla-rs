@@ -28,23 +28,26 @@ fn json_output_of_a_violation_is_only_the_json_object() {
     assert_eq!(report["status"], "invariant_violation", "{report}");
 }
 
-fn bounded_integer_warning_count(args: &[&str]) -> usize {
-    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run tla {args:?}: {e}"));
-    String::from_utf8_lossy(&output.stderr)
-        .matches("Nat was enumerated as 0..100")
-        .count()
-}
-
+/// `\A n \in Nat : P` is TLC's error in every output, and `--symbolic-integers`, which
+/// earlier versions needed for it, is still accepted.
 #[test]
-fn bounded_nat_warning_is_printed_once_with_and_without_json() {
+fn a_quantifier_over_nat_is_an_error_with_and_without_json() {
     let spec = "test_cases/bounded_integers/bounded_nat_quantifier.tla";
-    assert_eq!(bounded_integer_warning_count(&[spec]), 1);
-    assert_eq!(bounded_integer_warning_count(&[spec, "--json"]), 1);
-    assert_eq!(
-        bounded_integer_warning_count(&[spec, "--symbolic-integers"]),
-        0
-    );
+    for args in [
+        &[spec][..],
+        &[spec, "--json"],
+        &[spec, "--symbolic-integers"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run tla {args:?}: {e}"));
+        assert_eq!(output.status.code(), Some(75), "{args:?}");
+        let shown = [output.stdout, output.stderr].concat();
+        let shown = String::from_utf8_lossy(&shown);
+        assert!(
+            shown.contains("cannot enumerate the infinite set Nat"),
+            "{args:?}: {shown}"
+        );
+    }
 }
