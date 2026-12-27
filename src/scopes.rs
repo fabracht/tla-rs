@@ -1155,5 +1155,5 @@ pub(crate) fn load_renamed_instances(spec: &Spec, definitions: &Definitions) {
     definitions.values().for_each(|(_, body)| load(body));
     crate::eval::definitions_of_instances()
         .iter()
-        .for_each(|body| load(body));
+        .for_each(|(_, body)| load(body));
 }

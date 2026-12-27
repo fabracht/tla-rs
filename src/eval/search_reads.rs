@@ -234,7 +234,9 @@ impl GivenInstances {
 
     fn keyed(&mut self, alias: &str, key: &Arc<str>) -> Option<Definition> {
         if !self.0.contains_key(alias) {
-            let params = super::global_state::instance_parameters(alias)?;
+            let params = super::global_state::parameterized_instance(alias)?
+                .params
+                .len();
             let arguments = vec![Expr::Var(crate::intern::intern("$argument")); params];
             let alias: Arc<str> = alias.into();
             let given = parameterized_definitions(&alias, arguments)?;

@@ -75,6 +75,9 @@ thread_local! {
     pub(super) static CHECKER_STATS: RefCell<CheckerStats> = const { RefCell::new(CheckerStats::new()) };
     pub(super) static RESOLVED_INSTANCES: RefCell<ResolvedInstances> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static PARAMETERIZED_INSTANCES: RefCell<ParameterizedInstances> = const { RefCell::new(BTreeMap::new()) };
+    /// [`written_instance_names`] of `PARAMETERIZED_INSTANCES`, until these change.
+    static WRITTEN_INSTANCE_NAMES: RefCell<Option<BTreeMap<Arc<str>, Vec<Expr>>>> =
+        const { RefCell::new(None) };
     /// The declared variables of each non-parameterized `INSTANCE` alias's
     /// abstract module — needed by refinement checking to detect a stutter over
     /// *all* abstract variables, including those left to the implicit same-name
@@ -594,15 +597,87 @@ fn add_copy(
     });
     if let Some(instance) = original {
         let instance = Arc::new(parameterized(&instance));
+        WRITTEN_INSTANCE_NAMES.with(|names| {
+            if let Some(names) = names.borrow_mut().as_mut() {
+                add_written_names(names, &instance);
+            }
+        });
         PARAMETERIZED_INSTANCES.with(|instances| {
             instances.borrow_mut().insert(copy.clone(), instance);
         });
     }
 }
 
-/// How many parameters the instance `alias` of the run takes, if it is one that has any.
-pub(super) fn instance_parameters(alias: &str) -> Option<usize> {
-    PARAMETERIZED_INSTANCES.with(|instances| Some(instances.borrow().get(alias)?.params.len()))
+/// The instance `alias` of the run, if it has parameters.
+pub(super) fn parameterized_instance(alias: &str) -> Option<Arc<super::ParameterizedInstance>> {
+    PARAMETERIZED_INSTANCES.with(|instances| instances.borrow().get(alias).cloned())
+}
+
+/// The instance that the `WITH` expression `with` of an instance's own `J` stands for.
+fn instance_given(with: &Expr) -> &Expr {
+    match with {
+        Expr::Lambda(_, reference) => reference,
+        other => other,
+    }
+}
+
+/// `given` as the copy that `alias` is of it, if the run has that instance.
+fn copy_named(alias: &str, given: &Expr) -> Option<Expr> {
+    let (Expr::Var(base) | Expr::FnCall(base, _)) = given else {
+        return None;
+    };
+    is_instance_of_run(base).then(|| crate::substitution::with_renames_of(alias, given.clone()))
+}
+
+/// The instance that the definitions of `module`, an instance with parameters, name `alias`:
+/// one of its module is renamed there when the instance is given its arguments.
+pub(super) fn instance_in(module: &str, alias: &str) -> Option<Expr> {
+    let written = crate::substitution::instance_without_renames(alias);
+    let instance = parameterized_instance(module)?;
+    let mut given = instance.substitutions.iter();
+    let (_, with) = given.find(|(target, _)| **target == *written)?;
+    copy_named(alias, instance_given(with))
+}
+
+/// The instances that the definitions of any instance with parameters name `alias`.
+pub(super) fn instances_named(alias: &Arc<str>) -> Vec<Expr> {
+    let written = crate::substitution::instance_without_renames(alias);
+    let named = WRITTEN_INSTANCE_NAMES.with(|names| {
+        names
+            .borrow_mut()
+            .get_or_insert_with(written_instance_names)
+            .get(written)
+            .cloned()
+    });
+    named
+        .into_iter()
+        .flatten()
+        .filter_map(|given| copy_named(alias, &given))
+        .collect()
+}
+
+/// What each `WITH` target of the instances with parameters stands for, where that can be an
+/// instance.
+fn written_instance_names() -> BTreeMap<Arc<str>, Vec<Expr>> {
+    let mut names = BTreeMap::new();
+    PARAMETERIZED_INSTANCES.with(|instances| {
+        for instance in instances.borrow().values() {
+            add_written_names(&mut names, instance);
+        }
+    });
+    names
+}
+
+fn add_written_names(
+    names: &mut BTreeMap<Arc<str>, Vec<Expr>>,
+    instance: &super::ParameterizedInstance,
+) {
+    for (target, with) in &instance.substitutions {
+        let given = instance_given(with);
+        if matches!(given, Expr::Var(_) | Expr::FnCall(..)) {
+            names.entry(target.clone()).or_default().push(given.clone());
+        }
+    }
 }
 
 /// The definitions of the parameterized instance `alias` of the run for the arguments
@@ -615,20 +690,28 @@ pub(crate) fn parameterized_definitions(alias: &Arc<str>, args: Vec<Expr>) -> Op
     Some(super::resolve_parameterized_defs_symbolic(&instance, args))
 }
 
-/// The bodies of the operators of the instances of the run that a use of an instance can be
-/// in.
+/// The bodies of the operators of the instances of the run, each with the instance whose text
+/// it is when that has parameters.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn definitions_of_instances() -> Vec<Arc<Expr>> {
-    let bodies = |definitions: &Definitions| -> Vec<Arc<Expr>> {
-        definitions.values().map(|(_, body)| body.clone()).collect()
+pub(crate) fn definitions_of_instances() -> Vec<(Option<Arc<str>>, Arc<Expr>)> {
+    let bodies = |module: Option<&Arc<str>>, definitions: &Definitions| -> Vec<_> {
+        let bodies = definitions.values();
+        bodies
+            .map(|(_, body)| (module.cloned(), body.clone()))
+            .collect()
     };
-    let resolved: Vec<Arc<Expr>> =
-        RESOLVED_INSTANCES.with(|instances| instances.borrow().values().flat_map(bodies).collect());
-    let parameterized: Vec<Arc<Expr>> = PARAMETERIZED_INSTANCES.with(|instances| {
+    let resolved: Vec<_> = RESOLVED_INSTANCES.with(|instances| {
         let instances = instances.borrow();
         instances
             .values()
-            .flat_map(|instance| bodies(&instance.module_defs))
+            .flat_map(|definitions| bodies(None, definitions))
+            .collect()
+    });
+    let parameterized: Vec<_> = PARAMETERIZED_INSTANCES.with(|instances| {
+        let instances = instances.borrow();
+        instances
+            .iter()
+            .flat_map(|(alias, instance)| bodies(Some(alias), &instance.module_defs))
             .collect()
     });
     resolved.into_iter().chain(parameterized).collect()
@@ -639,12 +722,14 @@ pub fn clear_resolved_instances() {
     super::operator_calls::forget_calls();
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
+    WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
 }
 
 pub fn set_parameterized_instances(instances: ParameterizedInstances) {
     super::operator_calls::forget_calls();
     PARAMETERIZED_INSTANCES.with(|inst| *inst.borrow_mut() = instances);
+    WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
 }
 
 /// The instances of the run: those without parameters resolved, and the others as
