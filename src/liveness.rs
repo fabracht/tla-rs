@@ -113,7 +113,7 @@ fn disjunct_matches(
                 Err(_) => false,
             }
         }
-        _ => false,
+        _ => crate::ast::checked_item(disjunct).is_some_and(inner),
     }
 }
 
