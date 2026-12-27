@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Spec, State, Transition, Value};
 use crate::checker::format_value;
 use crate::eval::{Definitions, EvalError, make_primed_names, next_states};
-use crate::parser::parse_expr;
+use crate::parser::{OperatorOverrides, parse_expr_with_overrides};
 
 #[derive(Debug, Clone)]
 pub enum ScenarioStep {
@@ -43,6 +43,16 @@ pub struct ScenarioFailure {
 }
 
 pub fn parse_scenario(input: &str) -> Result<Scenario, String> {
+    parse_scenario_with(input, &OperatorOverrides::new())
+}
+
+/// [`parse_scenario`] for `spec`: its expressions use the operators the cfg puts in place of
+/// others, as the module of `spec` does.
+pub fn parse_scenario_for(input: &str, spec: &Spec) -> Result<Scenario, String> {
+    parse_scenario_with(input, &spec.operator_overrides)
+}
+
+fn parse_scenario_with(input: &str, overrides: &OperatorOverrides) -> Result<Scenario, String> {
     let mut steps = Vec::new();
 
     for (line_num, line) in input.lines().enumerate() {
@@ -64,17 +74,19 @@ pub fn parse_scenario(input: &str) -> Result<Scenario, String> {
                 ));
             }
             let condition = match cond_part {
-                Some(cond) if !cond.is_empty() => match parse_expr(cond) {
-                    Ok(expr) => Some(expr),
-                    Err(e) => {
-                        return Err(format!(
-                            "line {}: failed to parse condition '{}': {}",
-                            line_num + 1,
-                            cond,
-                            e.message
-                        ));
+                Some(cond) if !cond.is_empty() => {
+                    match parse_expr_with_overrides(cond, overrides) {
+                        Ok(expr) => Some(expr),
+                        Err(e) => {
+                            return Err(format!(
+                                "line {}: failed to parse condition '{}': {}",
+                                line_num + 1,
+                                cond,
+                                e.message
+                            ));
+                        }
                     }
-                },
+                }
                 _ => None,
             };
             steps.push(ScenarioStep::Action {
@@ -83,7 +95,7 @@ pub fn parse_scenario(input: &str) -> Result<Scenario, String> {
             });
         } else if let Some(expr_text) = line.strip_prefix("step:") {
             let expr_text = expr_text.trim();
-            match parse_expr(expr_text) {
+            match parse_expr_with_overrides(expr_text, overrides) {
                 Ok(expr) => steps.push(ScenarioStep::Condition(expr)),
                 Err(e) => {
                     return Err(format!(

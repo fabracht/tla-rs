@@ -21,7 +21,7 @@ use crate::demo::beat::parse_variant_constants;
 use crate::demo::{Beat, Manifest, Variant};
 use crate::eval::Definitions;
 use crate::load::prepare_from_path;
-use crate::scenario::{ScenarioStep, execute_scenario_with, parse_scenario};
+use crate::scenario::{ScenarioStep, execute_scenario_with, parse_scenario_for};
 use crate::trace_io::json_to_state;
 
 use super::input::enter_free_exploration;
@@ -323,7 +323,7 @@ fn build_trace(
     vars: &[Arc<str>],
 ) -> Result<Trace, String> {
     if !beat.scenario.is_empty() {
-        let scenario = parse_scenario(&beat.scenario.join("\n"))
+        let scenario = parse_scenario_for(&beat.scenario.join("\n"), spec)
             .map_err(|e| format!("scenario parse error: {}", e))?;
         let result = execute_scenario_with(spec, &scenario, env, defs)
             .map_err(|e| format!("scenario error: {:?}", e))?;
