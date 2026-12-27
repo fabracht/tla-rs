@@ -328,6 +328,7 @@ impl<'a> Parts<'a> {
             }
             Expr::ChooseUnbounded(name, part)
             | Expr::LabeledAction(name, part)
+            | Expr::ReplacedConstant(name, part)
             | Expr::RecordAccess(part, name) => Self::new(one(name), [Some(part), None, None], &[]),
             Expr::Lambda(params, body) => Self::new(params, [Some(body), None, None], &[]),
             Expr::FnCall(name, args) => Self::new(one(name), [None; 3], args),

@@ -200,6 +200,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!("SF_{}({})", format_operand(v), format_expr_brief(a))
         }
         Expr::LabeledAction(name, _) => name.to_string(),
+        Expr::ReplacedConstant(name, _) => crate::ast::written_name(name).into_owned(),
         Expr::If(c, t, e) => format!(
             "IF {} THEN {} ELSE {}",
             format_expr_brief(c),
@@ -269,6 +270,7 @@ fn format_operand(expr: &Expr) -> String {
         | Expr::WeakFairness(..)
         | Expr::StrongFairness(..)
         | Expr::LabeledAction(..)
+        | Expr::ReplacedConstant(..)
         | Expr::SetEnum(_)
         | Expr::TupleLit(_)
         | Expr::SeqSet(_)
@@ -1886,6 +1888,7 @@ pub(super) fn needs_written_arguments(expr: &Expr, defs: &Definitions) -> bool {
                 | Expr::PrintT(_)
                 | Expr::Assert(..)
                 | Expr::TLCGet(_)
+                | Expr::ReplacedConstant(..)
                 | Expr::TLCExt(..)
                 | Expr::RandomElement(_)
                 | Expr::JavaTime
@@ -2066,6 +2069,7 @@ fn reads_state_itself(e: &Expr, vars: &[Arc<str>], counts_run_dependent: bool) -
             true
         }
         Expr::TLCGet(_)
+        | Expr::ReplacedConstant(..)
         | Expr::RandomElement(_)
         | Expr::JavaTime
         | Expr::SystemTime
@@ -2103,26 +2107,6 @@ fn refers_to_state(
     )
 }
 
-/// Whether `expr` reads or writes what the search leaves behind: the statistics of
-/// `TLCGet` and the `TLCSet` registers.
-pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &|e| {
-        reads_search_itself(e) || matches!(e, Expr::TLCSet(..))
-    })
-}
-
-/// [`uses_search_data`] without `TLCSet`, whose value is a constant.
-pub(crate) fn reads_search_data(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &reads_search_itself)
-}
-
-fn reads_search_itself(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-    )
-}
-
 /// Whether evaluating `expr` once more could be observed: it uses a built-in with
 /// a side effect (`TLCSet`, `Print`, `PrintT`) or whose value depends on the run
 /// (`TLCGet`, `TLCGetOrDefault`, `RandomElement`, the time), directly or through
@@ -2136,6 +2120,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
                 | Expr::Print(..)
                 | Expr::PrintT(_)
                 | Expr::TLCGet(_)
+                | Expr::ReplacedConstant(..)
                 | Expr::TLCExt(TlcExtOperator::GetOrDefault, _)
                 | Expr::RandomElement(_)
                 | Expr::JavaTime
@@ -2183,39 +2168,6 @@ pub(crate) fn needs_effects_in_order(
                     asks_primes: false,
                 },
             ))
-}
-
-/// Whether `expr` uses a built-in whose value depends on the run rather than on the
-/// state (`TLCGet`, `RandomElement`, the time, `TLCExt`'s `Trace` and
-/// `TLCGetOrDefault`), directly or through definitions.
-pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> bool {
-    let mut visited = Visits::default();
-    let is_run_dependent = |e: &Expr| {
-        matches!(
-            e,
-            Expr::TLCGet(_)
-                | Expr::RandomElement(_)
-                | Expr::JavaTime
-                | Expr::SystemTime
-                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-        )
-    };
-    refers_through_defs(
-        expr,
-        defs,
-        &mut visited,
-        &is_run_dependent,
-        Walk {
-            substitutes_operators: true,
-            lets: LetScope::Resolved,
-            unknown_calls_match: false,
-            operator_parameters_match: false,
-            skips_enabled: false,
-            skips_deferred: false,
-            follows_definitions: true,
-            asks_primes: false,
-        },
-    )
 }
 
 /// Whether `expr`, or a definition it uses, holds a node for which `leaf` holds.
@@ -2568,7 +2520,8 @@ pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr))
         | Expr::TupleAccess(e, _)
         | Expr::ChooseUnbounded(_, e)
         | Expr::Lambda(_, e)
-        | Expr::LabeledAction(_, e) => visit(e),
+        | Expr::LabeledAction(_, e)
+        | Expr::ReplacedConstant(_, e) => visit(e),
         Expr::And(l, r)
         | Expr::Or(l, r)
         | Expr::Implies(l, r)
@@ -3081,7 +3034,9 @@ fn refers_through_defs(
             refers_through_defs(c, defs, visited, leaf, scope)
                 || refers_through_defs(r, defs, visited, leaf, scope)
         }),
-        Expr::LabeledAction(_, a) => refers_through_defs(a, defs, visited, leaf, scope),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
+            refers_through_defs(a, defs, visited, leaf, scope)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -3359,7 +3314,9 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::Case(branches) => branches.iter().any(|(c, r)| {
             refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
         }),
-        Expr::LabeledAction(_, a) => refers_to_name(a, name, counts_calls),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
+            refers_to_name(a, name, counts_calls)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -3500,7 +3457,7 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         Expr::Case(branches) => branches
             .iter()
             .any(|(c, r)| expr_contains(c, needle) || expr_contains(r, needle)),
-        Expr::LabeledAction(_, a) => expr_contains(a, needle),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => expr_contains(a, needle),
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)

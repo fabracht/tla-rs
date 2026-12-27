@@ -1017,7 +1017,10 @@ fn substituted_definition<'a>(
     arity: usize,
     defs: &'a Definitions,
 ) -> Result<&'a (Vec<Arc<str>>, Arc<Expr>), String> {
-    if defs.contains_key(name) {
+    let is_operator = defs
+        .get(name)
+        .is_some_and(|(_, body)| !matches!(body.as_ref(), Expr::ReplacedConstant(..)));
+    if is_operator {
         return Err(format!(
             "substitution '{name} <- {target}': '{name}' is a defined operator; only a CONSTANT can be substituted"
         ));
@@ -1057,12 +1060,14 @@ fn substituted_value(
     })
 }
 
-/// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant`,
-/// a sweep value or a WASM constant set after the cfg takes precedence). A constant
-/// declared with parameters becomes the operator `Definition` in `defs`, as in TLC.
-/// The others take the value of `Definition`, which can also be a constant or a set such
-/// as `Nat`, in passes until none makes progress, so a definition may use a constant
-/// substituted after it in the cfg.
+/// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant` or a sweep
+/// value takes precedence). A constant declared with parameters becomes the operator
+/// `Definition` in `defs`, as in TLC. The others take the value of `Definition`, which can
+/// also be a constant or a set such as `Nat`, in passes until none makes progress, so a
+/// definition may use a constant substituted after it in the cfg. One that varies in the
+/// search ([`crate::eval::varies_in_search`]) stands for the definition in `defs` already
+/// ([`apply_config`](crate::config::apply_config)), which must have a value at the first
+/// level before the search too, as in TLC. The registers it sets there are not kept.
 fn substitute_constants(
     spec: &Spec,
     domains: &mut Env,
@@ -1070,6 +1075,7 @@ fn substitute_constants(
 ) -> Result<(), PrepareSpecError> {
     let mut operator_definitions = Vec::new();
     let mut pending = Vec::new();
+    let mut varying = Vec::new();
     for substitution @ (name, target) in spec
         .constant_substitutions
         .iter()
@@ -1081,34 +1087,66 @@ fn substitute_constants(
                     .map_err(PrepareSpecError::ConstantSubstitution)?;
                 operator_definitions.push((name.clone(), definition.clone()));
             }
-            None => pending.push(substitution),
+            None => match defs.get(name).map(|(_, body)| body.as_ref()) {
+                Some(Expr::ReplacedConstant(..)) => varying.push(substitution),
+                _ => pending.push(substitution),
+            },
         }
     }
     defs.extend(operator_definitions);
     while !pending.is_empty() {
-        let mut failures = Vec::new();
+        let mut waiting = Vec::new();
         for substitution @ (name, target) in pending.iter().copied() {
             match substituted_value((name, target), spec, domains, defs) {
                 Ok(value) => {
                     domains.insert(name.clone(), value);
                 }
-                Err(message) => failures.push((substitution, message)),
+                Err(_) => waiting.push(substitution),
             }
         }
-        if failures.len() == pending.len() {
-            let message = failures
-                .into_iter()
-                .map(|(_, message)| message)
-                .next()
-                .unwrap_or_default();
-            return Err(PrepareSpecError::ConstantSubstitution(message));
+        if waiting.len() == pending.len() {
+            substitute_in_one_another(&waiting, spec, domains, defs)
+                .map_err(PrepareSpecError::ConstantSubstitution)?;
+            break;
         }
-        pending = failures
-            .into_iter()
-            .map(|(substitution, _)| substitution)
-            .collect();
+        pending = waiting;
+    }
+    for (name, target) in varying {
+        let registers = crate::eval::EffectState::now();
+        let value =
+            crate::eval::at_level(1, || substituted_value((name, target), spec, domains, defs));
+        registers.restore();
+        value.map_err(PrepareSpecError::ConstantSubstitution)?;
     }
     Ok(())
+}
+
+/// Binds the constants of `substitutions` where the definition of each uses one of them,
+/// maybe without needing its value.
+fn substitute_in_one_another(
+    substitutions: &[&(Arc<str>, Arc<str>)],
+    spec: &Spec,
+    domains: &mut Env,
+    defs: &mut Definitions,
+) -> Result<(), String> {
+    for (name, target) in substitutions {
+        defs.insert(name.clone(), replaced_constant(name, target));
+    }
+    for (name, target) in substitutions {
+        let value = substituted_value((name, target), spec, domains, defs)?;
+        domains.insert(name.clone(), value);
+    }
+    for (name, _) in substitutions {
+        defs.remove(name);
+    }
+    Ok(())
+}
+
+/// The definition of the constant `name` as one that stands for the definition `target`.
+pub(crate) fn replaced_constant(name: &Arc<str>, target: &Arc<str>) -> (Vec<Arc<str>>, Arc<Expr>) {
+    let definition = Box::new(Expr::Var(target.clone()));
+    let body = Expr::ReplacedConstant(name.clone(), definition);
+    (Vec::new(), Arc::new(body))
 }
 
 /// The definitions of every `INSTANCE` of `spec`, nested ones included, with their
@@ -1169,6 +1207,57 @@ pub fn resolve_spec_instances(
         &registry,
         &interfaces,
     ))
+}
+
+/// Makes the instances of `spec`, whose definitions are `defs`, those of the run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_instances(
+    spec: &Spec,
+    defs: &Definitions,
+    spec_path: &std::path::Path,
+    quiet: bool,
+) -> Result<(), PrepareSpecError> {
+    if spec.instances.is_empty() {
+        return Ok(());
+    }
+    match resolve_spec_instances(spec, spec_path, quiet)? {
+        Ok((mut static_instances, mut param_instances, instance_vars)) => {
+            crate::scopes::separate_instances(
+                spec,
+                defs,
+                &mut static_instances,
+                &mut param_instances,
+            );
+            let total = static_instances
+                .keys()
+                .chain(param_instances.keys())
+                .filter(|alias| {
+                    !alias
+                        .split('!')
+                        .any(crate::substitution::InstanceAbstraction::is_abstract_key)
+                        && !crate::ast::is_used_alias(alias)
+                })
+                .count();
+            if total > 0 && !quiet {
+                eprintln!("  Resolved {} instance(s)", total);
+            }
+            set_resolved_instances(static_instances);
+            set_parameterized_instances(param_instances);
+            crate::eval::set_resolved_instance_vars(instance_vars);
+            crate::scopes::load_renamed_instances(spec, defs);
+            let written = defs.values().map(|(_, body)| body.as_ref());
+            let run = spec.init.iter().chain(&spec.next).chain(&spec.invariants);
+            if let Some(message) = crate::eval::rejected_argument_of_run(written.chain(run)) {
+                return Err(PrepareSpecError::ModuleParse(message));
+            }
+        }
+        Err(e) => {
+            if !quiet {
+                eprintln!("  Warning: could not resolve instances: {:?}", e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The constants and definitions of `spec` once its modules are loaded and its
@@ -1257,48 +1346,8 @@ pub fn prepare_spec(
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    if !spec.instances.is_empty()
-        && let Some(spec_path) = spec_path
-    {
-        match resolve_spec_instances(spec, spec_path, quiet)? {
-            Ok((mut static_instances, mut param_instances, instance_vars)) => {
-                crate::scopes::separate_instances(
-                    spec,
-                    &defs,
-                    &mut static_instances,
-                    &mut param_instances,
-                );
-                let total = static_instances
-                    .keys()
-                    .chain(param_instances.keys())
-                    .filter(|alias| {
-                        !alias
-                            .split('!')
-                            .any(crate::substitution::InstanceAbstraction::is_abstract_key)
-                            && !crate::ast::is_used_alias(alias)
-                    })
-                    .count();
-                if total > 0 && !quiet {
-                    eprintln!("  Resolved {} instance(s)", total);
-                }
-                set_resolved_instances(static_instances);
-                set_parameterized_instances(param_instances);
-                crate::eval::set_resolved_instance_vars(instance_vars);
-                crate::scopes::load_renamed_instances(spec, &defs);
-                let written = defs.values().map(|(_, body)| body.as_ref());
-                let invariants = spec.init.iter().chain(&spec.next).chain(&spec.invariants);
-                if let Some(message) =
-                    crate::eval::rejected_argument_of_run(written.chain(invariants))
-                {
-                    return Err(PrepareSpecError::ModuleParse(message));
-                }
-            }
-            Err(e) => {
-                if !quiet {
-                    eprintln!("  Warning: could not resolve instances: {:?}", e);
-                }
-            }
-        }
+    if let Some(spec_path) = spec_path {
+        load_instances(spec, &defs, spec_path, quiet)?;
     }
 
     substitute_constants(spec, &mut domains, &mut defs)?;
@@ -1673,13 +1722,17 @@ fn check_prepared(
         );
     }
     let mut states = FoundStates::new(view);
-    let view_follows_run = config.view.as_ref().is_some_and(|view| {
-        [view]
-            .into_iter()
-            .chain(&config.state_constraints)
-            .chain(&config.action_constraints)
-            .any(|expr| evaluation_is_observable(expr, &defs))
-    });
+    let asks_each_copy = config
+        .view
+        .iter()
+        .chain(&config.state_constraints)
+        .chain(&config.action_constraints)
+        .any(|expr| {
+            crate::eval::varies_within_step(expr, &defs)
+                || config.use_inference_engine
+                    && config.view.is_some()
+                    && evaluation_is_observable(expr, &defs)
+        });
 
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
@@ -1714,7 +1767,7 @@ fn check_prepared(
     };
 
     let mut initial_emissions: BTreeMap<usize, Emission> = BTreeMap::new();
-    let generated = if view_follows_run {
+    let generated = if asks_each_copy {
         let constraint_env = RefCell::new(&mut constraint_env);
         let is_within = |transition: &Transition| {
             state_passes_constraints(&transition.state, &mut constraint_env.borrow_mut())
@@ -1762,7 +1815,7 @@ fn check_prepared(
     let initial = generated.states;
     let initial_states_generated = generated.generated;
     if !config.quiet {
-        let found = match view_follows_run {
+        let found = match asks_each_copy {
             true => initial.iter().collect::<HashSet<_>>().len(),
             false => initial.len(),
         };
@@ -2206,7 +2259,7 @@ fn check_prepared(
 
     set_initial_states(initial_states_generated);
 
-    let checks_as_generated = view_follows_run
+    let checks_as_generated = asks_each_copy
         || evaluation_is_observable(next_expr, &defs)
         || spec
             .invariants
@@ -2439,10 +2492,17 @@ fn check_prepared(
                     if stops {
                         return Ok(Observed::Stop);
                     }
-                    if answer == Observed::Drop {
-                        checks.found.forget_last();
+                    if limits.is_none() {
+                        return Ok(answer);
                     }
-                    Ok(answer)
+                    let is_let_in = asks_each_copy && checks.found.is_first_within(transition);
+                    match answer {
+                        Observed::Drop if !is_let_in => {
+                            checks.found.forget_last();
+                            Ok(Observed::Drop)
+                        }
+                        _ => Ok(Observed::Keep),
+                    }
                 };
                 let generated = observed_next_states(
                     next_expr,
@@ -2451,20 +2511,21 @@ fn check_prepared(
                     &primed_vars,
                     &mut reusable_env,
                     &defs,
-                    Some(match view_follows_run {
+                    Some(match asks_each_copy {
                         true => Observer::OfEach(&observe),
                         false => Observer::OfWalker(&observe),
                     }),
                 );
+                let count = checks.found.count.get();
                 emissions = checks.found.into_emissions();
-                match view_follows_run {
-                    true => generated
-                        .map(|successors| successors_by_answer(&emissions, successors.generated)),
+                match asks_each_copy {
+                    true => generated.map(|_| successors_by_answer(&emissions, count)),
                     false => generated,
                 }
             }
         };
         let successors = match generated {
+            Ok(successors) if asks_each_copy => successors,
             Ok(successors) => produced.into_inner().count_dropped(successors),
             Err(e) => {
                 let (trace, actions) =
@@ -3114,11 +3175,24 @@ struct GeneratedStates {
     new_states: RefCell<HashSet<State>>,
     /// By the position each was generated at.
     emissions: RefCell<BTreeMap<usize, Emission>>,
+    /// The ones [`GeneratedStates::is_first_within`] found within the constraints.
+    within: RefCell<HashSet<Transition>>,
 }
 
 impl GeneratedStates {
     fn new_count(&self) -> usize {
         self.new_views.borrow().len() + self.new_states.borrow().len()
+    }
+
+    /// Whether `transition`, checked last, is within the constraints and none of its copies
+    /// checked before it was.
+    fn is_first_within(&self, transition: &Transition) -> bool {
+        let is_within = self
+            .emissions
+            .borrow()
+            .last_key_value()
+            .is_some_and(|(_, last)| last.within);
+        is_within && self.within.borrow_mut().insert(transition.clone())
     }
 
     fn forget_last(&self) {

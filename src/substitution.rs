@@ -2019,6 +2019,7 @@ impl PrimeDistribution<'_> {
                     .collect(),
             ),
             LabeledAction(n, a) => LabeledAction(n.clone(), un(a, bound)),
+            ReplacedConstant(n, e) => ReplacedConstant(n.clone(), un(e, bound)),
             WeakFairness(v, e) => WeakFairness(un(v, bound), un(e, bound)),
             StrongFairness(v, e) => StrongFairness(un(v, bound), un(e, bound)),
             BoxAction(e, v) => BoxAction(un(e, bound), un(v, bound)),
@@ -2650,6 +2651,9 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 
         Expr::LabeledAction(label, action) => {
             Expr::LabeledAction(label.clone(), Box::new(substitute_expr(action, subs)))
+        }
+        Expr::ReplacedConstant(name, definition) => {
+            Expr::ReplacedConstant(name.clone(), Box::new(substitute_expr(definition, subs)))
         }
 
         Expr::Print(a, b) => Expr::Print(

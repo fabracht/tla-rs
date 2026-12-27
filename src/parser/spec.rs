@@ -1492,7 +1492,8 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::ChooseUnbounded(..)
         | Expr::FnDef(..)
         | Expr::Lambda(..)
-        | Expr::LabeledAction(..) => 1,
+        | Expr::LabeledAction(..)
+        | Expr::ReplacedConstant(..) => 1,
         Expr::And(..)
         | Expr::Or(..)
         | Expr::Implies(..)

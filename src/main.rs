@@ -256,10 +256,6 @@ fn run_sweep(
     println!();
 
     let mut results: Vec<(String, CheckResult)> = Vec::new();
-    let mut spec = spec.clone();
-    spec.constant_substitutions
-        .retain(|(name, _)| name.as_ref() != sweep_name);
-    let spec = &spec;
 
     for val in sweep_values {
         let label = format_value_short(val);
@@ -1042,6 +1038,10 @@ fn main() -> ExitCode {
             && is_replaced_set(&spec, swept)
         {
             tlc_cfg.constants.retain(|(name, _)| name != swept);
+        }
+        if let Some((swept, _)) = &sweep
+            && (is_replaced_set(&spec, swept) || spec.constants.contains(swept))
+        {
             tlc_cfg.substitutions.retain(|(name, _)| name != swept);
         }
         override_constants = tlc_cfg
