@@ -1056,7 +1056,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                         super::with_instance_definitions(defs, instance_name, instance_defs);
                     Ok((params.clone(), body.clone(), merged_defs))
                 })?;
-                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)
                     || super::ast_utils::operator_primes_parameter(&params, &body, &merged_defs)
                     || primed_argument_read_by_enabled(&params, args, &body, &merged_defs)
                 {
@@ -1110,7 +1110,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                 }
                 let merged_defs =
                     super::with_instance_definitions(defs, instance_name, &instance_defs);
-                if super::ast_utils::instance_call_passes_operator(args, env, defs)?
+                if super::ast_utils::instance_call_passes_operator(args, env, defs)
                     || super::ast_utils::operator_primes_parameter(params, body, &merged_defs)
                     || primed_argument_read_by_enabled(params, args, body, &merged_defs)
                 {
