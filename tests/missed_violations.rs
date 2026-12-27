@@ -826,6 +826,46 @@ fn an_initial_value_beyond_the_listed_integers_is_kept() {
     }
 }
 
+/// An `Init` whose values cannot all be inferred is left to the default engine, also when
+/// looking for them meets an error, such as `"z" = 1`, in a disjunct that TLC does not reach.
+/// The numbers of states are TLC's.
+#[test]
+fn an_error_on_the_way_to_the_initial_values_is_not_one_of_init() {
+    for (index, (init, states)) in [
+        ("(a = \"z\" /\\ b = 1) \\/ (a = 1 /\\ b \\in 0..a)", 3),
+        ("(a = \"z\" /\\ b = 1) \\/ (a = 1 /\\ b = a + 1)", 2),
+        (
+            "(a = \"z\" /\\ b = 0) \\/ (a = [n |-> 1] /\\ b \\in 0..a.n)",
+            3,
+        ),
+        (
+            "(a = \"z\" /\\ b = 0) \\/ (a = 1 /\\ b \\in [1..2 -> 0..a])",
+            5,
+        ),
+        ("(b = 0 /\\ Up(a, b + 1, 1)) \\/ (a = 0 /\\ b = a)", 2),
+        ("(b = 0 /\\ Up(a, b + 1, 2)) \\/ (a = 1 /\\ b = a)", 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for variables in ["a, b", "b, a"] {
+            let root = format!(
+                "VARIABLES {variables}\nRECURSIVE Up(_, _, _)\n\
+                 Up(x, y, n) == IF n = 0 THEN x = y ELSE Up(x, y, n - 1) \\/ x = n\n\
+                 Init == {init}\nNext == UNCHANGED <<a, b>>"
+            );
+            let name = format!("init_error_{index}_{}", &variables[..1]);
+            for (engine, code, printed) in check_root(&name, "Unused == TRUE", &root, "") {
+                assert_eq!(code, Some(0), "{root} {engine}: {printed}");
+                assert!(
+                    printed.contains(&format!(" {states} distinct")),
+                    "{root} {engine}: expected {states} states: {printed}"
+                );
+            }
+        }
+    }
+}
+
 /// Where `Init` leaves a variable without a value, or fails to compute one, for some values of
 /// the others, both engines report an error, as TLC does, and not the states they found.
 #[test]

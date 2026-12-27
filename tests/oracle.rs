@@ -4269,9 +4269,8 @@ fn test_init_recursion_waits_for_the_variable_it_reads() {
 /// on both engines, as in TLC, not a search that does not end.
 #[test]
 fn test_init_recursion_that_never_settles_is_an_error() {
-    for (use_inference_engine, expected) in
-        [(false, "undefined variable"), (true, "does not settle")]
-    {
+    let expected = "undefined variable";
+    for use_inference_engine in [false, true] {
         let config = CheckerConfig {
             use_inference_engine,
             ..Default::default()
@@ -4285,21 +4284,23 @@ fn test_init_recursion_that_never_settles_is_an_error() {
     }
 }
 
-/// A recursive call in `Init` whose argument reads a variable without a value and is not a name
-/// is an error on the inference engine.
+/// A recursive call in `Init` whose argument reads a variable without a value is an error on
+/// both engines, as in TLC.
 #[test]
-fn test_inference_init_growing_recursive_argument_is_an_error() {
-    let growing = check_loaded(
-        Path::new("test_cases/walker/init_recursion_growing_argument.tla"),
-        CheckerConfig {
-            use_inference_engine: true,
-            ..Default::default()
-        },
-    );
-    assert!(
-        matches!(&growing, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
-        "init_recursion_growing_argument.tla on the inference engine: expected the growing argument error, got: {growing:?}"
-    );
+fn test_init_growing_recursive_argument_is_an_error() {
+    for use_inference_engine in [false, true] {
+        let growing = check_loaded(
+            Path::new("test_cases/walker/init_recursion_growing_argument.tla"),
+            CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(&growing, CheckResult::InitError(e) if e.to_string().contains("undefined variable")),
+            "inference engine: {use_inference_engine}: expected an undefined variable, got: {growing:?}"
+        );
+    }
 }
 
 /// A call that cannot be looked through until `x` has a value does not keep the inference engine

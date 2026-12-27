@@ -10,7 +10,7 @@ use super::bounded_integers::enumerations_ever;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
-use super::error::{EvalError, Result};
+use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{forget_walked_for_effects, without_effects};
@@ -70,7 +70,9 @@ pub(crate) fn observed_initial_states(
     };
     let (enumerated, seen) =
         without_effects(|| search.enumerate(&mut initial_env, vars, &mut results));
-    if super::ast_utils::needs_effects_in_order(init, defs, seen) || !enumerated?.is_complete() {
+    if super::ast_utils::needs_effects_in_order(init, defs, seen)
+        || !matches!(enumerated, Ok(Coverage::Complete))
+    {
         return super::walk::walk_init(init, &mut domains.clone(), vars, defs, None);
     }
 
@@ -121,7 +123,8 @@ impl InitSearch<'_> {
     /// Adds the states of `Init` that agree with the variables assigned in `env` to
     /// `results`, giving each of `unassigned` a value. They are not all found where `Init`
     /// has a disjunct that leaves the values of each variable open until another one has a
-    /// value.
+    /// value. An error can be one of a disjunct that TLC does not reach, so whether `Init`
+    /// has it is left to the walker.
     fn enumerate(
         &self,
         env: &mut Env,
@@ -139,7 +142,7 @@ impl InitSearch<'_> {
             }
             return Ok(Coverage::Complete);
         }
-        let Some((position, candidates)) = self.next_assignment(env, unassigned)? else {
+        let Some((position, candidates)) = self.next_assignment(env, unassigned) else {
             return Ok(Coverage::Partial);
         };
         let var = &unassigned[position];
@@ -171,11 +174,10 @@ impl InitSearch<'_> {
         &self,
         env: &mut Env,
         unassigned: &[Arc<str>],
-    ) -> Result<Option<(usize, Vec<Value>)>> {
+    ) -> Option<(usize, Vec<Value>)> {
         if let Some(Value::Set(domain)) = self.domains.get(&unassigned[0]) {
-            return Ok(Some((0, domain.iter().cloned().collect())));
+            return Some((0, domain.iter().cloned().collect()));
         }
-        let mut unsettled = None;
         for evaluates_conditions in [false, true] {
             for (position, var) in unassigned.iter().enumerate() {
                 let mut collector = Collector {
@@ -184,33 +186,26 @@ impl InitSearch<'_> {
                     unassigned,
                     candidates: BTreeSet::new(),
                     evaluates_conditions,
-                    unsettled: None,
-                    pending_error: None,
+                    fails: false,
                     expanding: Vec::new(),
                     calls: 0,
                 };
                 let coverage = collector.collect(self.init, env, self.defs, true);
-                if let Some(error) = collector.pending_error {
-                    return Err(error);
+                if collector.fails {
+                    return None;
                 }
                 if coverage.is_complete() {
-                    let candidates = collector.candidates.into_iter().collect();
-                    return Ok(Some((position, candidates)));
+                    return Some((position, collector.candidates.into_iter().collect()));
                 }
-                unsettled = unsettled.or(collector.unsettled);
             }
         }
-        match unsettled {
-            Some(error) => Err(error),
-            None => Ok(None),
-        }
+        None
     }
 }
 
 /// How deeply one recursive operator that can assign the variable is followed,
 /// and how many calls of such operators are followed in all, while collecting
-/// the variable's candidates. Past either, the collection stops with an error
-/// rather than return candidates that may be incomplete.
+/// the variable's candidates. Past either, the candidates count as incomplete.
 const MAX_INIT_RECURSION_DEPTH: usize = 4096;
 const MAX_INIT_RECURSIVE_CALLS: usize = 100_000;
 /// How deeply one recursive operator is followed with its arguments substituted,
@@ -224,10 +219,10 @@ const MAX_INIT_SUBSTITUTED_DEPTH: usize = 256;
 /// initial states with the variables assigned so far: every conjunct before it
 /// on its path holds and every `IF`/`CASE` guard above it selects its branch.
 /// An evaluation error in a reached expression that reads no unassigned
-/// variable is the spec's own error and is returned; anywhere else an error
+/// variable can be the spec's own, which `fails` tells; anywhere else an error
 /// only means the expression does not give a candidate. A conjunct is taken to
-/// hold for the one after it, whose error is kept in `pending_error`; the
-/// conjunct is evaluated only then, to keep the error or drop it. Nothing is
+/// hold for the one after it, and evaluated only when that one has an error, to
+/// tell whether it is reached. Nothing is
 /// collected twice, so the check evaluates nothing more often.
 struct Collector<'v> {
     var: &'v Arc<str>,
@@ -236,9 +231,8 @@ struct Collector<'v> {
     candidates: BTreeSet<Value>,
     /// Whether a condition that decides nothing else is evaluated to learn if it is FALSE.
     evaluates_conditions: bool,
-    /// Why the calls of a recursive operator were not followed to their end.
-    unsettled: Option<EvalError>,
-    pending_error: Option<EvalError>,
+    /// Whether an expression that is reached has an error.
+    fails: bool,
     expanding: Vec<Arc<str>>,
     calls: usize,
 }
@@ -309,7 +303,7 @@ impl Collector<'_> {
         }
     }
 
-    /// Whether `condition` is known to be FALSE. Its error is kept pending when it is reached.
+    /// Whether `condition` is known to be FALSE. Its error counts when it is reached.
     fn is_false(
         &mut self,
         condition: &Expr,
@@ -324,10 +318,8 @@ impl Collector<'_> {
         }
         match eval_bool(condition, env, defs) {
             Ok(holds) => !holds,
-            Err(error) => {
-                if reached {
-                    self.pending_error.get_or_insert(error);
-                }
+            Err(_) => {
+                self.fails |= reached;
                 false
             }
         }
@@ -356,7 +348,7 @@ impl Collector<'_> {
         !super::ast_utils::reads_variables(expr, self.unassigned, defs)
     }
 
-    /// The value `var` takes from `var = value_side`: an error is kept pending
+    /// The value `var` takes from `var = value_side`: an error counts
     /// when the equation is reached and `value_side` reads no unassigned
     /// variable.
     fn assigned_value(
@@ -368,10 +360,8 @@ impl Collector<'_> {
     ) -> Option<Value> {
         match eval(value_side, env, defs) {
             Ok(value) => Some(value),
-            Err(error) => {
-                if reached && self.settled(value_side, defs) {
-                    self.pending_error.get_or_insert(error);
-                }
+            Err(_) => {
+                self.fails |= reached && self.settled(value_side, defs);
                 None
             }
         }
@@ -379,8 +369,8 @@ impl Collector<'_> {
 
     /// Evaluates the guard of an `IF` or `CASE` branch, once, as without the
     /// check. When the guard is reached and reads no unassigned variable, its
-    /// truth decides whether its branches are reached and its error is kept
-    /// pending; otherwise its truth is `None`.
+    /// truth decides whether its branches are reached and its error
+    /// counts; otherwise its truth is `None`.
     fn guard(
         &mut self,
         guard: &Expr,
@@ -394,8 +384,8 @@ impl Collector<'_> {
         }
         let truth = match &holds {
             Ok(value) => Some(*value),
-            Err(error) => {
-                self.pending_error.get_or_insert(error.clone());
+            Err(_) => {
+                self.fails = true;
                 None
             }
         };
@@ -403,13 +393,12 @@ impl Collector<'_> {
     }
 
     /// Whether TLC goes past the conjunct `guard` with the variables assigned so
-    /// far: it reads no unassigned variable, evaluating it once more could not be
-    /// observed, and it holds. Its error is returned.
-    fn passes_conjunct(&self, guard: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-        if !self.settled(guard, defs) || super::ast_utils::evaluation_is_observable(guard, defs) {
-            return Ok(false);
-        }
-        eval_bool(guard, env, defs)
+    /// far, or stops at its error: it reads no unassigned variable, evaluating it once
+    /// more could not be observed, and it is not FALSE.
+    fn passes_conjunct(&self, guard: &Expr, env: &mut Env, defs: &Definitions) -> bool {
+        self.settled(guard, defs)
+            && !super::ast_utils::evaluation_is_observable(guard, defs)
+            && !matches!(eval_bool(guard, env, defs), Ok(false))
     }
 
     fn is_variable(&self, expr: &Expr) -> bool {
@@ -444,19 +433,10 @@ impl Collector<'_> {
                 coverage
             }
             Expr::And(l, r) => {
-                let outer = self.pending_error.take();
                 let left = self.collect(l, env, defs, reached);
-                let left_pending = self.pending_error.take();
+                let already_fails = std::mem::take(&mut self.fails);
                 let right = self.collect(r, env, defs, reached);
-                let kept = match self.pending_error.take() {
-                    Some(error) => match self.passes_conjunct(l, env, defs) {
-                        Ok(true) => Some(error),
-                        Ok(false) => None,
-                        Err(guard_error) => Some(guard_error),
-                    },
-                    None => None,
-                };
-                self.pending_error = outer.or(left_pending).or(kept);
+                self.fails = already_fails || (self.fails && self.passes_conjunct(l, env, defs));
                 Coverage::when(left.is_complete() || right.is_complete())
             }
             Expr::Or(l, r) => {
@@ -626,31 +606,17 @@ impl Collector<'_> {
             CallBody::Bound(_) => MAX_INIT_RECURSION_DEPTH,
             CallBody::Substituted(_) => MAX_INIT_SUBSTITUTED_DEPTH,
         };
-        let reason = match &entered {
-            _ if !is_recursive => None,
-            CallBody::Substituted(_) if grows_when_substituted(args, env, defs) => Some(
-                "is called with an argument that depends on variables not yet assigned and is not a name",
-            ),
-            _ if depth >= max_depth || self.calls >= MAX_INIT_RECURSIVE_CALLS => {
-                Some("does not settle while variables it reads are not yet assigned")
-            }
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            let written = crate::ast::written_name(name);
-            self.unsettled.get_or_insert_with(|| {
-                EvalError::domain_error(format!(
-                    "cannot collect the initial values of {}: recursive `{written}` {reason}",
-                    self.var
-                ))
-            });
-        }
+        let is_followed = !is_recursive
+            || (depth < max_depth
+                && self.calls < MAX_INIT_RECURSIVE_CALLS
+                && !(matches!(entered, CallBody::Substituted(_))
+                    && grows_when_substituted(args, env, defs)));
         self.calls += usize::from(is_recursive);
         self.expanding.push(name.clone());
-        let coverage = match (&entered, reason) {
-            (_, Some(_)) => Coverage::Partial,
-            (CallBody::Bound(_), None) => self.collect(body, env, defs, reached),
-            (CallBody::Substituted(applied), None) => self.collect(applied, env, defs, reached),
+        let coverage = match &entered {
+            _ if !is_followed => Coverage::Partial,
+            CallBody::Bound(_) => self.collect(body, env, defs, reached),
+            CallBody::Substituted(applied) => self.collect(applied, env, defs, reached),
         };
         self.expanding.pop();
         if let CallBody::Bound(saved) = entered {
