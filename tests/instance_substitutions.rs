@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 14] = [
+const INSTANCED: [(&str, &str); 17] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -28,6 +28,12 @@ const INSTANCED: [(&str, &str); 14] = [
     ("ShowsBags", "EXTENDS Bags, TLC\na ++ b == a"),
     ("Orders", "a \\prec b == b"),
     ("TakesNat", "CONSTANT Nat\nVal == 1"),
+    ("InfixConstants", "CONSTANTS _ \\oplus _, _ @@ _"),
+    ("ExtendsConstants", "EXTENDS InfixConstants"),
+    (
+        "UsesConstants",
+        "EXTENDS ExtendsConstants\nSum == <<6>> \\oplus <<4>>\nMap == 1 @@ 2",
+    ),
 ];
 
 /// The exit code and the output of `tla` for a module with `declarations` that prints
@@ -308,6 +314,25 @@ fn a_visible_name_is_substituted_for_itself() {
 
 /// The `WITH` of a named instance uses the infix operator its module imports when the symbol
 /// is also one of the `Bags` module, however that module is used (TLC: `<<<<5>>, <<2>>>>`).
+/// `\\oplus` and `@@` are constants of the modules `UsesConstants` extends, and not the
+/// operators of `Bags` and `TLC`.
+#[test]
+fn an_infix_constant_of_an_extended_module_is_replaced() {
+    for (name, instance, alias) in [
+        ("infix_plain", "J", "J"),
+        ("infix_parameter", "J(n)", "J(1)"),
+    ] {
+        let declarations = format!(
+            "p ++ q == <<q, p>>\n\
+             {instance} == INSTANCE UsesConstants WITH \\oplus <- ++, @@ <- ++"
+        );
+        let value = format!("{alias}!Sum, {alias}!Map");
+        let (code, text) = run(name, &declarations, &value);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("<<<<4>>, <<6>>>>, <<2, 1>>"), "{text}");
+    }
+}
+
 #[test]
 fn a_with_uses_the_operator_its_module_imports_for_a_built_in_symbol() {
     for (name, declarations, value) in [

@@ -194,6 +194,33 @@ fn an_old_value_belongs_to_the_update_it_is_written_in() {
 
 /// Only `{x \in S : P}` and `{<<x, y>> \in S : P}` are filters: with parentheses or a bullet
 /// before it the membership test is the value that a set map collects (#688).
+/// An operator that primes its parameter takes the expression and not its value, and `@` in
+/// it is still the old value of the update it is written in (#765), which has no next state.
+#[test]
+fn an_old_value_passed_to_an_operator_that_primes_it_is_kept() {
+    assert_exit_codes(&[
+        invariant(
+            "primed_old_value",
+            "Up(a) == [<<70>> EXCEPT ![1] = a'][1]\nTwice(a) == Up(a)\n\
+             Inv == ENABLED (x' = x + 1 /\\ [<<5>> EXCEPT ![1] = Twice(@)] = <<5>>)",
+            HOLDS,
+        ),
+        invariant(
+            "primed_old_value_among_others",
+            "Up(a) == [<<70>> EXCEPT ![1] = a'][1]\n\
+             Inv == ENABLED (x' = x + 1 /\\ [<<5>> EXCEPT ![1] = Up(@ + x) + Up(@)] = <<11>>)",
+            HOLDS,
+        ),
+        invariant(
+            "unchanged_old_value",
+            "Up(a) == [<<70>> EXCEPT ![1] = UNCHANGED a][1]\n\
+             Inv == ENABLED (x' = x + 1 /\\\n\
+             \x20 [<<5, 6>> EXCEPT ![1] = Up(@), ![2] = Up(@ + x)] = <<TRUE, FALSE>>)",
+            HOLDS,
+        ),
+    ]);
+}
+
 #[test]
 fn a_membership_test_in_parentheses_is_mapped() {
     assert_exit_codes(&[

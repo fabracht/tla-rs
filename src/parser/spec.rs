@@ -599,7 +599,16 @@ impl Parser {
             constant_operators: self.constant_operators.clone(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
-            infix_symbols: self.user_infix_ops.clone(),
+            infix_symbols: self
+                .user_infix_ops
+                .iter()
+                .cloned()
+                .chain(
+                    self.infix_constants
+                        .iter()
+                        .map(|name| crate::ast::infix_key(name)),
+                )
+                .collect(),
             local_infix_symbols: self.local_infix_ops.clone(),
             local_definitions: self.local_definitions.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),

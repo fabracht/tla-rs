@@ -577,8 +577,7 @@ impl ModuleRegistry {
         let Some(scope) = &linked.nested else {
             return Ok(Some(module));
         };
-        let imported = imported_modules(&scope.extends, &scope.instances);
-        let inherited = extended_infix_symbols(&imported, self, base_path, &mut Vec::new());
+        let inherited = inherited_infix_symbols(&scope.extends, &scope.instances, self, base_path);
         if inherited.is_subset(&module.0.infix_symbols) {
             return Ok(Some(module));
         }
@@ -1567,17 +1566,13 @@ fn reject_slash_out_of_scope(
         let Some(span) = uses.integer_division else {
             continue;
         };
-        let imported = match resolver.registry.get(name) {
-            Some(module) => imported_modules(&module.extends, &module.instances),
-            None => continue,
+        let Some(module) = resolver.registry.get(name) else {
+            continue;
         };
-        let inherited = extended_infix_symbols(
-            &imported,
-            &mut resolver.registry,
-            source_path,
-            &mut Vec::new(),
-        );
-        if inherited.contains("/") {
+        let (extends, instances) = (module.extends.clone(), module.instances.clone());
+        let inherited =
+            inherited_infix_symbols(&extends, &instances, &mut resolver.registry, source_path);
+        if inherited.contains("/") || inherited.contains(&crate::ast::infix_key("/")) {
             continue;
         }
         let path = resolver
@@ -1686,11 +1681,11 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     }
     declarations.import(&imports, imports.links.iter());
 
-    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
-        &imported_modules(&spec.extends, &spec.instances),
+    let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
+        &spec.extends,
+        &spec.instances,
         &mut resolver.registry,
         spec_path,
-        &mut Vec::new(),
     )
     .difference(&spec.infix_symbols)
     .cloned()
@@ -2459,6 +2454,36 @@ impl Declarations {
     }
 }
 
+/// The built-in infix symbols that a module with these imports does not use as built in:
+/// the ones defined by what it imports, and, by their [`infix_key`](crate::ast::infix_key),
+/// those that are constants of what it extends. An `INSTANCE` shows no constants.
+fn inherited_infix_symbols(
+    extends: &[Arc<str>],
+    instances: &[InstanceDecl],
+    registry: &mut ModuleRegistry,
+    spec_path: &Path,
+) -> BTreeSet<Arc<str>> {
+    let imported = imported_modules(extends, instances);
+    let mut symbols = extended_infix_symbols(&imported, registry, spec_path, &mut Vec::new());
+    let mut pending = extends.to_vec();
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if crate::stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let Ok(module) = registry.load(&name, spec_path) else {
+            continue;
+        };
+        let constants = parser::REDEFINABLE_INFIX_SYMBOLS
+            .iter()
+            .map(|symbol| crate::ast::infix_key(symbol))
+            .filter(|key| module.constants.contains(key));
+        symbols.extend(constants);
+        pending.extend(module.extends.iter().cloned());
+    }
+    symbols
+}
+
 /// The built-in infix symbols that `modules` define, and those defined by what
 /// they extend or instance without a name, except through a `LOCAL INSTANCE`.
 fn extended_infix_symbols(
@@ -2619,11 +2644,11 @@ fn collect_declarations(
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
-    let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
-        &imported_modules(&extends, &instances),
+    let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
+        &extends,
+        &instances,
         &mut resolver.registry,
         &resolver.spec_path,
-        &mut Vec::new(),
     )
     .difference(&infix_symbols)
     .cloned()
@@ -3456,15 +3481,11 @@ impl InstanceResolver {
             module.infix_symbols.clone(),
             module.defined_infix_symbols.clone(),
         );
-        let inherited: BTreeSet<Arc<str>> = extended_infix_symbols(
-            &imported_modules(&extends, &instances),
-            &mut self.registry,
-            &self.spec_path,
-            &mut Vec::new(),
-        )
-        .difference(&infix_symbols)
-        .cloned()
-        .collect();
+        let inherited: BTreeSet<Arc<str>> =
+            inherited_infix_symbols(&extends, &instances, &mut self.registry, &self.spec_path)
+                .difference(&infix_symbols)
+                .cloned()
+                .collect();
         let (definitions, instances) = match inherited.is_empty() {
             true => (definitions, instances),
             false => {
