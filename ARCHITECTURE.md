@@ -313,7 +313,7 @@ while (idx, depth) = queue.pop_front():
 run liveness checking if enabled and there is fairness or a liveness property
 ```
 
-States live in an `IndexSet<State>` (O(1) dedup, stable indices); parents and the action that first reached each state are parallel vectors used to reconstruct the shortest trace. Edges are collected only when liveness checking or DOT export needs them. Progress goes to stderr at 1, 10 and 100 states and then every 1000.
+States live in an `IndexSet<State>` (O(1) dedup, stable indices); parents and the action that first reached each state are parallel vectors used to reconstruct the shortest trace. When `Next`, a constraint, the `VIEW`, an invariant or a property reads or changes something that can differ between two states one step generates (`ast_utils::varies_within_step`, `evaluation_is_observable`), `GeneratedChecks` checks each successor as it is generated, in TLC's order: the constraints, the `VIEW`, the invariants, the properties. The loop above then uses what it found (`Emission`). Edges are collected only when liveness checking or DOT export needs them. Progress goes to stderr at 1, 10 and 100 states and then every 1000.
 
 ### cfg handling (`config.rs`)
 
