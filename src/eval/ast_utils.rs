@@ -1445,13 +1445,20 @@ fn refers_to_state(
 /// `TLCGet` and the `TLCSet` registers.
 pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
     refers_through_definitions(expr, defs, &|e| {
-        matches!(
-            e,
-            Expr::TLCSet(..)
-                | Expr::TLCGet(_)
-                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-        )
+        reads_search_itself(e) || matches!(e, Expr::TLCSet(..))
     })
+}
+
+/// [`uses_search_data`] without `TLCSet`, whose value is a constant.
+pub(crate) fn reads_search_data(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &reads_search_itself)
+}
+
+fn reads_search_itself(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+    )
 }
 
 /// Whether evaluating `expr` once more could be observed: it uses a built-in with

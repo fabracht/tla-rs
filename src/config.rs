@@ -276,6 +276,8 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     | "ACTION_CONSTRAINTS"
                     | "VIEW"
                     | "ALIAS"
+                    | "_PERIODIC"
+                    | "_RL_REWARD"
                     | "POSTCONDITION"
                     | "POSTCONDITIONS"
             );
@@ -634,7 +636,7 @@ pub fn parse_cfg(input: &str) -> Result<TlcConfig, String> {
                         cfg.postconditions.push(Arc::from(name.as_str()));
                     }
                 }
-                "ALIAS" => {
+                "ALIAS" | "_PERIODIC" | "_RL_REWARD" => {
                     let directive = kw.clone();
                     pos += 1;
                     let name = expect_ident(&tokens, &mut pos)?;
@@ -3013,8 +3015,10 @@ mod tests {
 
     #[test]
     fn parse_view_ends_the_preceding_list() {
-        let cfg =
-            parse_cfg("INVARIANT Small\nVIEW Project\nALIAS Show\nPOSTCONDITION Done").unwrap();
+        let cfg = parse_cfg(
+            "INVARIANT Small\nVIEW Project\nALIAS Show\n_PERIODIC Tick\nPOSTCONDITION Done",
+        )
+        .unwrap();
         assert_eq!(cfg.invariants, [Arc::from("Small")]);
         assert_eq!(cfg.view.as_deref(), Some("Project"));
         let unsupported: Vec<(&str, &str)> = cfg
@@ -3022,7 +3026,7 @@ mod tests {
             .iter()
             .map(|(directive, name)| (directive.as_str(), name.as_ref()))
             .collect();
-        assert_eq!(unsupported, [("ALIAS", "Show")]);
+        assert_eq!(unsupported, [("ALIAS", "Show"), ("_PERIODIC", "Tick")]);
         assert_eq!(cfg.postconditions, [Arc::from("Done")]);
     }
 

@@ -641,27 +641,39 @@ fn refuse_false_constraint(
 }
 
 /// The error TLC reports for a `VIEW` that is a constant: all states would have one view
-/// value, and the search would end after the first of them.
+/// value, and the search would end after the first of them. TLC does not take a number, a
+/// string or a `TLCSet` as the whole `VIEW` for a constant, so one of these gets a warning.
 fn refuse_constant_view(
     spec: &Spec,
     config: &CheckerConfig,
     domains: &Env,
     defs: &Definitions,
 ) -> Result<(), PrepareSpecError> {
-    let Some(view) = config
-        .view
-        .as_ref()
-        .filter(|view| is_seen_as_constant(view, spec, defs))
-    else {
+    let reads_nothing = |view: &Expr| {
+        !crate::eval::is_seen_to_read_variables(view, &spec.vars, defs)
+            && !crate::eval::reads_search_data(view, defs)
+    };
+    let Some(view) = config.view.as_ref().filter(|view| reads_nothing(view)) else {
         return Ok(());
     };
+    let name = config.view_name.as_deref().unwrap_or("VIEW");
+    if matches!(
+        view,
+        Expr::Lit(Value::Int(_) | Value::Str(_)) | Expr::TLCSet(..)
+    ) {
+        if !config.quiet {
+            eprintln!(
+                "  Warning: the view function {name} is a constant, so the search ends after one state"
+            );
+        }
+        return Ok(());
+    }
     let (value, _) = crate::eval::without_effects(|| {
         value_in_run(view, &constants_of_run(spec, domains, defs), defs)
     });
     if value.is_none() {
         return Ok(());
     }
-    let name = config.view_name.as_deref().unwrap_or("VIEW");
     Err(PrepareSpecError::FalseConstant(format!(
         "the view function {name} cannot be a constant"
     )))

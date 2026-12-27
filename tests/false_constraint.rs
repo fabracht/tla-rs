@@ -163,6 +163,7 @@ fn a_view_that_is_a_constant_is_an_error() {
         "V == c",
         "W == 1\nV == LET y == W IN {y}",
         "V == RandomElement(1..3)",
+        "V == LET y == TLCSet(3, 4) IN 5",
     ]
     .into_iter()
     .enumerate()
@@ -182,9 +183,14 @@ fn a_view_that_is_a_constant_is_an_error() {
 
 #[test]
 fn a_view_that_reads_the_search_or_a_variable_is_kept() {
-    for (index, (view, states)) in [("V == TLCGet(\"level\")", 3), ("V == x - x", 1)]
-        .into_iter()
-        .enumerate()
+    for (index, (view, states)) in [
+        ("V == TLCGet(\"level\")", 3),
+        ("V == x - x", 1),
+        ("V == 3", 1),
+        ("V == TLCSet(1, 2)", 1),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let (status, text) = check_module(
             &format!("kept_view_{index}"),
