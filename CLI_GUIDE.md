@@ -176,6 +176,8 @@ Each `PROPERTY` is split into the parts TLC checks separately:
 | `[][A]_v` | on every transition that changes `v` | property violation (kind `action`) |
 | anything else | liveness, after the state search | liveness violation with a prefix and a cycle |
 
+A predicate `P` or a step formula `[][A]_v` that reads something that changes during a step of the search, such as a register set by `TLCSet` or `TLCGet("generated")`, is checked right after each state is generated, as in TLC. A `[][A]_v` is then checked on each copy when a state has the same successor several times. With `--continue`, each copy that violates it is counted.
+
 Two liveness engines are available through `--liveness-engine`:
 
 - `tableau` (the default) checks any temporal formula over state predicates and `[][A]_v` / `<<A>>_v` steps, as TLC does: disjunctions, nested temporal operators, negation, `IF` and implication over temporal formulas, `\A`/`\E` over constant sets, `ENABLED` in state predicates, and `WF`/`SF`. It classifies `PROPERTY` conjuncts on their syntax as TLC does and enforces the temporal conjuncts of the `SPECIFICATION` other than `WF`/`SF` as assumptions. A property that uses `TLCGet`, `RandomElement` or the time built-ins is rejected before the state search. The tableau of a property and the assumptions together has at most 4096 nodes; past that the check stops with "the temporal formula needs more than 4096 tableau nodes". Plain fairness, `\A p \in 1..N : WF_vars(A(p))` included, adds none, but `\A p \in 1..N : WF_vars(A(p)) \/ WF_vars(B(p))` multiplies them with each `p` and reaches the limit at `N = 4`.
