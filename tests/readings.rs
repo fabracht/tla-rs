@@ -3,15 +3,15 @@
 
 use std::process::Command;
 
-struct Case {
-    name: &'static str,
-    initial: &'static str,
-    definitions: &'static str,
-    directive: &'static str,
+struct Case<'a> {
+    name: &'a str,
+    initial: &'a str,
+    definitions: &'a str,
+    directive: &'a str,
     exit_code: i32,
 }
 
-fn invariant(name: &'static str, definitions: &'static str, exit_code: i32) -> Case {
+fn invariant<'a>(name: &'a str, definitions: &'a str, exit_code: i32) -> Case<'a> {
     Case {
         name,
         initial: "0",
@@ -21,12 +21,7 @@ fn invariant(name: &'static str, definitions: &'static str, exit_code: i32) -> C
     }
 }
 
-fn property(
-    name: &'static str,
-    initial: &'static str,
-    definitions: &'static str,
-    exit_code: i32,
-) -> Case {
+fn property<'a>(name: &'a str, initial: &'a str, definitions: &'a str, exit_code: i32) -> Case<'a> {
     Case {
         name,
         initial,
@@ -48,6 +43,7 @@ Upd(f, i, G(_)) == [f EXCEPT ![i] = G(@)]
 Both == [<<70>> EXCEPT ![1] = LET k == @ IN <<k, c>>][1]
 Given == c
 Always(e) == []e
+Same(e) == UNCHANGED e
 ====
 ";
 
@@ -192,8 +188,6 @@ fn an_old_value_belongs_to_the_update_it_is_written_in() {
     ]);
 }
 
-/// Only `{x \in S : P}` and `{<<x, y>> \in S : P}` are filters: with parentheses or a bullet
-/// before it the membership test is the value that a set map collects (#688).
 /// An operator that primes its parameter takes the expression and not its value, and `@` in
 /// it is still the old value of the update it is written in (#765), which has no next state.
 #[test]
@@ -215,12 +209,66 @@ fn an_old_value_passed_to_an_operator_that_primes_it_is_kept() {
             "unchanged_old_value",
             "Up(a) == [<<70>> EXCEPT ![1] = UNCHANGED a][1]\n\
              Inv == ENABLED (x' = x + 1 /\\\n\
-             \x20 [<<5, 6>> EXCEPT ![1] = Up(@), ![2] = Up(@ + x)] = <<TRUE, FALSE>>)",
+             \x20 <<[<<5>> EXCEPT ![1] = Up(@)], [<<6>> EXCEPT ![1] = Up(@ + x)]>> = <<<<TRUE>>, <<FALSE>>>>)",
+            HOLDS,
+        ),
+        invariant(
+            "unchanged_old_value_in_an_instance",
+            "M == INSTANCE Updates WITH c <- 0\nP(c) == INSTANCE Updates\n\
+             Inv == ENABLED (x' = x + 1 /\\\n\
+             \x20 <<[<<5>> EXCEPT ![1] = M!Same(@)], [<<6>> EXCEPT ![1] = P(1)!Same(<<@, x>>)]>> = <<<<TRUE>>, <<FALSE>>>>)",
             HOLDS,
         ),
     ]);
 }
 
+/// A function that a `LET` of such an operator defines is evaluated where it is applied, also
+/// in the new value of another update, and an `@` in it is not the old value of that one.
+#[test]
+fn an_old_value_in_a_let_function_of_an_operator_is_kept() {
+    let forms = [
+        (
+            "value",
+            "LET h == [i \\in 0..2 |-> a' + i] IN [<<70>> EXCEPT ![1] = h[1]][1]",
+        ),
+        (
+            "definition",
+            "LET h[i \\in 0..2] == a' + i IN [<<70>> EXCEPT ![1] = h[1]][1]",
+        ),
+        (
+            "recursive",
+            "LET h[i \\in 0..2] == IF i = 0 THEN a' ELSE h[i - 1] + 1 IN [<<70>> EXCEPT ![1] = h[1]][1]",
+        ),
+        (
+            "operator",
+            "LET h == Counts(a) IN [<<70>> EXCEPT ![1] = h[1]][1]",
+        ),
+        (
+            "two_updates",
+            "LET h == [i \\in 0..2 |-> a' + i] IN [<<70, 80>> EXCEPT ![2] = 9, ![1] = h[0] + @ - 69][1]",
+        ),
+        (
+            "two_functions",
+            "LET k == [i \\in 0..2 |-> a' + i] h == [i \\in 0..2 |-> k[i]] IN [<<70>> EXCEPT ![1] = h[1]][1]",
+        ),
+    ];
+    for (name, body) in forms {
+        let definitions = format!(
+            "Counts(a) == [i \\in 1..2 |-> a' + i]\nUp(a) == {body}\n\
+             Inv == ENABLED (x' = x + 1 /\\ [<<5>> EXCEPT ![1] = Up(@)] = <<6>>)"
+        );
+        assert_exit_codes(&[Case {
+            name: &format!("let_function_{name}"),
+            initial: "0",
+            definitions: &definitions,
+            directive: "INVARIANT Inv",
+            exit_code: HOLDS,
+        }]);
+    }
+}
+
+/// Only `{x \in S : P}` and `{<<x, y>> \in S : P}` are filters: with parentheses or a bullet
+/// before it the membership test is the value that a set map collects (#688).
 #[test]
 fn a_membership_test_in_parentheses_is_mapped() {
     assert_exit_codes(&[

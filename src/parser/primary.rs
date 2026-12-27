@@ -1431,6 +1431,7 @@ impl Parser {
                 let before = self.instances.len();
                 let body = self.within_definition(Self::parse_expr)?;
                 self.bind_around(before..self.instances.len(), &[var.clone(), rhs.clone()]);
+                self.let_scope.push(key.clone());
                 let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
                 bindings.push((
                     key,

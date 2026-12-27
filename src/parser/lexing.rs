@@ -48,9 +48,7 @@ fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
     };
     crate::eval::visit_subexpressions(value, &|part| match part {
         Expr::Except(_, updates) => updates.iter().any(|(_, new_value)| reads(new_value)),
-        Expr::Let(_, definition, _) => {
-            crate::eval::parameterized_let_op(definition).is_some() && reads(definition)
-        }
+        Expr::Let(_, definition, _) => reads(definition),
         Expr::Lambda(..) | Expr::FnCall(..) | Expr::QualifiedCall(..) | Expr::CustomOp(..) => {
             reads(part)
         }

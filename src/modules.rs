@@ -187,6 +187,8 @@ struct ScopeNames {
     variables: BTreeSet<Arc<str>>,
     constants: BTreeSet<Arc<str>>,
     definitions: BTreeSet<Arc<str>>,
+    /// Those of `definitions` that are infix operators.
+    infix_definitions: BTreeSet<Arc<str>>,
     instances: Vec<InstanceDecl>,
 }
 
@@ -201,6 +203,7 @@ impl ScopeNames {
     /// Leaves out the definitions of `names`.
     fn forget(&mut self, names: &BTreeSet<Arc<str>>) {
         self.definitions.retain(|name| !names.contains(name));
+        self.infix_definitions.retain(|name| !names.contains(name));
         self.instances.retain(|inst| {
             inst.alias
                 .as_ref()
@@ -218,6 +221,8 @@ impl ScopeNames {
     /// variables and constants.
     fn include_definitions(&mut self, other: &ScopeNames) {
         self.definitions.extend(other.definitions.iter().cloned());
+        self.infix_definitions
+            .extend(other.infix_definitions.iter().cloned());
         for inst in &other.instances {
             if !self.instances.iter().any(|own| own.alias == inst.alias) {
                 self.instances.push(inst.clone());
@@ -708,6 +713,7 @@ impl ModuleRegistry {
                 captured.insert(var);
             }
         }
+        spec.infix_symbols.extend(around.infix_definitions);
         for name in around
             .constants
             .into_iter()
@@ -775,6 +781,11 @@ impl ModuleRegistry {
                 .definitions
                 .keys()
                 .filter(|name| !loaded.defines_local(name))
+                .cloned()
+                .collect(),
+            infix_definitions: loaded
+                .defined_infix_symbols
+                .difference(&loaded.local_infix_symbols)
                 .cloned()
                 .collect(),
             instances: public
@@ -1461,12 +1472,17 @@ fn visible_from(name: &Arc<str>, module: &Spec) -> Option<Site> {
     };
     let symbol = name.strip_prefix('\\');
     let defined = symbol.unwrap_or(name);
-    let definition = module.definitions.contains_key(defined).then(|| {
+    let is_defined = match symbol {
+        Some(symbol) => module.defined_infix_symbols.contains(symbol),
+        None => module.definitions.contains_key(name),
+    };
+    let definition = is_defined.then(|| {
         let site = module.definition_sites.get(defined);
         site.copied().unwrap_or(EVERYWHERE)
     });
     let captured = module.nested.as_ref().is_some_and(|scope| {
         symbol
+            .filter(|symbol| module.infix_symbols.contains(*symbol))
             .is_some_and(|symbol| scope.captured.contains(symbol) || scope.captured.contains(name))
     });
     let captured = captured.then_some(EVERYWHERE);
@@ -1474,16 +1490,47 @@ fn visible_from(name: &Arc<str>, module: &Spec) -> Option<Site> {
 }
 
 /// Whether `inst`, with the names `written` in its `WITH`, substitutes `name`, or it is a
-/// parameter of `inst`. Any infix operator
-/// counts in a `LET`, since a `LET` around `inst` may define it.
+/// parameter of `inst`.
 fn is_given_to(name: &Arc<str>, inst: &InstanceDecl, written: Option<&Vec<Arc<str>>>) -> bool {
-    let is_in_let = || {
-        let alias = inst.alias.as_ref();
-        alias.is_some_and(|alias| crate::ast::is_let_instance_alias(alias))
+    inst.params.contains(name) || written.is_some_and(|written| written.contains(name))
+}
+
+/// `inst`, written in `writer`, with the infix constants `omitted` by its `WITH` given the
+/// operator each symbol is there, as `\o <- \o` would. The symbol of an infix constant is no
+/// name that a definition of `writer` has, so nothing would give it that operator later. One
+/// that a `LET` or a parameter binds around `inst` is left to that binder.
+fn with_infix_operators(inst: InstanceDecl, omitted: &[Arc<str>], writer: &Spec) -> InstanceDecl {
+    let bound = writer.written_names.bound.get(&inst.site);
+    let given = omitted
+        .iter()
+        .filter(|key| !bound.is_some_and(|bound| bound.contains(*key)))
+        .filter_map(|key| Some((key.clone(), infix_operator(key.strip_prefix('\\')?, writer))));
+    InstanceDecl {
+        substitutions: inst.substitutions.iter().cloned().chain(given).collect(),
+        ..inst
+    }
+}
+
+/// The infix operator `symbol` as `module` reads it: a constant, a definition or, when it is
+/// neither, that of a standard module.
+fn infix_operator(symbol: &str, module: &Spec) -> Expr {
+    let params: [Arc<str>; 2] = ["lhs$".into(), "rhs$".into()];
+    let [left, right] = params
+        .each_ref()
+        .map(|param| Box::new(Expr::Var(param.clone())));
+    let key = crate::ast::infix_key(symbol);
+    let standard = STANDARD_INFIX_OPERATORS
+        .iter()
+        .find(|(_, name, _)| *name == symbol)
+        .filter(|_| !module.infix_symbols.contains(symbol));
+    let applied = match standard {
+        _ if module.constants.contains(&key) || module.infix_symbols.contains(&key) => {
+            Expr::CustomOp(key, left, right)
+        }
+        Some((_, _, operator)) => operator(left, right),
+        None => Expr::CustomOp(symbol.into(), left, right),
     };
-    inst.params.contains(name)
-        || written.is_some_and(|written| written.contains(name))
-        || (name.starts_with('\\') && is_in_let())
+    Expr::Lambda(params.to_vec(), Box::new(applied))
 }
 
 /// SANY's errors for an `INSTANCE` in `spec`, or in a module it reaches, whose `WITH` names
@@ -1633,6 +1680,12 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         spec.selections.keys().cloned().collect(),
     );
     resolver.registry.link(spec, spec_path);
+    let omitted = resolver.omitted_infix_constants(&spec.instances);
+    spec.instances = std::mem::take(&mut spec.instances)
+        .into_iter()
+        .zip(&omitted)
+        .map(|(inst, omitted)| with_infix_operators(inst, omitted, spec))
+        .collect();
     let mut visited = Vec::new();
     let mut declarations = Declarations::default();
     for module in &spec.extends {
@@ -2670,7 +2723,8 @@ fn collect_declarations(
         }
     };
     let written_conjuncts = local_names.keyed(written_conjuncts);
-    let instances: Vec<InstanceDecl> = instances
+    let instances: Vec<InstanceDecl> = resolver
+        .giving_infix_operators(name, instances)
         .into_iter()
         .map(|inst| InstanceDecl {
             alias: inst
@@ -3084,6 +3138,45 @@ impl InstanceResolver {
         Ok(imports)
     }
 
+    /// The infix constants that each of `instances` has to substitute and leaves out.
+    fn omitted_infix_constants(&mut self, instances: &[InstanceDecl]) -> Vec<Vec<Arc<str>>> {
+        instances
+            .iter()
+            .map(|inst| {
+                let declared = self
+                    .registry
+                    .declared_names(&inst.module_name, &self.spec_path);
+                let is_given = |name: &Arc<str>| {
+                    inst.params.contains(name)
+                        || inst.substitutions.iter().any(|(target, _)| target == name)
+                };
+                declared
+                    .constants
+                    .iter()
+                    .filter(|name| name.starts_with('\\') && !is_given(name))
+                    .cloned()
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The `instances` of the loaded module `writer`, each [`with_infix_operators`].
+    fn giving_infix_operators(
+        &mut self,
+        writer: &str,
+        instances: Vec<InstanceDecl>,
+    ) -> Vec<InstanceDecl> {
+        let omitted = self.omitted_infix_constants(&instances);
+        let Some(writer) = self.registry.get(writer) else {
+            return instances;
+        };
+        instances
+            .into_iter()
+            .zip(&omitted)
+            .map(|(inst, omitted)| with_infix_operators(inst, omitted, writer))
+            .collect()
+    }
+
     /// What the module of each of `instances` declares. Leaves out a standard module that
     /// a file shadows, and one that does not load.
     fn instanced_declarations(&mut self, instances: &[InstanceDecl]) -> InstancedDeclarations {
@@ -3150,11 +3243,14 @@ impl InstanceResolver {
         module: &Spec,
         imports: &ImportedNames,
     ) -> Option<Site> {
-        let defined = name.strip_prefix('\\').unwrap_or(name);
+        let symbol = name.strip_prefix('\\');
+        let defined = symbol.unwrap_or(name);
+        let defines = |names: &ScopeNames| match symbol {
+            Some(symbol) => names.infix_definitions.contains(symbol),
+            None => names.definitions.contains(name),
+        };
         let is_extended = imports.extended.iter().any(|names| {
-            names.variables.contains(defined)
-                || names.constants.contains(name)
-                || names.definitions.contains(defined)
+            names.variables.contains(name) || names.constants.contains(name) || defines(names)
         });
         if is_extended {
             return Some(EVERYWHERE);
@@ -3178,7 +3274,7 @@ impl InstanceResolver {
             .instanced
             .iter()
             .find(|(_, module, names)| {
-                names.definitions.contains(defined)
+                defines(names)
                     || (seen.insert(module)
                         && self.is_exported_as_standard(defined, std::slice::from_ref(module)))
             })
@@ -3495,6 +3591,7 @@ impl InstanceResolver {
                 (reparsed.definitions.clone(), reparsed.instances.clone())
             }
         };
+        let instances = self.giving_infix_operators(name, instances);
         let declared = self.declared_with_extends(name, declared_names, &mut Vec::new());
         let replaced = self.declared_with_extends(name, replaced_names, &mut Vec::new());
         let module_vars =
@@ -3957,17 +4054,18 @@ fn standard_infix_definitions(
 }
 
 /// `renamings` of definitions by name, each for the identifier and for the infix
-/// operator of that name, except an identifier `declared` as a variable or
-/// constant, which then names that and the definition is the infix operator.
+/// operator of that name, except the one of these that is `declared` as a variable or
+/// constant, which then names that and the definition is the other.
 fn definition_renamings(
     renamings: impl Iterator<Item = (Arc<str>, Expr)>,
     declared: &[Arc<str>],
 ) -> Vec<(Arc<str>, Expr)> {
     renamings
         .flat_map(|(name, renaming)| {
-            let infix = (crate::ast::infix_key(&name), renaming.clone());
-            let identifier = (!declared.contains(&name)).then_some((name, renaming));
-            identifier.into_iter().chain([infix])
+            [name.clone(), crate::ast::infix_key(&name)]
+                .into_iter()
+                .filter(|name| !declared.contains(name))
+                .map(move |name| (name, renaming.clone()))
         })
         .collect()
 }
