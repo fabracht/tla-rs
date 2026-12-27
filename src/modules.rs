@@ -1748,7 +1748,8 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
             .registry
             .module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone());
+        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
+            .with_selections(spec.selections.keys().cloned().collect());
         let (reparsed, warnings) = reparse_with_infix_symbols(
             spec,
             &content,

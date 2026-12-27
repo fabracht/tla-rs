@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 24] = [
+const INSTANCED: [(&str, &str); 26] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -34,6 +34,14 @@ const INSTANCED: [(&str, &str); 24] = [
         "UsesConstants",
         "EXTENDS ExtendsConstants\nBag == <<6>> \\oplus <<4>>\n\
          Function == <<1>> @@ <<5, 2>>",
+    ),
+    (
+        "SelectsConstants",
+        "EXTENDS ExtendsConstants, Naturals\nBag == <<6>> \\oplus <<4>>\nPlain == 4 + 5",
+    ),
+    (
+        "SelectsOperator",
+        "EXTENDS Operator, Naturals\nBag == <<6>> \\oplus <<4>>\nPlain == 4 + 5",
     ),
     ("Compares", "CONSTANT _ \\preceq _\nVal == 1 \\preceq 2"),
     (
@@ -533,6 +541,29 @@ fn an_infix_constant_of_an_extended_module_is_replaced() {
             text.contains("<<<<4>>, <<6>>>>, <<<<5, 2>>, <<1>>>>"),
             "{text}"
         );
+    }
+}
+
+/// A subexpression name reaches the definitions of a module that extends an infix constant or
+/// operator of a standard symbol (TLC: `<<9, 4, <<6>>, <<4>>>>`).
+#[test]
+fn a_part_is_selected_through_an_instance_of_a_module_that_extends_an_infix_symbol() {
+    for (name, declarations, alias) in [
+        (
+            "part_with",
+            "p ++ q == <<q, p>>\nJ == INSTANCE SelectsConstants WITH \\oplus <- ++, @@ <- ++",
+            "J",
+        ),
+        (
+            "part_parameter",
+            "p ++ q == <<q, p>>\n\
+             J(n) == INSTANCE SelectsConstants WITH \\oplus <- ++, @@ <- ++",
+            "J(1)",
+        ),
+        ("part_operator", "J == INSTANCE SelectsOperator", "J"),
+    ] {
+        let value = format!("{alias}!Plain, {alias}!Plain!1, {alias}!Bag!1, {alias}!Bag!2");
+        assert_shown(name, declarations, &value, "9, 4, <<6>>, <<4>>");
     }
 }
 
