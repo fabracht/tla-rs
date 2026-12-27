@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -894,7 +894,7 @@ pub(crate) fn holds_prime(expr: &Expr, defs: &Definitions) -> bool {
 /// primes its argument expression, so such an operator is called by substitution:
 /// a value bound to the parameter has lost the expression to prime.
 pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    primes_any(body, params, defs, false, &RefCell::new(BTreeSet::new()))
+    PrimeSearch::new(defs, false).finds(body, params)
 }
 
 /// [`primes_parameter`] with the instances of the run known: one of `params`
@@ -906,7 +906,7 @@ pub(crate) fn primes_parameter(body: &Expr, params: &[Arc<str>], defs: &Definiti
 /// argument; one that reaches nothing primed is bound to the argument's value
 /// (`I!Has(Cardinality(a), i)` with `Has(n, i) == i <= n`).
 pub(crate) fn reaches_primed(body: &Expr, params: &[Arc<str>], defs: &Definitions) -> bool {
-    primes_any(body, params, defs, true, &RefCell::new(BTreeSet::new()))
+    PrimeSearch::new(defs, true).finds(body, params)
 }
 
 /// Whether a `LET` binding `name` to `binding` in `body` must be substituted
@@ -967,169 +967,437 @@ pub(crate) fn operator_primes_parameter(
     primed
 }
 
-/// A name whose uses in an operator's body or in the body of a `LET` are looked at
-/// for one that a step may prime.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Followed {
-    /// The operator and its parameter, with the bodies of the operators passed to it.
-    Parameter(Arc<str>, Arc<str>, Vec<usize>),
-    LetName(usize, Arc<str>),
+/// Whether `expr` itself is of a form that primes a name in it.
+fn is_priming_form(expr: &Expr) -> bool {
+    match expr {
+        Expr::Let(name, _, _) => name.as_ref() == "$primed",
+        Expr::Prime(_) | Expr::Unchanged(_) | Expr::DiamondAction(..) | Expr::BoxAction(..) => true,
+        _ => false,
+    }
 }
 
-/// Whether `body` primes one of `params` itself or through the names it passes
-/// them to. `followed` holds the names followed so far for one question: one that
-/// is met again was found to reach nothing, or is being looked at, so each is
-/// followed once.
-fn primes_any(
-    body: &Expr,
+/// Per body of a definition (by address): the body, and whether a priming form is in it
+/// or in a definition it names.
+type PrimingDefinitions = HashMap<usize, (Arc<Expr>, bool)>;
+
+thread_local! {
+    static PRIMING_DEFINITIONS: RefCell<PrimingDefinitions> = RefCell::new(HashMap::new());
+}
+
+/// Whether a [priming form](is_priming_form) is in `body` or in a definition it names,
+/// directly or through others, or one of them calls an operator that is not known here,
+/// such as a constant of an instanced module that takes an operator's parameter. Without
+/// one `body` primes nothing. The answer for a definition is remembered as in
+/// [`operator_primes_parameter`].
+fn names_priming_form(body: &Expr, defs: &Definitions) -> bool {
+    let visited: RefCell<BTreeMap<usize, Arc<Expr>>> = RefCell::default();
+    let found = finds_priming_form(&[], body, defs, &visited);
+    if !found {
+        remember_priming(visited.into_inner().into_values(), false);
+    }
+    found
+}
+
+fn remember_priming(bodies: impl Iterator<Item = Arc<Expr>>, primes: bool) {
+    PRIMING_DEFINITIONS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        for body in bodies {
+            if cache.len() >= PRIMED_PARAMETERS_CAPACITY {
+                cache.clear();
+            }
+            cache.insert(place(&body), (body, primes));
+        }
+    });
+}
+
+fn finds_priming_form(
     params: &[Arc<str>],
+    body: &Expr,
     defs: &Definitions,
-    through_instances: bool,
-    followed: &RefCell<BTreeSet<Followed>>,
+    visited: &RefCell<BTreeMap<usize, Arc<Expr>>>,
 ) -> bool {
-    let is_param = |name: &Arc<str>| params.contains(name);
-    let mentions = |e: &Expr| {
-        visit_subexpressions(
-            e,
-            &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) | Expr::FnCall(n, _) if is_param(n)),
-        )
+    let local: RefCell<BTreeSet<Arc<str>>> = RefCell::new(params.iter().cloned().collect());
+    let in_definition = |(params, body): Definition| {
+        let key = place(&body);
+        let known =
+            PRIMING_DEFINITIONS.with(|cache| cache.borrow().get(&key).map(|(_, primes)| *primes));
+        if let Some(primes) = known {
+            return primes;
+        }
+        if visited.borrow_mut().insert(key, body.clone()).is_some() {
+            return false;
+        }
+        let found = finds_priming_form(&params, &body, defs, visited);
+        if found {
+            remember_priming(std::iter::once(body), true);
+        }
+        found
     };
-    let follow = |name: Followed, param: &Arc<str>, body: &Expr, defs: &Definitions| {
-        followed.borrow_mut().insert(name)
-            && primes_any(
-                body,
-                std::slice::from_ref(param),
-                defs,
-                through_instances,
-                followed,
-            )
-    };
-    let operator_passed = |arg: &Expr| {
-        let operator = match arg {
-            Expr::Lambda(params, body) => {
-                let place = std::ptr::from_ref(body.as_ref()) as usize;
-                return Some((place, (params.clone(), Arc::new(body.as_ref().clone()))));
+    visit_subexpressions(body, &|expr| {
+        is_priming_form(expr)
+            || match expr {
+                Expr::Let(name, binding, _) => {
+                    let mut local = local.borrow_mut();
+                    local.insert(name.clone());
+                    local.extend(
+                        parameterized_let_op(binding)
+                            .into_iter()
+                            .flat_map(|op| op.0),
+                    );
+                    false
+                }
+                Expr::Lambda(params, _) => {
+                    local.borrow_mut().extend(params.iter().cloned());
+                    false
+                }
+                Expr::Var(name) => named_definition(defs, name)
+                    .is_some_and(|found| in_definition(found.into_owned())),
+                Expr::FnCall(name, _) | Expr::CustomOp(name, _, _) => {
+                    match named_definition(defs, name) {
+                        Some(found) => in_definition(found.into_owned()),
+                        None => !local.borrow().contains(name),
+                    }
+                }
+                Expr::QualifiedCall(instance, op, _) => instance_operator(instance, op)
+                    .is_none_or(|(_, operator)| in_definition(operator)),
+                _ => false,
             }
-            Expr::Var(name) => definition(defs, name).as_deref().cloned(),
-            Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
-                instance_operator(instance, op).map(|(_, operator)| operator)
+    })
+}
+
+/// [`definition`], or that of a parameterized instance as written in its module, whose
+/// other definitions name it by the [`instance_key`](crate::ast::instance_key).
+fn named_definition<'a>(defs: &'a Definitions, name: &Arc<str>) -> Option<Cow<'a, Definition>> {
+    definition(defs, name).or_else(|| {
+        name.match_indices('.').find_map(|(dot, _)| {
+            super::global_state::PARAMETERIZED_INSTANCES.with(|instances| {
+                let instances = instances.borrow();
+                let written = &instances.get(&name[..dot])?.module_defs;
+                written.get(name).cloned().map(Cow::Owned)
+            })
+        })
+    })
+}
+
+/// The address of an expression, which names it while it is held.
+fn place(expr: &Expr) -> usize {
+    std::ptr::from_ref(expr) as usize
+}
+
+/// An operator passed as an argument or named by a `LET`.
+#[derive(Clone)]
+enum PassedOperator {
+    /// Its parameters and body, and the [place] of the definition it is written in.
+    Written(Vec<Arc<str>>, Arc<Expr>, usize),
+    /// What the name stands for in the definition at this [place].
+    Named(LocalName),
+}
+
+/// A name and the [place] of the body of the definition that it is local to.
+type LocalName = (usize, Arc<str>);
+
+/// In a [`LocalName`], any definition: no expression has this address.
+const ANYWHERE: usize = 0;
+
+/// A call of an operator that is local to a definition: what the arguments pass, and
+/// which of them mention the parameter looked at.
+struct LocalCall {
+    operator: LocalName,
+    passed: Vec<Vec<PassedOperator>>,
+    mentioning: Vec<bool>,
+}
+
+/// One question whether a body primes a parameter, itself or through the names it passes
+/// the parameter to. An operator that a local name stands for is looked for among all
+/// those the calls met so far give that name, not among those of one call, so each body
+/// is looked at once per name. A call that this takes for a priming one has its argument
+/// substituted, which gives the same value.
+struct PrimeSearch<'a> {
+    defs: &'a Definitions,
+    through_instances: bool,
+    /// The names looked at, each with the [place] of the body searched for it.
+    followed: RefCell<BTreeSet<LocalName>>,
+    /// Bodies whose [place] is in use.
+    held: RefCell<Vec<Arc<Expr>>>,
+    /// The bodies of `LAMBDA`s and `LET` operators, by the [place] they are written at.
+    written: RefCell<HashMap<usize, Arc<Expr>>>,
+    operators: RefCell<HashMap<LocalName, Vec<PassedOperator>>>,
+    calls: RefCell<Vec<Arc<LocalCall>>>,
+}
+
+impl<'a> PrimeSearch<'a> {
+    fn new(defs: &'a Definitions, through_instances: bool) -> Self {
+        Self {
+            defs,
+            through_instances,
+            followed: RefCell::default(),
+            held: RefCell::default(),
+            written: RefCell::default(),
+            operators: RefCell::default(),
+            calls: RefCell::default(),
+        }
+    }
+
+    fn finds(&self, body: &Expr, params: &[Arc<str>]) -> bool {
+        names_priming_form(body, self.defs)
+            && (self.primes_any(body, params, place(body)) || self.local_calls_prime())
+    }
+
+    /// Whether a call of a local operator primes the parameter, for every operator its
+    /// name can stand for, until no call gives a name another operator.
+    fn local_calls_prime(&self) -> bool {
+        let mut answered = BTreeSet::new();
+        loop {
+            let calls = self.calls.borrow().clone();
+            let before = answered.len();
+            for (index, call) in calls.iter().enumerate() {
+                for (params, body, owner) in self.stands_for(&call.operator) {
+                    if params.len() == call.mentioning.len()
+                        && answered.insert((index, place(&body)))
+                        && self.call_primes(&params, &body, owner, &call.passed, &call.mentioning)
+                    {
+                        return true;
+                    }
+                }
             }
-            _ => None,
-        };
-        operator
-            .filter(|(params, _)| !params.is_empty())
-            .map(|operator| (Arc::as_ptr(&operator.1) as usize, operator))
-    };
-    let passes_to_reaching =
-        |callee: &Arc<str>, callee_params: &[Arc<str>], callee_body: &Expr, args: &[Expr]| {
-            if !args.iter().any(mentions) {
+            if answered.len() == before {
                 return false;
             }
-            let mut callee_defs = Cow::Borrowed(defs);
-            let mut places = Vec::new();
-            if through_instances {
-                for (arg, param) in args.iter().zip(callee_params) {
-                    if let Some((place, operator)) = operator_passed(arg) {
-                        places.push(place);
-                        callee_defs.to_mut().insert(param.clone(), operator);
+        }
+    }
+
+    /// The operators `name` can stand for, through the local names passed for it. A name
+    /// given nothing in its definition can be a constant of an instanced module, which
+    /// stands for what has that name where the instance is: any operator given that name.
+    fn stands_for(&self, name: &LocalName) -> Vec<(Vec<Arc<str>>, Arc<Expr>, usize)> {
+        let operators = self.operators.borrow();
+        let mut seen = BTreeSet::from([name.clone()]);
+        let mut names = vec![name.clone()];
+        let mut found = Vec::new();
+        while let Some(name) = names.pop() {
+            let given = operators
+                .get(&name)
+                .or_else(|| operators.get(&(ANYWHERE, name.1)));
+            for operator in given.into_iter().flatten() {
+                match operator {
+                    PassedOperator::Written(params, body, owner) => {
+                        found.push((params.clone(), body.clone(), *owner));
+                    }
+                    PassedOperator::Named(other) => {
+                        if seen.insert(other.clone()) {
+                            names.push(other.clone());
+                        }
                     }
                 }
             }
-            args.iter().zip(callee_params).any(|(arg, param)| {
-                mentions(arg)
-                    && follow(
-                        Followed::Parameter(callee.clone(), param.clone(), places.clone()),
-                        param,
-                        callee_body,
-                        &callee_defs,
-                    )
+        }
+        found
+    }
+
+    fn is_local_operator(&self, name: &LocalName) -> bool {
+        self.operators.borrow().contains_key(name)
+    }
+
+    fn give(&self, (owner, name): LocalName, operators: &[PassedOperator]) {
+        if operators.is_empty() {
+            return;
+        }
+        self.add_operators((ANYWHERE, name.clone()), operators);
+        self.add_operators((owner, name), operators);
+    }
+
+    fn add_operators(&self, name: LocalName, operators: &[PassedOperator]) {
+        let mut known = self.operators.borrow_mut();
+        let known = known.entry(name).or_default();
+        for operator in operators {
+            let is_known = known.iter().any(|other| match (operator, other) {
+                (PassedOperator::Written(_, a, _), PassedOperator::Written(_, b, _)) => {
+                    Arc::ptr_eq(a, b)
+                }
+                (PassedOperator::Named(a), PassedOperator::Named(b)) => a == b,
+                _ => false,
+            });
+            if !is_known {
+                known.push(operator.clone());
+            }
+        }
+    }
+
+    fn written_body(&self, body: &Expr) -> Arc<Expr> {
+        self.written
+            .borrow_mut()
+            .entry(place(body))
+            .or_insert_with(|| Arc::new(body.clone()))
+            .clone()
+    }
+
+    /// The operators `arg` can be, in the definition at `owner`.
+    fn passed_operators(&self, arg: &Expr, owner: usize) -> Vec<PassedOperator> {
+        let defined = |(params, body): Definition| {
+            let owner = place(&body);
+            (!params.is_empty()).then(|| {
+                self.held.borrow_mut().push(body.clone());
+                PassedOperator::Written(params, body, owner)
             })
         };
-    let primes_through_operator = |name: &Arc<str>, let_body: &Expr, operator: Definition| {
-        let place = std::ptr::from_ref(let_body) as usize;
-        params.iter().any(|param| {
-            followed
-                .borrow_mut()
-                .insert(Followed::LetName(place, param.clone()))
-        }) && {
-            let mut with_operator = defs.clone();
-            with_operator.insert(name.clone(), operator);
-            primes_any(
-                let_body,
-                params,
-                &with_operator,
-                through_instances,
-                followed,
+        match arg {
+            Expr::Lambda(params, body) => vec![PassedOperator::Written(
+                params.clone(),
+                self.written_body(body),
+                owner,
+            )],
+            Expr::Var(name) => {
+                let local = (owner, name.clone());
+                let known = self.is_local_operator(&local);
+                let definition = (!known)
+                    .then(|| named_definition(self.defs, name))
+                    .flatten()
+                    .and_then(|found| defined(found.into_owned()));
+                std::iter::once(PassedOperator::Named(local))
+                    .chain(definition)
+                    .collect()
+            }
+            Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
+                instance_operator(instance, op)
+                    .and_then(|(_, operator)| defined(operator))
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether `body` primes `name`, unless the question has looked at it before.
+    fn follow(&self, body: &Expr, name: &Arc<str>, owner: usize) -> bool {
+        self.followed
+            .borrow_mut()
+            .insert((place(body), name.clone()))
+            && self.primes_any(body, std::slice::from_ref(name), owner)
+    }
+
+    fn call_primes(
+        &self,
+        params: &[Arc<str>],
+        body: &Arc<Expr>,
+        owner: usize,
+        passed: &[Vec<PassedOperator>],
+        mentioning: &[bool],
+    ) -> bool {
+        for (param, operators) in params.iter().zip(passed) {
+            self.give((owner, param.clone()), operators);
+        }
+        self.held.borrow_mut().push(body.clone());
+        params
+            .iter()
+            .zip(mentioning)
+            .any(|(param, mentions)| *mentions && self.follow(body, param, owner))
+    }
+
+    fn all_passed(&self, args: &[&Expr], owner: usize) -> Vec<Vec<PassedOperator>> {
+        if !self.through_instances {
+            return Vec::new();
+        }
+        args.iter()
+            .map(|arg| self.passed_operators(arg, owner))
+            .collect()
+    }
+
+    /// Whether a call of the operator `callee`, defined as `definition`, primes what
+    /// `mentions` finds in `args`. A call of an operator that is, or may turn out to be,
+    /// local to the definition at `owner` is kept for [`Self::local_calls_prime`].
+    fn called_primes(
+        &self,
+        callee: Option<&Arc<str>>,
+        definition: impl FnOnce() -> Option<Definition>,
+        args: &[&Expr],
+        owner: usize,
+        mentions: &dyn Fn(&Expr) -> bool,
+    ) -> bool {
+        let local = callee
+            .filter(|_| self.through_instances)
+            .map(|callee| (owner, callee.clone()));
+        let is_local = local
+            .as_ref()
+            .is_some_and(|name| self.is_local_operator(name));
+        let definition = (!is_local).then(definition).flatten();
+        let mentioning: Vec<bool> = args.iter().map(|arg| mentions(arg)).collect();
+        let is_mentioned = mentioning.contains(&true);
+        if definition.is_some() && !is_mentioned {
+            return false;
+        }
+        let passed = self.all_passed(args, owner);
+        let primes = definition.is_some_and(|(params, body)| {
+            params.len() == args.len()
+                && self.call_primes(&params, &body, place(&body), &passed, &mentioning)
+        });
+        if !primes && let Some(operator) = local {
+            self.calls.borrow_mut().push(Arc::new(LocalCall {
+                operator,
+                passed,
+                mentioning,
+            }));
+        }
+        primes
+    }
+
+    /// Whether `body`, a part of the definition at `owner`, primes one of `params`.
+    fn primes_any(&self, body: &Expr, params: &[Arc<str>], owner: usize) -> bool {
+        let is_param = |name: &Arc<str>| params.contains(name);
+        let mentions = |e: &Expr| {
+            visit_subexpressions(
+                e,
+                &|leaf| matches!(leaf, Expr::Var(n) | Expr::Prime(n) | Expr::FnCall(n, _) if is_param(n)),
             )
-        }
-    };
-    let primes = |e: &Expr| match e {
-        Expr::Prime(name) => is_param(name),
-        Expr::Unchanged(names) => names.iter().any(is_param),
-        Expr::Let(name, binding, _) if name.as_ref() == "$primed" => mentions(binding),
-        Expr::DiamondAction(_, subscript) | Expr::BoxAction(_, subscript) => mentions(subscript),
-        Expr::FnCall(callee, args) => match definition(defs, callee).as_deref() {
-            Some((callee_params, callee_body)) if callee_params.len() == args.len() => {
-                passes_to_reaching(callee, callee_params, callee_body, args)
+        };
+        let primes = |e: &Expr| match e {
+            Expr::Prime(name) => is_param(name),
+            Expr::Unchanged(names) => names.iter().any(is_param),
+            Expr::Let(name, binding, _) if name.as_ref() == "$primed" => mentions(binding),
+            Expr::DiamondAction(_, subscript) | Expr::BoxAction(_, subscript) => {
+                mentions(subscript)
             }
-            _ => false,
-        },
-        Expr::CustomOp(callee, l, r) => match definition(defs, callee).as_deref() {
-            Some((callee_params, callee_body)) if callee_params.len() == 2 => {
-                let args = [(**l).clone(), (**r).clone()];
-                passes_to_reaching(callee, callee_params, callee_body, &args)
+            Expr::FnCall(callee, args) => {
+                let args: Vec<&Expr> = args.iter().collect();
+                let definition = || Some(named_definition(self.defs, callee)?.into_owned());
+                self.called_primes(Some(callee), definition, &args, owner, &mentions)
             }
-            _ => false,
-        },
-        Expr::Let(name, binding, let_body)
-            if through_instances && parameterized_let_op(binding).is_some() =>
-        {
-            let is_used = || {
-                follow(
-                    Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
-                    name,
-                    let_body,
-                    defs,
-                )
-            };
-            parameterized_let_op(binding).is_some_and(|(op_params, op_body)| {
-                if mentions(op_body) && is_used() {
-                    return true;
-                }
-                let operator = (op_params, Arc::new(op_body.clone()));
-                primes_through_operator(name, let_body, operator)
-            })
-        }
-        Expr::Let(name, binding, let_body)
-            if through_instances && let Some((_, operator)) = operator_passed(binding) =>
-        {
-            primes_through_operator(name, let_body, operator)
-        }
-        Expr::Let(name, binding, let_body) if through_instances => {
-            mentions(binding)
-                && follow(
-                    Followed::LetName(std::ptr::from_ref(let_body.as_ref()) as usize, name.clone()),
-                    name,
-                    let_body,
-                    defs,
-                )
-        }
-        Expr::QualifiedCall(instance, op, args) if through_instances => {
-            let instance_args = match instance.as_ref() {
-                Expr::FnCall(_, instance_args) => instance_args.as_slice(),
-                _ => &[],
-            };
-            instance_args.iter().any(mentions)
-                || match instance_operator(instance, op) {
-                    Some((key, (op_params, op_body))) if op_params.len() == args.len() => {
-                        passes_to_reaching(&key, &op_params, &op_body, args)
+            Expr::CustomOp(callee, l, r) => {
+                let definition = || Some(named_definition(self.defs, callee)?.into_owned());
+                self.called_primes(Some(callee), definition, &[l, r], owner, &mentions)
+            }
+            Expr::Let(name, binding, let_body) if self.through_instances => {
+                let operators = match parameterized_let_op(binding) {
+                    Some((params, body)) => {
+                        vec![PassedOperator::Written(
+                            params,
+                            self.written_body(body),
+                            owner,
+                        )]
                     }
-                    _ => false,
-                }
-        }
-        _ => false,
-    };
-    visit_subexpressions(body, &primes)
+                    None => self.passed_operators(binding, owner),
+                };
+                self.give((owner, name.clone()), &operators);
+                mentions(binding) && self.follow(let_body, name, owner)
+            }
+            Expr::QualifiedCall(instance, op, args) if self.through_instances => {
+                let instance_args = match instance.as_ref() {
+                    Expr::FnCall(_, instance_args) => instance_args.as_slice(),
+                    _ => &[],
+                };
+                let args: Vec<&Expr> = args.iter().collect();
+                instance_args.iter().any(mentions)
+                    || self.called_primes(
+                        None,
+                        || Some(instance_operator(instance, op)?.1),
+                        &args,
+                        owner,
+                        &mentions,
+                    )
+            }
+            _ => false,
+        };
+        visit_subexpressions(body, &primes)
+    }
 }
 
 /// The operator `op` of the instance `I` or `P(args)`, under the key the

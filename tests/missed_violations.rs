@@ -156,7 +156,8 @@ fn an_instance_operator_assigns_through_its_parameter() {
     std::fs::write(
         dir.join("Applies.tla"),
         "---- MODULE Applies ----\nEXTENDS Integers\nAp(F(_), x) == F(x)\n\
-         Outer(G(_), y) == Ap(G, y)\nSet(x) == x' = 1\n====\n",
+         Outer(G(_), y) == Ap(G, y)\nSet(x) == x' = 1\n\
+         Both(F(_), G(_), x) == F(x) /\\ G(x)\nSwap(F(_), G(_), x) == Both(G, F, x)\n====\n",
     )
     .unwrap();
     for (name, step) in [
@@ -177,11 +178,29 @@ fn an_instance_operator_assigns_through_its_parameter() {
             "LetInstance",
             "LET Z == INSTANCE Applies IN LET w == a IN Z!Ap(Set, w)",
         ),
+        (
+            "TwoOperators",
+            "LET w == a IN A!Ap(Small, w) /\\ A!Ap(Set, w)",
+        ),
+        (
+            "TwoLambdas",
+            "LET w == a IN A!Outer(LAMBDA r : r < 3, w) /\\ A!Outer(LAMBDA x : x' = 1, w)",
+        ),
+        (
+            "TwoOperatorsOfLetInstance",
+            "LET Z == INSTANCE Applies IN LET w == a IN Z!Outer(Small, w) /\\ Z!Outer(Set, w)",
+        ),
+        ("Swapped", "LET w == a IN A!Swap(Small, Set, w)"),
+        (
+            "ParameterizedPassedOn",
+            "LET w == a IN Q(b)!Outer(Small, w) /\\ Q(b)!Outer(Set, w)",
+        ),
     ] {
         let text = format!(
             "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLES a, b\n\
              I == INSTANCE Assigns WITH u <- b\nP(k) == INSTANCE Assigns WITH u <- k\n\
-             A == INSTANCE Applies\nSet(x) == x' = 1\nSetToo(x) == Set(x)\n\
+             A == INSTANCE Applies\nQ(k) == INSTANCE Applies\n\
+             Set(x) == x' = 1\nSetToo(x) == Set(x)\nSmall(x) == x < 3\n\
              Pass(F(_), x) == LET w == x IN A!Ap(F, w)\n\
              Init == a = 0 /\\ b = 0\nNext == b' = 1 - b /\\ (a' = 2 \\/ ({step}))\n\
              NotOne == a # 1\n====\n"
@@ -218,10 +237,18 @@ fn an_action_property_reads_the_next_value_through_an_instance_operator() {
     for (name, action) in [
         ("Once", "LET w == a IN A!Ap(Set, w)"),
         ("Twice", "A!Outer(Set, a)"),
+        (
+            "TwoOperators",
+            "LET w == a IN A!Outer(Small, w) /\\ A!Outer(Set, w)",
+        ),
+        (
+            "TwoOperatorsOfLetInstance",
+            "LET Z == INSTANCE Applies IN LET w == a IN Z!Ap(Small, w) /\\ Z!Ap(Set, w)",
+        ),
     ] {
         let text = format!(
             "---- MODULE {name} ----\nEXTENDS Integers\nVARIABLE a\nA == INSTANCE Applies\n\
-             Set(x) == x' = 1\nInit == a = 0\nNext == a' \\in 0..1\n\
+             Set(x) == x' = 1\nSmall(x) == x < 3\nInit == a = 0\nNext == a' \\in 0..1\n\
              Spec == Init /\\ [][Next]_a\nAllowed == [][a' = 0 \\/ ({action})]_a\n====\n"
         );
         std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
