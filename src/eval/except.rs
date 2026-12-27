@@ -1,4 +1,4 @@
-use super::compare::{entry_at, value_contains};
+use super::compare::{entry_at, is_untyped_model, value_contains};
 use super::error::{EvalError, Result};
 use super::infinite_sets::{apply, updated};
 use crate::ast::Value;
@@ -60,7 +60,7 @@ pub(crate) fn updated_at(
             let old = apply(function, key.clone())?;
             Ok(updated_entry(&old)?.map(|value| updated(function, key.clone(), value)))
         }
-        (_, Value::Model(_)) if matches!(function, Value::Record(_) | Value::Tuple(_)) => Ok(None),
+        (Value::Record(_) | Value::Tuple(_), _) if is_untyped_model(key) => Ok(None),
         (Value::Tuple(elements), _) if elements.is_empty() => Ok(None),
         (Value::Record(fields), _) if fields.is_empty() => Ok(None),
         (Value::Record(_) | Value::Tuple(_), _) => Err(EvalError::incomparable(format!(

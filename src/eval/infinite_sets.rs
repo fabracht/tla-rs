@@ -20,8 +20,8 @@ use super::ast_utils::{expr_references, names_read};
 use super::bounded_integers::{Listing, integers};
 use super::combinatorics::{AllowedSizes, allowed_sizes, subset_count, subsets_of_sizes};
 use super::compare::{
-    MembersKind, every_part_contained, misses_are_comparable, not_a_member_kind, set_contains,
-    value_contains, values_equal,
+    MembersKind, every_part_contained, is_untyped_model, misses_are_comparable, not_a_member_kind,
+    set_contains, value_contains, values_equal,
 };
 use super::core::eval;
 use super::error::{EvalError, Result};
@@ -245,13 +245,13 @@ fn exact_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
 }
 
 /// [`exact_pair`] for an operator that tests the elements of one set as `\in` the
-/// other: only when each member that is not an integer is a model value, which differs
-/// from every other value. `1 \in Nat \ {"a"}` compares `1` with `"a"`, which is found
+/// other: only when each member that is not an integer is a model value without a type,
+/// which differs from every other value. `1 \in Nat \ {"a"}` compares `1` with `"a"`, which is found
 /// only when the element is asked about.
 fn exactly_tested_pair(left: &Value, right: &Value) -> Option<(IntegerSet, IntegerSet)> {
     exact_pair(left, right).filter(|(left, right)| {
         let mut others = left.others().iter().chain(right.others().iter());
-        others.all(|other| matches!(other, Value::Model(_)))
+        others.all(is_untyped_model)
     })
 }
 
@@ -716,7 +716,7 @@ fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
             let sequence = match value {
                 Value::Tuple(items) => Some(items.as_ref().clone()),
                 Value::Fn(map) => fn_as_tuple(map),
-                Value::Model(_) => return Ok(false),
+                _ if is_untyped_model(value) => return Ok(false),
                 _ => None,
             };
             match sequence {
@@ -749,7 +749,7 @@ fn contains_inner(set: &LazySet, value: &Value) -> Result<bool> {
                     None => Ok(false),
                 }))
             }
-            Value::Model(_) => Ok(false),
+            _ if is_untyped_model(value) => Ok(false),
             Value::Tuple(items) if items.is_empty() => Ok(false),
             _ => Err(not_a_member_or_undecided(value, MembersKind::Records)),
         },
@@ -892,8 +892,10 @@ pub(crate) fn in_product(
             Some(items) => each(&items),
             None => Ok(false),
         },
-        Value::Tuple(_) | Value::Fn(_) | Value::Record(_) | Value::Model(_) => Ok(false),
-        Value::Bool(_)
+        Value::Tuple(_) | Value::Fn(_) | Value::Record(_) => Ok(false),
+        Value::Model(_) if is_untyped_model(value) => Ok(false),
+        Value::Model(_)
+        | Value::Bool(_)
         | Value::Int(_)
         | Value::Str(_)
         | Value::Set(_)
@@ -929,7 +931,7 @@ pub(crate) fn in_functions(value: &Value, domain: &Value, codomain: &Value) -> R
             )),
         ),
         AsFunction::NotAFunction => match value {
-            Value::Model(_) => Ok(false),
+            _ if is_untyped_model(value) => Ok(false),
             _ => Err(not_a_member_kind(value, MembersKind::Functions)),
         },
     }

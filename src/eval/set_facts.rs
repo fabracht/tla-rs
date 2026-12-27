@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-use super::compare::cannot_compare;
+use super::compare::{Kind, atom_kind, cannot_compare, kind};
 use crate::ast::{TuplePattern, Value};
 
 type Members = BTreeSet<Value>;
@@ -40,13 +40,15 @@ const LAST_SHAPES: usize = 8;
 /// The most positions and fields one summary describes.
 const DESCRIBED_PARTS: usize = 1024;
 
-/// Values every two of which `=` can compare, or a model value, which it compares
-/// with anything: two that differ do so in a part both have, or in their domains,
+/// Values every two of which `=` can compare, or a model value without a type, which it
+/// compares with anything: two that differ do so in a part both have, or in their domains,
 /// and the parts there are of one `Shape` again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
-    /// Nothing but model values so far.
+    /// Nothing but model values without a type so far.
     Any,
+    /// Model values of the type that this character names.
+    TypedModel(char),
     Bool,
     Int,
     Str,
@@ -160,8 +162,9 @@ impl Texts {
 impl Part {
     /// Whether every value seen here differs from `value` as a string or model value.
     fn differs_from(&self, value: &Value) -> bool {
-        matches!(self.shape, Shape::Any | Shape::Str)
+        self.shape.holds_texts()
             && self.texts != Texts::ALL
+            && self.shape.fit(value) != Fit::Unknown
             && Texts::of(value).is_some_and(|text| !self.texts.include(text))
     }
 
@@ -272,8 +275,9 @@ fn telling_part(form: &Form, forms: &[Form]) -> Option<usize> {
         .filter(|other| other.parts.len() == form.parts.len() && other.fields == form.fields)
         .collect();
     let tells = |position: &usize| {
-        let mut seen = alike.iter().map(|form| &form.parts[*position]);
-        seen.all(|part| matches!(part.shape, Shape::Any | Shape::Str))
+        let shapes = || alike.iter().map(|form| &form.parts[*position].shape);
+        let typed = shapes().find(|shape| **shape != Shape::Any);
+        shapes().all(|shape| shape.holds_texts() && (*shape == Shape::Any || Some(shape) == typed))
             && alike.iter().enumerate().all(|(index, form)| {
                 let texts = form.parts[*position].texts;
                 alike[index + 1..]
@@ -295,18 +299,16 @@ fn telling_part(form: &Form, forms: &[Form]) -> Option<usize> {
 /// A member of `set` that stands for all of them, when they are atoms of one kind,
 /// which the order of values keeps together.
 fn only_kind(set: &Members) -> Option<&Value> {
-    let (first, last) = (set.first()?, set.last()?);
-    matches!(
-        (first, last),
-        (Value::Bool(_), Value::Bool(_))
-            | (Value::Int(_), Value::Int(_))
-            | (Value::Str(_), Value::Str(_))
-            | (Value::Model(_), Value::Model(_))
-    )
-    .then_some(first)
+    atom_kind(set).and(set.first())
 }
 
 impl Shape {
+    /// Whether the values are compared by their [`Texts`]: strings, or model values of one
+    /// type or of none.
+    fn holds_texts(&self) -> bool {
+        matches!(self, Shape::Any | Shape::Str | Shape::TypedModel(_))
+    }
+
     /// How this stands to values of the shape `atom`.
     fn fit_atom(&self, atom: Shape) -> Fit {
         match self {
@@ -329,8 +331,11 @@ impl Shape {
 
     fn fit(&self, value: &Value) -> Fit {
         match (self, value) {
-            (_, Value::Model(_))
-            | (Shape::Bool, Value::Bool(_))
+            (shape, Value::Model(_)) => match kind(value) {
+                Kind::TypedModel(letter) => shape.fit_atom(Shape::TypedModel(letter)),
+                _ => Fit::Same,
+            },
+            (Shape::Bool, Value::Bool(_))
             | (Shape::Int, Value::Int(_))
             | (Shape::Str, Value::Str(_)) => Fit::Same,
             (Shape::Any, _) => Fit::New,
@@ -381,6 +386,10 @@ impl Shape {
         }
         if matches!(self, Shape::Any) {
             *self = match value {
+                Value::Model(_) => match kind(value) {
+                    Kind::TypedModel(letter) => Shape::TypedModel(letter),
+                    _ => return true,
+                },
                 Value::Bool(_) => Shape::Bool,
                 Value::Int(_) => Shape::Int,
                 Value::Str(_) => Shape::Str,
@@ -419,7 +428,7 @@ impl Shape {
 
     fn forget_texts(&mut self) {
         match self {
-            Shape::Any | Shape::Bool | Shape::Int | Shape::Str => {}
+            Shape::Any | Shape::Bool | Shape::Int | Shape::Str | Shape::TypedModel(_) => {}
             Shape::Set(members) => members.forget_texts(),
             Shape::Function(domain, values) => {
                 domain.forget_texts();
@@ -830,6 +839,25 @@ mod tests {
         let mixed = (0..6).map(|n| Value::tuple(vec![Value::Int(n), Value::Str("a".into())]));
         let grown = members(union(set, Arc::new(mixed.collect())));
         assert!(known(&grown).is_none());
+    }
+
+    /// Messages whose bodies cannot be compared, told apart by their tags.
+    fn tagged(tags: [Value; 2]) -> Arc<Members> {
+        let bodies = [Value::Int(1), Value::Str("a".into())];
+        let message = |(tag, body)| Value::tuple(vec![tag, body]);
+        Arc::new(tags.into_iter().zip(bodies).map(message).collect())
+    }
+
+    #[test]
+    fn typed_model_values_tell_forms_apart_when_they_have_one_type() {
+        let model = |name: &str| Value::Model(name.into());
+        assert!(all_differ(&tagged([model("m_req"), model("m_ack")])));
+        assert!(all_differ(&tagged([model("m_req"), model("ack")])));
+        assert!(!all_differ(&tagged([model("m_req"), model("n_ack")])));
+        assert!(!all_differ(&tagged([
+            model("m_req"),
+            Value::Str("ack".into())
+        ])));
     }
 
     #[test]

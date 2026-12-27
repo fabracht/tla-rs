@@ -10,10 +10,10 @@ use crate::ast::Value;
 /// What the values admitted so far are built like. Values that differ in what TLC compares
 /// before any part, the length of tuples or the fields of records, always differ, so each
 /// length and each list of fields has a shape of its own. A model value differs from
-/// anything else and is part of every shape.
+/// anything else and is part of every shape, unless it has a type.
 #[derive(Default)]
 pub(crate) enum Shape<'a> {
-    /// No value, or model values only.
+    /// No value, or model values without a type only.
     #[default]
     Unknown,
     Atom(Kind),
@@ -64,8 +64,9 @@ impl<'a> Shape<'a> {
     /// they are built like. The shape then describes `value` too.
     pub(crate) fn admits(&mut self, value: &'a Value) -> bool {
         match value {
-            Value::Model(_) => true,
-            Value::Bool(_) | Value::Int(_) | Value::Str(_) => self.admits_atom(kind(value)),
+            Value::Model(_) | Value::Bool(_) | Value::Int(_) | Value::Str(_) => {
+                self.admits_atom(kind(value))
+            }
             Value::Set(members) => {
                 self.start(|| Shape::Set(Box::default()));
                 let Shape::Set(shape) = self else {

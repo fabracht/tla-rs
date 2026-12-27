@@ -25,7 +25,7 @@ Cross-checked against:
 ### Comparison Operators
 | ASCII | Unicode | Description |
 |-------|---------|-------------|
-| `=` | | Equality; comparing values TLC cannot compare (an integer, string, boolean, set or function with a value of another kind, other than a model value) is TLC's error, also inside `#`, `\in` and `\notin` |
+| `=` | | Equality; comparing values TLC cannot compare (an integer, string, boolean, set or function with a value of another kind, other than an untyped model value; a typed model value such as `p_1` with a value that is no model value, or with one of another type) is TLC's error, also inside `#`, `\in` and `\notin` |
 | `/=`, `#` | ≠ | Inequality |
 | `<` | | Less than |
 | `>` | | Greater than |

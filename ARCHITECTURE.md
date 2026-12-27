@@ -188,7 +188,7 @@ pub enum Value {
 ```
 
 - Function values are canonicalized on construction: a map whose domain is `1..n` (including the empty map) becomes `Tuple`, one whose non-empty domain is all strings becomes `Record`, anything else stays `Fn`. A record, a sequence and the same function written with `:>`/`@@` are therefore one value, and the derived `Eq`/`Ord`/`Hash` used for deduplication are correct by construction.
-- `Model` values are distinct from strings: model value `n1` never equals `"n1"`.
+- `Model` values are distinct from strings: model value `n1` never equals `"n1"`. One whose name is a character, an underscore and more (`p_1`) has a type, `Kind::TypedModel`, and compares only with model values of that type or of none.
 - `IntSet(IntDomain)` is `Nat`, `Int` or `STRING`. Enumerating `STRING` is an error; `Nat` and `Int` are enumerated within a bound, or are an error under symbolic integers.
 - `InfiniteSet(IntegerSet)` is an infinite union, intersection or difference of `Nat`, `Int` and finite sets (`Nat \ {0}`, `Int \ Nat`, `Nat \cup {NoVal}`), held exactly by `integer_set.rs`, whose operations return the canonical value: a finite result is a `Set`, and `Nat \cup (Int \ Nat)` is `IntSet(Int)`.
 - `LazySet` and `LazyFn` hold the parts of any other set built from an infinite set, such as `{n \in Nat : P}`, and of a function over one (see Evaluator).

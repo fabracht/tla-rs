@@ -10,14 +10,14 @@ use crate::checker::{
     PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
 use crate::config::{
-    apply_config, leave_out_invariants, names_a_definition, override_operators, parse_cfg,
-    parse_constant_value,
+    apply_config, is_replaced_set, leave_out_invariants, names_a_definition, override_operators,
+    override_operators_without_cfg, parse_cfg, parse_constant_value,
 };
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
 use crate::parser::{parse_expr, parse_root};
-use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario};
+use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario_for};
 
 use super::SCHEMA_VERSION;
 use super::schema::{
@@ -207,8 +207,12 @@ fn configure(
             false,
         )
         .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
-    } else if let Some(Expr::Var(name)) = &state_constraint {
-        leave_out_invariants(&mut spec, std::slice::from_ref(name));
+    } else {
+        spec = override_operators_without_cfg(spec, contents, Some(path), &cli_constants)
+            .map_err(|e| StructuredError::config(format!("constants: {}", e)))?;
+        if let Some(Expr::Var(name)) = &state_constraint {
+            leave_out_invariants(&mut spec, std::slice::from_ref(name));
+        }
     }
     if let Some(expr) = state_constraint {
         checker_config.state_constraints.push(expr);
@@ -216,7 +220,9 @@ fn configure(
     }
 
     for (name, value) in cli_constants {
-        domains.insert(name, value);
+        if !is_replaced_set(&spec, &name) {
+            domains.insert(name, value);
+        }
     }
 
     Ok(ConfiguredSpec {
@@ -319,7 +325,7 @@ fn replay_scenario_of_one_check(input: &ReplayScenarioInput) -> ReplayScenarioOu
         Err(failed) => return ReplayScenarioOutput::error(failed.error),
     };
 
-    let scenario = match parse_scenario(&input.scenario) {
+    let scenario = match parse_scenario_for(&input.scenario, &loaded.spec) {
         Ok(s) => s,
         Err(msg) => return ReplayScenarioOutput::error(StructuredError::parse(msg, None)),
     };

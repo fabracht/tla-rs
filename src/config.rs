@@ -799,17 +799,12 @@ fn effective_substitutions(cfg: &TlcConfig) -> Vec<&(Arc<str>, Arc<str>)> {
 /// TLC's error for a name that the cfg both replaces and puts in the place of another, as
 /// `B` in `A <- B` with `B <- C`: whether `A` is `B` as the module defines it or `C` would
 /// depend on which is done first. Of several lines for one name the last holds, and a
-/// constant of `declared` that the caller gives a value is not replaced.
+/// name that the caller gives a value is not replaced.
 fn refuse_chained_substitutions(
     cfg: &TlcConfig,
-    declared: &[Arc<str>],
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<(), String> {
-    let given: BTreeSet<&Arc<str>> = cli_constants
-        .iter()
-        .map(|(name, _)| name)
-        .filter(|name| declared.contains(name))
-        .collect();
+    let given: BTreeSet<&Arc<str>> = cli_constants.iter().map(|(name, _)| name).collect();
     let applied: Vec<&(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
         .into_iter()
         .filter(|(name, _)| !given.contains(name))
@@ -845,7 +840,7 @@ pub fn override_operators(
     spec_path: Option<&std::path::Path>,
     cli_constants: &[(Arc<str>, Value)],
 ) -> Result<Spec, String> {
-    refuse_chained_substitutions(cfg, &spec.constants, cli_constants)?;
+    refuse_chained_substitutions(cfg, cli_constants)?;
     let root = crate::parser::parse_declarations(source)
         .map_err(|error| format!("parse error with the cfg's operator substitutions: {error}"))?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -862,18 +857,20 @@ pub fn override_operators(
         )
         .cloned()
         .collect();
+    let is_given = |name: &Arc<str>| cli_constants.iter().any(|(given, _)| given == name);
     let mut valued: Vec<(Arc<str>, Value)> = assigned
         .iter()
         .filter(|(name, _)| {
             !spec.constants.contains(name)
-                && cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
-                && !cfg.substitutions.iter().any(|(other, _)| other == name)
+                && (cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some()
+                    || crate::parser::builtin_arity(name).is_some())
+                && (is_given(name) || !cfg.substitutions.iter().any(|(other, _)| other == name))
         })
         .cloned()
         .collect();
     let replaced: Vec<(Arc<str>, Arc<str>)> = effective_substitutions(cfg)
         .into_iter()
-        .filter(|(name, _)| !spec.constants.contains(name))
+        .filter(|(name, _)| !spec.constants.contains(name) && !is_given(name))
         .cloned()
         .chain(
             valued
@@ -890,11 +887,12 @@ pub fn override_operators(
         Some((params, _)) => Some(params.len()),
         None => crate::parser::builtin_arity(name),
     };
+    let mut view = ModuleView::new(&root, crate::parser::module_name(source), spec_path);
     for (name, target) in replaced
         .iter()
         .filter(|(name, _)| !valued.iter().any(|(other, _)| other == name))
     {
-        let Some(expected) = arity(name) else {
+        let Some(expected) = arity(name).filter(|_| !view.misses(name)) else {
             return Err(format!(
                 "substitution '{name} <- {target}': '{name}' is neither a CONSTANT nor an operator that can be substituted"
             ));
@@ -957,14 +955,31 @@ pub fn override_operators(
     if let Some(next) = constant_valued(&cfg.next) {
         return Err(format!("the next state action {next} cannot be a constant"));
     }
-    let mut view = ModuleView::new(&root, crate::parser::module_name(source), spec_path);
     let mut overrides = crate::parser::OperatorOverrides::new();
+    let mut unseen: Vec<(Arc<str>, Arc<str>)> = Vec::new();
     for (name, target) in replaced {
+        if view.misses(&name) {
+            if let Some(set) = set_of_numbers(&name) {
+                for (_, value) in valued.iter_mut().filter(|(valued, _)| *valued == name) {
+                    *value = set.clone();
+                }
+                unseen.push((name, target));
+            }
+            continue;
+        }
         let home = view.root_home(&name);
         let replacement = view.replacement(&name, target, home);
         overrides.entry(name).or_default().push(replacement);
     }
     let scoped_values = add_module_scoped(cfg, &spec, &assigned, &mut view, &mut overrides)?;
+    for (name, target) in unseen {
+        let mut replacement = view.replacement_beside_root(&name, target);
+        let scoped = overrides.entry(name).or_default();
+        replacement
+            .users
+            .retain(|module| crate::parser::replacement_in(scoped, module).is_none());
+        scoped.push(replacement);
+    }
     let copied_targets = separate_targets(&spec, &mut view, &mut overrides);
     let has_scoped = overrides
         .values()
@@ -986,8 +1001,12 @@ pub fn override_operators(
                 *body = literal.clone();
                 params.clone()
             }
-            None if crate::parser::builtin_arity(&name).is_some() => Vec::new(),
-            None => continue,
+            None => match crate::parser::builtin_arity(&name) {
+                Some(arity) => (1..=arity)
+                    .map(|argument| format!("argument{argument}").into())
+                    .collect(),
+                None => continue,
+            },
         };
         overridden.written_conjuncts.remove(&name);
         overridden
@@ -1376,6 +1395,19 @@ impl<'a> ModuleView<'a> {
         None
     }
 
+    /// Whether the root module sees no definition of `name`, not even the built-in one of
+    /// a standard module.
+    fn misses(&mut self, name: &str) -> bool {
+        if self.root.definitions.contains_key(name) {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(modules), Some(root_name)) = (&mut self.modules, &self.root_name) {
+            return !modules.root_imports(self.root, root_name, name);
+        }
+        false
+    }
+
     /// Whether one of `modules` sees a definition of `name` other than the one the
     /// root module sees.
     fn sees_other(&mut self, modules: &BTreeSet<Arc<str>>, name: &str) -> bool {
@@ -1471,6 +1503,24 @@ impl<'a> ModuleView<'a> {
         }
     }
 
+    /// Makes each module that sees the built-in `name` of the module around it one of
+    /// `users` exactly when that module is.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_modules_around(&mut self, name: &str, users: &mut BTreeSet<Arc<str>>) {
+        if let Some(modules) = self.modules.as_mut()
+            && crate::parser::builtin_arity(name).is_some()
+        {
+            for module in modules.seeing_around(name) {
+                let outer = module.rsplit_once('!').map(|(outer, _)| outer);
+                if outer.is_some_and(|outer| users.contains(outer)) {
+                    users.insert(module);
+                } else {
+                    users.remove(&module);
+                }
+            }
+        }
+    }
+
     /// The replacement of the definition of `name` in `home` by `target` that a
     /// cfg substitution scoped to a module makes: as in TLC, it replaces the
     /// definition's body, so it reaches every module whose definition of `name`
@@ -1496,12 +1546,32 @@ impl<'a> ModuleView<'a> {
             }
         }
         self.add_capturing(name, &mut users);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_modules_around(name, &mut users);
         crate::parser::Override {
             target,
             home,
             users,
             names_for_root: false,
         }
+    }
+
+    /// The replacement by `target` of the built-in `name`, which the root module does not
+    /// see, in every other module that sees it or has a copy of it.
+    fn replacement_beside_root(
+        &mut self,
+        name: &Arc<str>,
+        target: Arc<str>,
+    ) -> crate::parser::Override {
+        let seeing = self.replacement(name, target.clone(), None).users;
+        let mut replacement = self.scoped_replacement(name, target, None);
+        replacement.users.extend(seeing);
+        if let Some(root_name) = &self.root_name {
+            replacement.users.remove(root_name);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_modules_around(name, &mut replacement.users);
+        replacement
     }
 
     /// The replacement of the definition of `name` in `home` by `target`, used
@@ -1527,6 +1597,8 @@ impl<'a> ModuleView<'a> {
             }
         }
         self.add_capturing(name, &mut users);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_modules_around(name, &mut users);
         crate::parser::Override {
             target,
             home,
@@ -1672,6 +1744,43 @@ fn postcondition(spec: &Spec, name: &Arc<str>) -> Result<Postcondition, ConfigEr
     }
 }
 
+/// The set that `Nat` or `Int` is in the standard modules.
+fn set_of_numbers(name: &str) -> Option<Value> {
+    match name {
+        "Nat" => Some(Value::IntSet(crate::ast::IntDomain::Nat)),
+        "Int" => Some(Value::IntSet(crate::ast::IntDomain::Int)),
+        _ => None,
+    }
+}
+
+/// Whether `name` is a built-in set that `spec` does not declare as a constant: a value for
+/// `Nat` or `Int` replaces the operator ([`override_operators`]) and one for `BOOLEAN` or
+/// `STRING` is ignored, as in TLC, so none of them is a value of a constant.
+pub fn is_replaced_set(spec: &Spec, name: &str) -> bool {
+    matches!(name, "Nat" | "Int" | "BOOLEAN" | "STRING")
+        && !spec
+            .constants
+            .iter()
+            .any(|constant| constant.as_ref() == name)
+}
+
+/// `spec` with the operators replaced that `cli_constants` give a value to, for a spec without
+/// a cfg ([`override_operators`]).
+pub fn override_operators_without_cfg(
+    spec: Spec,
+    source: &str,
+    spec_path: Option<&std::path::Path>,
+    cli_constants: &[(Arc<str>, Value)],
+) -> Result<Spec, String> {
+    let replaces = |(name, _): &(Arc<str>, Value)| {
+        !spec.constants.contains(name) && crate::parser::builtin_arity(name).is_some()
+    };
+    match cli_constants.iter().any(replaces) {
+        true => override_operators(&parse_cfg("")?, spec, source, spec_path, cli_constants),
+        false => Ok(spec),
+    }
+}
+
 fn apply_parsed_config(
     cfg: &TlcConfig,
     spec: &mut Spec,
@@ -1702,7 +1811,9 @@ fn apply_parsed_config(
             ));
             continue;
         }
-        domains.insert(name.clone(), val.clone());
+        if !is_replaced_set(spec, name) {
+            domains.insert(name.clone(), val.clone());
+        }
     }
 
     for (name, target) in &cfg.substitutions {
