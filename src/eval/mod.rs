@@ -72,12 +72,13 @@ pub use self::global_state::{
 pub use self::global_state::{
     ProfilingStats, get_profiling_stats, report_profiling_stats, reset_profiling_stats,
 };
+pub(crate) use self::init::observed_initial_states;
 pub use self::init::{InitialStates, generate_initial_states, init_states};
 pub use self::state::{
     generate_next_states, is_action_enabled, make_primed_names, next_states,
     next_states_with_guards, state_to_env,
 };
-pub(crate) use self::walk::Observed;
+pub(crate) use self::walk::{Observed, Observer};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
@@ -108,7 +109,7 @@ pub(crate) use self::global_state::{
 pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
-pub(crate) use self::state::{angle_action_enabled_in, observed_next_states};
+pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 
 /// The value of `domain`, the set a quantifier around a temporal formula ranges over,

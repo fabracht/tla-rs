@@ -723,12 +723,15 @@ fn expect_ident(tokens: &[Token], pos: &mut usize) -> Result<String, String> {
     }
 }
 
-/// The error for the first cfg directive naming a definition that did not parse.
-fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
-    let tagged = |directive: &'static str, names: &'a [Arc<str>]| {
+/// The cfg directives that name a definition the search uses, each with that name.
+fn named_definitions(cfg: &TlcConfig) -> impl Iterator<Item = (&'static str, &Arc<str>)> {
+    fn tagged<'a>(
+        directive: &'static str,
+        names: &'a [Arc<str>],
+    ) -> impl Iterator<Item = (&'static str, &'a Arc<str>)> {
         names.iter().map(move |name| (directive, name))
-    };
-    let mut named = tagged("INIT", cfg.init.as_slice())
+    }
+    tagged("INIT", cfg.init.as_slice())
         .chain(tagged("NEXT", cfg.next.as_slice()))
         .chain(tagged("SPECIFICATION", cfg.specification.as_slice()))
         .chain(tagged("INVARIANT", &cfg.invariants))
@@ -738,11 +741,15 @@ fn unparsed_directive<'a>(cfg: &'a TlcConfig, spec: &Spec) -> Option<String> {
         .chain(tagged("VIEW", cfg.view.as_slice()))
         .chain(tagged("POSTCONDITION", &cfg.postconditions))
         .chain(tagged("SYMMETRY", cfg.symmetry.as_slice()))
-        .chain(
-            cfg.substitutions
-                .iter()
-                .map(|(_, target)| ("CONSTANT", target)),
-        );
+}
+
+/// The error for the first cfg directive naming a definition that did not parse.
+fn unparsed_directive(cfg: &TlcConfig, spec: &Spec) -> Option<String> {
+    let mut named = named_definitions(cfg).chain(
+        cfg.substitutions
+            .iter()
+            .map(|(_, target)| ("CONSTANT", target)),
+    );
     named.find_map(|(directive, name)| {
         spec.unparsed_definition(name)
             .map(|unparsed| format!("{directive} {unparsed}"))
@@ -1927,31 +1934,16 @@ fn apply_parsed_config(
     }
 
     if cfg.invariants.is_empty() {
-        let (names, invariants) = std::mem::take(&mut spec.invariant_names)
-            .into_iter()
-            .zip(std::mem::take(&mut spec.invariants))
-            .filter(|(name, _)| {
-                !name
-                    .as_ref()
-                    .is_some_and(|name| cfg.properties.contains(name))
+        let used_otherwise: Vec<Arc<str>> = named_definitions(cfg)
+            .map(|(_, name)| name)
+            .chain(cfg.unsupported.iter().map(|(_, name)| name))
+            .flat_map(|name| {
+                let replacing = replacing_definition(name, &spec.operator_overrides);
+                [name.clone(), replacing]
             })
-            .unzip();
-        spec.invariant_names = names;
-        spec.invariants = invariants;
-        let detected: Vec<&str> = spec
-            .invariant_names
-            .iter()
-            .flatten()
-            .map(|n| n.as_ref())
             .collect();
-        if !detected.is_empty() {
-            warnings.push(format!(
-                "{} checked as invariant(s) because of the Inv/TypeOK/NotSolved naming convention; \
-                 the cfg has no INVARIANT section, and TLC would check none of them. List them \
-                 under INVARIANT to match TLC",
-                detected.join(", ")
-            ));
-        }
+        leave_out_invariants(spec, &used_otherwise);
+        warnings.extend(detected_invariants_warning(spec));
     } else {
         checker_config.cfg_invariants = true;
         let mut new_invariants = Vec::new();
@@ -2127,6 +2119,48 @@ fn apply_parsed_config(
     }
 
     Ok(warnings)
+}
+
+/// Leaves out of the invariants detected by their names the definitions `used_otherwise`:
+/// a `CONSTRAINT` or an `INIT`, say, is not meant to hold in every state.
+pub(crate) fn leave_out_invariants(spec: &mut Spec, used_otherwise: &[Arc<str>]) {
+    let (names, invariants) = std::mem::take(&mut spec.invariant_names)
+        .into_iter()
+        .zip(std::mem::take(&mut spec.invariants))
+        .filter(|(name, _)| {
+            !name
+                .as_ref()
+                .is_some_and(|name| used_otherwise.contains(name))
+        })
+        .unzip();
+    spec.invariant_names = names;
+    spec.invariants = invariants;
+}
+
+/// Whether a cfg directive that takes a definition without parameters can take `name`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn names_a_definition(spec: &Spec, name: &str) -> bool {
+    cfg_definition(&spec.definitions, &spec.theorem_names, name)
+        .is_some_and(|(params, _)| params.is_empty())
+}
+
+/// What a cfg without an `INVARIANT` section is warned of: the invariants detected by
+/// their names.
+fn detected_invariants_warning(spec: &Spec) -> Option<String> {
+    let detected: Vec<&str> = spec
+        .invariant_names
+        .iter()
+        .flatten()
+        .map(|n| n.as_ref())
+        .collect();
+    (!detected.is_empty()).then(|| {
+        format!(
+            "{} checked as invariant(s) because of the Inv/TypeOK/NotSolved naming convention; \
+             the cfg has no INVARIANT section, and TLC would check none of them. List them \
+             under INVARIANT to match TLC",
+            detected.join(", ")
+        )
+    })
 }
 
 /// Whether `expr` is a number or a string as written: in a module without

@@ -260,6 +260,23 @@ pub(crate) enum Observed {
 /// unassigned.
 pub(crate) type StopAt<'a> = dyn Fn(&Transition, &[usize]) -> Result<Observed> + 'a;
 
+/// Who decides about the states an engine produces.
+#[derive(Clone, Copy)]
+pub(crate) enum Observer<'a> {
+    /// Asked of those the walker produces: the inference engine asks nothing.
+    OfWalker(&'a StopAt<'a>),
+    /// Asked of every one, in TLC's order, so the walker produces them in either engine.
+    OfEach(&'a StopAt<'a>),
+}
+
+impl<'a> Observer<'a> {
+    pub(super) fn stop_at(self) -> &'a StopAt<'a> {
+        match self {
+            Observer::OfWalker(stop_at) | Observer::OfEach(stop_at) => stop_at,
+        }
+    }
+}
+
 /// Walk one action (a top-level disjunct, already labelled by the caller) and
 /// append every successor it produces, asking `stop_at` about each as it is
 /// produced. Returns whether `stop_at` ended the walk.
@@ -288,7 +305,8 @@ pub(crate) fn walk_next(
 }
 
 /// Walk the Init predicate over one partial state, binding unprimed variables,
-/// and return the distinct initial states with the number generated. The same
+/// asking `stop_at` about each state as it is produced, and return the distinct
+/// initial states with the number generated. The same
 /// machine as `walk_next`, so `\E`/`IF`/`LET`/operator calls in Init branch
 /// exactly as they do in Next.
 pub(crate) fn walk_init(
@@ -296,6 +314,7 @@ pub(crate) fn walk_init(
     env: &mut Env,
     vars: &[Arc<str>],
     defs: &Definitions,
+    stop_at: Option<&StopAt<'_>>,
 ) -> Result<super::init::InitialStates> {
     let ctx = WalkCtx {
         vars,
@@ -317,7 +336,7 @@ pub(crate) fn walk_init(
             fully_assigned: Vec::new(),
             deferred_guards: Vec::new(),
             unassigned: Vec::new(),
-            stop_at: None,
+            stop_at,
             stopped: false,
         };
         walk(init, &Cont::Nil, env, &ctx, &mut run)?;

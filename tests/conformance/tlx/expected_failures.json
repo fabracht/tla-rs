@@ -404,14 +404,6 @@
   "reason": "evaluation error where TLC passes: invariant_error: sequence index 3 out of bounds (sequence has 1 elements)"
  },
  {
-  "id": "LevelActionConstraint",
-  "tlc": "pass 9",
-  "observed": "pass 3",
-  "group": "ACTION_CONSTRAINT is ignored",
-  "reason": "state count differs: ok:",
-  "issue": 232
- },
- {
   "id": "LiveQueue",
   "tlc": "violation property",
   "observed": "error",
