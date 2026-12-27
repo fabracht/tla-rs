@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::Source;
-use crate::ast::{Env, Spec};
+use crate::ast::{Env, Expr, Spec};
 use crate::checker::{
     CheckResult, CheckStats, CheckerConfig, Counterexample, LivenessEngine, MISSING_INIT_MESSAGE,
     PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
 };
-use crate::config::{apply_config, override_operators, parse_cfg, parse_constant_value};
+use crate::config::{
+    apply_config, detected_invariants_warning, leave_out_invariants, override_operators, parse_cfg,
+    parse_constant_value,
+};
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
@@ -401,6 +404,11 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
     if let Some(constraint_src) = &input.state_constraint {
         match parse_expr(constraint_src) {
             Ok(expr) => {
+                if let Expr::Var(name) = &expr
+                    && !loaded.checker_config.cfg_invariants
+                {
+                    leave_out_constraint(&mut loaded, name);
+                }
                 loaded.checker_config.state_constraints.push(expr);
                 loaded.checker_config.state_constraint_names.push(None);
             }
@@ -449,6 +457,24 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
     CheckSpecOutput::new(outcome)
         .with_advisories(advisories)
         .with_warnings(warnings)
+}
+
+/// Leaves the definition `name`, used as the constraint, out of the invariants detected
+/// by their names and of the warning about them.
+fn leave_out_constraint(loaded: &mut LoadedSpec, name: &Arc<str>) {
+    let outdated = detected_invariants_warning(&loaded.spec);
+    leave_out_invariants(&mut loaded.spec, std::slice::from_ref(name));
+    let current = detected_invariants_warning(&loaded.spec);
+    let warned = loaded.warnings.len();
+    loaded
+        .warnings
+        .retain(|warning| Some(&warning.message) != outdated.as_ref());
+    if loaded.warnings.len() < warned {
+        loaded.warnings.extend(current.map(|message| ParseWarning {
+            message,
+            span: None,
+        }));
+    }
 }
 
 fn collect_advisories(input: &CheckSpecInput) -> Vec<String> {

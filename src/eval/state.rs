@@ -246,6 +246,12 @@ pub fn is_action_enabled(
     super::walk::walk_action_enabled(action, &mut base_env, vars, &primed_vars, defs)
 }
 
+pub(crate) fn bind_state(env: &mut Env, names: &[Arc<str>], state: &State) {
+    for (name, value) in names.iter().zip(&state.values) {
+        env.insert(name.clone(), value.clone());
+    }
+}
+
 pub fn state_to_env(state: &State, vars: &[Arc<str>]) -> Env {
     vars.iter()
         .zip(state.values.iter())

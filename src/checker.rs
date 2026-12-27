@@ -17,7 +17,7 @@ use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
 use crate::eval::{
-    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Observed,
+    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Observed, bind_state,
     contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
     expr_references, generate_initial_states, generate_next_states, loads_tlcext,
     make_primed_names, observed_next_states, reads_variables, set_checker_level,
@@ -26,6 +26,7 @@ use crate::eval::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
 use crate::export::{DotExport, DotMode, EdgeList, export_dot};
+use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1654,7 +1655,6 @@ fn check_prepared(
     #[cfg(target_arch = "wasm32")]
     let elapsed_secs_i64 = || 0_i64;
 
-    let mut states: IndexSet<State> = IndexSet::new();
     let mut parent: Vec<Option<usize>> = Vec::new();
     let mut parent_action: Vec<Option<Arc<str>>> = Vec::new();
     let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
@@ -1662,10 +1662,10 @@ fn check_prepared(
     let needs_liveness_check = needs_liveness_check(spec, config);
 
     #[cfg(not(target_arch = "wasm32"))]
-    let collect_edges =
-        config.export_dot_path.is_some() || config.export_dot_string || needs_liveness_check;
+    let exports_graph = config.export_dot_path.is_some() || config.export_dot_string;
     #[cfg(target_arch = "wasm32")]
-    let collect_edges = config.export_dot_string || needs_liveness_check;
+    let exports_graph = config.export_dot_string;
+    let collect_edges = exports_graph || needs_liveness_check;
     let mut all_edges: Vec<EdgeList> = Vec::new();
     let mut merged_initial = false;
     let mut renamed_successors: HashMap<(usize, usize), State> = HashMap::new();
@@ -1690,15 +1690,11 @@ fn check_prepared(
     };
 
     let base_env: Env = domains.clone();
-    let mut view = config
+    let view = config
         .view
         .as_ref()
         .map(|expr| StateView::new(expr, &base_env, &symmetry));
-    if view
-        .as_ref()
-        .is_some_and(|view| !symmetry.is_empty() && view.renamings.is_empty())
-        && !config.quiet
-    {
+    if view.as_ref().is_some_and(StateView::leaves_renamings_out) && !config.quiet {
         eprintln!(
             "  Warning: the SYMMETRY group has more than {MAX_VIEW_RENAMINGS} renamings, so a \
              VIEW is taken of each representative state rather than minimized over its \
@@ -1706,6 +1702,7 @@ fn check_prepared(
              separately, and the search may find more states than TLC"
         );
     }
+    let mut states = FoundStates::new(view);
     let primed_vars = make_primed_names(&spec.vars);
     let mut reusable_env = base_env.clone();
 
@@ -1852,7 +1849,7 @@ fn check_prepared(
     };
 
     let reconstruct_trace = |state_idx: usize,
-                             states: &IndexSet<State>,
+                             states: &FoundStates<'_>,
                              parent: &[Option<usize>],
                              parent_action: &[Option<Arc<str>>]|
      -> (Vec<State>, Vec<Option<Arc<str>>>) {
@@ -1860,7 +1857,7 @@ fn check_prepared(
         let mut actions = Vec::new();
         let mut idx = Some(state_idx);
         while let Some(i) = idx {
-            let Some(state) = states.get_index(i) else {
+            let Some(state) = states.get(i) else {
                 break;
             };
             trace.push(state.clone());
@@ -1872,7 +1869,7 @@ fn check_prepared(
         (trace, actions)
     };
     let leftover_trace = |state_idx: usize,
-                          states: &IndexSet<State>,
+                          states: &FoundStates<'_>,
                           parent: &[Option<usize>],
                           parent_action: &[Option<Arc<str>>],
                           reached: Transition|
@@ -1883,11 +1880,14 @@ fn check_prepared(
         (trace, actions)
     };
 
-    let do_export = |states: &IndexSet<State>,
+    let do_export = |states: &FoundStates<'_>,
                      parent: &[Option<usize>],
                      error_state: Option<usize>,
                      all_edges: &[EdgeList]|
      -> Option<String> {
+        if !exports_graph {
+            return None;
+        }
         let trace_path: Vec<usize> = if let Some(idx) = error_state {
             let mut path = Vec::new();
             let mut current = Some(idx);
@@ -1901,7 +1901,7 @@ fn check_prepared(
             Vec::new()
         };
         let dot_ctx = DotExport {
-            states,
+            states: &states.list(),
             parents: parent,
             vars: &spec.vars,
             error_state,
@@ -1953,21 +1953,14 @@ fn check_prepared(
         }
         let (stored_idx, is_new) = if within_constraints {
             let canonical = symmetry.canonicalize(&state).into_owned();
-            let (idx, is_new) = match insert_state(
-                &mut states,
-                view.as_mut(),
-                canonical,
-                None,
-                &spec.vars,
-                &defs,
-            ) {
+            let (idx, is_new) = match states.insert(canonical, None, &spec.vars, &defs) {
                 Ok(inserted) => inserted,
                 Err(e) => return CheckResult::InitError(e),
             };
             if is_new {
                 parent.push(None);
                 parent_action.push(None);
-                if let (Some(trace), Some(stored)) = (&trace, states.get_index(idx)) {
+                if let (Some(trace), Some(stored)) = (&trace, states.get(idx)) {
                     trace.record(stored, None);
                 }
                 if collect_edges {
@@ -1982,7 +1975,7 @@ fn check_prepared(
             (None, true)
         };
         if !is_new {
-            merged_initial |= stored_idx.and_then(|idx| states.get_index(idx)) != Some(&state);
+            merged_initial |= stored_idx.and_then(|idx| states.get(idx)) != Some(&state);
             continue;
         }
         update_checker_stats(EvalCheckerStats {
@@ -2202,7 +2195,7 @@ fn check_prepared(
             return CheckResult::MaxTimeExceeded(stats);
         }
 
-        let Some(current) = states.get_index(current_idx) else {
+        let Some(current) = states.get(current_idx) else {
             return CheckResult::NextError(
                 EvalError::DomainError {
                     message: format!("internal: invalid state index {}", current_idx),
@@ -2242,7 +2235,7 @@ fn check_prepared(
             }
         }
 
-        let Some(current) = states.get_index(current_idx) else {
+        let Some(current) = states.get(current_idx) else {
             continue;
         };
         let mut emissions: BTreeMap<usize, Emission> = BTreeMap::new();
@@ -2276,10 +2269,9 @@ fn check_prepared(
                 let fresh_views = RefCell::new(HashSet::new());
                 let recorded = RefCell::new(BTreeMap::new());
                 let constraint_env = RefCell::new(&mut constraint_env);
-                let view = RefCell::new(view.as_mut());
-                let view_at_successor = |view: &mut StateView<'_>, successor: &State| {
+                let view_at_successor = |successor: &State| {
                     set_checker_level(depth as i64 + 1);
-                    let key = view.key(successor, &spec.vars, &defs);
+                    let key = states.view_value(successor, &spec.vars, &defs);
                     set_checker_level(depth as i64);
                     key
                 };
@@ -2326,27 +2318,22 @@ fn check_prepared(
                     let mut view_key = None;
                     if within {
                         let canonical = symmetry.canonicalize(state).into_owned();
-                        let fresh = match view.borrow_mut().as_mut() {
-                            Some(view) => match view_at_successor(view, &canonical) {
-                                Ok(key) => {
-                                    view_key = Some(key.clone());
-                                    !view.seen.contains_key(&key)
-                                        && fresh_views.borrow_mut().insert(key)
-                                }
-                                Err(e) => {
-                                    record(
-                                        within,
-                                        None,
-                                        Some(Checked::Failed(SuccessorCheck::View, e)),
-                                    );
-                                    return Ok(true);
-                                }
-                            },
-                            None => {
-                                !states.contains(&canonical)
-                                    && fresh_states.borrow_mut().insert(canonical)
+                        view_key = match view_at_successor(&canonical) {
+                            Ok(key) => key,
+                            Err(e) => {
+                                record(
+                                    within,
+                                    None,
+                                    Some(Checked::Failed(SuccessorCheck::View, e)),
+                                );
+                                return Ok(true);
                             }
                         };
+                        let fresh = !states.contains(&canonical, view_key.as_ref())
+                            && match &view_key {
+                                Some(key) => fresh_views.borrow_mut().insert(key.clone()),
+                                None => fresh_states.borrow_mut().insert(canonical),
+                            };
                         if !fresh {
                             record(within, view_key, None);
                             return Ok(false);
@@ -2458,7 +2445,7 @@ fn check_prepared(
                 .entry(transition.action.clone())
                 .or_insert(0) += 1;
             let successor_trace =
-                |states: &IndexSet<State>,
+                |states: &FoundStates<'_>,
                  parent: &[Option<usize>],
                  parent_action: &[Option<Arc<str>>]| {
                     let (mut trace, mut actions) =
@@ -2555,14 +2542,7 @@ fn check_prepared(
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
                 set_checker_level(depth as i64 + 1);
-                let inserted = insert_state(
-                    &mut states,
-                    view.as_mut(),
-                    canonical,
-                    known_key,
-                    &spec.vars,
-                    &defs,
-                );
+                let inserted = states.insert(canonical, known_key, &spec.vars, &defs);
                 set_checker_level(depth as i64);
                 match inserted {
                     Ok(inserted) => Some(inserted),
@@ -2595,7 +2575,7 @@ fn check_prepared(
                     stats.distinct_states = states.len();
                     parent.push(Some(current_idx));
                     parent_action.push(transition.action.clone());
-                    if let (Some(trace), Some(stored)) = (&trace, states.get_index(succ_idx)) {
+                    if let (Some(trace), Some(stored)) = (&trace, states.get(succ_idx)) {
                         trace.record(stored, Some(current_idx));
                     }
                     if collect_edges {
@@ -2604,7 +2584,7 @@ fn check_prepared(
                 }
                 if collect_edges {
                     if states
-                        .get_index(succ_idx)
+                        .get(succ_idx)
                         .is_some_and(|stored| *stored != transition.state)
                     {
                         renamed_successors.insert(
@@ -2732,7 +2712,7 @@ fn check_prepared(
                 }
             }
             if let Some(refinement) = &refinement
-                && let Some(from) = states.get_index(current_idx)
+                && let Some(from) = states.get(current_idx)
             {
                 match refinement.step_refines(from, &transition.state, &spec.vars, &base_env, &defs)
                 {
@@ -2827,10 +2807,10 @@ fn check_prepared(
         if !config.quiet {
             eprintln!("  Running liveness checking...");
         }
-        let merged = config.view.is_some()
+        let changes_the_graph = config.view.is_some()
             && symmetry.is_empty()
-            && (merged_initial || !renamed_successors.is_empty());
-        if merged {
+            && (merged_initial || !renamed_successors.is_empty() || states.repeats_a_state());
+        if changes_the_graph {
             let mut kept = HeldStates::default();
             kept.measure(&states);
             all_edges.iter().for_each(|steps| kept.add_steps(steps));
@@ -2877,7 +2857,7 @@ fn check_prepared(
             tableau_properties: &tableau_properties,
             symmetry: &symmetry,
         };
-        match check_liveness_properties(ctx, &states, &parent, &all_edges, &elapsed_secs) {
+        match check_liveness_properties(ctx, &states.list(), &parent, &all_edges, &elapsed_secs) {
             Ok(LivenessCheckOutcome::Ok) => {}
             Ok(LivenessCheckOutcome::Violation(violation)) => {
                 return CheckResult::LivenessViolation(violation, stats);
@@ -3073,68 +3053,6 @@ fn expand_action_property(
     }
 }
 
-/// Past this many renamings of the symmetric sets, a `VIEW` is not minimized over them.
-const MAX_VIEW_RENAMINGS: usize = 720;
-
-/// The cfg `VIEW`: as TLC fingerprints the view of a state rather than the state,
-/// states with the same view value are one state of the search, and the first one
-/// reached stands for all of them. Under `SYMMETRY` the view is the least over every
-/// renaming of the state (`renamings`, the symmetry group), so states whose views
-/// differ only by a renaming are one state; TLC takes the view of one renaming, so it
-/// can keep several of them. `renamings` is empty without
-/// symmetry, or when the group has more than [`MAX_VIEW_RENAMINGS`] elements.
-struct StateView<'a> {
-    expr: &'a Expr,
-    env: Env,
-    seen: HashMap<Value, usize>,
-    symmetry: &'a SymmetryConfig,
-    renamings: Vec<Permutation>,
-}
-
-impl<'a> StateView<'a> {
-    fn new(expr: &'a Expr, constants: &Env, symmetry: &'a SymmetryConfig) -> Self {
-        let renamings = if symmetry.is_empty() {
-            Vec::new()
-        } else {
-            symmetry.group(MAX_VIEW_RENAMINGS).unwrap_or_default()
-        };
-        Self {
-            expr,
-            env: constants.clone(),
-            seen: HashMap::new(),
-            symmetry,
-            renamings,
-        }
-    }
-
-    fn key(
-        &mut self,
-        state: &State,
-        vars: &[Arc<str>],
-        defs: &Definitions,
-    ) -> Result<Value, EvalError> {
-        let Self {
-            expr,
-            env,
-            symmetry,
-            renamings,
-            ..
-        } = self;
-        let mut view_of = |state: &State| {
-            bind_state(env, vars, state);
-            crate::eval::state_value("VIEW", eval(expr, env, defs)?)
-        };
-        let mut least = view_of(state)?;
-        for renaming in renamings.iter() {
-            let value = view_of(&symmetry.permute(state, renaming))?;
-            if value < least {
-                least = value;
-            }
-        }
-        Ok(least)
-    }
-}
-
 /// What checking one successor as it was generated found: whether it is within
 /// the `CONSTRAINT`, its `VIEW` value, and either its invariants' verdict, when it
 /// was checked (a new state, or one outside the `CONSTRAINT`), or the error of the
@@ -3197,38 +3115,6 @@ fn settle_leftover(
             )))
         }
         Some(Checked::Invariants(Ok(None))) | None => Leftover::Passes,
-    }
-}
-
-/// Adds `state` to the search: its index and whether it is new. The index is that
-/// of an equal state already found or, under a `VIEW`, of the first state found
-/// with the same view.
-fn insert_state(
-    states: &mut IndexSet<State>,
-    view: Option<&mut StateView<'_>>,
-    state: State,
-    known_key: Option<Value>,
-    vars: &[Arc<str>],
-    defs: &Definitions,
-) -> Result<(usize, bool), EvalError> {
-    let Some(view) = view else {
-        return Ok(states.insert_full(state));
-    };
-    let key = match known_key {
-        Some(key) => key,
-        None => view.key(&state, vars, defs)?,
-    };
-    if let Some(&index) = view.seen.get(&key) {
-        return Ok((index, false));
-    }
-    let (index, is_new) = states.insert_full(state);
-    view.seen.insert(key, index);
-    Ok((index, is_new))
-}
-
-fn bind_state(env: &mut Env, names: &[Arc<str>], state: &State) {
-    for (name, value) in names.iter().zip(&state.values) {
-        env.insert(name.clone(), value.clone());
     }
 }
 
@@ -3999,7 +3885,7 @@ struct LivenessContext<'a> {
 /// where symmetry renamed them, and the successors outside the `CONSTRAINT`.
 #[derive(Clone, Copy)]
 struct ReducedGraph<'a> {
-    states: &'a IndexSet<State>,
+    states: &'a [&'a State],
     parent: &'a [Option<usize>],
     all_edges: &'a [EdgeList],
     renamed_successors: &'a HashMap<(usize, usize), State>,
@@ -4055,6 +3941,7 @@ fn expand_by_symmetry(
     let symmetry = &symmetry.restricted_to(
         states
             .iter()
+            .copied()
             .chain(excluded_successors.iter().flatten())
             .chain(renamed_successors.values()),
     );
@@ -4080,7 +3967,7 @@ fn expand_by_symmetry(
             .and_then(|edges| edges.get(edge))
             .ok_or(NotARenaming)?
             .0;
-        let representative = states.get_index(target).ok_or(NotARenaming)?;
+        let representative = *states.get(target).ok_or(NotARenaming)?;
         let reached = symmetry.permute(reached, &group[identity]);
         let (_, to_representative) = reduction.canonical_form(&reached);
         let from_representative: Permutation = to_representative
@@ -4150,7 +4037,7 @@ fn expand_by_symmetry(
                 .copied()
                 .unwrap_or(identity);
             let permutation = compose(rho, sigma).ok_or(NotARenaming)?;
-            let representative_target = states.get_index(*target).ok_or(NotARenaming)?;
+            let representative_target = *states.get(*target).ok_or(NotARenaming)?;
             let successor = symmetry.permute(representative_target, &group[permutation]);
             let index = add_expanded(
                 &mut expansion,
@@ -4212,7 +4099,7 @@ fn unexpanded_symmetry(
 
 fn check_liveness_properties(
     ctx: LivenessContext<'_>,
-    states: &IndexSet<State>,
+    states: &[&State],
     parent: &[Option<usize>],
     all_edges: &[EdgeList],
     elapsed_secs: &dyn Fn() -> f64,
@@ -4283,9 +4170,13 @@ fn check_liveness_properties(
         }
     };
     let no_renaming = HashMap::new();
+    let expanded_states: Vec<&State> = expansion
+        .iter()
+        .flat_map(|expanded| &expanded.states)
+        .collect();
     let (states, parent, all_edges, renamed_successors, excluded_successors) = match &expansion {
         Some(expanded) => (
-            &expanded.states,
+            &expanded_states[..],
             &expanded.parent[..],
             &expanded.edges[..],
             &no_renaming,
@@ -4302,8 +4193,8 @@ fn check_liveness_properties(
 
     let mut graph = StateGraph::new();
 
-    for (idx, state) in states.iter().enumerate() {
-        graph.add_state(state.clone(), parent[idx]);
+    for (&state, &found_from) in states.iter().zip(parent) {
+        graph.add_state(state.clone(), found_from);
     }
 
     if !config.quiet {
