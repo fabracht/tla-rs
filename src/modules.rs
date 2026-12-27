@@ -555,8 +555,36 @@ impl ModuleRegistry {
         self.link(&mut spec, base_path);
         self.declare_enclosing_imports(&mut spec, base_path);
         locate_unparsed(&mut spec, &file);
+        let imports = (spec.extends.clone(), spec.instances.clone());
+        let known = spec.infix_symbols.clone();
         self.modules.insert(name.clone(), spec);
+        let inherited = inherited_infix_symbols(&imports.0, &imports.1, self, base_path);
+        let inherited: BTreeSet<Arc<str>> = inherited.difference(&known).cloned().collect();
+        if !inherited.is_empty() {
+            self.reparse_loaded(&name, &content, base_path, &file_path, inherited);
+        }
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
+    }
+
+    /// Parses the loaded module `name` again knowing the infix `symbols` it imports, so what
+    /// others read of it is what it defines with them. If that fails, the module stays as it
+    /// is, and merging it reports why.
+    fn reparse_loaded(
+        &mut self,
+        name: &Arc<str>,
+        content: &str,
+        base_path: &Path,
+        file_path: &Path,
+        symbols: BTreeSet<Arc<str>>,
+    ) {
+        let Some(spec) = self.modules.get(name).cloned() else {
+            return;
+        };
+        let reparsed =
+            reparse_with_infix_symbols(&spec, content, self, base_path, file_path, symbols);
+        if let Ok((reparsed, _)) = reparsed {
+            self.modules.insert(name.clone(), reparsed);
+        }
     }
 
     /// The module `name` of the text `content`, parsed with its uses of the

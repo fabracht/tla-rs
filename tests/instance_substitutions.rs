@@ -1,6 +1,6 @@
 use std::process::Command;
 
-const INSTANCED: [(&str, &str); 26] = [
+const INSTANCED: [(&str, &str); 30] = [
     (
         "Declares",
         "EXTENDS Naturals\nCONSTANT c\nVARIABLE v\nVal == c",
@@ -42,6 +42,18 @@ const INSTANCED: [(&str, &str); 26] = [
     (
         "SelectsOperator",
         "EXTENDS Operator, Naturals\nBag == <<6>> \\oplus <<4>>\nPlain == 4 + 5",
+    ),
+    ("Bars", "a | b == <<b, a>>\na $ b == <<b, a>>"),
+    ("ExtendsBars", "EXTENDS Bars, Naturals"),
+    (
+        "SelectsBars",
+        "EXTENDS ExtendsBars\nBar == 7 | 2\nDollar == 8 $ 3\nTHEOREM Holds == 7 | 2 = <<2, 7>>",
+    ),
+    (
+        "UsesBarInLet",
+        "EXTENDS ExtendsBars\nOp(_ \\preceq _) == LET M == INSTANCE Compares IN M!Val | 1\n\
+         Given(c) == LET M == INSTANCE Constant IN M!Val | 1\n\
+         Infix == Op(LAMBDA a, b : <<a, b>>)\nPlain == Given(3)",
     ),
     ("Compares", "CONSTANT _ \\preceq _\nVal == 1 \\preceq 2"),
     (
@@ -564,6 +576,42 @@ fn a_part_is_selected_through_an_instance_of_a_module_that_extends_an_infix_symb
     ] {
         let value = format!("{alias}!Plain, {alias}!Plain!1, {alias}!Bag!1, {alias}!Bag!2");
         assert_shown(name, declarations, &value, "9, 4, <<6>>, <<4>>");
+    }
+}
+
+/// `|` and `$` are operators only where a module defines them, so a definition that uses one
+/// parses once the module is known to extend it, and an instance shows its parts, its theorems
+/// and what its `LET`s instance.
+#[test]
+fn an_instance_shows_what_a_module_writes_with_symbols_it_extends() {
+    for (name, declarations, value, shown) in [
+        (
+            "bar_parts",
+            "J == INSTANCE SelectsBars",
+            "J!Bar!1, J!Dollar!2, IF J!Holds THEN 1 ELSE 0",
+            "7, 3, 1",
+        ),
+        (
+            "bar_let",
+            "J == INSTANCE UsesBarInLet",
+            "J!Infix, J!Plain",
+            "<<1, <<1, 2>>>>, <<1, 3>>",
+        ),
+        (
+            "bar_let_parameter",
+            "J(n) == INSTANCE UsesBarInLet",
+            "J(1)!Infix, J(1)!Plain",
+            "<<1, <<1, 2>>>>, <<1, 3>>",
+        ),
+        (
+            "unparsed_and_unused",
+            "Op(_ \\preceq _) == LET M == INSTANCE Compares\n\
+             \x20                   IN <<M!Val, LET Z(_ ++ _) == 1 ++ 2 IN Z(LAMBDA a, b : 3)>>",
+            "5",
+            "5",
+        ),
+    ] {
+        assert_shown(name, declarations, value, shown);
     }
 }
 

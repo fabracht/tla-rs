@@ -415,6 +415,7 @@ impl Parser {
                         Ok(definition) => definition,
                         Err(error) if !has_definition_header => return Err(error),
                         Err(error) => {
+                            self.instances.truncate(declared);
                             self.recover_definition(&name, name_pos, name_span, infix, error)
                         }
                     };
