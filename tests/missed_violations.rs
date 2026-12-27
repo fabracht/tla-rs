@@ -393,3 +393,101 @@ fn an_operator_primes_through_the_instances_of_its_module() {
         }
     }
 }
+
+/// An instance that is used through another one keeps what its `WITH` gives and what it primes:
+/// an operator reference in a `WITH`, a parameterized instance whose module declares one, a
+/// `LET` instance inside an operator of an instance, an operator passed to it as a `LAMBDA`,
+/// and a `LET` name of its module that is only primed. Each step has the successors TLC finds,
+/// on both engines.
+#[test]
+fn a_nested_instance_keeps_its_with_and_its_primes() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested_instance_primes");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        (
+            "Steps",
+            "EXTENDS Naturals\nVARIABLE w\nStep == w' = (w + 1) % 3",
+        ),
+        ("Takes", "CONSTANT F(_)\nDo(x) == F(x)"),
+        (
+            "Reads",
+            "EXTENDS Naturals\nVARIABLE z\nLow(e) == e < 3\nJ(n) == INSTANCE Takes WITH F <- Low\n\
+             Same == z' = z\nRead == J(1)!Do(z)",
+        ),
+        (
+            "Maps",
+            "VARIABLE z\nJ == INSTANCE Steps WITH w <- z\nGo == J!Step",
+        ),
+        (
+            "InLet",
+            "T(x) == LET M(n) == INSTANCE Steps WITH w <- x IN M(1)!Step",
+        ),
+        ("Outer", "K(n) == INSTANCE InLet\nU(x) == K(1)!T(x)"),
+        (
+            "Passes",
+            "Give(H(_), x) == LET M == INSTANCE Takes WITH F <- H IN M!Do(x)\n\
+             Keep(x) == Give(LAMBDA q : UNCHANGED q, x)\n\
+             Two(x) == Give(LAMBDA q : q' = 2, x)",
+        ),
+        (
+            "Checks",
+            "EXTENDS Naturals\nLow(e) == e < 3\nJ == INSTANCE Takes WITH F <- Low\n\
+             Both(x) == J!Do(x) /\\ LET M == INSTANCE Steps WITH w <- x IN M!Step",
+        ),
+        (
+            "Primed",
+            "EXTENDS Naturals\nVARIABLE z\nTo(v) == LET q == z IN q' = v\nGo(v) == To(v)\n\
+             Two == LET q == z IN q' = 2",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    for (name, action, code) in [
+        ("OperatorInWith", "ReadOf(a)", 12),
+        ("DeclaresOne", "Mapped(a)", 12),
+        ("LetInOperator", "LET y == a IN K(1)!T(y)", 12),
+        ("LetInOperatorOfAnother", "O!U(a)", 12),
+        ("OperatorOfParameterized", "BothOf(a)", 12),
+        ("LambdaInLet", "TwoOf(a)", 12),
+        ("LambdaAtTop", "LET y == a IN Q(1)!Two(y)", 12),
+        ("UnchangedLambda", "KeepOf(a)", 0),
+        ("PrimedByOperator", "ToOf(a)", 12),
+        (
+            "PrimedOnly",
+            "LET y == a IN LET M == INSTANCE Primed WITH z <- y IN M!Two",
+            12,
+        ),
+    ] {
+        let text = format!(
+            "---- MODULE {name} ----\nEXTENDS Naturals\nVARIABLE a\n\
+             K(n) == INSTANCE InLet\nO == INSTANCE Outer\nQ(n) == INSTANCE Passes\n\
+             ReadOf(x) == LET M == INSTANCE Reads WITH z <- x IN M!Read\n\
+             Mapped(x) == LET M(n) == INSTANCE Maps WITH z <- x IN M(1)!Go\n\
+             TwoOf(x) == LET M(n) == INSTANCE Passes IN M(1)!Two(x)\n\
+             KeepOf(x) == LET M(n) == INSTANCE Passes IN M(1)!Keep(x)\n\
+             BothOf(x) == LET M(n) == INSTANCE Checks IN M(1)!Both(x)\n\
+             ToOf(x) == LET M == INSTANCE Primed WITH z <- x IN M!Go(x + 2)\n\
+             Init == a = 0\nNext == a' \\in 0..2 /\\ {action}\nSmall == a < 2\n====\n"
+        );
+        std::fs::write(dir.join(format!("{name}.tla")), text).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.cfg")),
+            "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        for engine in ["walker", "inference"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .env("TLA_ENGINE", engine)
+                .arg(dir.join(format!("{name}.tla")))
+                .output()
+                .expect("tla runs");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{name} {engine}: {printed}"
+            );
+        }
+    }
+}

@@ -599,7 +599,7 @@ pub(super) fn instances_named(alias: &Arc<str>) -> Vec<Expr> {
         Expr::Lambda(_, reference) => (**reference).clone(),
         other => other.clone(),
     };
-    PARAMETERIZED_INSTANCES.with(|instances| {
+    let named: Vec<Expr> = PARAMETERIZED_INSTANCES.with(|instances| {
         let instances = instances.borrow();
         instances
             .values()
@@ -607,7 +607,11 @@ pub(super) fn instances_named(alias: &Arc<str>) -> Vec<Expr> {
             .filter(|(target, _)| **target == *written)
             .map(|(_, with)| reference(with))
             .collect()
-    })
+    });
+    named
+        .into_iter()
+        .map(|instance| crate::substitution::with_renames_of(alias, instance))
+        .collect()
 }
 
 /// The definitions of the parameterized instance `alias` of the run for the arguments

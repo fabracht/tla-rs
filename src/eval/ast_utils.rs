@@ -1302,9 +1302,13 @@ impl<'a> PrimeSearch<'a> {
     /// Whether a definition of an instance that a `LET` declares, `alias`, primes one of the
     /// `names` around it, which its `WITH` expressions can read.
     fn let_instance_primes(&self, alias: &Arc<str>, names: &[Arc<str>]) -> bool {
-        if !crate::ast::is_let_instance_alias(alias) {
-            return false;
-        }
+        instances_of(alias)
+            .iter()
+            .filter(|alias| crate::ast::is_let_instance_alias(alias))
+            .any(|alias| self.instance_primes(alias, names))
+    }
+
+    fn instance_primes(&self, alias: &Arc<str>, names: &[Arc<str>]) -> bool {
         let (definitions, substitutions) = definitions_of_instance(alias);
         let read = substitutions
             .iter()
@@ -1324,8 +1328,11 @@ impl<'a> PrimeSearch<'a> {
     /// Lets the constant operators of an instance with parameters stand for what its `WITH`
     /// gives them, in the definition at `owner` that uses it.
     fn give_substitutions(&self, instance: &Expr, owner: usize) {
-        if let Expr::FnCall(alias, _) = instance {
-            for (target, with) in &definitions_of_instance(alias).1 {
+        let (Expr::Var(alias) | Expr::FnCall(alias, _)) = instance else {
+            return;
+        };
+        for alias in instances_of(alias) {
+            for (target, with) in &definitions_of_instance(&alias).1 {
                 self.give(
                     (ANYWHERE, target.clone()),
                     &self.passed_operators(with, owner),
@@ -1503,6 +1510,20 @@ fn instance_operators(instance: &Expr, op: &Arc<str>) -> Vec<Definition> {
         .collect()
 }
 
+/// The instances of the run that `alias` can name, as [`instance_operators`] takes it.
+fn instances_of(alias: &Arc<str>) -> Vec<Arc<str>> {
+    if super::global_state::is_instance_of_run(alias) {
+        return vec![alias.clone()];
+    }
+    super::global_state::instances_named(alias)
+        .into_iter()
+        .filter_map(|instance| match instance {
+            Expr::Var(alias) | Expr::FnCall(alias, _) => Some(alias),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The definitions of the instance `alias` of the run, and the substitutions still to be made
 /// in them.
 fn definitions_of_instance(alias: &Arc<str>) -> (Vec<Definition>, Vec<(Arc<str>, Expr)>) {
@@ -1547,6 +1568,16 @@ fn used_instance_reads(expr: &Expr, name: &Arc<str>, seen: &RefCell<BTreeSet<Arc
     })
 }
 
+/// Whether `name` stands primed or under `UNCHANGED` in `expr`, which [`mentions`] does not
+/// count.
+fn primes_name(expr: &Expr, name: &Arc<str>) -> bool {
+    visit_subexpressions(expr, &|part| match part {
+        Expr::Prime(primed) => primed == name,
+        Expr::Unchanged(names) => names.contains(name),
+        _ => false,
+    })
+}
+
 /// [`instance_reads`], `false` for an instance in `seen`, to which it adds `alias`.
 fn instance_reads_unless_seen(
     alias: &Arc<str>,
@@ -1557,7 +1588,9 @@ fn instance_reads_unless_seen(
     if !seen.borrow_mut().insert(alias.clone()) {
         return false;
     }
-    let reads = |text: &Expr| mentions(text, name) || used_instance_reads(text, name, seen);
+    let reads = |text: &Expr| {
+        mentions(text, name) || primes_name(text, name) || used_instance_reads(text, name, seen)
+    };
     let defines_read = |definitions: &Definitions| {
         definitions
             .values()

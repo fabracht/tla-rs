@@ -540,6 +540,17 @@ fn renamed_alias(alias: &Arc<str>, renames: &[(Arc<str>, Arc<str>)]) -> Arc<str>
     copy
 }
 
+/// `instance`, the one that the definitions of an instance with parameters name as `alias`, as
+/// the copy that `alias` is of it.
+pub(crate) fn with_renames_of(alias: &str, instance: Expr) -> Expr {
+    let renames: Vec<(Arc<str>, Arc<str>)> = instance_renames(alias).1.into_iter().collect();
+    match instance {
+        Expr::Var(base) => Expr::Var(renamed_alias(&base, &renames)),
+        Expr::FnCall(base, args) => Expr::FnCall(renamed_alias(&base, &renames), args),
+        other => other,
+    }
+}
+
 /// Whether a copy of a `LET` instance reads a name that is not one of [`owned_name`].
 static READS_OTHER_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -764,10 +775,32 @@ fn reduced(body: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
     }
 }
 
+/// `with` for the arguments `subs` if it is `I!Op` or `I(e)!Op`, which can stand for an
+/// operator with parameters and so gets no `LET`. `I` is declared around the instance that
+/// `with` is for, and so reads none of the parameters of that one; `e` can.
+fn instance_operator_with(with: &Expr, subs: &[(Arc<str>, Expr)]) -> Option<Expr> {
+    let Expr::QualifiedCall(instance, op, args) = with else {
+        return None;
+    };
+    let instance = match instance.as_ref() {
+        Expr::Var(_) => instance.as_ref().clone(),
+        Expr::FnCall(alias, given) => Expr::FnCall(
+            alias.clone(),
+            given.iter().map(|e| substitute_expr(e, subs)).collect(),
+        ),
+        _ => return None,
+    };
+    args.is_empty()
+        .then(|| Expr::QualifiedCall(Box::new(instance), op.clone(), Vec::new()))
+}
+
 /// `with`, the `WITH` expression of an instance with parameters, for the arguments `subs`. An
 /// instance that `with` declares in turn reads those apart from the text ([`reduced`]). A
 /// `with` that stands for an instance is no value and gets no `LET`.
 pub(crate) fn with_arguments(with: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+    if let Some(operator) = instance_operator_with(with, subs) {
+        return operator;
+    }
     let reference = match with {
         Expr::Lambda(_, reference) => reference,
         _ => with,
@@ -2095,17 +2128,12 @@ fn substitute_instance(instance: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         _ => return replaced_instance(instance, subs),
     };
     let alias = renamed_instance(alias, subs);
-    let (base, renames) = instance_renames(&alias);
-    let renames: Vec<(Arc<str>, Arc<str>)> = renames.into_iter().collect();
+    let base = instance_without_renames(&alias);
     let declared = match instance {
         Expr::FnCall(_, args) => Expr::FnCall(base.into(), args.clone()),
         _ => Expr::Var(base.into()),
     };
-    match replaced_instance(&declared, subs) {
-        Expr::Var(alias) => Expr::Var(renamed_alias(&alias, &renames)),
-        Expr::FnCall(alias, args) => Expr::FnCall(renamed_alias(&alias, &renames), args),
-        other => other,
-    }
+    with_renames_of(&alias, replaced_instance(&declared, subs))
 }
 
 /// `instance`, the `I` or `P(args)` of `I!Op`, with `subs`. A `LAMBDA` for `P` stands for an
