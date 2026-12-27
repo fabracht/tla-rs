@@ -5,7 +5,8 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use super::Definitions;
-use crate::ast::{Expr, OLD_VALUE, TlcExtOperator, Value};
+use super::infinite_sets::is_infinite;
+use crate::ast::{Env, Expr, OLD_VALUE, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 /// How tightly the outermost operator of an expression binds, as far as
@@ -2143,6 +2144,19 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
             asks_primes: false,
         },
     )
+}
+
+/// Whether `expr`, a definition it uses or a parameterized instance of the run names an
+/// infinite set: `Nat`, `Int`, `STRING`, a constant that has one as its value, or `Seq(S)`.
+pub(crate) fn names_infinite_set(expr: &Expr, env: &Env, defs: &Definitions) -> bool {
+    let is_infinite_set = |part: &Expr| match part {
+        Expr::Var(name) => env.get(name).is_some_and(is_infinite),
+        Expr::Lit(value) => is_infinite(value),
+        Expr::SeqSet(_) => true,
+        _ => false,
+    };
+    super::operator_calls::parameterized_instances_have(&is_infinite_set)
+        || refers_through_definitions(expr, defs, &is_infinite_set)
 }
 
 /// Whether the inference engine leaves `expr` to the walker, having `seen` this while it

@@ -9,7 +9,9 @@ use super::core::{STACK_GROWTH, STACK_RED_ZONE};
 use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{remember_walked_in_order, walked_in_order, without_effects};
+use super::global_state::{
+    note_enumeration_refused, remember_walked_in_order, walked_in_order, without_effects,
+};
 use super::helpers::{eval_bool, eval_elements};
 use super::walk::Observer;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
@@ -316,18 +318,20 @@ fn expand_and_enumerate_inner(
 
 /// Whether the conjuncts of `expr` without primed variables hold. TLC takes the conjuncts
 /// from left to right, so one before a FALSE one may need the elements of an infinite set,
-/// as in `x' \in Nat /\ x = 5`: looking for its candidates notes that, which leaves the
-/// action to the walker (`needs_walk_in_order`).
+/// as in `x' \in Nat /\ x = 5`: naming such a set there leaves the action to the walker
+/// (`needs_walk_in_order`).
 fn guards_hold(expr: &Expr, env: &mut Env, ctx: &EnumCtx<'_>) -> Result<bool> {
     let conjuncts = collect_conjuncts(expr);
     for (index, conjunct) in conjuncts.iter().enumerate() {
         if contains_prime_ref(conjunct, ctx.defs) || eval_bool(conjunct, env, ctx.defs)? {
             continue;
         }
-        for before in &conjuncts[..index] {
-            if contains_prime_ref(before, ctx.defs) {
-                infer_all_candidates(before, env, ctx.vars, ctx.defs, false)?;
-            }
+        let needs_infinite_set = conjuncts[..index].iter().any(|before| {
+            contains_prime_ref(before, ctx.defs)
+                && super::ast_utils::names_infinite_set(before, env, ctx.defs)
+        });
+        if needs_infinite_set {
+            note_enumeration_refused();
         }
         return Ok(false);
     }

@@ -86,6 +86,30 @@ fn an_initial_predicate_that_lists_the_integers_is_an_error() {
     }
 }
 
+/// Only an infinite set before a FALSE conjunct matters: a finite one that depends on a value
+/// assigned before it is not an error.
+#[test]
+fn a_finite_set_before_a_false_conjunct_is_no_error() {
+    for (next, expected) in [
+        (r"y' = 2 /\ x' \in 0..y' /\ x' = x + 1 /\ x < 2", States(3)),
+        (
+            r"y' = (y + 1) % 3 /\ x' \in {y', y' + 1} /\ x' \in 0..2 /\ y < 2",
+            States(4),
+        ),
+        (r"x' = x + 1 /\ y' = 0 /\ y' \in 0..x' /\ x < 2", States(3)),
+        (r"y' = 2 /\ x' \in Nat /\ x = 5", NotEnumerable),
+        (r"y' = 2 /\ y' \in Nat /\ x' = x + 1 /\ x < 2", States(3)),
+        (r"y' = 2 /\ x' \in Seq({y'}) /\ x = 5", NotEnumerable),
+        (r"y' = 2 /\ x' \in Naturals /\ x = 5", NotEnumerable),
+    ] {
+        let body = format!(
+            "VARIABLES x, y\nNaturals == {{n \\in Nat : n > 0}}\n\
+             Init == x = 0 /\\ y = 0\nNext == {next}"
+        );
+        assert_outcome(&body, BEHAVIOR, expected);
+    }
+}
+
 #[test]
 fn a_next_state_action_that_lists_the_integers_is_an_error() {
     for (next, expected) in [
