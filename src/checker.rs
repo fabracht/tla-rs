@@ -82,6 +82,8 @@ pub struct CheckerConfig {
     pub cfg_invariants: bool,
     /// The cfg `VIEW`: states with the same value of it are the same state.
     pub view: Option<Expr>,
+    /// The name the cfg gives the `VIEW`, for messages.
+    pub view_name: Option<Arc<str>>,
     /// The cfg `POSTCONDITION`s, in order: evaluated once the search ends.
     pub postconditions: Vec<Postcondition>,
     pub allow_unassigned_stutter: bool,
@@ -154,6 +156,7 @@ impl Default for CheckerConfig {
             action_constraint_names: Vec::new(),
             cfg_invariants: false,
             view: None,
+            view_name: None,
             postconditions: Vec::new(),
             allow_unassigned_stutter: false,
             use_inference_engine: false,
@@ -404,7 +407,8 @@ pub enum PrepareSpecError {
     /// The spec defines no initial predicate and the cfg names none.
     MissingInit,
     /// A condition that TLC evaluates once, as a constant, is not TRUE: a conjunct of
-    /// the `SPECIFICATION`, or, in a module without variables, an invariant, say.
+    /// the `SPECIFICATION`, or, in a module without variables, an invariant, say. Or the
+    /// `VIEW` is a constant.
     FalseConstant(String),
     /// The cfg `POSTCONDITION` of this name is a constant expression.
     ConstantPostcondition(Arc<str>),
@@ -635,6 +639,37 @@ fn refuse_false_constraint(
         true => Err(constraint.equal_to(&Value::Bool(false))),
         false => Ok(()),
     }
+}
+
+/// The error TLC reports for a `VIEW` that is a constant: all states would have one view
+/// value, and the search would end after the first of them. TLC does not take a number, a
+/// string or a `TLCSet` as the whole `VIEW` for a constant.
+fn refuse_constant_view(
+    spec: &Spec,
+    config: &CheckerConfig,
+    domains: &Env,
+    defs: &Definitions,
+) -> Result<(), PrepareSpecError> {
+    let is_refused = |view: &&Expr| {
+        !matches!(
+            view,
+            Expr::Lit(Value::Int(_) | Value::Str(_)) | Expr::TLCSet(..)
+        ) && !crate::eval::is_seen_to_read_variables(view, &spec.vars, defs)
+            && !crate::eval::reads_search_data(view, defs)
+    };
+    let Some(view) = config.view.as_ref().filter(is_refused) else {
+        return Ok(());
+    };
+    let (value, _) = crate::eval::without_effects(|| {
+        value_in_run(view, &constants_of_run(spec, domains, defs), defs)
+    });
+    if value.is_none() {
+        return Ok(());
+    }
+    let name = config.view_name.as_deref().unwrap_or("VIEW");
+    Err(PrepareSpecError::FalseConstant(format!(
+        "the view function {name} cannot be a constant"
+    )))
 }
 
 /// The constraints that [`refuse_false_constraint`] is asked about where the search first
@@ -1584,6 +1619,9 @@ fn check_prepared(
         Ok(unjudged) => unjudged,
         Err(error) => return CheckResult::PrepareError(error),
     };
+    if let Err(error) = refuse_constant_view(spec, config, &domains, &defs) {
+        return CheckResult::PrepareError(error);
+    }
     let no_state = Expr::Lit(Value::Bool(false));
     let init_expr = match (&constant_init, spec.init.as_ref()) {
         (Some(Some(init)), _) => init,
