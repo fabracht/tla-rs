@@ -339,6 +339,7 @@ impl Parser {
                             }
                             _ => {
                                 self.pos = start;
+                                self.instances.truncate(declared);
                                 self.warnings.truncate(warnings);
                                 self.integer_slash = integer_slash;
                             }
@@ -415,6 +416,7 @@ impl Parser {
                         Ok(definition) => definition,
                         Err(error) if !has_definition_header => return Err(error),
                         Err(error) => {
+                            self.instances.truncate(declared);
                             self.recover_definition(&name, name_pos, name_span, infix, error)
                         }
                     };
@@ -599,7 +601,16 @@ impl Parser {
             constant_operators: self.constant_operators.clone(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
-            infix_symbols: self.user_infix_ops.clone(),
+            infix_symbols: self
+                .user_infix_ops
+                .iter()
+                .cloned()
+                .chain(
+                    self.infix_constants
+                        .iter()
+                        .map(|name| crate::ast::infix_key(name)),
+                )
+                .collect(),
             local_infix_symbols: self.local_infix_ops.clone(),
             local_definitions: self.local_definitions.clone(),
             defined_infix_symbols: self.defined_infix_ops.clone(),

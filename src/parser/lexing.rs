@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Selection, Spec};
-use crate::eval::mentions;
 use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
@@ -42,12 +41,14 @@ pub(super) struct NewValue {
 
 /// Whether a call, a definition or the new value of another `EXCEPT` in `value` reads `name`.
 fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
-    let reads = |part: &Expr| mentions(part, name);
+    let reads = |part: &Expr| {
+        crate::eval::visit_subexpressions(part, &|inner| {
+            crate::eval::names_of(inner).contains(name)
+        })
+    };
     crate::eval::visit_subexpressions(value, &|part| match part {
         Expr::Except(_, updates) => updates.iter().any(|(_, new_value)| reads(new_value)),
-        Expr::Let(_, definition, _) => {
-            crate::eval::parameterized_let_op(definition).is_some() && reads(definition)
-        }
+        Expr::Let(_, definition, _) => reads(definition),
         Expr::Lambda(..) | Expr::FnCall(..) | Expr::QualifiedCall(..) | Expr::CustomOp(..) => {
             reads(part)
         }

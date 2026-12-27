@@ -2664,7 +2664,9 @@ fn unchanged_value(vars: &[Arc<str>], env: &mut Env, defs: &Definitions) -> Resu
                 let primed = crate::intern::primed_name(var);
                 let next = match env.get(&primed) {
                     Some(next) => next.clone(),
-                    None if super::global_state::is_value_bound_name(var) => {
+                    None if super::global_state::is_value_bound_name(var)
+                        && !crate::ast::is_old_value_name(var) =>
+                    {
                         return Err(EvalError::undefined_var_with_env(primed, env, defs));
                     }
                     None => eval(&Expr::Prime(var.clone()), env, defs)?,

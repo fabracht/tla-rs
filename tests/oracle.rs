@@ -4631,7 +4631,7 @@ fn test_should_error_extends_instance_cycle() {
         module_cycle_error(
             "test_cases/should_error/extends_instance_cycle/extends_instance_cycle.tla"
         ),
-        "cyclic module dependency: ExtB -> ExtA -> ExtB"
+        "cyclic module dependency: ExtA -> ExtB -> ExtA"
     );
 }
 

@@ -1037,7 +1037,9 @@ pub struct Spec {
     /// be used in expressions, but, as in TLC, a cfg directive cannot name them.
     pub theorem_names: BTreeSet<Arc<str>>,
     /// The built-in infix symbols (`:>`, `@@`, `\oplus`, ...) the module was parsed
-    /// as defining itself, so that their uses apply its definition.
+    /// as defining itself, so that their uses apply its definition, and those it was
+    /// parsed as declaring constants, by their [`infix_key`]. A nested module has the
+    /// infix operators that the modules around it import too.
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The infix symbols the module defines `LOCAL`: the modules extending it do
     /// not see those definitions.
