@@ -555,36 +555,31 @@ impl ModuleRegistry {
         self.link(&mut spec, base_path);
         self.declare_enclosing_imports(&mut spec, base_path);
         locate_unparsed(&mut spec, &file);
-        let imports = (spec.extends.clone(), spec.instances.clone());
-        let known = spec.infix_symbols.clone();
         self.modules.insert(name.clone(), spec);
-        let inherited = inherited_infix_symbols(&imports.0, &imports.1, self, base_path);
-        let inherited: BTreeSet<Arc<str>> = inherited.difference(&known).cloned().collect();
-        if !inherited.is_empty() {
-            self.reparse_loaded(&name, &content, base_path, &file_path, inherited);
-        }
         self.modules.get(&name).ok_or(ModuleError::NotFound(name))
     }
 
-    /// Parses the loaded module `name` again knowing the infix `symbols` it imports, so what
-    /// others read of it is what it defines with them. If that fails, the module stays as it
-    /// is, and merging it reports why.
-    fn reparse_loaded(
+    /// [`ModuleRegistry::load`], with the module parsed again if it imports infix symbols it was
+    /// parsed without, so it tells what it defines with them. If that fails, the module stays
+    /// as it is, and merging it reports why. This also loads what the module imports.
+    fn load_with_imported_symbols(
         &mut self,
         name: &Arc<str>,
-        content: &str,
         base_path: &Path,
-        file_path: &Path,
-        symbols: BTreeSet<Arc<str>>,
-    ) {
-        let Some(spec) = self.modules.get(name).cloned() else {
-            return;
-        };
-        let reparsed =
-            reparse_with_infix_symbols(&spec, content, self, base_path, file_path, symbols);
-        if let Ok((reparsed, _)) = reparsed {
-            self.modules.insert(name.clone(), reparsed);
+    ) -> Result<&Spec, ModuleError> {
+        let module = self.load(name, base_path)?;
+        let (extends, instances) = (module.extends.clone(), module.instances.clone());
+        let known = module.infix_symbols.clone();
+        let inherited: BTreeSet<Arc<str>> =
+            inherited_infix_symbols(&extends, &instances, self, base_path)
+                .difference(&known)
+                .cloned()
+                .collect();
+        if !inherited.is_empty() {
+            self.reparse_with_infix_symbols(name, base_path, inherited)
+                .ok();
         }
+        self.load(name, base_path)
     }
 
     /// The module `name` of the text `content`, parsed with its uses of the
@@ -792,7 +787,7 @@ impl ModuleRegistry {
         if crate::stdlib::is_stdlib_module(module) {
             return Arc::default();
         }
-        let Ok(loaded) = self.load(module, base_path) else {
+        let Ok(loaded) = self.load_with_imported_symbols(module, base_path) else {
             return Arc::default();
         };
         let own = |name: &&Arc<str>| {
@@ -1583,7 +1578,10 @@ fn reject_wrong_substitutions(
             continue;
         }
         let spec_path = resolver.spec_path.clone();
-        let Ok(module) = resolver.registry.load(&name, &spec_path) else {
+        let loaded = resolver
+            .registry
+            .load_with_imported_symbols(&name, &spec_path);
+        let Ok(module) = loaded else {
             continue;
         };
         pending.extend(referenced_modules(module));
