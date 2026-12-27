@@ -10263,7 +10263,7 @@ fn test_should_pass_instance_value_argument_once() {
 
 /// An operator with parameters of a parameterized instance passed as an operator
 /// argument, `I!Twice(P(3)!Add1, 0)` in an invariant and `I!Act(P(3)!Step)` in
-/// `Next`, is an error, as SANY rejects it ("Selector `P' should not have
+/// `Next`, is an error before the search, as SANY rejects it ("Selector `P' should not have
 /// argument(s)"), on both engines (#252).
 #[test]
 fn test_should_error_instance_parameterized_operator_argument() {
@@ -10274,13 +10274,8 @@ fn test_should_error_instance_parameterized_operator_argument() {
         let path =
             format!("test_cases/should_error/instance_parameterized_operator_argument/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
-            let error = match &result {
-                CheckResult::InvariantError(error, ..) | CheckResult::NextError(error, ..) => {
-                    error.to_string()
-                }
-                other => panic!(
-                    "{name}, inference engine: {inference}: expected an error, got: {other:?}"
-                ),
+            let CheckResult::PrepareError(PrepareSpecError::ModuleParse(error)) = &result else {
+                panic!("{name}, inference engine: {inference}: expected an error, got: {result:?}");
             };
             assert!(
                 error.contains("P(...)!")
