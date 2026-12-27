@@ -18,6 +18,7 @@ mod infinite_sets;
 mod init;
 mod operator_calls;
 mod recursive;
+mod search_reads;
 mod set_facts;
 mod shape;
 mod state;
@@ -88,10 +89,8 @@ pub(crate) use self::ast_utils::{
     for_each_part, format_expr_brief, hides_temporal_operator, highest_level_inside,
     instance_reads, is_seen_to_read_variables, let_definition, let_instance_reads, mentions,
     mentions_enabled, names_in, names_let_instance, names_of, parameterized_let_op,
-    primes_parameter, reaches_temporal, reads_search_data, reads_variables, references_state,
-    references_state_through, refers_through_definitions, replacement_reaches_itself,
-    uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_within_step,
-    visit_names, visit_subexpressions,
+    primes_parameter, reaches_temporal, reads_variables, references_state,
+    references_state_through, refers_through_definitions, visit_names, visit_subexpressions,
 };
 pub(crate) use self::bounded_integers::enumerations_ever;
 pub(crate) use self::constant_expressions::keep_constant_expressions;
@@ -101,7 +100,7 @@ pub(crate) use self::global_state::copy_let_instance;
 pub(crate) use self::global_state::definitions_of_instances;
 pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
-    EffectState, evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads,
+    EffectState, at_level, evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads,
     track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{
@@ -110,6 +109,10 @@ pub(crate) use self::global_state::{
 pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
+pub(crate) use self::search_reads::{
+    calls_instance, reads_search_data, uses_run_dependent_builtin, uses_search_data,
+    varies_in_search, varies_within_step,
+};
 pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
 

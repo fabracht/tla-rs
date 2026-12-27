@@ -200,6 +200,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
             format!("SF_{}({})", format_operand(v), format_expr_brief(a))
         }
         Expr::LabeledAction(name, _) => name.to_string(),
+        Expr::ReplacedConstant(name, _) => crate::ast::written_name(name).into_owned(),
         Expr::If(c, t, e) => format!(
             "IF {} THEN {} ELSE {}",
             format_expr_brief(c),
@@ -269,6 +270,7 @@ fn format_operand(expr: &Expr) -> String {
         | Expr::WeakFairness(..)
         | Expr::StrongFairness(..)
         | Expr::LabeledAction(..)
+        | Expr::ReplacedConstant(..)
         | Expr::SetEnum(_)
         | Expr::TupleLit(_)
         | Expr::SeqSet(_)
@@ -1224,6 +1226,7 @@ pub(super) fn needs_written_arguments(expr: &Expr, defs: &Definitions) -> bool {
                 | Expr::PrintT(_)
                 | Expr::Assert(..)
                 | Expr::TLCGet(_)
+                | Expr::ReplacedConstant(..)
                 | Expr::TLCExt(..)
                 | Expr::RandomElement(_)
                 | Expr::JavaTime
@@ -1404,6 +1407,7 @@ fn reads_state_itself(e: &Expr, vars: &[Arc<str>], counts_run_dependent: bool) -
             true
         }
         Expr::TLCGet(_)
+        | Expr::ReplacedConstant(..)
         | Expr::RandomElement(_)
         | Expr::JavaTime
         | Expr::SystemTime
@@ -1441,207 +1445,6 @@ fn refers_to_state(
     )
 }
 
-/// Whether `expr` reads or writes what the search leaves behind: the statistics of
-/// `TLCGet` and the `TLCSet` registers.
-pub(crate) fn uses_search_data(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &is_search_data)
-}
-
-/// [`uses_search_data`] without `TLCSet`, whose value is a constant.
-pub(crate) fn reads_search_data(expr: &Expr, defs: &Definitions) -> bool {
-    refers_through_definitions(expr, defs, &reads_search_itself)
-}
-
-fn reads_search_itself(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-    )
-}
-
-fn is_search_data(part: &Expr) -> bool {
-    reads_search_itself(part) || matches!(part, Expr::TLCSet(..))
-}
-
-/// Whether `expr` is evaluated anew at each use in the search, as TLC does, also when a
-/// constant is replaced by it: it [`uses_search_data`]. One that only takes a
-/// `RandomElement` keeps the value it has before the search, where TLC takes another at each
-/// use, because in TLA+ a constant has a single value.
-pub(crate) fn varies_in_search(expr: &Expr, defs: &Definitions) -> bool {
-    uses_built_in(expr, defs, &is_search_data)
-}
-
-/// Whether the replacement of the constant `name` by the definition `target` uses `name`
-/// itself: through definitions, the other `replacements`, `instances` with their `WITH`
-/// expressions, or an argument of an operator. A bound name or a parameter spelled like it
-/// is not the constant.
-pub(crate) fn replacement_reaches_itself(
-    (name, target): (&Arc<str>, &Arc<str>),
-    replacements: &[(Arc<str>, Arc<str>)],
-    defs: &Definitions,
-    instances: &crate::ast::InstanceDefinitions,
-) -> bool {
-    let argument = Expr::Var(crate::intern::intern("$argument"));
-    let mut given: HashMap<Arc<str>, Definitions> = HashMap::new();
-    let mut of_instance = |alias: &str, name: &Arc<str>| -> Option<Definition> {
-        let scoped = crate::ast::instance_key(alias, name);
-        let find = |definitions: &Definitions| {
-            let found = definitions.get(&scoped);
-            found.or_else(|| definitions.get(name)).cloned()
-        };
-        if let Some(resolved) = instances.resolved.get(alias) {
-            return find(resolved);
-        }
-        let instance = instances.parameterized.get(alias)?;
-        find(given.entry(alias.into()).or_insert_with(|| {
-            let arguments = vec![argument.clone(); instance.params.len()];
-            super::resolve_parameterized_defs_symbolic(instance, arguments)
-        }))
-    };
-    let mut seen: BTreeSet<Use> = BTreeSet::new();
-    let mut pending = vec![Use::of_name(target)];
-    while let Some(used) = pending.pop() {
-        if used.instance.is_none() && used.name == *name {
-            return true;
-        }
-        if !seen.insert(used.clone()) {
-            continue;
-        }
-        let definition = match &used.instance {
-            Some(alias) => of_instance(alias, &used.name),
-            None => defs.get(&used.name).cloned().or_else(|| {
-                let mut dots = used.name.match_indices('.');
-                dots.find_map(|(dot, _)| of_instance(&used.name[..dot], &used.name))
-            }),
-        };
-        if let Some((params, body)) = definition {
-            let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
-            add_uses(&body, &mut bound, &mut pending);
-        } else if used.instance.is_none() {
-            let replacement = replacements.iter().find(|(name, _)| *name == used.name);
-            pending.extend(replacement.map(|(_, target)| Use::of_name(target)));
-        }
-    }
-    false
-}
-
-/// A name an expression uses that nothing in the expression binds, or an operator of an
-/// instance, with the bound names that the instance reads when a `LET` declares it.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Use {
-    instance: Option<Arc<str>>,
-    name: Arc<str>,
-    bound: BTreeSet<Arc<str>>,
-}
-
-impl Use {
-    fn of_name(name: &Arc<str>) -> Self {
-        Self {
-            instance: None,
-            name: name.clone(),
-            bound: BTreeSet::new(),
-        }
-    }
-}
-
-/// Adds to `uses` those of `expr`, inside binders of the names in `bound`.
-fn add_uses(expr: &Expr, bound: &mut Vec<Arc<str>>, uses: &mut Vec<Use>) {
-    let outside = bound.len();
-    match expr {
-        Expr::Forall(name, domain, body)
-        | Expr::Exists(name, domain, body)
-        | Expr::Choose(name, domain, body)
-        | Expr::FnDef(name, domain, body)
-        | Expr::SetFilter(name, domain, body)
-        | Expr::SetMap(name, domain, body) => {
-            add_uses(domain, bound, uses);
-            bound.push(name.clone());
-            add_uses(body, bound, uses);
-        }
-        Expr::ChooseUnbounded(name, body) => {
-            bound.push(name.clone());
-            add_uses(body, bound, uses);
-        }
-        Expr::Lambda(params, body) => {
-            bound.extend(params.iter().cloned());
-            add_uses(body, bound, uses);
-        }
-        Expr::Let(name, binding, body) => {
-            if let Some((params, operator)) = let_definition(binding) {
-                bound.push(name.clone());
-                bound.extend(params);
-                add_uses(operator, bound, uses);
-            } else {
-                add_uses(binding, bound, uses);
-            }
-            bound.truncate(outside);
-            bound.push(name.clone());
-            add_uses(body, bound, uses);
-        }
-        Expr::QualifiedCall(instance, operator, args) => {
-            if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
-                let reads_bound = names_let_instance(instance);
-                uses.push(Use {
-                    instance: Some(alias.clone()),
-                    name: operator.clone(),
-                    bound: bound.iter().filter(|_| reads_bound).cloned().collect(),
-                });
-            }
-            if let Expr::FnCall(_, instance_args) = instance.as_ref() {
-                instance_args
-                    .iter()
-                    .for_each(|arg| add_uses(arg, bound, uses));
-            }
-            args.iter().for_each(|arg| add_uses(arg, bound, uses));
-        }
-        _ => {
-            let free = names_of(expr).iter().filter(|name| !bound.contains(name));
-            uses.extend(free.map(Use::of_name));
-            for_each_part(expr, &mut |part| add_uses(part, bound, uses));
-        }
-    }
-    bound.truncate(outside);
-}
-
-/// Whether `expr` can have different values, or an effect each time, for the copies of a
-/// state that one step generates. The level, the configuration and the `Trace` are the same
-/// for all of them, while a register, any other statistic, a random element and the time can
-/// change from one copy to the next.
-pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
-    uses_built_in(expr, defs, &|part| match part {
-        Expr::TLCGet(key) => !matches!(
-            key.as_ref(),
-            Expr::Lit(Value::Str(key)) if matches!(key.as_ref(), "level" | "config")
-        ),
-        Expr::TLCSet(..)
-        | Expr::Print(..)
-        | Expr::PrintT(_)
-        | Expr::TLCExt(TlcExtOperator::GetOrDefault, _)
-        | Expr::RandomElement(_)
-        | Expr::JavaTime
-        | Expr::SystemTime => true,
-        _ => false,
-    })
-}
-
-/// [`refers_through_definitions`], where a primed definition is looked into, and a call of an
-/// operator of an instance with parameters counts when an argument of the instance, or any of
-/// these instances, has such a part.
-fn uses_built_in(expr: &Expr, defs: &Definitions, is_used: &dyn Fn(&Expr) -> bool) -> bool {
-    let uses = |part: &Expr| refers_through_definitions(part, defs, is_used);
-    refers_through_definitions(expr, defs, &|part| match part {
-        Expr::Prime(name) => definition(defs, name).is_some_and(|primed| uses(&primed.1)),
-        Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
-            Expr::Var(_) => false,
-            Expr::FnCall(_, args) if args.iter().any(|arg| uses_built_in(arg, defs, is_used)) => {
-                true
-            }
-            _ => super::global_state::any_in_parameterized_instances(&uses),
-        },
-        _ => is_used(part),
-    })
-}
-
 /// Whether evaluating `expr` once more could be observed: it uses a built-in with
 /// a side effect (`TLCSet`, `Print`, `PrintT`) or whose value depends on the run
 /// (`TLCGet`, `TLCGetOrDefault`, `RandomElement`, the time), directly or through
@@ -1655,6 +1458,7 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
                 | Expr::Print(..)
                 | Expr::PrintT(_)
                 | Expr::TLCGet(_)
+                | Expr::ReplacedConstant(..)
                 | Expr::TLCExt(TlcExtOperator::GetOrDefault, _)
                 | Expr::RandomElement(_)
                 | Expr::JavaTime
@@ -1702,39 +1506,6 @@ pub(crate) fn needs_effects_in_order(
                     asks_primes: false,
                 },
             ))
-}
-
-/// Whether `expr` uses a built-in whose value depends on the run rather than on the
-/// state (`TLCGet`, `RandomElement`, the time, `TLCExt`'s `Trace` and
-/// `TLCGetOrDefault`), directly or through definitions.
-pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> bool {
-    let mut visited = Visits::default();
-    let is_run_dependent = |e: &Expr| {
-        matches!(
-            e,
-            Expr::TLCGet(_)
-                | Expr::RandomElement(_)
-                | Expr::JavaTime
-                | Expr::SystemTime
-                | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-        )
-    };
-    refers_through_defs(
-        expr,
-        defs,
-        &mut visited,
-        &is_run_dependent,
-        Walk {
-            substitutes_operators: true,
-            lets: LetScope::Resolved,
-            unknown_calls_match: false,
-            operator_parameters_match: false,
-            skips_enabled: false,
-            skips_deferred: false,
-            follows_definitions: true,
-            asks_primes: false,
-        },
-    )
 }
 
 /// Whether `expr`, or a definition it uses, holds a node for which `leaf` holds.
@@ -2087,7 +1858,8 @@ pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr))
         | Expr::TupleAccess(e, _)
         | Expr::ChooseUnbounded(_, e)
         | Expr::Lambda(_, e)
-        | Expr::LabeledAction(_, e) => visit(e),
+        | Expr::LabeledAction(_, e)
+        | Expr::ReplacedConstant(_, e) => visit(e),
         Expr::And(l, r)
         | Expr::Or(l, r)
         | Expr::Implies(l, r)
@@ -2600,7 +2372,9 @@ fn refers_through_defs(
             refers_through_defs(c, defs, visited, leaf, scope)
                 || refers_through_defs(r, defs, visited, leaf, scope)
         }),
-        Expr::LabeledAction(_, a) => refers_through_defs(a, defs, visited, leaf, scope),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
+            refers_through_defs(a, defs, visited, leaf, scope)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -2878,7 +2652,9 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::Case(branches) => branches.iter().any(|(c, r)| {
             refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
         }),
-        Expr::LabeledAction(_, a) => refers_to_name(a, name, counts_calls),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
+            refers_to_name(a, name, counts_calls)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -3019,7 +2795,7 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         Expr::Case(branches) => branches
             .iter()
             .any(|(c, r)| expr_contains(c, needle) || expr_contains(r, needle)),
-        Expr::LabeledAction(_, a) => expr_contains(a, needle),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => expr_contains(a, needle),
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)

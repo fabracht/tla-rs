@@ -1862,7 +1862,7 @@ fn apply_parsed_config(
         spec.constant_substitutions
             .push((name.clone(), target.clone()));
     }
-    define_varying_constants(spec, checker_config)?;
+    define_varying_constants(spec, checker_config);
 
     let cfg_defines_behavior =
         cfg.specification.is_some() || cfg.init.is_some() || cfg.next.is_some();
@@ -2140,55 +2140,67 @@ fn apply_parsed_config(
 }
 
 /// Makes each constant the cfg replaces by a definition that varies in the search
-/// ([`crate::eval::varies_in_search`]) a name for that definition, so that a directive can
-/// name it and a `PROPERTY` is not read as if it had one value. A definition that calls an
-/// operator of an instance counts when any instance has such a part: a constant that turns
-/// out to have one value is given it before the search. One whose definition uses the
-/// constant itself is an error: evaluating it would never end.
-fn define_varying_constants(spec: &mut Spec, checker_config: &CheckerConfig) -> Result<(), String> {
-    let calls_instance = |target: &Arc<str>, definitions: &crate::ast::DefinitionMap| {
-        crate::eval::refers_through_definitions(&Expr::Var(target.clone()), definitions, &|part| {
-            matches!(part, Expr::QualifiedCall(..))
-        })
-    };
-    let mut constants: Vec<(Arc<str>, Arc<str>)> = spec
+/// ([`crate::eval::varies_in_search`]) stand for that definition, so that it is evaluated at
+/// each use, a directive can name it and a `PROPERTY` is not read as if it had one value.
+fn define_varying_constants(spec: &mut Spec, checker_config: &CheckerConfig) {
+    let constants: Vec<&(Arc<str>, Arc<str>)> = spec
         .constant_substitutions
         .iter()
         .filter(|(name, _)| {
             !spec.constant_operators.contains_key(name) && !spec.definitions.contains_key(name)
         })
-        .cloned()
         .collect();
-    let instances = match spec
-        .constant_substitutions
-        .iter()
-        .any(|(_, target)| calls_instance(target, &spec.definitions))
-    {
-        true => temporal_instances(spec, checker_config),
-        false => InstanceDefinitions::default(),
-    };
-    let instances_vary = instances
-        .texts()
-        .any(|text| crate::eval::varies_in_search(text, &spec.definitions));
-    while let Some(index) = constants.iter().position(|(_, target)| {
-        crate::eval::varies_in_search(&Expr::Var(target.clone()), &spec.definitions)
-            || instances_vary && calls_instance(target, &spec.definitions)
-    }) {
-        let (name, target) = constants.swap_remove(index);
-        if crate::eval::replacement_reaches_itself(
-            (&name, &target),
-            &spec.constant_substitutions,
+    let uses_instances = constants.iter().any(|(_, target)| {
+        crate::eval::calls_instance(
+            &Expr::Var(target.clone()),
             &spec.definitions,
-            &instances,
-        ) {
-            return Err(format!(
-                "substitution '{name} <- {target}': '{target}' reads the search and uses '{name}' itself, so it has no value"
-            ));
-        }
-        let definition = Arc::new(Expr::Var(target));
-        spec.definitions.insert(name, (Vec::new(), definition));
+            &spec.constant_substitutions,
+        )
+    });
+    let varying: Vec<_> = with_instances(spec, checker_config, uses_instances, || {
+        constants
+            .into_iter()
+            .filter(|(_, target)| {
+                crate::eval::varies_in_search(
+                    &Expr::Var(target.clone()),
+                    &spec.definitions,
+                    &spec.constant_substitutions,
+                )
+            })
+            .map(|(name, target)| {
+                let definition = crate::checker::replaced_constant(name, target);
+                (name.clone(), definition)
+            })
+            .collect()
+    });
+    spec.definitions.extend(varying);
+}
+
+/// `evaluate` with the instances of `spec` those of the run, if they are `needed`. A failure
+/// to load them is reported when the run loads them.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_instances<T>(
+    spec: &Spec,
+    checker_config: &CheckerConfig,
+    needed: bool,
+    evaluate: impl FnOnce() -> T,
+) -> T {
+    let spec_path = checker_config.spec_path.as_ref().filter(|_| needed);
+    let Some(spec_path) = spec_path else {
+        return evaluate();
+    };
+    crate::eval::clear_resolved_instances();
+    if crate::checker::load_instances(spec, &spec.definitions, spec_path, true).is_err() {
+        crate::eval::clear_resolved_instances();
     }
-    Ok(())
+    let result = evaluate();
+    crate::eval::clear_resolved_instances();
+    result
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_instances<T>(_: &Spec, _: &CheckerConfig, _: bool, evaluate: impl FnOnce() -> T) -> T {
+    evaluate()
 }
 
 /// Leaves out of the invariants detected by their names the definitions `used_otherwise`:

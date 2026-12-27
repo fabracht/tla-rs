@@ -675,6 +675,7 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
         | Expr::WeakFairness(..)
         | Expr::StrongFairness(..)
         | Expr::TLCGet(_)
+        | Expr::ReplacedConstant(..)
         | Expr::TLCSet(..)
         | Expr::Print(..)
         | Expr::PrintT(_)

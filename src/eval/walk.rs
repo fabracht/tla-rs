@@ -33,6 +33,7 @@ use super::error::{EvalError, Result};
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
+use super::search_reads::within_replacement;
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
@@ -553,6 +554,9 @@ fn walk_inner(
             walk(&infix_call(name, left, right), cont, env, ctx, run)
         }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
+        Expr::ReplacedConstant(name, definition) => {
+            within_replacement(name, definition, || walk(definition, cont, env, ctx, run))
+        }
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
         }
@@ -855,6 +859,7 @@ fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>)
         Expr::Forall(_, _, body)
         | Expr::Implies(_, body)
         | Expr::LabeledAction(_, body)
+        | Expr::ReplacedConstant(_, body)
         | Expr::DiamondAction(body, _) => branches_as_action(body, defs, seen),
         Expr::Var(name) => definition_branches(name, defs, seen),
         Expr::FnCall(name, args) => {

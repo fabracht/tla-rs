@@ -121,7 +121,8 @@ impl<'a> LevelAnalysis<'a> {
             | Expr::BagCardinality(e)
             | Expr::RecordAccess(e, _)
             | Expr::TupleAccess(e, _)
-            | Expr::LabeledAction(_, e) => self.levels_in(e, locals),
+            | Expr::LabeledAction(_, e)
+            | Expr::ReplacedConstant(_, e) => self.levels_in(e, locals),
             Expr::And(l, r)
             | Expr::Or(l, r)
             | Expr::Implies(l, r)
