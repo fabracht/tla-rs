@@ -35,38 +35,77 @@ thread_local! {
     };
 }
 
-/// Ends the evaluation of the replaced constant at this place of [`Nesting::active`], also
-/// when it fails or panics.
-struct LeaveReplacement(usize);
+impl Nesting {
+    fn enter(&mut self, name: &Arc<str>) {
+        self.depth += 1;
+        match self.active.iter_mut().find(|(active, _)| active == name) {
+            Some((_, nested)) => *nested += 1,
+            None => self.active.push((name.clone(), 1)),
+        }
+    }
 
-impl Drop for LeaveReplacement {
-    fn drop(&mut self) {
-        NESTING.with_borrow_mut(|nesting| {
-            nesting.depth -= 1;
-            nesting.active[self.0].1 -= 1;
-            if nesting.depth == 0 {
-                nesting.active.clear();
-                nesting.is_endless = false;
-            }
+    fn leave(&mut self, name: &Arc<str>) {
+        self.depth -= 1;
+        self.is_endless &= self.depth > 0;
+        self.active.retain_mut(|(active, nested)| {
+            *nested -= usize::from(active == name);
+            *nested > 0
         });
+    }
+
+    fn holds(&self, name: &Arc<str>) -> bool {
+        self.active.iter().any(|(active, _)| active == name)
+    }
+}
+
+/// Ends the evaluation of the replaced constant it names, also when that fails or panics.
+struct LeaveReplacement<'a>(&'a Arc<str>);
+
+impl Drop for LeaveReplacement<'_> {
+    fn drop(&mut self) {
+        NESTING.with_borrow_mut(|nesting| nesting.leave(self.0));
     }
 }
 
 /// Begins the evaluation of the replaced constant `name`, unless it is nested in itself
 /// without end.
-fn enter_replacement(name: &Arc<str>) -> Option<LeaveReplacement> {
+fn enter_replacement(name: &Arc<str>) -> Option<LeaveReplacement<'_>> {
     NESTING.with_borrow_mut(|nesting| {
         nesting.is_endless |= nesting.depth >= MAX_NESTED_REPLACEMENTS;
-        let known = nesting.active.iter().position(|(active, _)| active == name);
-        let place = known.unwrap_or(nesting.active.len());
-        match nesting.active.get_mut(place) {
-            Some((_, nested)) if nesting.is_endless && *nested > 0 => return None,
-            Some((_, nested)) => *nested += 1,
-            None => nesting.active.push((name.clone(), 1)),
+        if nesting.is_endless && nesting.holds(name) {
+            return None;
         }
-        nesting.depth += 1;
-        Some(LeaveReplacement(place))
+        nesting.enter(name);
+        Some(LeaveReplacement(name))
     })
+}
+
+/// Resumes the evaluation of the replaced constant it names, as it was.
+struct ResumeReplacement<'a> {
+    name: &'a Arc<str>,
+    is_endless: bool,
+}
+
+impl Drop for ResumeReplacement<'_> {
+    fn drop(&mut self) {
+        NESTING.with_borrow_mut(|nesting| {
+            nesting.enter(self.name);
+            nesting.is_endless |= self.is_endless;
+        });
+    }
+}
+
+/// `evaluate` for what comes after a use of the replaced constant `name` in a conjunction
+/// whose walk is still inside the definition of `name`.
+pub(super) fn after_replacement<T>(name: &Arc<str>, evaluate: impl FnOnce() -> T) -> T {
+    let resume = NESTING.with_borrow_mut(|nesting| {
+        let is_endless = nesting.is_endless;
+        nesting.leave(name);
+        ResumeReplacement { name, is_endless }
+    });
+    let result = evaluate();
+    drop(resume);
+    result
 }
 
 /// `evaluate` for a use of the constant `name`, which the cfg replaces by `definition`. It is

@@ -33,7 +33,7 @@ use super::error::{EvalError, Result};
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
-use super::search_reads::within_replacement;
+use super::search_reads::{after_replacement, within_replacement};
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
 use crate::eval::expr_references;
@@ -202,11 +202,13 @@ impl WalkCtx<'_> {
 /// `Slice` carries a block of owned conjuncts (from `\A` expansion or `UNCHANGED`
 /// desugaring) without allocating a node per item. The `usize` is the scope
 /// mark: the shadow-journal length when the item was pushed, so it can be
-/// discharged in the scope it was written in (see `discharge`).
+/// discharged in the scope it was written in (see `discharge`). `AfterReplacement` is where
+/// the definition of the replaced constant it names ends: what follows is not nested in it.
 enum Cont<'a> {
     Nil,
     Cons(&'a Expr, usize, &'a Cont<'a>),
     Slice(&'a [Expr], usize, &'a Cont<'a>),
+    AfterReplacement(&'a Arc<str>, &'a Cont<'a>),
 }
 
 /// The mutable state of one walk: the label to attribute to each successor, the
@@ -555,7 +557,8 @@ fn walk_inner(
         }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
         Expr::ReplacedConstant(name, definition) => {
-            within_replacement(name, definition, || walk(definition, cont, env, ctx, run))
+            let cont = Cont::AfterReplacement(name, cont);
+            within_replacement(name, definition, || walk(definition, &cont, env, ctx, run))
         }
         Expr::DiamondAction(action, subscript) => {
             walk(&angle_action_step(action, subscript), cont, env, ctx, run)
@@ -835,6 +838,7 @@ fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> b
                 runs = items.iter().any(|item| performs_side_effect(item, defs));
                 current = tail;
             }
+            Cont::AfterReplacement(_, tail) => current = tail,
         }
     }
     runs
@@ -921,6 +925,9 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
                 discharge(head, &Cont::Slice(rest, *mark, tail), *mark, env, ctx, run)
             }
         },
+        Cont::AfterReplacement(name, tail) => {
+            after_replacement(name, || advance(tail, env, ctx, run))
+        }
         Cont::Nil => emit(env, ctx, run),
     }
 }
@@ -1156,6 +1163,7 @@ fn cont_assigns_var(
                 }
                 current = tail;
             }
+            Cont::AfterReplacement(_, tail) => current = tail,
         }
     }
 }

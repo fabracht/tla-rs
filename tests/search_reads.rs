@@ -40,8 +40,13 @@ OwnInInstance == IF Level < 3 THEN 1 ELSE Instanced!Limit
 OwnInGiven == IF Level < 3 THEN 1 ELSE Given(c)!Limit
 OwnInLet == LET I == INSTANCE Low WITH limit <- c IN IF Level < 3 THEN 1 ELSE I!Limit
 OwnCondition == Early \\/ c
+Positive == Level >= 0
+Recorded == TLCSet(1, 2) \\/ FALSE
 Init == x = 0
+Often == \\A i, j \\in 1..40 : c
+OftenInit == Often /\\ Init
 Up == x < 5 /\\ x' = x + 1
+OftenUp == Often /\\ Up
 ToLevel == x < 5 /\\ x' \\in {c, c + 1}
 Store == x < 5 /\\ TLCSet(1, x) /\\ x' = c + 1
 SetAgain == x < 2 /\\ TLCSet(1, 0) /\\ c /\\ x' = x + 1
@@ -618,6 +623,21 @@ fn a_replacement_that_does_not_evaluate_the_constant_itself_is_no_error() {
         let cfg = format!("CONSTANTS c <- {replaced}\nF <- Plain\nINIT Init\n{behavior}");
         let name = format!("no_need_{name}");
         assert_operators(&name, &cfg, exit_code, counts);
+    }
+}
+
+/// 1,600 uses of the constant that follow one another in a conjunction are not nested. TLC
+/// ends the search with these steps with a StackOverflowError.
+#[test]
+fn a_constant_can_be_used_many_times_in_a_conjunction() {
+    for (name, replaced, behavior) in [
+        ("often_init", "Positive", "INIT OftenInit\nNEXT Up"),
+        ("often_step", "Recorded", "INIT Init\nNEXT OftenUp"),
+    ] {
+        let cfg =
+            format!("CONSTANT c <- {replaced}\nCONSTANT d = 0\n{behavior}\nCHECK_DEADLOCK FALSE\n");
+        let modules = [("Levels", LEVELS), ("Low", LOW)];
+        assert_outcome(name, &modules, &cfg, HOLDS, Some((6, 6)));
     }
 }
 
