@@ -7,7 +7,7 @@ mod primary;
 mod spec;
 mod subexpression;
 
-pub(crate) use self::constant_level::can_branch;
+pub(crate) use self::constant_level::{can_branch, chooses_at_random};
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 pub(crate) use self::spec::sany_argument_count;

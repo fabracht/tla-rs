@@ -798,6 +798,15 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
     alias.contains('@') && !is_old_value_name(alias)
 }
 
+/// The operator that the definition `name` is of, as its module writes it: `Pick` for `Pick` and
+/// for `G!Pick#2`, by which the module `G` reaches its own.
+pub(crate) fn written_operator(name: &str) -> &str {
+    let operator = name.rsplit_once('!').map_or(name, |(_, operator)| operator);
+    operator
+        .split_once('#')
+        .map_or(operator, |(operator, _)| operator)
+}
+
 const USED_SUFFIX: &str = "$used";
 
 /// The alias by which the definitions of a module reach its named instance
@@ -1215,7 +1224,8 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
-    /// Whether a module of the specification is known to have a side effect.
+    /// Whether a module of the specification is known to have a side effect or to make a random
+    /// choice.
     pub(crate) fn has_side_effect(&self) -> bool {
         self.infix_symbols.contains(SIDE_EFFECT_KEY)
     }

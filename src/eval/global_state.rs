@@ -831,6 +831,16 @@ pub fn resolved_instance_definitions(alias: &str) -> Option<super::Definitions> 
     RESOLVED_INSTANCES.with(|inst| inst.borrow().get(alias).cloned())
 }
 
+/// The instances of the run without parameters, by alias.
+pub(crate) fn resolved_instances() -> ResolvedInstances {
+    RESOLVED_INSTANCES.with_borrow(Clone::clone)
+}
+
+/// Makes `definitions` those of the instance `alias` of the run.
+pub(crate) fn replace_resolved_instance(alias: &Arc<str>, definitions: super::Definitions) {
+    RESOLVED_INSTANCES.with_borrow_mut(|instances| instances.insert(alias.clone(), definitions));
+}
+
 /// The declared variables of a non-parameterized `INSTANCE` alias's abstract
 /// module, or `None` if the alias was not resolved.
 pub fn resolved_instance_vars(alias: &str) -> Option<Vec<Arc<str>>> {

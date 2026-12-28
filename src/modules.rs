@@ -2754,11 +2754,14 @@ fn imported_constants(
     );
     let constants: Vec<_> = users
         .into_iter()
-        .filter(|(_, body, _)| !crate::eval::references_state(body, &all_vars, &all))
+        .filter(|(_, body, _)| {
+            !crate::eval::references_state(body, &all_vars, &all)
+                || crate::eval::is_random_constant(body, &all_vars, &all)
+        })
         .collect();
-    let is_named = constants
-        .iter()
-        .any(|(is_plain, body, _)| *is_plain && parser::can_branch(body, &is_imported));
+    let is_named = constants.iter().any(|(is_plain, body, _)| {
+        *is_plain && (parser::can_branch(body, &is_imported) || parser::chooses_at_random(body))
+    });
     match is_named {
         true => constants
             .into_iter()

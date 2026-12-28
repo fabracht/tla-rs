@@ -185,6 +185,44 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
     })
 }
 
+/// Whether the value of `expr` depends on a `RandomElement` and on nothing that changes in a
+/// run: a variable of `vars`, an action, a register or the time.
+pub(crate) fn is_random_constant(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let changes = |part: &Expr| {
+        is_search_data(part)
+            || matches!(part, Expr::Var(name) if vars.contains(name))
+            || matches!(
+                part,
+                Expr::JavaTime
+                    | Expr::SystemTime
+                    | Expr::Prime(_)
+                    | Expr::Unchanged(_)
+                    | Expr::EnabledOp(_)
+                    | Expr::InstanceEnabled(..)
+                    | Expr::BoxAction(..)
+                    | Expr::DiamondAction(..)
+                    | Expr::ActionCompose(..)
+                    | Expr::Always(_)
+                    | Expr::Eventually(_)
+                    | Expr::LeadsTo(..)
+                    | Expr::WeakFairness(..)
+                    | Expr::StrongFairness(..)
+            )
+    };
+    let is_choice = |part: &Expr| matches!(part, Expr::RandomElement(_));
+    reaches(expr, defs, &[], &is_choice) && !reaches(expr, defs, &[], &changes)
+}
+
+/// Whether the value of `expr` depends on one of the definitions `names`.
+pub(crate) fn uses_definition_of(expr: &Expr, defs: &Definitions, names: &[Arc<str>]) -> bool {
+    reaches(
+        expr,
+        defs,
+        &[],
+        &|part| matches!(part, Expr::Var(name) if names.contains(name)),
+    )
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,

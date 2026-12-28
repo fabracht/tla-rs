@@ -1,13 +1,14 @@
 //! The definitions without arguments that the parser leaves as names. TLC evaluates one whose
 //! value no state changes once, before the search, and walks an equal formula written in an
 //! action at each step. Where a step can run a side effect, the use of the definition has to be
-//! told from the formula.
+//! told from the formula. One that makes a random choice has one value for the whole run, which
+//! the search is given before it starts.
 
 use std::sync::Arc;
 
 use super::lexing::Parser;
 use crate::ast::{Expr, TlcExtOperator};
-use crate::eval::{binder_names, for_each_part};
+use crate::eval::{binder_names, for_each_part, visit_subexpressions};
 
 impl Parser {
     /// In a specification with a side effect, records what is known of the definition `name`,
@@ -33,7 +34,10 @@ impl Parser {
             return;
         }
         self.constant_definitions.insert(name.clone());
-        if params.is_none() && can_branch(body, &|name| self.is_declared_constant(name)) {
+        if params.is_none()
+            && (can_branch(body, &|name| self.is_declared_constant(name))
+                || chooses_at_random(body))
+        {
             self.named_definitions.insert(name.clone());
         }
     }
@@ -66,7 +70,6 @@ impl Parser {
             | Expr::Unparsed(_)
             | Expr::TLCGet(_)
             | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
-            | Expr::RandomElement(_)
             | Expr::JavaTime
             | Expr::SystemTime => false,
             _ => true,
@@ -81,6 +84,11 @@ impl Parser {
     fn is_declared_constant(&self, name: &Arc<str>) -> bool {
         self.constants.contains(name) || self.imported_constants.contains(name)
     }
+}
+
+/// Whether a part of `expr` is a `RandomElement`.
+pub(crate) fn chooses_at_random(expr: &Expr) -> bool {
+    visit_subexpressions(expr, &|part| matches!(part, Expr::RandomElement(_)))
 }
 
 /// Whether a walk of `expr` as an action can take more than one branch: it reaches a `\/`, a
