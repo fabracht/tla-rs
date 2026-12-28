@@ -119,9 +119,12 @@ pub(crate) fn level_inside(name: &str) -> usize {
         .map_or(0, |level| level + 1)
 }
 
-/// `name` as it was before [`Binders::Distinct`].
+/// `name` as it was before [`Binders::Distinct`]. The infix operator `$$` has no level.
 pub(crate) fn name_without_level(name: &str) -> &str {
-    name.split_once(LEVEL).map_or(name, |(name, _)| name)
+    match name.rsplit_once(LEVEL) {
+        Some((name, level)) if !level.is_empty() => name,
+        _ => name,
+    }
 }
 
 /// `name`, one [`name_without_level`] gives, with the number `level`.
@@ -146,7 +149,7 @@ pub(crate) fn is_named_as_variable(name: &str) -> bool {
 
 /// What tells the name of a binder that a `LET` instance can read from every other name of the
 /// run, before the module and a number.
-const OWNED: &str = "$_";
+pub(crate) const OWNED: &str = "$_";
 
 /// The name of the binder `name` of the module `module` that no other has: the `number`th.
 pub(crate) fn owned_name(name: &str, module: &str, number: usize) -> Arc<str> {
@@ -171,6 +174,7 @@ const SECOND_ELEMENT: &str = "$element2";
 /// meaning.
 pub(crate) fn is_exchangeable(name: &str) -> bool {
     is_identifier(name) && !name.ends_with('$')
+        || crate::ast::infix_symbol(name).is_some()
         || name.starts_with(ELEMENT)
         || crate::ast::is_old_value_name(name)
 }
@@ -1410,11 +1414,9 @@ impl InstanceAbstraction {
     /// when the module has no variable. Fairness is expanded unless each
     /// variable keeps its name or is mapped to a distinct variable of
     /// `scope_vars`. `definitions` gives, for each name the module's
-    /// definitions refer to a definition by, as an identifier or as an infix
-    /// operator, the key of that definition and its body when it takes no
-    /// parameter; an identifier the module declares as a variable or constant
-    /// names that, and only the infix operator of that name is the
-    /// definition. A definition whose body is a variable or a tuple of them,
+    /// definitions refer to a definition by, the key of that definition and its
+    /// body when it takes no parameter; a name the module declares as a variable
+    /// or constant names that. A definition whose body is a variable or a tuple of them,
     /// as `vars == <<x, y>>`, is replaced by that body over the fresh
     /// variables, so `UNCHANGED vars` and the subscript `_vars` name variables.
     /// The fresh variable names start with `prefix`
@@ -1454,12 +1456,6 @@ impl InstanceAbstraction {
             }
             renames.push((name.clone(), Expr::Var(Self::abstract_key(key))));
         }
-        renames.extend(definitions.iter().map(|(name, key, _)| {
-            (
-                crate::ast::infix_key(name),
-                Expr::Var(Self::abstract_key(key)),
-            )
-        }));
         renames.extend(instances);
         for _ in 0..=tuples.len() {
             let replaced: Vec<(usize, Expr)> = tuples
@@ -1916,7 +1912,7 @@ impl PrimeDistribution<'_> {
                 let (d, b) = binder(self, n, d, b, bound);
                 SetMap(n.clone(), d, b)
             }
-            CustomOp(n, l, r) if n.starts_with('\\') && bound.contains(n) => {
+            CustomOp(n, l, r) if bound.contains(n) => {
                 CustomOp(n.clone(), un(l, bound), un(r, bound))
             }
             CustomOp(..) => primed_application(expr),
@@ -2414,12 +2410,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::CustomOp(name, l, r) => {
             let l = substitute_argument(name, 0, l, subs);
             let r = substitute_argument(name, 1, r, subs);
-            let key = if name.starts_with('\\') {
-                name.clone()
-            } else {
-                crate::ast::infix_key(name)
-            };
-            match subs.iter().find(|(param, _)| *param == key).map(|(_, r)| r) {
+            match subs.iter().find(|(param, _)| param == name).map(|(_, r)| r) {
                 Some(Expr::Var(operator)) => {
                     Expr::CustomOp(operator.clone(), Box::new(l), Box::new(r))
                 }

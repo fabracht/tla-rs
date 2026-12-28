@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
-    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, infix_key, infix_symbol,
+    name_shown,
 };
 use crate::lexer::{NestedModuleBound, Token};
 use crate::span::{Span, Spanned};
@@ -52,20 +53,27 @@ struct BehaviorConjuncts {
 }
 
 impl Parser {
+    /// The [`infix_key`] of the operator `tok`, when a module may define it.
     pub(super) fn infix_op_name(tok: &Token) -> Option<Arc<str>> {
-        match tok {
-            Token::CustomOp(n) => Some(n.clone()),
-            Token::BagAdd => Some(Arc::from("oplus")),
-            Token::BagSub => Some(Arc::from("ominus")),
-            Token::Concat => Some(Arc::from("o")),
-            Token::Ampersand => Some(Arc::from("&")),
-            Token::Pipe => Some(Arc::from("|")),
-            Token::Dollar => Some(Arc::from("$")),
-            Token::ColonGt => Some(Arc::from(":>")),
-            Token::AtAt => Some(Arc::from("@@")),
-            Token::Slash => Some(Arc::from("/")),
-            _ => None,
-        }
+        let symbol = match tok {
+            Token::CustomOp(name) => return Some(name.clone()),
+            Token::BagAdd => "oplus",
+            Token::BagSub => "ominus",
+            Token::Concat => "o",
+            Token::Ampersand => "&",
+            Token::Pipe => "|",
+            Token::Dollar => "$",
+            Token::ColonGt => ":>",
+            Token::AtAt => "@@",
+            Token::Slash => "/",
+            _ => return None,
+        };
+        Some(infix_key(symbol))
+    }
+
+    /// Whether `name` is the infix operator `/`.
+    pub(super) fn is_slash(name: &str) -> bool {
+        infix_symbol(name) == Some("/")
     }
 
     /// Parses the nested modules that open before the current token, each as a
@@ -189,9 +197,7 @@ impl Parser {
             assumes: Vec::new(),
             assume_sites: Vec::new(),
             specification_names: Vec::new(),
-            local_infix_ops: BTreeSet::new(),
             local_definitions: BTreeSet::new(),
-            defined_infix_ops: BTreeSet::new(),
             selection_requests: BTreeMap::new(),
             definition_sites: BTreeMap::new(),
             written_names: Default::default(),
@@ -219,9 +225,7 @@ impl Parser {
             .filter_map(|instance| instance.alias.clone());
         let mut captured = std::mem::take(&mut self.enclosing.declared);
         for name in inherited.into_iter().chain(instances) {
-            if self.constants.contains(&name) || self.variables.contains(&name) {
-                captured.insert(crate::ast::infix_key(&name));
-            } else {
+            if !self.constants.contains(&name) && !self.variables.contains(&name) {
                 self.constants.push(name.clone());
                 captured.insert(name);
             }
@@ -263,7 +267,7 @@ impl Parser {
                         .iter()
                         .any(|module| matches!(module.as_ref(), "Reals" | "RealTime"))
                     {
-                        self.user_infix_ops.insert("/".into());
+                        self.user_infix_ops.insert(infix_key("/"));
                     }
                     let modules: Vec<Arc<str>> = modules
                         .into_iter()
@@ -365,10 +369,8 @@ impl Parser {
                             ..inst
                         });
                     } else if let Token::Ident(name) = self.peek().clone() {
-                        match Self::infix_op_name(self.peek_n(1)) {
-                            Some(symbol) => self.local_infix_ops.insert(symbol),
-                            None => self.local_definitions.insert(name),
-                        };
+                        let infix = Self::infix_op_name(self.peek_n(1));
+                        self.local_definitions.insert(infix.unwrap_or(name));
                         self.skip_to_next_definition();
                     }
                 }
@@ -421,27 +423,28 @@ impl Parser {
                         }
                     };
                     let definition = self.owning_scopes(definition, declared);
-                    if self.theorem_names.remove(&name) {
-                        self.definitions.remove(&name);
-                    }
                     let defined = match &definition {
                         Definition::Infix { symbol, .. } => symbol,
                         _ => &name,
                     };
+                    if self.theorem_names.remove(defined) {
+                        self.definitions.remove(defined);
+                    }
                     if self.enclosing.definitions.contains(defined)
                         && !self.enclosing.theorem_names.contains(defined)
                     {
                         return Err(ParseError::new(format!(
-                            "multiple definitions of `{defined}`: a module around this one defines it"
+                            "multiple definitions of `{}`: a module around this one defines it",
+                            name_shown(defined)
                         ))
                         .with_span(name_span));
                     }
+                    if let Definition::Infix { symbol, .. } = &definition {
+                        self.check_defined_once(symbol, name_span)?;
+                    }
                     self.definition_sites
                         .insert(defined.clone(), self.source.line_char_col(name_span.start));
-                    if matches!(&definition, Definition::Infix { symbol, .. } if symbol.as_ref() == "/")
-                    {
-                        self.slash_defined = true;
-                    }
+                    self.slash_defined |= Self::is_slash(defined);
                     match definition {
                         Definition::Infix {
                             symbol,
@@ -449,7 +452,6 @@ impl Parser {
                             body,
                         } => {
                             self.user_infix_ops.insert(symbol.clone());
-                            self.defined_infix_ops.insert(symbol.clone());
                             self.fn_definitions.insert(symbol, (params, body));
                         }
                         Definition::Instance(inst) => self.instances.push(InstanceDecl {
@@ -601,19 +603,8 @@ impl Parser {
             constant_operators: self.constant_operators.clone(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
-            infix_symbols: self
-                .user_infix_ops
-                .iter()
-                .cloned()
-                .chain(
-                    self.infix_constants
-                        .iter()
-                        .map(|name| crate::ast::infix_key(name)),
-                )
-                .collect(),
-            local_infix_symbols: self.local_infix_ops.clone(),
+            infix_symbols: self.user_infix_ops.clone(),
             local_definitions: self.local_definitions.clone(),
-            defined_infix_symbols: self.defined_infix_ops.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),
             specification_names: self
@@ -668,6 +659,21 @@ impl Parser {
         }
     }
 
+    /// The error of a second definition of the infix operator `name`, or of one of a
+    /// constant, by the symbol it was first written with or by a synonym of it.
+    fn check_defined_once(&self, name: &Arc<str>, span: Span) -> Result<()> {
+        let first = match self.definition_sites.get(name) {
+            Some((line, column)) => format!("defined at line {line}, column {column}"),
+            None if self.constants.contains(name) => "declared as a constant".to_string(),
+            None => return Ok(()),
+        };
+        let shown = name_shown(name);
+        Err(
+            ParseError::new(format!("multiple definitions of `{shown}`: it is {first}"))
+                .with_span(span),
+        )
+    }
+
     fn parse_infix_definition(
         &mut self,
         lhs: Arc<str>,
@@ -678,9 +684,16 @@ impl Parser {
         let rhs = self.expect_ident()?;
         self.expect(Token::EqEq)?;
         let declared = self.instances.len();
+        let start = self.pos;
         let body = self.parse_definition_body(column)?;
         let params = vec![lhs, rhs];
         self.bind_around(declared..self.instances.len(), &params);
+        let written = DefinitionBody {
+            params: params.clone(),
+            start,
+            end: self.pos,
+        };
+        self.definition_bodies.insert(symbol.clone(), written);
         Ok(Definition::Infix {
             symbol,
             params,
@@ -815,8 +828,8 @@ impl Parser {
         let infix_params = params
             .iter()
             .flatten()
-            .filter_map(|param| param.strip_prefix('\\'))
-            .map(Arc::from)
+            .filter(|param| infix_symbol(param).is_some())
+            .cloned()
             .collect();
         let enclosing = std::mem::replace(&mut self.infix_params, infix_params);
         let start = self.pos;
@@ -1120,7 +1133,7 @@ impl Parser {
                             Token::Forall | Token::Exists | Token::Choose | Token::Lambda => {
                                 *open_binders += 1
                             }
-                            Token::CustomOp(name) if matches!(name.as_ref(), "AA" | "EE") => {
+                            Token::CustomOp(name) if matches!(name.as_ref(), "\\AA" | "\\EE") => {
                                 *open_binders += 1
                             }
                             Token::Colon => *open_binders = open_binders.saturating_sub(1),
@@ -1166,7 +1179,7 @@ impl Parser {
             match self.infix_param() {
                 Some(symbol) => {
                     self.pos += 3;
-                    params.push(crate::ast::infix_key(&symbol));
+                    params.push(symbol);
                 }
                 None => params.push(self.parse_param()?),
             }
@@ -1247,7 +1260,7 @@ impl Parser {
         self.pos = name_pos + 1;
         let definition = match infix {
             Some((symbol, rhs)) => {
-                let shown: Arc<str> = crate::ast::infix_display(&symbol).into();
+                let shown: Arc<str> = name_shown(&symbol).into();
                 let label = format!("infix operator '{shown}'");
                 let body = self.unparsed(&shown, &label, name_span, error);
                 let params = vec![name.clone(), rhs];
@@ -1281,7 +1294,7 @@ impl Parser {
         while !matches!(self.peek(), Token::RParen | Token::EqEq | Token::Eof) {
             if let Some(symbol) = self.infix_param() {
                 self.pos += 3;
-                params.push(crate::ast::infix_key(&symbol));
+                params.push(symbol);
                 continue;
             }
             match self.advance() {
@@ -1355,8 +1368,8 @@ impl Parser {
             let name = match self.infix_param().filter(|_| !variables) {
                 Some(symbol) => {
                     self.pos += 3;
-                    self.infix_constants.insert(symbol.clone());
-                    crate::ast::infix_key(&symbol)
+                    self.user_infix_ops.insert(symbol.clone());
+                    symbol
                 }
                 None => {
                     let (name, arity) = self.parse_declared_param()?;
@@ -1385,7 +1398,10 @@ impl Parser {
             }
             if same_kind || names.contains(&name) {
                 self.warnings.push(crate::span::Spanned::new(
-                    format!("multiple declarations of `{name}`; it is declared once"),
+                    format!(
+                        "multiple declarations of `{}`; it is declared once",
+                        name_shown(&name)
+                    ),
                     span,
                 ));
             } else {

@@ -872,14 +872,29 @@ pub fn definition_display(key: &str) -> Cow<'_, str> {
         Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
         _ => key,
     };
-    without_local_mark(name)
+    match without_local_mark(name) {
+        Cow::Borrowed(name) => Cow::Borrowed(name_shown(name)),
+        Cow::Owned(name) => Cow::Owned(name_shown(&name).to_string()),
+    }
 }
 
-/// The name under which a substitution renames the infix operator `\name`,
-/// apart from the identifier `name`, which may be a variable, constant or
-/// parameter of the same module.
-pub fn infix_key(name: &str) -> Arc<str> {
-    format!("\\{name}").into()
+/// [`definition_display`] for the operator `name` where it is applied, without what tells it
+/// from others of that name.
+pub(crate) fn operator_display(name: &str) -> Cow<'_, str> {
+    let name = crate::substitution::name_without_forward(name);
+    definition_display(crate::substitution::name_without_level(name))
+}
+
+/// The name of the infix operator `symbol`, which is `o` for `\o` and `++` for `++`: a
+/// definition, constant, parameter or `LET` operator written with the symbol has this name
+/// everywhere. No identifier starts with a backslash, so `o` is another name.
+pub fn infix_key(symbol: &str) -> Arc<str> {
+    format!("\\{symbol}").into()
+}
+
+/// The symbol of the infix operator `name`, or `None` when `name` is an identifier.
+pub(crate) fn infix_symbol(name: &str) -> Option<&str> {
+    name.strip_prefix('\\')
 }
 
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
@@ -907,18 +922,12 @@ pub(crate) fn checked_item(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-pub fn infix_display(name: &str) -> String {
-    if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        format!("\\{name}")
-    } else {
-        name.to_string()
+/// `name`, an identifier or an [`infix_key`], as it is written in a module: `\o` and `++`.
+pub(crate) fn name_shown(name: &str) -> &str {
+    match infix_symbol(name) {
+        Some(symbol) if !symbol.starts_with(|c: char| c.is_ascii_alphabetic()) => symbol,
+        _ => name,
     }
-}
-
-/// `name`, an identifier or an [`infix_key`], as it is written in a module.
-pub(crate) fn definition_name_shown(name: &str) -> String {
-    name.strip_prefix('\\')
-        .map_or_else(|| name.to_string(), infix_display)
 }
 
 /// A liveness obligation named after the definition it came from: a cfg `PROPERTY`,
@@ -983,8 +992,7 @@ pub struct NestedScope {
     pub instances: Vec<InstanceDecl>,
     /// The names among the module's `vars` and `constants` that it does not
     /// declare but sees of the modules around it. A module that imports it gets
-    /// none of them from it. An infix operator it sees whose name it declares for
-    /// itself, `\oplus` beside a constant `oplus`, is here by its [`infix_key`].
+    /// none of them from it.
     pub captured: BTreeSet<Arc<str>>,
 }
 
@@ -1036,21 +1044,13 @@ pub struct Spec {
     /// Names defined by a named `ASSUME` or `THEOREM` (`THEOREM T == e`). They can
     /// be used in expressions, but, as in TLC, a cfg directive cannot name them.
     pub theorem_names: BTreeSet<Arc<str>>,
-    /// The built-in infix symbols (`:>`, `@@`, `\oplus`, ...) the module was parsed
-    /// as defining itself, so that their uses apply its definition, and those it was
-    /// parsed as declaring constants, by their [`infix_key`]. A nested module has the
-    /// infix operators that the modules around it import too.
+    /// The infix operators, by their [`infix_key`], that the module was parsed as
+    /// defining, declaring or importing, so that a use of a built-in symbol among them
+    /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
+    /// modules around it import too.
     pub infix_symbols: BTreeSet<Arc<str>>,
-    /// The infix symbols the module defines `LOCAL`: the modules extending it do
-    /// not see those definitions.
-    pub local_infix_symbols: BTreeSet<Arc<str>>,
-    /// The other names the module defines `LOCAL`, which the modules importing it
-    /// do not see either.
+    /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
-    /// The infix operators the module's own definitions are written as
-    /// (`a \o b == ...`), without the symbols it was parsed as inheriting: an
-    /// identifier of the same name (`o == 7`) does not define the operator.
-    pub defined_infix_symbols: BTreeSet<Arc<str>>,
     /// For each zero-parameter definition, the number of arguments SANY gives the
     /// operator applied at the top of its body as written, before the parser
     /// inlines the definitions it uses (`Sym == Perms` applies `Perms` to none).
@@ -1204,9 +1204,7 @@ impl Spec {
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
     /// (`Op!1`) of such a definition: the modules importing it do not see it.
     pub(crate) fn defines_local(&self, name: &str) -> bool {
-        let is_local = |name: &str| {
-            self.local_definitions.contains(name) || self.local_infix_symbols.contains(name)
-        };
+        let is_local = |name: &str| self.local_definitions.contains(name);
         is_local(name)
             || name
                 .split_once('!')
@@ -2009,7 +2007,7 @@ impl Normalizer<'_> {
             return None;
         }
         let operator = || match name.split_once('!') {
-            Some((alias, op)) => format!("{}!{op}", instance_display(alias)),
+            Some((alias, op)) => format!("{}!{}", instance_display(alias), name_shown(op)),
             None => written_name(name).to_string(),
         };
         if self.mode == Classification::Syntactic && depth >= MAX_RECURSION_DEPTH {
@@ -2278,9 +2276,8 @@ impl Normalizer<'_> {
             .filter_map(|key| {
                 let name = key.strip_prefix(&*prefix)?;
                 let call = Expr::QualifiedCall(instance.clone(), name.into(), Vec::new());
-                Some([(key.clone(), call.clone()), (infix_key(key), call)])
+                Some((key.clone(), call))
             })
-            .flatten()
             .collect();
         let arguments = self.arguments(params, args, scope);
         if passes_its_own_name(body, &arguments) {
@@ -2509,10 +2506,16 @@ impl Normalizer<'_> {
 /// The name a binder or an operator a `LET` declares has in the module, before a
 /// substitution gave it another.
 pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
-    match is_local_key(name) {
-        true => without_local_mark(name),
-        false => Cow::Borrowed(name.split_once('$').map_or(name, |(written, _)| written)),
+    if is_local_key(name) {
+        return without_local_mark(name);
     }
+    let name = crate::substitution::name_without_level(name);
+    let mark = match infix_symbol(name) {
+        Some(symbol) if symbol.starts_with('$') => crate::substitution::OWNED,
+        _ => "$",
+    };
+    let written = name.split_once(mark).map_or(name, |(written, _)| written);
+    Cow::Borrowed(name_shown(written))
 }
 
 /// How many nodes `expr` has, counting no further than `limit`.

@@ -905,10 +905,10 @@ fn walk_named(
     if run.action.is_some() {
         return walk(body, cont, env, ctx, run);
     }
-    run.action = Some(match label.contains('$') {
-        true => crate::ast::written_name(&label).into(),
-        false => label,
-    });
+    let written = crate::ast::written_name(&label);
+    let differs = *written != *label;
+    let written: Option<Arc<str>> = differs.then(|| written.into());
+    run.action = Some(written.unwrap_or(label));
     let result = walk(body, cont, env, ctx, run);
     run.action = None;
     result

@@ -872,15 +872,15 @@ fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
         ("record_prefix", "qualified call requires instance name"),
         (
             "local_instance_symbol",
-            "operator o not found in instance I",
+            "operator \\o not found in instance I",
         ),
         (
             "local_infix_definition",
-            "operator prec not found in instance I",
+            "operator \\prec not found in instance I",
         ),
         (
             "local_symbol_parameterized",
-            "operator o not found in instance I",
+            "operator \\o not found in instance I",
         ),
         (
             "standard_module_not_imported",
