@@ -9,7 +9,7 @@ use super::error::{EvalError, Result};
 use super::global_state::note_enumeration_refused;
 use super::infinite_sets::{
     Listing, apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
-    is_subset, listed, not_a_member_or_undecided, sets_equal, updated,
+    is_subset, listed, not_a_member_or_undecided, sets_equal,
 };
 use crate::ast::{AsFunction, Env, Expr, Value};
 use crate::checker::format_value;
@@ -1241,78 +1241,6 @@ fn tuple_index(len: usize, idx: i64) -> Result<usize> {
 
 fn tuple_element(t: &[Value], idx: i64) -> Result<&Value> {
     Ok(&t[tuple_index(t.len(), idx)?])
-}
-
-pub(crate) fn update_nested_value(base: &Value, keys: &[Value], val: Value) -> Result<Value> {
-    if keys.is_empty() {
-        return Ok(val);
-    }
-    match base {
-        Value::Fn(f) => {
-            let mut m = (**f).clone();
-            let inner = if keys.len() == 1 {
-                val
-            } else {
-                let prev = m.get(&keys[0]).ok_or_else(|| {
-                    EvalError::domain_error(format!(
-                        "key {} not in function domain",
-                        format_value(&keys[0])
-                    ))
-                })?;
-                update_nested_value(prev, &keys[1..], val)?
-            };
-            m.insert(keys[0].clone(), inner);
-            Ok(Value::func(m))
-        }
-        Value::Record(rec) => {
-            let Value::Str(field) = &keys[0] else {
-                return Err(EvalError::domain_error(format!(
-                    "expected string key for record field, got {}",
-                    format_value(&keys[0])
-                )));
-            };
-            let mut m = (**rec).clone();
-            let inner = if keys.len() == 1 {
-                val
-            } else {
-                let prev = m.get(field).ok_or_else(|| {
-                    EvalError::domain_error(format!("field '{}' not found in record", field))
-                })?;
-                update_nested_value(prev, &keys[1..], val)?
-            };
-            m.insert(field.clone(), inner);
-            Ok(Value::record(m))
-        }
-        Value::Tuple(t) => {
-            let Value::Int(idx) = &keys[0] else {
-                return Err(EvalError::domain_error(format!(
-                    "expected integer index for sequence, got {}",
-                    format_value(&keys[0])
-                )));
-            };
-            let mut v = (**t).clone();
-            let pos = tuple_index(v.len(), *idx)?;
-            v[pos] = if keys.len() == 1 {
-                val
-            } else {
-                update_nested_value(&v[pos], &keys[1..], val)?
-            };
-            Ok(Value::tuple(v))
-        }
-        Value::LazyFn(function) => {
-            let value = match keys.len() {
-                1 => val,
-                _ => update_nested_value(&apply(function, keys[0].clone())?, &keys[1..], val)?,
-            };
-            Ok(updated(function, keys[0].clone(), value))
-        }
-        _ => Err(EvalError::TypeMismatch {
-            expected: "Fn, Record or Tuple",
-            got: base.clone(),
-            context: Some("nested EXCEPT update"),
-            span: None,
-        }),
-    }
 }
 
 #[cfg(test)]

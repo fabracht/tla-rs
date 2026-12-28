@@ -25,6 +25,63 @@ trait CandidateTarget {
     /// The first error raised where TLC may reach it, kept until the guards
     /// above it decide whether TLC does (see [`collect_behind_guards`]).
     fn pending_error(&mut self) -> &mut Option<EvalError>;
+    fn given(&mut self) -> &mut Given;
+}
+
+/// What the conjunctions around an expression give a value, `x' = e` or `x' \in S`: a subset
+/// relation of such a variable is only a condition, and its subsets are not listed.
+#[derive(Default)]
+struct Given {
+    variables: Vec<usize>,
+    /// The address of the side of a conjunction entered last. What its conjuncts give is
+    /// among the `variables` when it is a conjunction in turn.
+    side: Option<usize>,
+}
+
+impl Given {
+    fn enter_side(&mut self, side: &Expr) {
+        self.side = Some(std::ptr::from_ref(side).addr());
+    }
+
+    fn is_side(&self, expr: &Expr) -> bool {
+        self.side == Some(std::ptr::from_ref(expr).addr())
+    }
+}
+
+/// Adds the variables that a conjunct of `expr` gives a value: `x' = e` where `e` has one here,
+/// which it has not when it reads the next value of another variable.
+fn add_given<T: CandidateTarget>(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+    target: &T,
+    given: &mut Vec<usize>,
+) {
+    match expr {
+        Expr::And(l, r) => {
+            add_given(l, env, defs, target, given);
+            add_given(r, env, defs, target, given);
+        }
+        Expr::LabeledAction(_, labeled) => add_given(labeled, env, defs, target, given),
+        Expr::Eq(l, r) => {
+            for (assigned, value) in [(l, r), (r, l)] {
+                let variable = target.primed_var(assigned, defs);
+                given.extend(variable.filter(|_| eval(value, env, defs).is_ok()));
+            }
+        }
+        Expr::In(elem, set) => {
+            let variable = target.primed_var(elem, defs);
+            given.extend(variable.filter(|_| eval_elements(set, env, defs).is_ok()));
+        }
+        _ => {}
+    }
+}
+
+/// Whether `expr` has a subset relation, also through the definitions it uses.
+fn has_subset_relation(expr: &Expr, defs: &Definitions) -> bool {
+    super::ast_utils::refers_through_definitions(expr, defs, &|part| {
+        matches!(part, Expr::Subset(..))
+    })
 }
 
 struct AllVarsTarget<'a> {
@@ -32,6 +89,7 @@ struct AllVarsTarget<'a> {
     all_candidates: &'a mut [BTreeSet<Value>],
     not_enumerable: &'a mut [Option<String>],
     pending_error: Option<EvalError>,
+    given: Given,
 }
 
 impl CandidateTarget for AllVarsTarget<'_> {
@@ -57,6 +115,10 @@ impl CandidateTarget for AllVarsTarget<'_> {
 
     fn pending_error(&mut self) -> &mut Option<EvalError> {
         &mut self.pending_error
+    }
+
+    fn given(&mut self) -> &mut Given {
+        &mut self.given
     }
 }
 
@@ -96,88 +158,6 @@ fn extract_indexed_prime<T: CandidateTarget>(
     }
 }
 
-fn try_indexed_prime_candidate<T: CandidateTarget>(
-    prime_side: &Expr,
-    value_side: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-    target: &mut T,
-) {
-    if let Some((idx, path)) = extract_indexed_prime(prime_side, defs, target)
-        && !path.is_empty()
-    {
-        let key_vals: Option<Vec<Value>> = path.iter().map(|p| eval(p, env, defs).ok()).collect();
-        if let Some(keys) = key_vals
-            && let Ok(new_val) = eval(value_side, env, defs)
-            && let Some(current) = env.get(target.var_at(idx))
-            && let Some(updated) = apply_update(current, &keys, new_val)
-        {
-            target.insert(idx, updated);
-        }
-    }
-}
-
-fn apply_update(base: &Value, keys: &[Value], new_val: Value) -> Option<Value> {
-    if keys.is_empty() {
-        return Some(new_val);
-    }
-    match base {
-        Value::Fn(f) => {
-            let key = &keys[0];
-            if keys.len() == 1 {
-                let mut new_f = f.as_ref().clone();
-                new_f.insert(key.clone(), new_val);
-                Some(Value::func(new_f))
-            } else {
-                let inner = f.get(key)?;
-                let updated_inner = apply_update(inner, &keys[1..], new_val)?;
-                let mut new_f = f.as_ref().clone();
-                new_f.insert(key.clone(), updated_inner);
-                Some(Value::func(new_f))
-            }
-        }
-        Value::Record(rec) => {
-            if let Value::Str(field) = &keys[0] {
-                if keys.len() == 1 {
-                    let mut new_rec = rec.as_ref().clone();
-                    new_rec.insert(field.clone(), new_val);
-                    Some(Value::record(new_rec))
-                } else {
-                    let inner = rec.get(field)?;
-                    let updated_inner = apply_update(inner, &keys[1..], new_val)?;
-                    let mut new_rec = rec.as_ref().clone();
-                    new_rec.insert(field.clone(), updated_inner);
-                    Some(Value::record(new_rec))
-                }
-            } else {
-                None
-            }
-        }
-        Value::Tuple(tup) => {
-            if let Value::Int(idx) = &keys[0] {
-                if *idx <= 0 || *idx as usize > tup.len() {
-                    return None;
-                }
-                let idx = *idx as usize;
-                if keys.len() == 1 {
-                    let mut new_tup = tup.as_ref().clone();
-                    new_tup[idx - 1] = new_val;
-                    Some(Value::tuple(new_tup))
-                } else {
-                    let inner = tup.get(idx - 1)?;
-                    let updated_inner = apply_update(inner, &keys[1..], new_val)?;
-                    let mut new_tup = tup.as_ref().clone();
-                    new_tup[idx - 1] = updated_inner;
-                    Some(Value::tuple(new_tup))
-                }
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
 /// The candidates of every primed variable in `next`, none for one it does not
 /// assign. With `strict`, an evaluation error that TLC would raise while
 /// generating the successors of the current state is returned (see [`collect_candidates_impl`]); without it,
@@ -199,6 +179,7 @@ pub(crate) fn infer_all_candidates(
         all_candidates: &mut all_candidates,
         not_enumerable: &mut not_enumerable,
         pending_error: None,
+        given: Given::default(),
     };
     collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new(), strict)?;
     if let Some(error) = target.pending_error.take() {
@@ -294,6 +275,9 @@ impl CandidateSources<'_> {
                 self.visit_assignment(r, l);
             }
             Expr::In(elem, set) => self.visit_assignment(elem, set),
+            Expr::Subset(part, whole) => {
+                self.visit_assignment(part, &Expr::Powerset(whole.clone()));
+            }
             Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
                 self.visit(l);
                 self.visit(r);
@@ -663,8 +647,6 @@ fn collect_candidates_impl<T: CandidateTarget>(
             {
                 target.insert(idx, val);
             }
-            try_indexed_prime_candidate(l, r, env, defs, target);
-            try_indexed_prime_candidate(r, l, env, defs, target);
         }
 
         Expr::In(elem, set) => {
@@ -688,12 +670,38 @@ fn collect_candidates_impl<T: CandidateTarget>(
             }
         }
 
+        Expr::Subset(part, whole)
+            if let Some(idx) = target.primed_var(part, defs)
+                && !target.given().variables.contains(&idx) =>
+        {
+            let member = Expr::In(part.clone(), Box::new(Expr::Powerset(whole.clone())));
+            collect_candidates_impl(&member, env, defs, target, expanding, reached)?;
+        }
+
+        Expr::And(..) if !target.given().is_side(expr) && has_subset_relation(expr, defs) => {
+            let count = target.given().variables.len();
+            let mut variables = Vec::new();
+            add_given(expr, env, defs, target, &mut variables);
+            target.given().variables.extend(variables);
+            target.given().enter_side(expr);
+            let collected = collect_candidates_impl(expr, env, defs, target, expanding, reached);
+            target.given().variables.truncate(count);
+            collected?;
+        }
+
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
             let sides_reached = reached && !matches!(expr, Expr::Equiv(..));
+            let is_conjunction = matches!(expr, Expr::And(..));
             if contains_prime_ref(l, defs) {
+                if is_conjunction {
+                    target.given().enter_side(l);
+                }
                 collect_candidates_impl(l, env, defs, target, expanding, sides_reached)?;
             }
             if contains_prime_ref(r, defs) {
+                if is_conjunction {
+                    target.given().enter_side(r);
+                }
                 let guards: &[(&Expr, bool)] = match expr {
                     Expr::Or(..) => &[],
                     _ => &[(l, true)],

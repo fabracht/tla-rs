@@ -34,7 +34,7 @@ use super::enumerate::Generated;
 use super::error::{EvalError, Result};
 use super::expansions::{Expansion, NamedDisjunct, Part, part_of, with_resolved_instance};
 use super::global_state::{ConstantValue, constant_value, constants_are_named, without_effects};
-use super::helpers::{eval_bool, eval_elements, get_nested, update_nested_value};
+use super::helpers::{eval_bool, eval_elements, get_nested};
 use super::search_reads::{after_replacement, within_replacement};
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
@@ -248,16 +248,12 @@ struct Run<'r> {
     /// How many operators of instances were entered on the way to the expression walked: a
     /// definition of one can use what is bound around the instance.
     instances: usize,
-    /// The `(state key, key path)` pairs already assigned on the current branch.
-    /// A second assignment to the same path is a *constraint* (compare), not an
-    /// overwrite — `f'[1] = 5 /\ f'[1] = 6` is unsatisfiable, and a `\A` that
-    /// sets every index must not be silently overwritten by a later `f'[i] = e`.
-    assigned_paths: Vec<(Arc<str>, Vec<Value>)>,
-    /// State keys bound as a *whole* on this branch (`f' = g`, `f' \in S`, or an
-    /// `UNCHANGED f`). A later indexed reference to such a key is a constraint on
-    /// the value already there, not an overwrite — `f' = g /\ f'[1] = 5` requires
-    /// `g[1] = 5`, it does not rebind index 1 to 5.
-    fully_assigned: Vec<Arc<str>>,
+    /// What the current branch requires of parts of variables that had no next value yet,
+    /// `f'[1] = 5`. It does not give `f` a next value, whose other parts are not known: it is
+    /// a condition on the one that a later conjunct gives.
+    required_parts: Vec<RequiredPart>,
+    /// The state keys that the `UNCHANGED`s on this branch gave a value.
+    unchanged: Vec<Arc<str>>,
     /// With `WalkCtx::partial_successors`, the indices of the variables each
     /// result left unassigned, in the order of `results`.
     unassigned: Vec<Vec<usize>>,
@@ -265,6 +261,26 @@ struct Run<'r> {
     /// walk, as TLC's search for an enabled step does.
     stop_at: Option<&'r StopAt<'r>>,
     stopped: bool,
+}
+
+/// The value that the part at `path` of the variable `key` has to have.
+struct RequiredPart {
+    key: Arc<str>,
+    path: Vec<Value>,
+    value: Value,
+}
+
+impl Run<'_> {
+    /// Whether `value`, which the variable `key` is about to get, has the parts that this
+    /// branch requires.
+    fn has_required_parts(&self, key: &Arc<str>, value: &Value) -> Result<bool> {
+        for part in self.required_parts.iter().filter(|part| part.key == *key) {
+            if !values_equal(&get_nested(value, &part.path)?, &part.value)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// What becomes of a successor that was just produced.
@@ -314,8 +330,8 @@ pub(crate) fn walk_next(
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at,
         stopped: false,
@@ -353,8 +369,8 @@ pub(crate) fn walk_init(
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at,
         stopped: false,
@@ -404,8 +420,8 @@ pub(crate) fn walk_action_enabled(
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at: None,
         stopped: false,
@@ -442,8 +458,8 @@ pub(crate) fn walk_action_successors(
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at: Some(stop_at),
         stopped: false,
@@ -491,7 +507,7 @@ fn walk_replacement(
     run: &mut Run<'_>,
 ) -> Result<()> {
     let written = match definition {
-        Expr::Var(name) if ctx.side_effects.get() && !rest_is_condition(env, ctx, run) => {
+        Expr::Var(name) if ctx.side_effects.get() && !rest_is_condition(env, ctx) => {
             ctx.defs.get(name)
         }
         _ => None,
@@ -547,7 +563,7 @@ fn walk_inner(
         };
     }
     if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
-        && every_variable_assigned(env, ctx, run)
+        && every_variable_assigned(env, ctx)
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
                 && !branch_runs_side_effect(node, cont, ctx)))
@@ -700,7 +716,7 @@ fn walk_inner(
             let assigned = assign_unchanged(&items, env, ctx, run);
             let walked = advance(&Cont::Slice(&items[assigned..], mark, cont), env, ctx, run);
             for _ in 0..assigned {
-                if let Some(key) = run.fully_assigned.pop() {
+                if let Some(key) = run.unchanged.pop() {
                     env.remove(&key);
                 }
             }
@@ -805,6 +821,20 @@ fn walk_inner(
         Expr::Eq(l, r) => walk_eq(node, l, r, cont, env, ctx, run),
 
         Expr::In(elem, set) => walk_in(node, elem, set, cont, env, ctx, run),
+
+        Expr::Subset(subset, whole)
+            if let Some((name, keys)) = ctx.assign_target(subset, &run.journal)
+                && keys.is_empty()
+                && env.get(&ctx.key_for(&name)).is_none() =>
+        {
+            let is_member = || Expr::In(subset.clone(), Box::new(Expr::Powerset(whole.clone())));
+            let expand = || Some(Expansion::Body(Rc::new(is_member())));
+            let member = match part.and_then(|part| part.expansion(expand)) {
+                Some(Expansion::Body(member)) => member,
+                _ => Rc::new(is_member()),
+            };
+            walk(&member, cont, env, ctx, run)
+        }
 
         _ => walk_bool(node, cont, env, ctx, run),
     }
@@ -935,25 +965,16 @@ fn walk_unevaluated(
     walked
 }
 
-/// Whether every state variable of the phase is bound as a whole on this
-/// branch, so the rest of the action is a condition TLC evaluates as an ordinary
-/// boolean: a variable assigned only at some indices (`f'[1] = 1`) is not.
-fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
-    ctx.vars.iter().all(|var| {
-        let key = ctx.key_for(var);
-        env.contains_key(&key)
-            && (run.fully_assigned.contains(&key)
-                || !run
-                    .assigned_paths
-                    .iter()
-                    .any(|(path_key, _)| *path_key == key))
-    })
+/// Whether every state variable of the phase has a value on this branch, so the rest of the
+/// action is a condition TLC evaluates as an ordinary boolean.
+fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
+    (ctx.vars.iter()).all(|var| env.contains_key(&ctx.key_for(var)))
 }
 
 /// Whether a definition reached here is evaluated as a condition whatever it does: TLC
 /// generates a state and has assigned every variable. `ENABLED` walks the rest too.
-fn rest_is_condition(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
-    ctx.require_total && !ctx.partial_successors && every_variable_assigned(env, ctx, run)
+fn rest_is_condition(env: &Env, ctx: &WalkCtx<'_>) -> bool {
+    ctx.require_total && !ctx.partial_successors && every_variable_assigned(env, ctx)
 }
 
 /// Whether walking `node` could name the action of the transition it yields,
@@ -1051,7 +1072,7 @@ fn value_of_constant(
     };
     match value {
         ConstantValue::Known(value) => Ok(Some(value)),
-        ConstantValue::SetsRegister if rest_is_condition(env, ctx, run) => {
+        ConstantValue::SetsRegister if rest_is_condition(env, ctx) => {
             eval_bool(body, env, ctx.defs).map(Some)
         }
         ConstantValue::SetsRegister | ConstantValue::Varies => Ok(None),
@@ -1217,6 +1238,9 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
 /// unless `--allow-unassigned-stutter` opts into treating it as an implicit
 /// `UNCHANGED` — only possible in `Next`, where the current value exists.
 fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
+    if let Some(part) = (run.required_parts.iter()).find(|part| env.get(&part.key).is_none()) {
+        return Err(only_part_assigned(part, env, ctx, run));
+    }
     if !ctx.require_total {
         run.results.push(Transition {
             state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
@@ -1262,20 +1286,45 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let names = missing
-        .iter()
-        .map(|&i| ctx.vars[i].to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let action = run
-        .action
-        .as_ref()
-        .map(|a| format!(" in action {a}"))
-        .unwrap_or_default();
     Err(EvalError::domain_error(format!(
-        "variable(s) not assigned{action}: {names} \
-         (pass --allow-unassigned-stutter to treat as UNCHANGED)"
+        "{} (pass --allow-unassigned-stutter to treat as UNCHANGED)",
+        not_assigned(&missing, ctx, run)
     )))
+}
+
+/// Which variables, by their positions `missing`, the action in progress leaves unassigned.
+fn not_assigned(missing: &[usize], ctx: &WalkCtx<'_>, run: &Run<'_>) -> String {
+    let names: Vec<&str> = missing.iter().map(|&i| ctx.vars[i].as_ref()).collect();
+    let names = names.join(", ");
+    let action = (run.action.as_ref())
+        .map(|action| format!(" in action {action}"))
+        .unwrap_or_default();
+    format!("variable(s) not assigned{action}: {names}")
+}
+
+/// Why a step whose next value of a variable is only known in `part` is no step.
+fn only_part_assigned(
+    part: &RequiredPart,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> EvalError {
+    let missing: Vec<usize> = (0..ctx.state_keys.len())
+        .filter(|&i| match ctx.require_total && !ctx.partial_successors {
+            true => env.get(&ctx.state_keys[i]).is_none(),
+            false => ctx.state_keys[i] == part.key,
+        })
+        .collect();
+    let unassigned = not_assigned(&missing, ctx, run);
+    let name = part.key.trim_end_matches('\'');
+    let path: String = (part.path.iter())
+        .map(|key| format!("[{}]", crate::checker::format_value_capped(key)))
+        .collect();
+    EvalError::domain_error(format!(
+        "{unassigned} \
+         ({name}'{path} = ... gives only a part of {name}' its value; \
+         write {name}' = [{name} EXCEPT !{path} = ...] to keep the others)"
+    ))
 }
 
 /// Ask `Run::stop_at` about the successor just recorded, and leave it out if told to.
@@ -1373,8 +1422,11 @@ fn assign_unchanged(
                 Expr::Var(read) if read == name => env.get(name).cloned()?,
                 _ => return None,
             };
+            if run.required_parts.iter().any(|part| part.key == key) {
+                return None;
+            }
             env.insert(key.clone(), value);
-            run.fully_assigned.push(key);
+            run.unchanged.push(key);
             Some(())
         }
         _ => None,
@@ -1428,11 +1480,18 @@ fn walk_in(
             let key = ctx.key_for(&name);
             if env.get(&key).is_none() {
                 let dom = eval_elements(set, env, ctx.defs)?;
-                run.fully_assigned.push(key.clone());
                 let mut result = Ok(());
                 for val in dom {
                     if ctx.satisfied(run) {
                         break;
+                    }
+                    match run.has_required_parts(&key, &val) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            result = Err(error);
+                            break;
+                        }
                     }
                     env.insert(key.clone(), val);
                     result = advance(cont, env, ctx, run);
@@ -1440,11 +1499,10 @@ fn walk_in(
                         break;
                     }
                 }
-                run.fully_assigned.pop();
                 env.remove(&key);
                 return result;
             }
-        } else if !is_assigned(&ctx.key_for(&name), &evaluated(&keys, env, ctx.defs)?, run) {
+        } else if env.get(&ctx.key_for(&name)).is_none() {
             let dom = eval_elements(set, env, ctx.defs)?;
             let mut result = Ok(());
             for val in dom {
@@ -1466,18 +1524,9 @@ fn evaluated(keys: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Vec<Val
     keys.iter().map(|key| eval(key, env, defs)).collect()
 }
 
-/// Whether the part of the variable `key` at the key path `path` has its value on this
-/// branch.
-fn is_assigned(key: &Arc<str>, path: &[Value], run: &Run<'_>) -> bool {
-    run.fully_assigned.contains(key)
-        || run
-            .assigned_paths
-            .iter()
-            .any(|(assigned, at)| assigned == key && at == path)
-}
-
-/// Bind `name'` (possibly at a nested key path) to the value of `rhs`, or, if it
-/// is already bound, treat the equality as a constraint.
+/// Bind `name'` to the value of `rhs`, or, if it is already bound, treat the equality as a
+/// constraint. The value of a part of it, at `keys`, is one in either case: on the value that
+/// it has or on the one that it gets.
 fn assign_or_constrain(
     name: &Arc<str>,
     keys: &[Expr],
@@ -1489,76 +1538,37 @@ fn assign_or_constrain(
 ) -> Result<()> {
     let key = ctx.key_for(name);
     let rhs_val = eval(rhs, env, ctx.defs)?;
+    let path = evaluated(keys, env, ctx.defs)?;
 
-    if keys.is_empty() {
-        match env.get(&key).cloned() {
-            None => {
-                env.insert(key.clone(), rhs_val);
-                run.fully_assigned.push(key.clone());
-                let r = advance(cont, env, ctx, run);
-                run.fully_assigned.pop();
-                env.remove(&key);
-                r
-            }
-            Some(existing) => {
-                let indexed: Vec<Vec<Value>> = run
-                    .assigned_paths
-                    .iter()
-                    .filter(|(k, _)| *k == key)
-                    .map(|(_, p)| p.clone())
-                    .collect();
-                if run.fully_assigned.contains(&key) || indexed.is_empty() {
-                    return if values_equal(&existing, &rhs_val)? {
-                        advance(cont, env, ctx, run)
-                    } else {
-                        Ok(())
-                    };
-                }
-                for path in &indexed {
-                    if !values_equal(&get_nested(&existing, path)?, &get_nested(&rhs_val, path)?)? {
-                        return Ok(());
-                    }
-                }
-                let prev = env.insert(key.clone(), rhs_val);
-                run.fully_assigned.push(key.clone());
-                let r = advance(cont, env, ctx, run);
-                run.fully_assigned.pop();
-                restore(env, &key, prev);
-                r
-            }
-        }
-    } else {
-        let key_vals = evaluated(keys, env, ctx.defs)?;
-        if is_assigned(&key, &key_vals, run) {
-            let current = match env.get(&key) {
-                Some(v) => get_nested(v, &key_vals)?,
-                None => return Ok(()),
-            };
-            return if values_equal(&current, &rhs_val)? {
-                advance(cont, env, ctx, run)
-            } else {
-                Ok(())
-            };
-        }
-
-        let base = match env.get(&key).cloned().or_else(|| env.get(name).cloned()) {
-            Some(v) => v,
-            None => {
-                return Err(EvalError::domain_error(format!(
-                    "cannot assign an element of `{name}` before `{name}` has a value; \
-                     assign the whole variable first"
-                )));
-            }
+    if let Some(existing) = env.get(&key) {
+        return match values_equal(&get_nested(existing, &path)?, &rhs_val)? {
+            true => advance(cont, env, ctx, run),
+            false => Ok(()),
         };
-        let updated = update_nested_value(&base, &key_vals, rhs_val)?;
-        let prev = env.get(&key).cloned();
-        env.insert(key.clone(), updated);
-        run.assigned_paths.push((key.clone(), key_vals));
-        let r = advance(cont, env, ctx, run);
-        run.assigned_paths.pop();
-        restore(env, &key, prev);
-        r
     }
+    if path.is_empty() {
+        if !run.has_required_parts(&key, &rhs_val)? {
+            return Ok(());
+        }
+        env.insert(key.clone(), rhs_val);
+        let walked = advance(cont, env, ctx, run);
+        env.remove(&key);
+        return walked;
+    }
+    if ctx.phase == Phase::Init {
+        return Err(EvalError::domain_error(format!(
+            "cannot assign an element of `{name}` before `{name}` has a value; \
+             assign the whole variable first"
+        )));
+    }
+    run.required_parts.push(RequiredPart {
+        key,
+        path,
+        value: rhs_val,
+    });
+    let walked = advance(cont, env, ctx, run);
+    run.required_parts.pop();
+    walked
 }
 
 /// The definitions an instance operator is evaluated in, its parameters and its body.
