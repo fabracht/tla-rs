@@ -16,7 +16,7 @@ use crate::checker::format_value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-pub(crate) fn apply_fn_value(fval: Value, key: Value) -> Result<Value> {
+pub(crate) fn apply_fn_value(fval: &Value, key: Value) -> Result<Value> {
     match fval {
         Value::Fn(fv) => fv.get(&key).cloned().ok_or_else(|| {
             EvalError::domain_error(format!("key {} not in function domain", format_value(&key)))
@@ -59,10 +59,10 @@ pub(crate) fn apply_fn_value(fval: Value, key: Value) -> Result<Value> {
                 })
             }
         }
-        Value::LazyFn(function) => apply(&function, key),
+        Value::LazyFn(function) => apply(function, key),
         other => Err(EvalError::TypeMismatch {
             expected: "Fn, Tuple or Record",
-            got: other,
+            got: other.clone(),
             context: Some("function application"),
             span: None,
         }),
@@ -102,8 +102,7 @@ pub(crate) fn value_in_function_set(
 ) -> Result<bool> {
     match val.as_function() {
         AsFunction::Listed(entries) => {
-            let val_domain = Arc::new(entries.keys().cloned().collect());
-            if !is_function_domain(&val_domain, domain_expr, env, defs)? {
+            if !is_function_domain(&entries, domain_expr, env, defs)? {
                 return Ok(false);
             }
             let codomain = operand(TestedSet::new(codomain_expr, env, defs))?;
@@ -123,14 +122,31 @@ pub(crate) fn value_in_function_set(
 
 /// Whether the domain `val_domain` of a function value is the set `expr`.
 fn is_function_domain(
-    val_domain: &Arc<BTreeSet<Value>>,
+    entries: &BTreeMap<Value, Value>,
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    match operand(eval(expr, env, defs))? {
-        Value::Set(domain) => set_values_equal(val_domain, &domain),
-        domain => sets_equal(&Value::Set(val_domain.clone()), &domain),
+    let domain = operand(eval(expr, env, defs))?;
+    let is_scalar = |value: &Value| {
+        matches!(
+            value,
+            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)
+        )
+    };
+    if let Value::Set(domain) = &domain
+        && domain.len() == entries.len()
+        && domain
+            .iter()
+            .zip(entries.keys())
+            .all(|(element, point)| is_scalar(element) && element == point)
+    {
+        return Ok(true);
+    }
+    let points = Arc::new(entries.keys().cloned().collect());
+    match domain {
+        Value::Set(domain) => set_values_equal(&points, &domain),
+        domain => sets_equal(&Value::Set(points), &domain),
     }
 }
 
@@ -1006,7 +1022,7 @@ pub(crate) fn every_element(set: &Value) -> Result<BTreeSet<Value>> {
 /// enumerated.
 pub(crate) fn function_map(value: &Value) -> Result<Option<BTreeMap<Value, Value>>> {
     match value.as_function() {
-        AsFunction::Listed(map) => Ok(Some(map)),
+        AsFunction::Listed(map) => Ok(Some(map.into_owned())),
         AsFunction::Unlisted(function) => Err(function_not_enumerable(function)),
         AsFunction::NotAFunction => Ok(None),
     }

@@ -3,6 +3,7 @@
 //! Most variables of a state have the value they have in many others. A search keeps every
 //! state it finds, so equal collections are replaced by one before a state is stored.
 
+use std::cell::RefCell;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use indexmap::IndexMap;
@@ -10,6 +11,7 @@ use indexmap::map::RawEntryApiV1;
 use indexmap::map::raw_entry_v1::RawEntryMut;
 
 use crate::ast::{State, Value};
+use crate::eval::{collection_address, is_known_same};
 
 const MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 const OFFSET: u64 = 0xA076_1D64_78BD_642F;
@@ -40,9 +42,10 @@ impl Hasher for ValueHasher {
             self.add(u64::from_le_bytes(*chunk));
         }
         if !rest.is_empty() {
-            let mut last = [0; 8];
-            last[..rest.len()].copy_from_slice(rest);
-            self.add(u64::from_le_bytes(last));
+            let last = rest
+                .iter()
+                .fold(0, |last, &byte| last << 8 | u64::from(byte));
+            self.add(last);
         }
     }
 
@@ -65,10 +68,45 @@ impl Hasher for ValueHasher {
 
 pub(crate) type HashesValues = BuildHasherDefault<ValueHasher>;
 
-fn hash_of(value: &Value) -> u64 {
-    let mut hasher = ValueHasher::default();
-    value.hash(&mut hasher);
-    hasher.finish()
+/// How many hashes are remembered, a power of two.
+const REMEMBERED_HASHES: usize = 1 << 10;
+
+thread_local! {
+    /// The hashes of the collections hashed last, each with the collection, so that no other
+    /// one takes its address: a successor has most of the values of the state it comes from,
+    /// and is hashed among the successors, when it is stored and for its invariants.
+    static HASHES: RefCell<Vec<Option<(Value, u64)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Drops the collections whose hashes are remembered.
+pub(crate) fn forget_hashes() {
+    HASHES.with_borrow_mut(Vec::clear);
+}
+
+/// The hash of `value`, equal for equal values.
+pub(crate) fn hash_of(value: &Value) -> u64 {
+    let compute = || {
+        let mut hasher = ValueHasher::default();
+        value.hash(&mut hasher);
+        hasher.finish()
+    };
+    let Some(address) = collection_address(value) else {
+        return compute();
+    };
+    HASHES.with_borrow_mut(|hashes| {
+        if hashes.is_empty() {
+            hashes.resize(REMEMBERED_HASHES, None);
+        }
+        let place = (address >> 4 ^ address >> 14) & (REMEMBERED_HASHES - 1);
+        match &hashes[place] {
+            Some((known, hash)) if is_known_same(known, value) => *hash,
+            _ => {
+                let hash = compute();
+                hashes[place] = Some((value.clone(), hash));
+                hash
+            }
+        }
+    })
 }
 
 /// Distinct states in the order they were added.
@@ -146,5 +184,96 @@ fn share(values: &mut IndexMap<Value, (), HashesValues>, value: &mut Value, hash
         RawEntryMut::Vacant(place) => {
             place.insert_hashed_nocheck(hash, value.clone(), ());
         }
+    }
+}
+
+/// Lists of values, each with the hash it is looked up by.
+#[derive(Default)]
+pub(crate) struct SeenValues(IndexMap<Vec<Value>, (), HashesValues>);
+
+impl SeenValues {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether `values`, whose hash is `hash`, are among them. Values held by their parts that
+    /// cannot be compared count as different.
+    pub(crate) fn contains<'a>(
+        &self,
+        hash: u64,
+        values: impl Iterator<Item = &'a Value> + Clone,
+    ) -> bool {
+        let is_equal = |known: &Vec<Value>| {
+            crate::lazy_value::without_noting(|| known.iter().eq(values.clone()))
+        };
+        self.0.raw_entry_v1().from_hash(hash, is_equal).is_some()
+    }
+
+    /// Adds `values`, which are not among them, with the hash `hash`.
+    pub(crate) fn insert(&mut self, hash: u64, values: Vec<Value>) {
+        if let RawEntryMut::Vacant(place) = self.0.raw_entry_mut_v1().from_hash(hash, |_| false) {
+            place.insert_hashed_nocheck(hash, values, ());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SeenValues, StoredStates, hash_of};
+    use crate::ast::{State, Value};
+    use crate::eval::is_known_same;
+
+    fn pair(left: i64, right: i64) -> Value {
+        Value::tuple(vec![Value::Int(left), Value::Int(right)])
+    }
+
+    fn state(values: &[Value]) -> State {
+        State {
+            values: values.to_vec(),
+        }
+    }
+
+    #[test]
+    fn states_are_told_apart_and_keep_their_order() {
+        let mut states = StoredStates::default();
+        let (first, second) = (
+            state(&[pair(1, 2), Value::Int(0)]),
+            state(&[pair(1, 2), Value::Int(1)]),
+        );
+        assert_eq!(states.insert(first.clone()), (0, true));
+        assert_eq!(states.insert(second.clone()), (1, true));
+        assert_eq!(
+            states.insert(state(&[pair(1, 2), Value::Int(0)])),
+            (0, false)
+        );
+        assert!(states.contains(&second));
+        assert!(!states.contains(&state(&[pair(2, 1), Value::Int(0)])));
+        assert_eq!(states.iter().collect::<Vec<_>>(), [&first, &second]);
+    }
+
+    #[test]
+    fn equal_values_of_stored_states_are_one() {
+        let mut states = StoredStates::default();
+        for count in 0..2 {
+            states.insert(state(&[pair(1, 2), Value::Int(count)]));
+        }
+        let values: Vec<&Value> = states.iter().map(|state| &state.values[0]).collect();
+        assert!(is_known_same(values[0], values[1]));
+    }
+
+    #[test]
+    fn a_remembered_hash_is_that_of_the_value() {
+        for number in 0..5000 {
+            let hash = hash_of(&pair(number, number));
+            assert_eq!(hash_of(&pair(number, number)), hash);
+        }
+    }
+
+    #[test]
+    fn seen_values_with_one_hash_are_compared() {
+        let mut seen = SeenValues::default();
+        seen.insert(7, vec![pair(1, 2)]);
+        assert!(seen.contains(7, [pair(1, 2)].iter()));
+        assert!(!seen.contains(7, [pair(2, 1)].iter()));
     }
 }

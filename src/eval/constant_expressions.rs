@@ -13,8 +13,10 @@
 //! `EXCEPT` is read under a name as well. An evaluation that fails is not kept, so it
 //! fails again at each use, nor is one that compared sets held by their parts and could
 //! not decide ([`crate::lazy_value`]).
-//! An expression whose names change value between two evaluations is not looked
-//! up any more: it depends on a bound variable or parameter.
+//! When the names an expression reads change value, it is evaluated for the new ones and keeps
+//! that value instead: one that reads a variable of the state is then evaluated once for each
+//! value of it that follows another. One whose names change more often than its value is used,
+//! as those of an expression that reads a bound variable do, is not looked up any more.
 //!
 //! Expressions are identified by address. Those a run starts with are known:
 //! the run borrows them, or ends when the resolved instances they are in are
@@ -69,11 +71,28 @@ type ReadValues = Vec<Option<Value>>;
 /// An expression that evaluates to the same value while its names have the values
 /// `read`, and that value once it is kept. `users` counts the expressions that share it:
 /// the value and what it was found for are dropped with the last one.
+///
+/// When a name has another value the expression is evaluated for that one and keeps the new
+/// value, as one that reads a variable few actions change does well. `changes` counts those
+/// times and `uses` the times a kept value was taken: one that is used less often than
+/// it changes is given up ([`Constant::is_worth_keeping`]).
 struct Constant {
     reads: Reads,
     read: ReadValues,
     known: Option<Known>,
     users: usize,
+    changes: u64,
+    uses: u64,
+}
+
+/// How many times the names of an expression can have other values before its value has to
+/// be used more often than they do.
+const TRIED_CHANGES: u64 = 32;
+
+impl Constant {
+    fn is_worth_keeping(&self) -> bool {
+        self.changes < TRIED_CHANGES || self.uses > self.changes
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -194,7 +213,7 @@ pub(crate) fn keep_constant_expressions<'a>(
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
             nodes.borrow_mut().insert(address(e));
-            if is_costly(e) {
+            if keeps_its_value(e) {
                 entries.borrow_mut().insert(address(e), Entry::Unvisited);
             }
             false
@@ -236,7 +255,7 @@ pub(super) fn know_expressions<'a>(expressions: impl IntoIterator<Item = &'a Exp
         let entries = RefCell::new(&mut run.entries);
         for expr in expressions {
             visit_subexpressions(expr, &|e| {
-                if is_costly(e) {
+                if keeps_its_value(e) {
                     entries.borrow_mut().insert(address(e), Entry::Unvisited);
                 }
                 false
@@ -272,6 +291,16 @@ pub(super) fn is_costly(expr: &Expr) -> bool {
     )
 }
 
+/// Whether an expression of this kind keeps its value: a costly one, and a set written as a
+/// range or by several elements, which is built again at each use.
+pub(super) fn keeps_its_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::SetRange(..) => true,
+        Expr::SetEnum(elements) => elements.len() > 1,
+        _ => is_costly(expr),
+    }
+}
+
 enum Lookup {
     /// The value the expression evaluates to here.
     Known(Known),
@@ -297,6 +326,12 @@ impl Run {
             return Lookup::Evaluate;
         }
         if !constant.reads.are_unchanged(&constant.read, env) {
+            constant.changes += 1;
+            if constant.is_worth_keeping() {
+                constant.known = None;
+                constant.read = constant.reads.values(env);
+                return Lookup::Keep;
+            }
             constant.users -= 1;
             if constant.users == 0 {
                 constant.known = None;
@@ -305,6 +340,7 @@ impl Run {
             self.entries.insert(address(expr), Entry::Varies);
             return Lookup::Evaluate;
         }
+        constant.uses += u64::from(constant.known.is_some());
         constant.known.clone().map_or(Lookup::Keep, Lookup::Known)
     }
 
@@ -332,6 +368,8 @@ impl Run {
                 reads,
                 known: None,
                 users: 0,
+                changes: 0,
+                uses: 0,
             });
             self.alike.entry(written).or_default().push(index);
         }
@@ -352,8 +390,11 @@ impl Run {
                 self.constants[inner].known = None;
             }
         }
-        self.constants[index].known = Some(known);
-        self.kept.push(index);
+        let constant = &mut self.constants[index];
+        constant.known = Some(known);
+        if constant.changes == 0 {
+            self.kept.push(index);
+        }
     }
 }
 
@@ -579,7 +620,7 @@ pub(crate) fn is_known_same(left: &Value, right: &Value) -> bool {
 }
 
 /// The address of a collection, `None` for a scalar.
-fn collection_address(value: &Value) -> Option<usize> {
+pub(crate) fn collection_address(value: &Value) -> Option<usize> {
     match value {
         Value::Set(set) => Some(Arc::as_ptr(set) as usize),
         Value::Fn(function) => Some(Arc::as_ptr(function) as usize),
@@ -618,7 +659,7 @@ fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
                 return false;
             }
             read.borrow_mut().insert(name.clone());
-            vars.is_none_or(|vars| vars.contains(name))
+            vars.is_none()
         };
         visit_subexpressions(body, &|e| match node_read(e) {
             NodeRead::Nothing => false,
@@ -853,13 +894,13 @@ mod tests {
     }
 
     #[test]
-    fn an_expression_that_reads_the_state_is_evaluated_in_every_state() {
+    fn an_expression_that_reads_the_state_is_evaluated_when_what_it_reads_changes() {
         let defs = Definitions::from([(name("S"), definition(var("x")))]);
         let states = [("x", 1), ("x", 1), ("x", 1), ("x", 2)];
         for read in ["x", "S"] {
             assert_eq!(
                 evaluations(&powerset(var(read)), &defs, &states),
-                ints(&[1, 2, 3, 4]),
+                ints(&[1, 2, 2, 3]),
                 "reads {read}"
             );
         }
@@ -879,6 +920,23 @@ mod tests {
                 "reads {read}"
             );
         }
+    }
+
+    #[test]
+    fn a_value_used_more_often_than_its_names_change_is_kept_on() {
+        let defs = Definitions::new();
+        let states: Vec<(&str, i64)> = (0..200).flat_map(|n| [("x", n); 3]).collect();
+        let found = evaluations(&powerset(var("x")), &defs, &states);
+        assert_eq!(found.last(), Some(&Value::Int(201)));
+    }
+
+    #[test]
+    fn a_value_whose_names_change_at_each_use_is_given_up() {
+        let defs = Definitions::new();
+        let changing: Vec<(&str, i64)> = (0..100).map(|n| ("x", n)).collect();
+        let states = [changing.as_slice(), &[("x", 7); 3]].concat();
+        let found = evaluations(&powerset(var("x")), &defs, &states);
+        assert_eq!(found[100..], ints(&[101, 102, 103]));
     }
 
     /// `[f EXCEPT ![key] = value]`
@@ -1162,9 +1220,10 @@ mod tests {
                 evaluate(expr, 1);
             }
             assert_eq!(held(), (1, 1));
-            evaluate(&left, 2);
-            assert_eq!(held(), (1, 1));
-            evaluate(&right, 2);
+            for n in 2..=2 * TRIED_CHANGES as i64 {
+                evaluate(&left, n);
+                evaluate(&right, -n);
+            }
             assert_eq!(held(), (0, 0));
         });
     }

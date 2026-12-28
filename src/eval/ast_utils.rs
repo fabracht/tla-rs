@@ -949,17 +949,17 @@ pub(crate) fn let_reaches_primed(
     body: &Expr,
     defs: &Definitions,
 ) -> bool {
-    super::global_state::instances_loaded()
-        && super::global_state::with_state_vars_in_scope(|vars| match vars {
+    let reads_state = || {
+        super::global_state::with_state_vars_in_scope(|vars| match vars {
             Some(vars) => references_state(binding, vars, defs),
             None => true,
         })
-        && {
-            let search = || reaches_primed(body, std::slice::from_ref(name), defs);
-            match super::expansions::part_of(body, defs) {
-                Some(part) => part.reaches_primed(name, search),
-                None => search(),
-            }
+    };
+    let search = || reaches_primed(body, std::slice::from_ref(name), defs);
+    super::global_state::instances_loaded()
+        && match super::expansions::part_of(body, defs) {
+            Some(part) => part.reaches_primed(name, search) && reads_state(),
+            None => reads_state() && search(),
         }
 }
 

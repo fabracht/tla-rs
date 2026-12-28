@@ -6,7 +6,7 @@ use super::combinatorics::{
 use super::compare::{
     domains_are_comparable, every_part_contained, lenient_membership, matches_tuple, operands_equal,
 };
-use super::constant_expressions::{constant_value, is_costly};
+use super::constant_expressions::{constant_value, keeps_its_value};
 use super::error::{EvalError, Result};
 use super::except::updated_at;
 use super::expansions::with_resolved_instance;
@@ -709,7 +709,7 @@ fn in_next_state(
 /// every node evaluated.
 #[inline]
 fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if is_costly(expr) {
+    if keeps_its_value(expr) {
         return eval_costly(expr, env, defs);
     }
     eval_node(expr, env, defs)
@@ -1818,9 +1818,17 @@ fn fn_app_value(f: &Expr, arg: &Expr, env: &mut Env, defs: &Definitions) -> Resu
     if let Some(result) = apply_function_definition_at(f, Argument::Expr(arg), env, defs) {
         return result;
     }
+    if let Expr::Var(name) = f
+        && env.contains_key(name)
+    {
+        let av = eval(arg, env, defs)?;
+        if let Some(function) = env.get(name) {
+            return apply_fn_value(function, av);
+        }
+    }
     let fval = eval(f, env, defs)?;
     let av = eval(arg, env, defs)?;
-    apply_fn_value(fval, av)
+    apply_fn_value(&fval, av)
 }
 
 fn fn_def_value(
@@ -2183,7 +2191,7 @@ fn record_access_value(
 ) -> Result<Value> {
     let record = eval(rec, env, defs)?;
     if let Value::LazyFn(_) = record {
-        return apply_fn_value(record, Value::Str(field.clone()));
+        return apply_fn_value(&record, Value::Str(field.clone()));
     }
     as_record(record)?
         .get(field)
@@ -2206,7 +2214,7 @@ fn tuple_access_value(tup: &Expr, idx: usize, env: &mut Env, defs: &Definitions)
     }
     let v = eval(tup, env, defs)?;
     match v {
-        Value::LazyFn(_) => apply_fn_value(v, Value::Int((idx + 1) as i64)),
+        Value::LazyFn(_) => apply_fn_value(&v, Value::Int((idx + 1) as i64)),
         Value::Tuple(tv) => tv.get(idx).cloned().ok_or_else(|| {
             EvalError::domain_error(format!(
                 "sequence index {} out of bounds (sequence has {} elements)",

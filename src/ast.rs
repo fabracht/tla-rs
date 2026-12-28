@@ -209,18 +209,18 @@ impl Value {
 
     pub fn as_function(&self) -> AsFunction<'_> {
         match self {
-            Value::Fn(f) => AsFunction::Listed((**f).clone()),
-            Value::Record(r) => AsFunction::Listed(
+            Value::Fn(f) => AsFunction::Listed(Cow::Borrowed(f)),
+            Value::Record(r) => AsFunction::Listed(Cow::Owned(
                 r.iter()
                     .map(|(k, v)| (Value::Str(k.clone()), v.clone()))
                     .collect(),
-            ),
-            Value::Tuple(t) => AsFunction::Listed(
+            )),
+            Value::Tuple(t) => AsFunction::Listed(Cow::Owned(
                 t.iter()
                     .enumerate()
                     .map(|(i, v)| (Value::Int(i as i64 + 1), v.clone()))
                     .collect(),
-            ),
+            )),
             Value::LazyFn(function) => AsFunction::Unlisted(function),
             Value::Bool(_)
             | Value::Int(_)
@@ -236,7 +236,7 @@ impl Value {
     /// The set that is the domain of a function, tuple or record.
     pub fn function_domain(&self) -> Option<Value> {
         match self.as_function() {
-            AsFunction::Listed(map) => Some(Value::set(map.into_keys().collect())),
+            AsFunction::Listed(map) => Some(Value::set(map.keys().cloned().collect())),
             AsFunction::Unlisted(function) => Some(function.domain.clone()),
             AsFunction::NotAFunction => None,
         }
@@ -247,7 +247,7 @@ impl Value {
 #[derive(Debug)]
 pub enum AsFunction<'a> {
     /// A function, tuple or record, as its value at each element of its domain.
-    Listed(BTreeMap<Value, Value>),
+    Listed(Cow<'a, BTreeMap<Value, Value>>),
     /// A function whose domain is not a list of elements.
     Unlisted(&'a crate::lazy_value::LazyFunction),
     NotAFunction,
@@ -765,9 +765,17 @@ impl FromIterator<(Arc<str>, Value)> for Env {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub values: Vec<Value>,
+}
+
+impl std::hash::Hash for State {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for value in &self.values {
+            state.write_u64(crate::shared_values::hash_of(value));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

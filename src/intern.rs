@@ -2,9 +2,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::shared_values::HashesValues;
+
 thread_local! {
     static NAMES: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
-    static PRIMED: RefCell<HashMap<Box<str>, Arc<str>>> = RefCell::new(HashMap::new());
+    static PRIMED: RefCell<HashMap<Box<str>, Arc<str>, HashesValues>> = RefCell::default();
 }
 
 pub fn intern(s: &str) -> Arc<str> {

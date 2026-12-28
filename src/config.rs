@@ -355,7 +355,7 @@ fn parse_constant_value_from_tokens(tokens: &[Token], pos: &mut usize) -> Result
         return Ok(first);
     }
     let points = |operand: &Value| match operand.as_function() {
-        AsFunction::Listed(points) => Ok(points),
+        AsFunction::Listed(points) => Ok(points.into_owned()),
         AsFunction::Unlisted(_) | AsFunction::NotAFunction => Err(format!(
             "'@@' requires function operands built with ':>', got {}",
             crate::checker::format_value(operand)

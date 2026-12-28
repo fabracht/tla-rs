@@ -32,6 +32,7 @@ use crate::invariants::Invariants;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
+use crate::shared_values::{HashesValues, forget_hashes};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
@@ -1742,7 +1743,6 @@ fn check_prepared(
     }
     let base_env: Env = domains.clone();
     let invariants = Invariants::new(spec, &base_env, &defs);
-    let parents_hold = !config.continue_on_violation && symmetry.is_empty();
     let view = config
         .view
         .as_ref()
@@ -1755,6 +1755,7 @@ fn check_prepared(
              separately, and the search may find more states than TLC"
         );
     }
+    forget_hashes();
     let mut states = FoundStates::new(view);
     let asks_each_copy = config
         .view
@@ -1831,7 +1832,6 @@ fn check_prepared(
             config,
             defs: &defs,
             invariants: &invariants,
-            held: None,
             symmetry: &symmetry,
             states: &states,
             level: 1,
@@ -2252,7 +2252,7 @@ fn check_prepared(
             duration: elapsed_secs_i64(),
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated = verdict.unwrap_or_else(|| invariants.first_violated(&state, None));
+        let violated = verdict.unwrap_or_else(|| invariants.first_violated(&state));
         let violated = match violated {
             Ok(violated) => violated,
             Err(e) => {
@@ -2615,7 +2615,6 @@ fn check_prepared(
                     config,
                     defs: &defs,
                     invariants: &invariants,
-                    held: states.get(current_idx).filter(|_| parents_hold),
                     symmetry: &symmetry,
                     states: &states,
                     level: depth + 1,
@@ -2901,10 +2900,7 @@ fn check_prepared(
                         Some(Checked::Invariants(verdict)) => Some(verdict),
                         _ => None,
                     })
-                    .unwrap_or_else(|| {
-                        let held = states.get(current_idx).filter(|_| parents_hold);
-                        invariants.first_violated(&transition.state, held)
-                    });
+                    .unwrap_or_else(|| invariants.first_violated(&transition.state));
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
                 let violated = match violated {
@@ -3480,12 +3476,12 @@ struct Emission {
 struct GeneratedStates {
     count: Cell<usize>,
     /// The new states, told apart by their `VIEW` value or, without a `VIEW`, themselves.
-    new_views: RefCell<HashSet<Value>>,
-    new_states: RefCell<HashSet<State>>,
+    new_views: RefCell<HashSet<Value, HashesValues>>,
+    new_states: RefCell<HashSet<State, HashesValues>>,
     /// By the position each was generated at.
     emissions: RefCell<BTreeMap<usize, Emission>>,
     /// The ones [`GeneratedStates::is_first_within`] found within the constraints.
-    within: RefCell<HashSet<Transition>>,
+    within: RefCell<HashSet<Transition, HashesValues>>,
 }
 
 impl GeneratedStates {
@@ -3524,8 +3520,6 @@ struct GeneratedChecks<'a> {
     config: &'a CheckerConfig,
     defs: &'a Definitions,
     invariants: &'a Invariants<'a>,
-    /// A state in which every invariant holds, if one is known.
-    held: Option<&'a State>,
     symmetry: &'a SymmetryConfig,
     states: &'a FoundStates<'a>,
     /// The level of the generated states, 1 for the initial ones.
@@ -3628,7 +3622,7 @@ impl GeneratedChecks<'_> {
         }
         let unqueued = usize::from(within && self.level > 1);
         self.set_stats(position, unqueued);
-        let verdict = self.invariants.first_violated(state, self.held);
+        let verdict = self.invariants.first_violated(state);
         self.set_stats(position, 0);
         (within, view_key, Some(Checked::Invariants(verdict)))
     }
