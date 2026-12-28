@@ -15,8 +15,15 @@ Value == w
 ====
 ";
 
+const OUTER: &str = "---- MODULE Outer ----
+EXTENDS Integers
+VARIABLE v
+Grows == LET z == v M == INSTANCE Inner WITH w <- z IN M!Value' = z + 1
+====
+";
+
 /// `definitions` beside a counter `x` that goes from 0 to 3 by `Step`.
-const HEADER: &str = "EXTENDS Integers
+const HEADER: &str = "EXTENDS Integers, TLC
 VARIABLE x
 Init == x = 0
 Step == x < 3 /\\ x' = x + 1";
@@ -30,6 +37,7 @@ fn assert_run(name: &str, definitions: &str, cfg: &str, exit_code: i32, states: 
         let module = format!("---- MODULE Spec ----\n{HEADER}\n{definitions}\n====\n");
         std::fs::write(dir.join("Spec.tla"), module).unwrap();
         std::fs::write(dir.join("Inner.tla"), INNER).unwrap();
+        std::fs::write(dir.join("Outer.tla"), OUTER).unwrap();
         let cfg = format!("CHECK_DEADLOCK FALSE\nINIT Init\n{cfg}\n");
         std::fs::write(dir.join("Spec.cfg"), cfg).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_tla"))
@@ -181,4 +189,135 @@ Inv == Both(LAMBDA d : Two, 3) = 5";
         HOLDS,
         4,
     );
+}
+
+/// An instance also reads the next value of a `LET` name where an operator, a function or
+/// another name that uses it is primed, and that of a parameter around the `LET`.
+#[test]
+fn an_instance_reads_the_next_value_through_what_is_primed() {
+    let instance = "LET y == x M == INSTANCE Inner WITH w <- y";
+    for (name, next, states) in [
+        (
+            "operator",
+            format!("{instance} F(n) == M!Value + n IN F(1)' = x + 2"),
+            4,
+        ),
+        (
+            "operator_differs",
+            format!("{instance} F(n) == M!Value + n IN F(1)' = x + 1"),
+            1,
+        ),
+        (
+            "function",
+            format!("{instance} f[n \\in 0..1] == M!Value + n IN f[1]' = x + 2"),
+            4,
+        ),
+        (
+            "value",
+            format!("{instance} z == M!Value F(n) == z + n IN F(1)' = x + 2"),
+            4,
+        ),
+        (
+            "instance",
+            format!("{instance} K == INSTANCE Inner WITH w <- M!Value IN K!Value' = x + 1"),
+            4,
+        ),
+        (
+            "nested",
+            "LET y == x + 1 IN LET M == INSTANCE Outer WITH v <- y IN M!Grows".to_owned(),
+            4,
+        ),
+    ] {
+        assert_next(
+            &format!("through_{name}"),
+            &format!("Step /\\ {next}"),
+            states,
+        );
+    }
+    let definitions = "Grows(k) == LET M == INSTANCE Inner WITH w <- k IN M!Value' = k + 1
+Next == Step /\\ Grows(x + 1)";
+    assert_run("through_parameter", definitions, "NEXT Next", HOLDS, 4);
+}
+
+/// A `LET` value beside a primed instance, or declared `RECURSIVE`, is evaluated once for a
+/// state however often it is used.
+#[test]
+fn a_let_value_is_evaluated_once() {
+    let instance = "M == INSTANCE Inner WITH w <- x IN M!Value' = x'";
+    let chain = |first: &str| {
+        let doubled: Vec<String> = (1..40)
+            .map(|index| format!("a{index} == a{} + a{}", index - 1, index - 1))
+            .collect();
+        format!("LET {first} {}", doubled.join(" "))
+    };
+    let names: Vec<String> = (0..40).map(|index| format!("a{index}")).collect();
+    for (name, next) in [
+        (
+            "random",
+            format!("LET pick == RandomElement(1..1000000) {instance} /\\ pick = pick"),
+        ),
+        (
+            "recursive",
+            "LET RECURSIVE pick pick == RandomElement(1..1000000) IN pick = pick".to_owned(),
+        ),
+        (
+            "chain",
+            format!("{} {instance} /\\ a39 >= 0", chain("a0 == 0 * x")),
+        ),
+        (
+            "recursive_chain",
+            format!(
+                "{} IN a39 >= 0",
+                chain(&format!("RECURSIVE {} a0 == 0 * x", names.join(", ")))
+            ),
+        ),
+    ] {
+        assert_next(&format!("once_{name}"), &format!("Step /\\ {next}"), 4);
+    }
+}
+
+/// The definitions of a `LET` are evaluated after those they use, wherever they are written,
+/// also when the whole `LET` is primed.
+#[test]
+fn a_let_value_uses_a_later_recursive_definition() {
+    assert_invariant(
+        "between",
+        "LET RECURSIVE A, B
+             A == IF x > 0 THEN B ELSE 1
+             h == 1 + A
+             B == 2
+         IN h = IF x > 0 THEN 3 ELSE 2",
+        HOLDS,
+    );
+    assert_invariant(
+        "between_operators",
+        "LET RECURSIVE A(_), B(_)
+             A(n) == IF n > 0 THEN B(n - 1) ELSE 1
+             h == 1 + A(3)
+             B(n) == IF n > 0 THEN A(n - 1) ELSE 5
+         IN h = 6",
+        HOLDS,
+    );
+    for (name, primed) in [
+        ("value", "LET RECURSIVE A, B A == B B == x IN A"),
+        (
+            "operator",
+            "LET RECURSIVE F(_), B F(n) == IF n = 0 THEN B ELSE F(n - 1) B == x IN F(2)",
+        ),
+        (
+            "cycle",
+            "LET RECURSIVE A, B A == IF x > 0 THEN B ELSE 0 B == IF x <= 0 THEN A ELSE x IN A",
+        ),
+    ] {
+        let next = format!("Step /\\ ({primed})' = x + 1");
+        assert_next(&format!("primed_{name}"), &next, 4);
+    }
+}
+
+/// Priming an operator of an instance whose body stands for a variable, through a `LET` name,
+/// assigns the variable.
+#[test]
+fn a_primed_instance_operator_assigns_through_a_let_name() {
+    let next = "LET y == x M == INSTANCE Inner WITH w <- y IN x < 3 /\\ M!Value' = y + 1";
+    assert_next("assigned", next, 4);
 }

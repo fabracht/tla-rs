@@ -1448,7 +1448,8 @@ impl Parser {
         self.parse_declared_param().map(|(name, _)| name)
     }
 
-    /// A declared name and the number of arguments it takes: `F(_, _)` takes two, `x` none.
+    /// A declared name and the number of arguments it takes: `F(_, _)` takes two,
+    /// `x` and `_` none.
     fn parse_declared_param(&mut self) -> Result<(Arc<str>, usize)> {
         let span = self.current_span();
         match self.peek() {

@@ -372,6 +372,11 @@ pub(crate) fn let_substituted<T>(
     defs: &Definitions,
     evaluate: impl FnOnce(&Expr, &mut Env, &Definitions) -> T,
 ) -> T {
+    if let Some(operator) = super::ast_utils::operator_primed_by_instance(name, binding, body, defs)
+    {
+        let body = Expr::Let(name.clone(), Box::new(operator), Box::new(body.clone()));
+        return evaluate(&body, env, defs);
+    }
     let subs = [(name.clone(), binding.clone())];
     let (body, read) = crate::substitution::called(body, &subs, &|_| false);
     let Some((name, binding)) = read.first() else {
