@@ -34,7 +34,7 @@
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -65,8 +65,14 @@ const RECENT_VALUES: usize = 1 << 16;
 /// How many members such a value can have, with those of what it was found for.
 const RECENT_MEMBERS: usize = 1 << 8;
 
-/// How many times such an expression is looked up before half of the times have to find a value.
+/// How many times such an expression is looked up before a quarter of them have to find a value.
 const TRIED_LOOKUPS: u32 = 1 << 10;
+
+/// How many bytes of a string count as one member for that limit.
+const MEMBER_BYTES: usize = 16;
+
+/// How many of the collections that did not fit within that limit are remembered.
+const REFUSED: usize = 4;
 
 #[derive(Clone)]
 enum Known {
@@ -187,6 +193,9 @@ struct Run {
     /// What the constants made for the run hold, by address, and its members together.
     held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
     made_members: usize,
+    /// The last collections there was no room for, each with the room there was, so that the
+    /// expressions that read one do not count its members again.
+    refused: VecDeque<(Value, usize)>,
 }
 
 thread_local! {
@@ -285,6 +294,7 @@ pub(crate) fn keep_constant_expressions<'a>(
         recent: Vec::new(),
         held: HashMap::default(),
         made_members: 0,
+        refused: VecDeque::new(),
     };
     ConstantExpressions {
         enclosing: RUN.with(|current| current.borrow_mut().replace(run)),
@@ -447,7 +457,7 @@ impl Run {
     fn keep_recent(&mut self, index: usize, place: usize, value: &Value, env: &Env) {
         let read = self.constants[index].reads.values(env);
         let members = read.iter().flatten().chain([value]);
-        if members_together(members, RECENT_MEMBERS).is_none() {
+        if members_with(0, members, RECENT_MEMBERS).is_none() {
             return;
         }
         if self.recent.is_empty() {
@@ -563,9 +573,9 @@ impl Run {
         }
         let parts = lazy_parts(value);
         let left = MADE_MEMBERS.saturating_sub(self.made_members);
-        let members = match parts {
-            Some(_) => 1,
-            None => members_within(value, left).unwrap_or(left + 1),
+        let members = match &parts {
+            Some(parts) => 1 + parts.len(),
+            None => self.members_that_fit(value, left).unwrap_or(left + 1),
         };
         self.held.insert(address, Held { times: 1, members });
         self.made_members += members;
@@ -574,6 +584,20 @@ impl Run {
                 self.hold(part);
             }
         });
+    }
+
+    /// [`members_within`] of the collection `value`, without counting again what was refused.
+    fn members_that_fit(&mut self, value: &Value, left: usize) -> Option<usize> {
+        let mut refused = self.refused.iter();
+        if refused.any(|(known, room)| left <= *room && is_known_same(known, value)) {
+            return None;
+        }
+        let members = members_within(value, left);
+        if members.is_none() {
+            self.refused.truncate(REFUSED - 1);
+            self.refused.push_front((value.clone(), left));
+        }
+        members
     }
 
     fn release<'v>(&mut self, values: impl Iterator<Item = &'v Value>) {
@@ -669,29 +693,41 @@ fn lazy_parts(value: &Value) -> Option<Vec<&Value>> {
 }
 
 /// How many members `value` has, with those of its members and itself, or `None` when they
-/// are more than `limit`.
+/// are more than `limit`. A string has one for each [`MEMBER_BYTES`] of it.
 fn members_within(value: &Value, limit: usize) -> Option<usize> {
-    let members: Box<dyn Iterator<Item = &Value>> = match value {
-        Value::InfiniteSet(set) => return Some(set.listed() + 1).filter(|size| *size <= limit),
-        Value::Set(set) => Box::new(set.iter()),
-        Value::Tuple(tuple) => Box::new(tuple.iter()),
-        Value::Record(record) => Box::new(record.values()),
-        Value::Fn(function) => Box::new(function.iter().flat_map(|(key, value)| [key, value])),
-        _ => Box::new(lazy_parts(value).into_iter().flatten()),
-    };
-    let left = limit.checked_sub(1)?;
-    let of_members = crate::lazy_value::one_level(|| members_together(members, left))?;
-    Some(of_members + 1)
+    let itself = (limit > 0).then_some(1);
+    match value {
+        Value::Bool(_) | Value::Int(_) | Value::Model(_) | Value::IntSet(_) => itself,
+        Value::Str(string) => {
+            Some(1 + string.len() / MEMBER_BYTES).filter(|members| *members <= limit)
+        }
+        Value::InfiniteSet(set) => members_with(1 + set.listed(), set.others().iter(), limit),
+        Value::Set(set) => members_with(1, set.iter(), limit),
+        Value::Tuple(tuple) => members_with(1, tuple.iter(), limit),
+        Value::Record(record) => members_with(1, record.values(), limit),
+        Value::Fn(function) => {
+            let entries = function.iter().flat_map(|(key, value)| [key, value]);
+            members_with(1, entries, limit)
+        }
+        Value::LazySet(_) | Value::LazyFn(_) => {
+            members_with(1, lazy_parts(value).into_iter().flatten(), limit)
+        }
+    }
 }
 
-/// [`members_within`] of `values` together.
-fn members_together<'v>(
+/// `own` members and those of `values`, as [`members_within`] counts them.
+fn members_with<'v>(
+    own: usize,
     mut values: impl Iterator<Item = &'v Value>,
     limit: usize,
 ) -> Option<usize> {
-    values.try_fold(0, |size, value| {
-        Some(size + members_within(value, limit - size)?)
-    })
+    let left = limit.checked_sub(own)?;
+    let of_values = crate::lazy_value::one_level(|| {
+        values.try_fold(0, |size, value| {
+            Some(size + members_within(value, left - size)?)
+        })
+    })?;
+    Some(own + of_values)
 }
 
 fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
@@ -1313,10 +1349,43 @@ mod tests {
         let numbers = || Value::set((0..100).map(Value::Int).collect());
         let made = |set: LazySet| [(powerset(var("A")), set.into_value())];
         let of = |set| made_members_after(&made(set), &mut Env::new());
-        assert_eq!(of(LazySet::Subsets(numbers())), 102);
-        assert_eq!(of(LazySet::Functions(numbers(), numbers())), 203);
+        assert_eq!(of(LazySet::Subsets(numbers())), 103);
+        assert_eq!(of(LazySet::Functions(numbers(), numbers())), 205);
         let nested = LazySet::Subsets(LazySet::Subsets(numbers()).into_value());
-        assert_eq!(of(nested), 103);
+        assert_eq!(of(nested), 105);
+    }
+
+    #[test]
+    fn members_of_an_infinite_set_and_strings_count_by_their_size() {
+        let numbers = Value::set((0..100).map(Value::Int).collect());
+        let infinite = Value::InfiniteSet(Arc::new(
+            crate::integer_set::IntegerSet::of(&Value::IntSet(crate::ast::IntDomain::Nat))
+                .unwrap()
+                .with_others(BTreeSet::from([numbers])),
+        ));
+        assert_eq!(members_within(&infinite, MADE_MEMBERS), Some(103));
+        let long = Value::tuple(vec![Value::Str("a".repeat(100 * MEMBER_BYTES).into())]);
+        assert_eq!(members_within(&long, MADE_MEMBERS), Some(102));
+        assert_eq!(members_within(&long, 101), None);
+    }
+
+    #[test]
+    fn the_last_collections_that_did_not_fit_are_remembered() {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        let large = || Value::set((0..100).map(Value::Int).collect());
+        RUN.with_borrow_mut(|run| {
+            let run = run.as_mut().unwrap();
+            let first = large();
+            assert_eq!(run.members_that_fit(&first, 50), None);
+            assert_eq!(run.members_that_fit(&first, 40), None);
+            assert_eq!(run.refused.len(), 1);
+            assert_eq!(run.members_that_fit(&first, 101), Some(101));
+            for _ in 0..2 * REFUSED {
+                assert_eq!(run.members_that_fit(&large(), 50), None);
+            }
+            assert_eq!(run.refused.len(), REFUSED);
+        });
     }
 
     #[test]
