@@ -24,7 +24,8 @@
 //! initial states say, is not kept at all. For the expressions of the spec, the number of
 //! values is bounded by the size of the spec; the size of one is not, as with the constants
 //! TLC keeps. The values of the expressions the walker makes, which can be many, one for each
-//! call of an operator, have a limit together, and so has what these read ([`MADE_MEMBERS`]). A value is dropped when the
+//! call of an operator, have a limit together with what these read ([`MADE_MEMBERS`]), unless
+//! the spec has the expression as well and evaluated it first. A value is dropped when the
 //! names it was found for change, so an expression evaluated for ever new values holds none. A
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
@@ -82,9 +83,13 @@ struct Constant {
     /// Whether only expressions made for the run share it: what such constants keep has a
     /// limit, as the run can make many expressions.
     is_made: bool,
-    /// The members of `known` that count for that limit, and those of `read`.
-    size: usize,
-    read_size: usize,
+}
+
+/// A collection that expressions made for the run read or keep: how many times, and what it
+/// counts for their limit, once however many hold it.
+struct Held {
+    times: usize,
+    members: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -130,7 +135,8 @@ struct Run {
     constants: Vec<Constant>,
     alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
-    /// The sizes of the constants together.
+    /// What the constants made for the run hold, by address, and its members together.
+    held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
     made_members: usize,
 }
 
@@ -227,6 +233,7 @@ pub(crate) fn keep_constant_expressions<'a>(
         constants: Vec::new(),
         alike: HashMap::new(),
         kept: Vec::new(),
+        held: HashMap::default(),
         made_members: 0,
     };
     ConstantExpressions {
@@ -345,23 +352,16 @@ impl Run {
         let index = shared.unwrap_or(self.constants.len());
         if shared.is_none() {
             let read = reads.values(env);
-            let read_size = match is_made {
-                true => members_together(read.iter().flatten(), MADE_MEMBERS - self.made_members),
-                false => Some(0),
-            };
-            let Some(read_size) = read_size else {
+            if is_made && !self.hold_within_limit(read.iter().flatten()) {
                 self.entries.insert(address(expr), Entry::Varies);
                 return None;
-            };
-            self.made_members += read_size;
+            }
             self.constants.push(Constant {
                 read,
                 reads,
                 known: None,
                 users: 0,
                 is_made,
-                size: 0,
-                read_size,
             });
             self.alike.entry(written).or_default().push(index);
         }
@@ -369,11 +369,73 @@ impl Run {
         let constant = &mut self.constants[index];
         constant.users += 1;
         if !is_made && constant.is_made {
-            constant.is_made = false;
-            self.made_members -=
-                std::mem::take(&mut constant.size) + std::mem::take(&mut constant.read_size);
+            let (read, known) = (constant.read.clone(), constant.known.clone());
+            self.release(read.iter().flatten());
+            self.release_known(known.as_ref());
+            self.constants[index].is_made = false;
         }
         shared
+    }
+
+    /// Counts `values` for the limit of the expressions made for the run; when that is more than
+    /// there is room for, they are not counted and the answer is no.
+    fn hold_within_limit<'v>(&mut self, values: impl Iterator<Item = &'v Value> + Clone) -> bool {
+        values.clone().for_each(|value| self.hold(value));
+        let is_within = self.made_members <= MADE_MEMBERS;
+        if !is_within {
+            self.release(values);
+        }
+        is_within
+    }
+
+    fn hold(&mut self, value: &Value) {
+        let Some(address) = collection_address(value) else {
+            return;
+        };
+        if let Some(held) = self.held.get_mut(&address) {
+            held.times += 1;
+            return;
+        }
+        let parts = lazy_parts(value);
+        let left = MADE_MEMBERS.saturating_sub(self.made_members);
+        let members = match parts {
+            Some(_) => 1,
+            None => members_within(value, left).unwrap_or(left + 1),
+        };
+        self.held.insert(address, Held { times: 1, members });
+        self.made_members += members;
+        crate::lazy_value::one_level(|| {
+            for part in parts.into_iter().flatten() {
+                self.hold(part);
+            }
+        });
+    }
+
+    fn release<'v>(&mut self, values: impl Iterator<Item = &'v Value>) {
+        for value in values {
+            let Some(address) = collection_address(value) else {
+                continue;
+            };
+            let Some(held) = self.held.get_mut(&address) else {
+                continue;
+            };
+            held.times -= 1;
+            if held.times == 0 {
+                self.made_members -= held.members;
+                self.held.remove(&address);
+                crate::lazy_value::one_level(|| {
+                    self.release(lazy_parts(value).into_iter().flatten());
+                });
+            }
+        }
+    }
+
+    fn release_known(&mut self, known: Option<&Known>) {
+        match known {
+            Some(Known::Value(value)) => self.release(std::iter::once(value)),
+            Some(Known::Function(_)) => self.made_members -= KEPT_POINTS,
+            None => {}
+        }
     }
 
     /// Ends the part of `expr` in the constant at `index`: it is evaluated each time from now on.
@@ -382,8 +444,10 @@ impl Run {
         let constant = &mut self.constants[index];
         constant.users -= 1;
         if constant.users == 0 {
-            constant.read.clear();
-            self.made_members -= std::mem::take(&mut constant.read_size);
+            let read = std::mem::take(&mut constant.read);
+            if constant.is_made {
+                self.release(read.iter().flatten());
+            }
             self.forget(index);
         }
     }
@@ -402,17 +466,18 @@ impl Run {
         }
         self.forget(index);
         if self.constants[index].is_made {
-            let left = MADE_MEMBERS - self.made_members;
-            let size = match &known {
-                Known::Value(value) => members_within(value, left),
-                Known::Function(_) => (KEPT_POINTS < left).then_some(KEPT_POINTS),
+            let has_room = match &known {
+                Known::Value(value) => self.hold_within_limit(std::iter::once(value)),
+                Known::Function(_) => {
+                    let has_room = self.made_members + KEPT_POINTS <= MADE_MEMBERS;
+                    self.made_members += if has_room { KEPT_POINTS } else { 0 };
+                    has_room
+                }
             };
-            let Some(size) = size else {
+            if !has_room {
                 self.leave(expr, index);
                 return;
-            };
-            self.constants[index].size = size;
-            self.made_members += size;
+            }
         }
         self.constants[index].known = Some(known);
         self.kept.push(index);
@@ -420,8 +485,19 @@ impl Run {
 
     fn forget(&mut self, index: usize) {
         let constant = &mut self.constants[index];
-        constant.known = None;
-        self.made_members -= std::mem::take(&mut constant.size);
+        let known = constant.known.take();
+        if constant.is_made {
+            self.release_known(known.as_ref());
+        }
+    }
+}
+
+/// The values that a set or function held by its parts holds.
+fn lazy_parts(value: &Value) -> Option<Vec<&Value>> {
+    match value {
+        Value::LazySet(set) => Some(set.held()),
+        Value::LazyFn(function) => Some(function.held()),
+        _ => None,
     }
 }
 
@@ -429,13 +505,15 @@ impl Run {
 /// are more than `limit`.
 fn members_within(value: &Value, limit: usize) -> Option<usize> {
     let members: Box<dyn Iterator<Item = &Value>> = match value {
+        Value::InfiniteSet(set) => return Some(set.listed() + 1).filter(|size| *size <= limit),
         Value::Set(set) => Box::new(set.iter()),
         Value::Tuple(tuple) => Box::new(tuple.iter()),
         Value::Record(record) => Box::new(record.values()),
         Value::Fn(function) => Box::new(function.iter().flat_map(|(key, value)| [key, value])),
-        _ => Box::new(std::iter::empty()),
+        _ => Box::new(lazy_parts(value).into_iter().flatten()),
     };
-    let of_members = members_together(members, limit.checked_sub(1)?)?;
+    let left = limit.checked_sub(1)?;
+    let of_members = crate::lazy_value::one_level(|| members_together(members, left))?;
     Some(of_members + 1)
 }
 
@@ -889,7 +967,7 @@ mod tests {
     use crate::eval::error::EvalError;
     use crate::eval::global_state::with_state_vars;
     use crate::eval::infinite_sets;
-    use crate::lazy_value::take_undecided;
+    use crate::lazy_value::{LazySet, take_undecided};
     use std::cell::Cell;
 
     fn name(text: &str) -> Arc<str> {
@@ -938,7 +1016,8 @@ mod tests {
     /// only while they are within [`MADE_MEMBERS`] together.
     #[test]
     fn values_of_made_expressions_have_a_limit() {
-        let half = Value::set((0..MADE_MEMBERS as i64 / 2).map(Value::Int).collect());
+        let half = || Value::set((0..MADE_MEMBERS as i64 / 2).map(Value::Int).collect());
+        let expected = half();
         let made = [powerset(var("A")), powerset(var("B")), powerset(var("C"))];
         let defs = Definitions::new();
         let evaluations = |are_made: bool| {
@@ -953,9 +1032,9 @@ mod tests {
                     for _ in 0..5 {
                         let evaluated = constant_value(expr, &mut Env::new(), &defs, |_| {
                             count.set(count.get() + 1);
-                            Ok(half.clone())
+                            Ok(half())
                         });
-                        assert_eq!(evaluated.unwrap(), half);
+                        assert_eq!(evaluated.unwrap(), expected);
                     }
                     count.get()
                 })
@@ -1016,6 +1095,45 @@ mod tests {
             let run = run.as_ref().unwrap();
             assert_eq!((run.constants.len(), run.made_members), (0, 0));
         });
+    }
+
+    /// What the values that `exprs`, made for the run, evaluate to count for the limit.
+    fn made_members_after(exprs: &[(Expr, Value)], env: &mut Env) -> usize {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        know_expressions(exprs.iter().map(|(expr, _)| (expr, true)));
+        with_state_vars(&[], || {
+            for (expr, value) in exprs {
+                constant_value(expr, env, &defs, |_| Ok(value.clone())).unwrap();
+                constant_value(expr, env, &defs, |_| Ok(value.clone())).unwrap();
+            }
+        });
+        RUN.with_borrow(|run| run.as_ref().unwrap().made_members)
+    }
+
+    #[test]
+    fn what_a_lazy_value_holds_counts_for_the_limit() {
+        let numbers = || Value::set((0..100).map(Value::Int).collect());
+        let made = |set: LazySet| [(powerset(var("A")), set.into_value())];
+        let of = |set| made_members_after(&made(set), &mut Env::new());
+        assert_eq!(of(LazySet::Subsets(numbers())), 102);
+        assert_eq!(of(LazySet::Functions(numbers(), numbers())), 203);
+        let nested = LazySet::Subsets(LazySet::Subsets(numbers()).into_value());
+        assert_eq!(of(nested), 103);
+    }
+
+    #[test]
+    fn a_collection_several_made_expressions_read_counts_once() {
+        let mut env = Env::new();
+        env.insert(name("S"), Value::set((0..100).map(Value::Int).collect()));
+        let reading = |made: Expr| {
+            (
+                Expr::Union(Box::new(var("S")), Box::new(made)),
+                Value::Int(1),
+            )
+        };
+        let made = [reading(var("A")), reading(var("B")), reading(var("C"))];
+        assert_eq!(made_members_after(&made, &mut env), 101);
     }
 
     #[test]

@@ -89,7 +89,33 @@ thread_local! {
     static UNDECIDED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+impl Closure {
+    fn values(&self) -> impl Iterator<Item = &Value> {
+        self.env.iter().map(|(_, value)| value)
+    }
+}
+
+impl LazyFunction {
+    /// The values it holds, with those its bound expression reads.
+    pub(crate) fn held(&self) -> Vec<&Value> {
+        let updates = self.updates.iter().flat_map(|(key, value)| [key, value]);
+        std::iter::once(&self.domain)
+            .chain(self.values.values())
+            .chain(updates)
+            .collect()
+    }
+}
+
 impl LazySet {
+    /// The values it holds, with those its bound expression reads.
+    pub(crate) fn held(&self) -> Vec<&Value> {
+        let mut held = self.parts();
+        if let LazySet::Filter(_, closure) | LazySet::Image(_, closure) = self {
+            held.extend(closure.values());
+        }
+        held
+    }
+
     pub fn into_value(self) -> Value {
         ANY_BUILT.store(true, Relaxed);
         Value::LazySet(Arc::new(self))
