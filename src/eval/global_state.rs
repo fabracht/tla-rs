@@ -95,6 +95,8 @@ thread_local! {
     static ENUMERATIONS_REFUSED: Cell<u64> = const { Cell::new(0) };
     static WALKED_IN_ORDER: Cell<usize> = const { Cell::new(0) };
     static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    static ACTION_INFINITE_SETS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    static INITIAL_INFINITE_SETS: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn walked_in_order(action: &Expr) -> bool {
@@ -107,21 +109,44 @@ pub(crate) fn remember_walked_in_order(action: &Expr) {
 
 pub(crate) fn forget_walked_in_order() {
     WALKED_IN_ORDER.with(|cell| cell.set(0));
-    ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
+    ACTION_SIDE_EFFECTS.set((0, false));
+    ACTION_INFINITE_SETS.set((0, false));
+    INITIAL_INFINITE_SETS.set(false);
 }
 
 /// Whether `action` can run a side effect, computed by `performs` once per run
 /// for the action last asked about.
 pub(crate) fn action_side_effects(action: &Expr, performs: impl FnOnce() -> bool) -> bool {
+    ACTION_SIDE_EFFECTS.with(|cell| known_of_action(cell, action, performs))
+}
+
+/// Remembers for the run whether its initial predicate names an infinite set, which a state
+/// can then hold.
+pub(crate) fn remember_initial_infinite_sets(are_named: bool) {
+    INITIAL_INFINITE_SETS.set(are_named);
+}
+
+/// Whether evaluating `action` can meet an infinite set: the initial predicate names one, or
+/// `action` does, computed by `names` once per run for the action last asked about.
+pub(crate) fn action_infinite_sets(action: &Expr, names: impl FnOnce() -> bool) -> bool {
+    INITIAL_INFINITE_SETS.get()
+        || ACTION_INFINITE_SETS.with(|cell| known_of_action(cell, action, names))
+}
+
+fn known_of_action(
+    known: &Cell<(usize, bool)>,
+    action: &Expr,
+    compute: impl FnOnce() -> bool,
+) -> bool {
     let key = std::ptr::from_ref(action) as usize;
-    ACTION_SIDE_EFFECTS.with(|cell| match cell.get() {
-        (cached, effects) if cached == key => effects,
+    match known.get() {
+        (cached, answer) if cached == key => answer,
         _ => {
-            let effects = performs();
-            cell.set((key, effects));
-            effects
+            let answer = compute();
+            known.set((key, answer));
+            answer
         }
-    })
+    }
 }
 
 pub(crate) fn note_register_read() {

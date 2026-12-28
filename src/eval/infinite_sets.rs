@@ -63,6 +63,20 @@ pub(crate) fn is_infinite(value: &Value) -> bool {
     )
 }
 
+/// Whether `value` is or holds, at any depth, a set or function that is not a list of elements.
+pub(crate) fn holds_infinite(value: &Value) -> bool {
+    match value {
+        Value::Set(elements) => elements.iter().any(holds_infinite),
+        Value::Tuple(elements) => elements.iter().any(holds_infinite),
+        Value::Record(fields) => fields.values().any(holds_infinite),
+        Value::Fn(map) => map
+            .iter()
+            .any(|(key, value)| holds_infinite(key) || holds_infinite(value)),
+        Value::LazyFn(_) => true,
+        _ => is_infinite(value),
+    }
+}
+
 fn is_set(value: &Value) -> bool {
     matches!(value, Value::Set(_)) || is_infinite(value)
 }

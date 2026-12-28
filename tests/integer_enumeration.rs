@@ -1,6 +1,7 @@
 //! `Nat` and `Int` are infinite: an expression that needs all their elements is an error
 //! that names the set, as in TLC, and one that only asks what is in them has its value
-//! (#430). Every expected outcome is TLC's (v1.8.0), on both engines.
+//! (#430). The expected outcomes are TLC's (v1.8.0), where a test does not say otherwise, on
+//! both engines.
 
 use std::path::Path;
 
@@ -107,6 +108,57 @@ fn a_finite_set_before_a_false_conjunct_is_no_error() {
              Init == x = 0 /\\ y = 0\nNext == {next}"
         );
         assert_outcome(&body, BEHAVIOR, expected);
+    }
+}
+
+/// The infinite set before a FALSE conjunct can be a part of a constant, of a bound value or of
+/// the state. TLC refuses a state that holds `Nat`, so its outcomes are these only where the
+/// step does not read `s` and `s` is left out.
+#[test]
+fn an_infinite_set_reached_through_a_value_before_a_false_conjunct_is_an_error() {
+    for (next, expected) in [
+        (r"x' \in C.n /\ x = 5 /\ s' = s", NotEnumerable),
+        (r"x' \in C.n /\ x = 0 /\ s' = s", NotEnumerable),
+        (r"x' \in UNION {C.n} /\ x = 5 /\ s' = s", NotEnumerable),
+        (
+            r"\E r \in {[n |-> Nat]} : x' \in r.n /\ x = 5 /\ s' = s",
+            NotEnumerable,
+        ),
+        (r"x' \in s.n /\ x = 5 /\ s' = s", NotEnumerable),
+        (r"x' \in s.m /\ x = 5 /\ s' = s", States(1)),
+        (r"x = 5 /\ x' \in s.n /\ s' = s", States(1)),
+    ] {
+        let body = format!(
+            "CONSTANT C\nVARIABLES x, s\nRecord == [n |-> Nat]\n\
+             Init == x = 0 /\\ s = [n |-> Nat, m |-> {{1}}]\nNext == {next}"
+        );
+        assert_outcome(
+            &body,
+            &format!("{BEHAVIOR}CONSTANT C <- Record\n"),
+            expected,
+        );
+    }
+}
+
+/// The question for infinite sets is not answered by an earlier one for other parts of the
+/// instances, which a call with a parameter used often asks.
+#[test]
+fn an_infinite_set_in_an_instance_is_found_after_a_call_that_looked_through_the_instances() {
+    let path = Path::new("test_cases/walker/integers_in_instance_after_call.tla");
+    let source = std::fs::read_to_string(path).expect("the spec is there");
+    let spec = parse(&source).expect("the spec parses");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            spec_path: Some(path.to_path_buf()),
+            use_inference_engine,
+            quiet: true,
+            ..Default::default()
+        };
+        let result = check(&spec, &Env::new(), &config);
+        assert!(
+            matches!(&result, CheckResult::NextError(error, ..) if error.to_string().contains("enumerate")),
+            "inference={use_inference_engine}: {result:?}"
+        );
     }
 }
 

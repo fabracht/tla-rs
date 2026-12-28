@@ -12,7 +12,9 @@ use super::core::eval;
 use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{forget_walked_in_order, without_effects};
+use super::global_state::{
+    forget_walked_in_order, remember_initial_infinite_sets, without_effects,
+};
 use super::helpers::{eval_bool, eval_elements};
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, State, Value};
@@ -57,6 +59,9 @@ pub(crate) fn observed_initial_states(
 
     let mut initial_env = domains.clone();
     forget_walked_in_order();
+    if !super::walk::walk_enabled() {
+        remember_initial_infinite_sets(super::ast_utils::names_infinite_set(init, domains, defs));
+    }
     if super::walk::walk_enabled() || observe.is_some() {
         return super::walk::walk_init(init, &mut initial_env, vars, defs, observe);
     }
