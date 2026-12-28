@@ -49,7 +49,7 @@ fn assert_outcome(body: &str, cfg: &str, expected: Outcome) {
         let agrees = match (&result, expected) {
             (CheckResult::Ok(stats), States(states)) => stats.distinct_states == states,
             (
-                CheckResult::InitError(error)
+                CheckResult::InitError(error, _)
                 | CheckResult::NextError(error, ..)
                 | CheckResult::InvariantError(error, ..),
                 NotEnumerable,
