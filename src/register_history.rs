@@ -18,18 +18,33 @@ enum Change {
     },
     Points(Points<Value>),
     Fields(Points<Arc<str>>),
-    Elements(Vec<(usize, Change)>),
-    /// What was replaced in a sequence, at its start and then at its end.
-    Ends([Splice; 2]),
+    /// What changed in a sequence, from its start to its end.
+    Edits(Vec<Edit>),
 }
 
-/// The elements `before` that `after` replaced at a place in a sequence.
+/// What changed at the place `at` of a sequence, counted after the changes before it.
 #[derive(Debug)]
-struct Splice {
+struct Edit {
     at: usize,
-    before: Vec<Value>,
-    after: Vec<Value>,
+    replaced: Replaced,
 }
+
+#[derive(Debug)]
+enum Replaced {
+    Element(Change),
+    Part {
+        before: Vec<Value>,
+        after: Vec<Value>,
+    },
+}
+
+/// How many places where two sequences differ are aligned. After those, the rest is taken
+/// element by element, or as a whole.
+const ALIGNED_EDITS: usize = 16;
+
+/// The longest part that is looked for among the elements added or removed at a place, other
+/// than one that ends where an equal element is.
+const SHORT_PART: usize = 32;
 
 /// What changed in a map.
 type Points<K> = Vec<(K, PointChange)>;
@@ -55,59 +70,85 @@ fn change(before: &Value, after: &Value) -> Change {
         },
         (Value::Fn(before), Value::Fn(after)) => Change::Points(changes(before, after)),
         (Value::Record(before), Value::Record(after)) => Change::Fields(changes(before, after)),
-        (Value::Tuple(before), Value::Tuple(after)) => change_of_sequence(before, after),
+        (Value::Tuple(before), Value::Tuple(after)) => Change::Edits(edits(before, after)),
         _ => Change::Whole(before.clone(), after.clone()),
     }
 }
 
-/// The change of a sequence with the least to keep: the elements that differ, or what is
-/// before and after a part that the two have in common, as one that grows at either end or
-/// that loses elements at one end and gets others at the other has.
-fn change_of_sequence(before: &[Value], after: &[Value]) -> Change {
-    let place = |value: Option<&Value>, sequence: &[Value]| {
-        value.and_then(|value| sequence.iter().position(|other| other == value))
+/// How many elements at the start of `before` and of `after` are equal.
+fn alike(before: &[Value], after: &[Value]) -> usize {
+    let pairs = before.iter().zip(after);
+    pairs.take_while(|(before, after)| before == after).count()
+}
+
+/// What of `before` and of `after`, which start with different elements, to take as replaced:
+/// how many elements of each, so that the most of what follows is equal.
+fn replaced_part(before: &[Value], after: &[Value]) -> (usize, usize) {
+    let (Some(removed), Some(added)) = (before.first(), after.first()) else {
+        return (before.len(), after.len());
     };
-    let alike_from = |(from, to): (usize, usize)| {
-        let pairs = before[from..].iter().zip(&after[to..]);
-        pairs.take_while(|(before, after)| before == after).count()
-    };
+    let place = |value: &Value, sequence: &[Value]| sequence.iter().position(|it| it == value);
     let backwards = before.iter().rev().zip(after.iter().rev());
     let at_end = backwards
         .take_while(|(before, after)| before == after)
         .count();
-    let starts = [
-        Some((0, 0)),
-        Some((before.len() - at_end, after.len() - at_end)),
-        place(after.first(), before).map(|from| (from, 0)),
-        place(before.first(), after).map(|to| (0, to)),
-    ];
-    let (common, (from, to)) = starts
-        .into_iter()
-        .flatten()
-        .map(|start| (alike_from(start), start))
-        .max()
-        .unwrap_or_default();
-    let replaced = before.len() + after.len() - 2 * common;
-    let pairs = || before.iter().zip(after).enumerate();
-    let differing = pairs().filter(|(_, (before, after))| before != after);
-    if before.len() == after.len() && differing.clone().count() <= replaced {
-        return Change::Elements(
-            differing
-                .map(|(index, (before, after))| (index, change(before, after)))
-                .collect(),
-        );
+    let candidates = (1..=SHORT_PART)
+        .flat_map(|count| [(count, 0), (0, count)])
+        .chain(place(added, before).map(|count| (count, 0)))
+        .chain(place(removed, after).map(|count| (0, count)))
+        .chain([(1, 1), (before.len() - at_end, after.len() - at_end)])
+        .filter(|(from, to)| *from < before.len() && *to < after.len());
+    candidates
+        .map(|(from, to)| (alike(&before[from..], &after[to..]), (from, to)))
+        .filter(|(common, _)| *common > 0)
+        .max_by_key(|(common, (from, to))| (2 * common).saturating_sub(from + to))
+        .map_or((1, 1), |(_, part)| part)
+}
+
+/// The edits that make `after` of `before`. A sequence that grows at either end or in the
+/// middle, that loses elements at one end and gets others at the other, or some of whose
+/// elements change has few and small ones.
+fn edits(before: &[Value], after: &[Value]) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    let (mut from, mut to) = (0, 0);
+    loop {
+        let common = alike(&before[from..], &after[to..]);
+        (from, to) = (from + common, to + common);
+        let (old, new) = (&before[from..], &after[to..]);
+        let (removed, added) = match (old.len(), new.len()) {
+            (0, 0) => return edits,
+            _ if edits.len() < ALIGNED_EDITS => replaced_part(old, new),
+            (left, right) if left == right => (1, 1),
+            all => all,
+        };
+        let replaced = match (&old[..removed], &new[..added]) {
+            ([before], [after]) => Replaced::Element(change(before, after)),
+            (before, after) => Replaced::Part {
+                before: before.to_vec(),
+                after: after.to_vec(),
+            },
+        };
+        edits.push(Edit { at: to, replaced });
+        (from, to) = (from + removed, to + added);
     }
-    let start = Splice {
-        at: 0,
-        before: before[..from].to_vec(),
-        after: after[..to].to_vec(),
-    };
-    let end = Splice {
-        at: to + common,
-        before: before[from + common..].to_vec(),
-        after: after[to + common..].to_vec(),
-    };
-    Change::Ends([start, end])
+}
+
+fn edit(sequence: &mut Vec<Value>, Edit { at, replaced }: &Edit, direction: Direction) {
+    match replaced {
+        Replaced::Element(change) => {
+            if let Some(element) = sequence.get_mut(*at) {
+                let value = std::mem::replace(element, Value::Bool(false));
+                *element = applied(value, change, direction);
+            }
+        }
+        Replaced::Part { before, after } => {
+            let (old, new) = match direction {
+                Direction::Forward => (before, after),
+                Direction::Back => (after, before),
+            };
+            sequence.splice(*at..at + old.len(), new.iter().cloned());
+        }
+    }
 }
 
 fn changes<K: Ord + Clone>(before: &BTreeMap<K, Value>, after: &BTreeMap<K, Value>) -> Points<K> {
@@ -148,28 +189,11 @@ fn applied(value: Value, change: &Change, direction: Direction) -> Value {
             apply(Arc::make_mut(&mut fields), changes, direction);
             Value::Record(fields)
         }
-        (Value::Tuple(mut elements), Change::Elements(changes)) => {
+        (Value::Tuple(mut elements), Change::Edits(edits)) => {
             let all: &mut Vec<Value> = Arc::make_mut(&mut elements);
-            for (index, change) in changes {
-                if let Some(element) = all.get_mut(*index) {
-                    let value = std::mem::replace(element, Value::Bool(false));
-                    *element = applied(value, change, direction);
-                }
-            }
-            Value::Tuple(elements)
-        }
-        (Value::Tuple(mut elements), Change::Ends([start, end])) => {
-            let all: &mut Vec<Value> = Arc::make_mut(&mut elements);
-            let splices = match forward {
-                true => [start, end],
-                false => [end, start],
-            };
-            for Splice { at, before, after } in splices {
-                let (old, new) = match forward {
-                    true => (before, after),
-                    false => (after, before),
-                };
-                all.splice(*at..at + old.len(), new.iter().cloned());
+            match direction {
+                Direction::Forward => edits.iter().for_each(|it| edit(all, it, direction)),
+                Direction::Back => edits.iter().rev().for_each(|it| edit(all, it, direction)),
             }
             Value::Tuple(elements)
         }
@@ -256,14 +280,14 @@ fn collect_change(change: &Change, values: &mut Vec<Value>) {
         Change::Members { added, removed } => values.extend(added.iter().chain(removed).cloned()),
         Change::Points(changes) => collect(changes, values, Value::clone),
         Change::Fields(changes) => collect(changes, values, |field| Value::Str(field.clone())),
-        Change::Elements(changes) => {
-            for (_, change) in changes {
-                collect_change(change, values);
-            }
-        }
-        Change::Ends(splices) => {
-            for Splice { before, after, .. } in splices {
-                values.extend(before.iter().chain(after).cloned());
+        Change::Edits(edits) => {
+            for Edit { replaced, .. } in edits {
+                match replaced {
+                    Replaced::Element(change) => collect_change(change, values),
+                    Replaced::Part { before, after } => {
+                        values.extend(before.iter().chain(after).cloned());
+                    }
+                }
             }
         }
     }
@@ -405,6 +429,31 @@ mod tests {
         crate::eval::set_registers(BTreeMap::new());
     }
 
+    /// Any sequence is made of any other, in both directions.
+    #[test]
+    fn edits_lead_from_a_sequence_to_another() {
+        let mut random = fastrand::Rng::with_seed(7);
+        for round in 0..20_000 {
+            let mut sequence = |longest: usize| {
+                let length = random.usize(..=longest);
+                let kinds = 1 + round % 4;
+                let element = |random: &mut fastrand::Rng| {
+                    let number = Value::Int(random.i64(0..=kinds));
+                    match random.bool() {
+                        true => number,
+                        false => Value::tuple(vec![number, Value::Int(0)]),
+                    }
+                };
+                Value::tuple((0..length).map(|_| element(&mut random)).collect())
+            };
+            let longest = if round % 10 == 0 { 60 } else { 8 };
+            let (before, after) = (sequence(longest), sequence(longest));
+            let change = change(&before, &after);
+            assert_eq!(applied(before.clone(), &change, Direction::Forward), after);
+            assert_eq!(applied(after, &change, Direction::Back), before);
+        }
+    }
+
     /// A register that collects a value in every state keeps each value once, also deep in it.
     #[test]
     fn a_collection_is_not_kept_for_each_state() {
@@ -413,6 +462,11 @@ mod tests {
             let members = Value::set(numbers(count).into_iter().collect());
             let nested = Value::func([(Value::Int(0), members.clone())].into());
             let window = (count..count + 100).map(Value::Int).collect();
+            let bits = (count..count + 100).map(|number| Value::Int(number * number % 7 % 2));
+            let mut log = numbers(count);
+            log.insert(0, members.clone());
+            let mut middle = numbers(count / 2);
+            middle.extend((count / 2..count).rev().map(Value::Int));
             history.note(
                 usize::try_from(count).unwrap(),
                 registers(&[
@@ -422,9 +476,12 @@ mod tests {
                     (4, Value::tuple((0..count).rev().map(Value::Int).collect())),
                     (5, Value::tuple(window)),
                     (6, Value::tuple(vec![members, Value::Int(count)])),
+                    (7, Value::tuple(log)),
+                    (8, Value::tuple(bits.collect())),
+                    (9, Value::tuple(middle)),
                 ]),
             );
         }
-        assert!(history.values().len() < 5000);
+        assert!(history.values().len() < 12_000);
     }
 }
