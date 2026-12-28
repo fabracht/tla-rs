@@ -88,13 +88,14 @@ pub(crate) use self::ast_utils::rejected_argument_of_run;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
-    binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
-    contains_prime_ref, defines_temporal, evaluation_is_observable, expr_contains, expr_references,
-    for_each_part, format_expr_brief, hides_temporal_operator, highest_level_inside,
-    instance_reads, is_above_constant_level, is_seen_to_read_variables, let_definition,
-    let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance, names_of,
-    parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
-    references_state_through, refers_through_definitions, visit_names, visit_subexpressions,
+    binder_names, called_operator, calls_itself, collect_disjuncts_with_labels, contains_enabled,
+    contains_free_prime_ref, contains_prime_ref, defines_temporal, evaluation_is_observable,
+    expr_contains, expr_references, for_each_part, format_expr_brief, hides_temporal_operator,
+    highest_level_inside, instance_reads, is_above_constant_level, is_seen_to_read_variables,
+    let_definition, let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
+    names_of, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
+    references_state, references_state_through, refers_through_definitions, visit_names,
+    visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::keep_constant_expressions;
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, operator_call};

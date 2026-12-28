@@ -43,6 +43,49 @@ pub struct FairnessContext<'a> {
     pub next: Option<&'a Expr>,
 }
 
+/// The steps of the search that are steps of a fair action by where they come from. An action
+/// that reads a register or the like can be FALSE for a step it took, when it is evaluated
+/// after the search with what the register holds then.
+struct OwnSteps {
+    all: bool,
+    /// The names of the disjuncts of `Next` whose steps all are, `None` for those without one.
+    named: Vec<Option<Arc<str>>>,
+}
+
+impl OwnSteps {
+    /// Those of `action`, none when it has the same value at any time.
+    fn of(action: &Expr, next: Option<&Expr>, constants: &Env, defs: &Definitions) -> Self {
+        let mut own = Self {
+            all: false,
+            named: Vec::new(),
+        };
+        let Some(next) = next.filter(|_| crate::eval::evaluation_is_observable(action, defs))
+        else {
+            return own;
+        };
+        own.all = is_sub_action(next, action, constants, defs);
+        if !own.all {
+            let body = match next {
+                Expr::Var(name) => defs.get(name).map_or(next, |(_, body)| body.as_ref()),
+                _ => next,
+            };
+            let mut others = Vec::new();
+            for (disjunct, name) in crate::eval::collect_disjuncts_with_labels(body, defs) {
+                match is_sub_action(&disjunct, action, constants, defs) {
+                    true => own.named.push(name),
+                    false => others.push(name),
+                }
+            }
+            own.named.retain(|name| !others.contains(name));
+        }
+        own
+    }
+
+    fn include(&self, edge: &crate::graph::Edge) -> bool {
+        self.all || self.named.contains(&edge.action)
+    }
+}
+
 /// Past this many definition unfoldings, [`is_sub_action`] gives up.
 const MAX_SUB_ACTION_UNFOLDINGS: usize = 64;
 
@@ -170,6 +213,7 @@ impl FairnessTable {
                 FairnessConstraint::Strong(subscript, action) => ("SF", true, subscript, action),
             };
             let sub_action = next.is_some_and(|next| is_sub_action(action, next, constants, defs));
+            let own_steps = OwnSteps::of(action, next, constants, defs);
             let mut bindings = Bindings::new(vars, constants, defs);
             let mut subscript_values = Vec::with_capacity(graph.state_count());
             for (state_idx, state) in graph.states.iter().enumerate() {
@@ -198,8 +242,8 @@ impl FairnessTable {
                             after != subscript_values[state_idx]
                         }
                     };
-                    if !changes {
-                        return Ok(false);
+                    if !changes || own_steps.include(edge) {
+                        return Ok(changes);
                     }
                     match graph.step_target(state_idx, edge_idx) {
                         Some(next) => {
@@ -233,7 +277,9 @@ impl FairnessTable {
                         let changes = bindings.value(subscript)? != subscript_values[state_idx];
                         bindings.bind(state);
                         bindings.bind_next(next);
-                        if changes && bindings.holds(action, "fairness action")? {
+                        if changes
+                            && (own_steps.all || bindings.holds(action, "fairness action")?)
+                        {
                             any = true;
                             break;
                         }
