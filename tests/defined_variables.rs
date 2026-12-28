@@ -20,6 +20,11 @@ Choose(v) == Later \\in {v, v + 1}
 /// Checks a spec with the variables `b` and `c` of [`NAMES`], which `import` brings in, and
 /// expects it to pass with `states` distinct states.
 fn assert_states(name: &str, import: &str, init: &str, next: &str, states: usize) {
+    let found = format!(" {states} distinct states found");
+    assert_run(name, (import, init, next), 0, &found);
+}
+
+fn assert_run(name: &str, (import, init, next): (&str, &str, &str), exit_code: i32, found: &str) {
     for engine in ["walker", "inference"] {
         let dir = std::env::temp_dir().join(format!("tla_defined_variables_{name}_{engine}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -40,9 +45,12 @@ fn assert_states(name: &str, import: &str, init: &str, next: &str, states: usize
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
-        assert_eq!(output.status.code(), Some(0), "{name} {engine}: {text}");
-        let found = format!(" {states} distinct states found");
-        assert!(text.contains(&found), "{name} {engine}: {text}");
+        assert_eq!(
+            output.status.code(),
+            Some(exit_code),
+            "{name} {engine}: {text}"
+        );
+        assert!(text.contains(found), "{name} {engine}: {text}");
     }
 }
 
@@ -118,4 +126,25 @@ fn a_definition_that_stands_for_a_variable_is_assigned_in_init() {
 fn an_entry_of_a_next_value_is_compared() {
     let next = "b' \\in 0..2 /\\ c' = [i \\in 1..2 |-> b'] /\\ Entry = 1";
     assert_states("entry", EXTENDED, "b = 0 /\\ c = <<0, 0>>", next, 2);
+}
+
+/// An equality with an entry of such a definition does not give the variable a value.
+#[test]
+fn an_entry_of_a_definition_is_not_assigned() {
+    for (name, entries) in [
+        ("one", "Later[1] = 1"),
+        ("two", "Later[1] = 1 /\\ Later[2] = 2"),
+        ("all", "\\A i \\in 1..2 : Later[i] = 1"),
+    ] {
+        let next = format!("b' = b /\\ {entries}");
+        let spec = (EXTENDED, "b = 0 /\\ c = <<0, 0>>", next.as_str());
+        assert_run(
+            &format!("entry_{name}"),
+            spec,
+            75,
+            "undefined variable `c'`",
+        );
+    }
+    let next = "b' = b /\\ c' = <<1, 2>> /\\ Later[1] = 1 /\\ Later[2] = 2";
+    assert_states("entry_after", EXTENDED, "b = 0 /\\ c = <<0, 0>>", next, 2);
 }

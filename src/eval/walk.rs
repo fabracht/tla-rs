@@ -1829,9 +1829,10 @@ fn lexically_bound(journal: &[(Arc<str>, Option<Value>)], name: &Arc<str>) -> bo
         .any(|(bound, _)| bound == name)
 }
 
-/// If `expr` is a state variable, a definition without parameters that stands for
-/// one, or an indexed access rooted at either, return the variable and the key
-/// path, which is what an equality assigns in `Init`.
+/// If `expr` is a state variable, an indexed access rooted at one, or a definition
+/// without parameters that stands for one, return the variable and the key path,
+/// which is what an equality assigns in `Init`. An entry of such a definition is
+/// only compared.
 fn init_target(
     expr: &Expr,
     vars: &[Arc<str>],
@@ -1841,6 +1842,7 @@ fn init_target(
     let resolver = DefinedVariable { vars, defs };
     key_path_target(expr, &|e| match e {
         Expr::Var(name) if vars.contains(name) => Some(name.clone()),
+        _ if !std::ptr::eq(e, expr) => None,
         Expr::Var(name) if lexically_bound(journal, name) => None,
         Expr::Var(_) | Expr::QualifiedCall(..) => {
             resolver.follow(e, Tense::Now, &Scope::Root, &[], &mut Vec::new())
@@ -1881,7 +1883,7 @@ fn key_path_target(
 /// without parameters (`Op'`, as an unnamed `INSTANCE` leaves it, or an instance
 /// operator `I!Op'`) is the prime of the state variable it stands for, as TLC's
 /// `getPrimedVar` follows it, and so is a definition whose body is a primed
-/// variable. A name a quantifier binds in the lexical scope
+/// variable, but an entry of the latter is only compared. A name a quantifier binds in the lexical scope
 /// ([`lexically_bound`]) is never a definition: `y' = 2` under `\E y \in S` is
 /// no assignment.
 fn prime_target(
@@ -1896,8 +1898,14 @@ fn prime_target(
         {
             None
         }
+        _ if !std::ptr::eq(e, expr) && !is_primed(e) => None,
         _ => primed_variable(e, vars, defs),
     })
+}
+
+/// Whether `expr` is a name or a call with a prime.
+pub(crate) fn is_primed(expr: &Expr) -> bool {
+    matches!(expr, Expr::Prime(_)) || crate::substitution::primed_call(expr).is_some()
 }
 
 /// The state variable whose next value `expr` is: `x'` for a state variable `x`,
