@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- A cfg replacement of an operator, `CONSTANT Op <- Def`, also replaced it in a module nested two levels deep whose enclosing module extends or instances another definition of `Op` (#777).
+- With a cfg replacement scoped to a module, `CONSTANT E <- [M0] Def`, an operator `E` of another module that the root instances without a name was the error "instance not found" when it uses an instance of its own, `E == LET Z == INSTANCE M0 IN Z!G` (#718).
+- A definition that the cfg replaces by a disjunction with a `TLCSet`, `CONSTANT E <- D` with `D == TRUE \/ TLCSet(1, 2)`, lost successors in `Next`. As in TLC, each disjunct is now taken where the definition was replaced (#812).
 - A definition without parameters of an extended or instanced module that stands for a next value, `Later == c'`, did not give the variable its value: `Later = 1` was the error "undefined variable `c'`", and so was `Now = 0` in `Init` for `Now == c` (#774).
 - A record field with the name of a standard operator did not parse after a selector `!<<` or `!>>` in the same brackets, as in `[f |-> F!<<, Len |-> 3]` (#839).
 - A primed operator of a `LET` instance read the current value of a `LET` name in its `WITH`: `LET y == x IN LET M == INSTANCE N WITH w <- y IN M!Op'` gave a wrong set of states, without an error. When the name was primed too, it was the error "undefined variable `y`" (#792). The same holds where what is primed uses the instance through an operator, a function or another `LET` name, `F(1)'` for `F(n) == M!Op + n`, and where the `WITH` reads a parameter of the operator around the `LET`.

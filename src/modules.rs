@@ -235,39 +235,6 @@ struct DeclaredNames {
     constants: BTreeSet<Arc<str>>,
 }
 
-/// The names of the definitions and instances that `expr` may use. For an instance reached
-/// through others, `I!J`, they are `I` and `I!J`.
-fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
-    let names = RefCell::new(BTreeSet::new());
-    crate::eval::visit_subexpressions(expr, &|part| {
-        match part {
-            Expr::Var(name)
-            | Expr::Prime(name)
-            | Expr::FnCall(name, _)
-            | Expr::CustomOp(name, ..) => {
-                names.borrow_mut().insert(name.clone());
-            }
-            Expr::Unchanged(used) => names.borrow_mut().extend(used.iter().cloned()),
-            Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
-                if let Expr::Var(name) = operator.as_ref() {
-                    names.borrow_mut().insert(name.clone());
-                }
-            }
-            Expr::QualifiedCall(instance, ..) => {
-                let used = used_names(instance);
-                let outer = used
-                    .iter()
-                    .flat_map(|name| name.match_indices('!').map(|(end, _)| name[..end].into()));
-                let outer: Vec<Arc<str>> = outer.collect();
-                names.borrow_mut().extend(used.into_iter().chain(outer));
-            }
-            _ => {}
-        }
-        false
-    });
-    names.into_inner()
-}
-
 /// Whether one of `instances` is named `name`.
 fn declares_instance(instances: &[InstanceDecl], name: &Arc<str>) -> bool {
     instances
@@ -1110,27 +1077,10 @@ impl ModuleRegistry {
             .let_instance
             .values()
             .chain(definitions.named_instance.values());
-        let mut pending: Vec<Arc<str>> = seen.flat_map(|(_, body)| used_names(body)).collect();
-        while let Some(used) = pending.pop() {
-            if let Some((params, body)) = written.definitions.get(&used)
-                && !module.definitions.contains_key(&used)
-            {
-                pending.extend(used_names(body));
-                module
-                    .definitions
-                    .insert(used.clone(), (params.clone(), body.clone()));
-            }
-            if !declares_instance(&module.instances, &used)
-                && let Some(instance) = written
-                    .instances
-                    .iter()
-                    .find(|instance| instance.alias.as_ref() == Some(&used))
-            {
-                let withs = instance.substitutions.iter();
-                pending.extend(withs.flat_map(|(_, with)| used_names(with)));
-                module.instances.push(instance.clone());
-            }
-        }
+        let pending = seen
+            .flat_map(|(_, body)| crate::eval::used_names(body))
+            .collect();
+        crate::config::add_used_parts(pending, written, module);
     }
 
     /// The definitions of the module `name`, completed by
@@ -1873,12 +1823,11 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .cloned()
         .collect();
     let captured = captured_names(spec);
-    let root = source_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default();
+    let path = spec.nested.as_ref().map(|scope| scope.path.clone());
+    let file = || source_path.file_stem()?.to_str().map(Arc::from);
+    let root: Arc<str> = path.or_else(file).unwrap_or_default();
     let importer = Importer {
-        name: root,
+        name: &root,
         instances: &spec.instances,
         vars: &scope_vars,
         captured: &captured,
@@ -1964,7 +1913,7 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .iter_mut()
         .filter(|inst| inst.alias.is_some())
     {
-        *inst = resolver.in_scope(root, inst, &imported, &[], &declarations.scopes);
+        *inst = resolver.in_scope(&root, inst, &imported, &[], &declarations.scopes);
     }
     declarations.add(
         &spec.vars,

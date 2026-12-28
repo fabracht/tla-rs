@@ -1165,36 +1165,32 @@ fn restore_named_definitions(
             overridden
                 .definitions
                 .insert(name.clone(), definition.clone());
-            add_used_definitions(&name, &written, overridden);
+            let used = crate::eval::used_names(&definition.1).into_iter().collect();
+            add_used_parts(used, &written, overridden);
         }
     }
     Ok(())
 }
 
-/// Gives `overridden` the definitions that the one of `name` uses, directly or through others,
-/// and that only `written` has: the copies that its own merge made of an instanced module's.
-fn add_used_definitions(name: &Arc<str>, written: &Spec, overridden: &mut Spec) {
-    let mut pending = vec![name.clone()];
-    while let Some(user) = pending.pop() {
-        let Some((_, body)) = written.definitions.get(&user) else {
-            continue;
-        };
-        let used = std::cell::RefCell::new(BTreeSet::new());
-        crate::eval::visit_subexpressions(body, &|part| {
-            used.borrow_mut()
-                .extend(crate::eval::names_of(part).iter().cloned());
-            false
-        });
-        for copied in used.into_inner() {
-            if overridden.definitions.contains_key(&copied) {
-                continue;
-            }
-            if let Some(definition) = written.definitions.get(&copied) {
-                overridden
-                    .definitions
-                    .insert(copied.clone(), definition.clone());
-                pending.push(copied);
-            }
+/// Gives `spec` the definitions and named instances among `names`, and those that they use,
+/// directly or through others, that only `written`, another reading of it, has: the keys of
+/// what a merge copies from an instanced module are of that merge.
+pub(crate) fn add_used_parts(names: Vec<Arc<str>>, written: &Spec, spec: &mut Spec) {
+    let mut pending = names;
+    while let Some(used) = pending.pop() {
+        if let Some(definition) = written.definitions.get(&used)
+            && !spec.definitions.contains_key(&used)
+        {
+            pending.extend(crate::eval::used_names(&definition.1));
+            spec.definitions.insert(used.clone(), definition.clone());
+        }
+        let is_used = |instance: &&crate::ast::InstanceDecl| instance.alias.as_ref() == Some(&used);
+        if let Some(instance) = written.instances.iter().find(is_used)
+            && !spec.instances.iter().any(|instance| is_used(&instance))
+        {
+            let withs = instance.substitutions.iter();
+            pending.extend(withs.flat_map(|(_, with)| crate::eval::used_names(with)));
+            spec.instances.push(instance.clone());
         }
     }
 }

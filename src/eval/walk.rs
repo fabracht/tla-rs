@@ -996,7 +996,7 @@ fn value_of_definition_used(
         Some((params, body))
             if params.is_empty()
                 && !run.local_operators.contains(name)
-                && !matches!(body.as_ref(), Expr::ReplacedConstant(..)) =>
+                && !matches!(body.as_ref(), Expr::ReplacedConstant(own, _) if own == name) =>
         {
             value_of_constant(body, env, ctx, run)
         }

@@ -1,0 +1,164 @@
+//! Definitions that the cfg replaces, in nested modules, beside instances and with side effects,
+//! on both state engines.
+
+use std::process::Command;
+
+const HOLDS: i32 = 0;
+const INVARIANT_VIOLATED: i32 = 12;
+
+/// Checks the modules `files`, of which `Spec` is the root, with `replacements` in the cfg and
+/// expects the exit code and `shown` in the output.
+fn assert_run(name: &str, files: &[(&str, &str)], replacements: &str, exit_code: i32, shown: &str) {
+    for engine in ["walker", "inference"] {
+        let dir = std::env::temp_dir().join(format!("tla_cfg_replacements_{name}_{engine}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (module, text) in files {
+            let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+            std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+        }
+        let cfg = format!(
+            "CHECK_DEADLOCK FALSE\nINIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT {replacements}\n"
+        );
+        std::fs::write(dir.join("Spec.cfg"), cfg).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Spec.tla")
+            .env("TLA_ENGINE", engine)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert_eq!(
+            output.status.code(),
+            Some(exit_code),
+            "{name} {engine}: {text}"
+        );
+        assert!(text.contains(shown), "{name} {engine}: {text}");
+    }
+}
+
+/// `Inner` sees the `Op` that `Outer` extends, not the replaced one of the root (#777).
+#[test]
+fn a_nested_module_keeps_the_definition_that_the_module_around_it_imports() {
+    let library = ("Library", "Op(S) == 1");
+    for (name, instance) in [
+        ("named", "J == INSTANCE Inner\nWithin == J!Shown"),
+        (
+            "parameterized",
+            "J(q) == INSTANCE Inner\nWithin == J(1)!Shown",
+        ),
+        ("unnamed", "INSTANCE Inner\nWithin == Shown"),
+    ] {
+        let root = format!(
+            "EXTENDS TLC
+VARIABLE x
+LOCAL INSTANCE Library
+---- MODULE Outer ----
+EXTENDS Library
+---- MODULE Inner ----
+Shown == Op({{1}})
+====
+{instance}
+====
+I == INSTANCE Outer
+Nine(S) == 9
+Init == x = 0
+Next == UNCHANGED x
+Inv == I!Within = 1 /\\ I!Op({{1}}) = 1 /\\ Op({{1}}) = 9"
+        );
+        let files = [("Spec", root.as_str()), library];
+        assert_run(
+            name,
+            &files,
+            "Op <- Nine",
+            HOLDS,
+            " 1 distinct states found",
+        );
+    }
+}
+
+/// The instance that `E` of `Middle` uses is there when only the `E` of `Inner` is replaced
+/// (#718).
+#[test]
+fn a_scoped_replacement_keeps_the_instances_of_another_definition_of_the_name() {
+    let inner = ("Inner", "G == \"G\"\nE == \"E\"");
+    let root = "VARIABLE x
+INSTANCE Middle
+Other == \"other\"
+Init == x = 0
+Next == UNCHANGED x
+Inv == E = \"G\"";
+    for (name, middle) in [
+        ("let", "E == LET Z == INSTANCE Inner IN Z!G"),
+        ("module", "Z == INSTANCE Inner\nE == Z!G"),
+    ] {
+        let files = [("Spec", root), ("Middle", middle), inner];
+        assert_run(
+            &format!("scoped_{name}"),
+            &files,
+            "E <- [Inner] Other",
+            HOLDS,
+            " 1 distinct states found",
+        );
+    }
+}
+
+/// TLC takes each disjunct where the replaced definition is used, and the value of a definition
+/// that uses it (#812).
+#[test]
+fn each_disjunct_of_a_replacement_with_a_side_effect_is_taken() {
+    let taken = (
+        INVARIANT_VIOLATED,
+        "3 states generated, 2 distinct states found",
+    );
+    let valued = (HOLDS, "2 states generated, 1 distinct states found");
+    for (name, definitions, guard, (exit_code, shown)) in [
+        ("conjunct", "", "E", taken),
+        ("argument", "Both(p) == p /\\ E", "Both(TRUE)", taken),
+        ("let", "", "LET q == E IN q", taken),
+        ("value", "Uses == E /\\ TRUE", "Uses", valued),
+        ("alias", "Uses == E", "Uses", valued),
+        ("target", "", "D", valued),
+    ] {
+        let root = format!(
+            "EXTENDS Integers, TLC
+VARIABLE x
+D == TRUE \\/ TLCSet(1, 2)
+E == TRUE
+{definitions}
+Init == x = 0 /\\ TLCSet(1, 0)
+Next == {guard} /\\ x < 3 /\\ x' = TLCGet(1)
+Inv == x < 2"
+        );
+        let files = [("Spec", root.as_str())];
+        assert_run(
+            &format!("effect_{name}"),
+            &files,
+            "E <- D",
+            exit_code,
+            shown,
+        );
+    }
+}
+
+/// A replacement that reads a variable is the variable where it is primed, also in a spec with
+/// a side effect.
+#[test]
+fn a_replacement_that_reads_a_variable_can_be_primed() {
+    let root = "EXTENDS Integers, TLC
+VARIABLE x
+D == x
+E == 5
+Mark == TLCSet(1, 2)
+Init == x = 0
+Next == x < 3 /\\ E' = x + 1
+Inv == TRUE";
+    let files = [("Spec", root)];
+    assert_run(
+        "primed",
+        &files,
+        "E <- D",
+        HOLDS,
+        " 4 distinct states found",
+    );
+}
