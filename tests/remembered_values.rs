@@ -252,3 +252,42 @@ Next == \/ \E i \in P : f[i] < i + 1 /\ f' = [f EXCEPT ![i] = @ + 1] /\ z' = z
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(" 108 distinct states found"), "{text}");
 }
+
+/// An operator that a fold applies is looked into for what it reads and prints.
+#[test]
+fn an_operator_given_to_a_fold_is_read() {
+    let header = r"EXTENDS Integers, TLC, FiniteSetsExt
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Next == \/ x < 20 /\ x' = x + 1 /\ y' = y
+        \/ y < 20 /\ y' = y + 1 /\ x' = x
+";
+    let definitions = r#"Plus(a, b) == a + b + x
+Shown(a, b) == IF PrintT("seen") THEN a + b ELSE 0
+Few == FoldSet(Plus, 0, {1, 2}) < 20
+---- MODULE Sums ----
+EXTENDS FiniteSetsExt
+Total(op(_, _)) == FoldSet(op, 0, {1, 2})
+====
+I == INSTANCE Sums
+Also == I!Total(Plus) < 20
+Sum == FoldSet(Shown, 0, {1}) = 1"#;
+    for (directive, exit_code, expected) in [
+        ("INVARIANT Few", 12, "(Few) violated"),
+        ("INVARIANT Also", 12, "(Also) violated"),
+        ("CONSTRAINT Few", 0, " 189 distinct states found"),
+    ] {
+        let cfg = format!("{PLAIN}{directive}");
+        let (code, text) = run_with(
+            &format!("fold_{}", directive.replace(' ', "_")),
+            header,
+            definitions,
+            &cfg,
+        );
+        assert_eq!(code, Some(exit_code), "{directive}: {text}");
+        assert!(text.contains(expected), "{directive}: {text}");
+    }
+    let cfg = format!("{PLAIN}INVARIANT Sum");
+    let (_, text) = run_with("fold_prints", header, definitions, &cfg);
+    assert_eq!(text.matches("\"seen\"").count(), 441, "{text}");
+}

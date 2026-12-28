@@ -386,6 +386,20 @@ pub enum CommunityOperator {
     Unsupported(UnsupportedCommunityOperator),
 }
 
+impl CommunityOperator {
+    /// Whether its first argument is an operator, which it applies.
+    pub(crate) fn applies_first_argument(self) -> bool {
+        matches!(
+            self,
+            Self::FoldSet
+                | Self::FoldFunction
+                | Self::FoldFunctionOnSet
+                | Self::FoldSeq
+                | Self::FoldBag
+        )
+    }
+}
+
 /// A CommunityModules operator tla-rs does not evaluate: its module and name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnsupportedCommunityOperator {

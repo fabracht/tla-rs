@@ -730,7 +730,7 @@ fn members_within(value: &Value, limit: usize) -> Option<usize> {
 }
 
 /// `own` members and those of `values`, as [`members_within`] counts them.
-fn members_with<'v>(
+pub(crate) fn members_with<'v>(
     own: usize,
     mut values: impl Iterator<Item = &'v Value>,
     limit: usize,

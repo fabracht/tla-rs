@@ -2819,21 +2819,7 @@ fn refers_through_defs(
         },
         Expr::SortSeq(sequence, operator) | Expr::SelectSeq(sequence, operator) => {
             refers_through_defs(sequence, defs, visited, leaf, scope)
-                || match operator.as_ref() {
-                    Expr::Var(name) => match defs.get(name) {
-                        Some((params, body)) if !params.is_empty() => {
-                            if !visited.insert(name.clone()) {
-                                return false;
-                            }
-                            let result = refers_through_defs(body, defs, visited, leaf, scope);
-                            visited.remove(name);
-                            result
-                        }
-                        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
-                        None => scope.operator_parameters_match,
-                    },
-                    _ => refers_through_defs(operator, defs, visited, leaf, scope),
-                }
+                || refers_through_applied(operator, defs, visited, leaf, scope)
         }
         Expr::Lit(_)
         | Expr::OldValue
@@ -3037,6 +3023,12 @@ fn refers_through_defs(
             if !scope.follows_definitions {
                 return false;
             }
+            if args.iter().any(|a| {
+                is_operator_argument(a, defs)
+                    && refers_through_operator(a, defs, visited, leaf, scope)
+            }) {
+                return true;
+            }
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {
                     let Some((_, (_, body))) = instance_operator(instance_expr, op) else {
@@ -3052,6 +3044,15 @@ fn refers_through_defs(
                 }
                 _ => scope.unknown_calls_match,
             }
+        }
+        Expr::Community(operator, args) if operator.applies_first_argument() => {
+            let (applied, rest) = args.split_at(args.len().min(1));
+            applied
+                .iter()
+                .any(|a| refers_through_applied(a, defs, visited, leaf, scope))
+                || rest
+                    .iter()
+                    .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
         }
         Expr::TLCExt(_, args) | Expr::Community(_, args) => args
             .iter()
@@ -3091,6 +3092,32 @@ fn refers_through_defs(
             refers_through_defs(a, defs, visited, leaf, scope)
                 || refers_through_defs(b, defs, visited, leaf, scope)
         }
+    }
+}
+
+/// [`refers_through_defs`] for `operator`, a `LAMBDA` or the name of an operator that a
+/// built-in one applies.
+fn refers_through_applied(
+    operator: &Expr,
+    defs: &Definitions,
+    visited: &mut Visits,
+    leaf: &dyn Fn(&Expr) -> bool,
+    scope: Walk,
+) -> bool {
+    let Expr::Var(name) = operator else {
+        return refers_through_defs(operator, defs, visited, leaf, scope);
+    };
+    match defs.get(name) {
+        Some((params, body)) if !params.is_empty() => {
+            if !visited.insert(name.clone()) {
+                return false;
+            }
+            let result = refers_through_defs(body, defs, visited, leaf, scope);
+            visited.remove(name);
+            result
+        }
+        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
+        None => scope.operator_parameters_match,
     }
 }
 

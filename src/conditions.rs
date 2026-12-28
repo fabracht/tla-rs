@@ -15,14 +15,18 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 use crate::eval::{
     Definitions, calls_itself, depends_on_path, eval, evaluation_is_observable, expr_references,
-    for_each_part, held_value, know_expressions, let_instance_reads, references_state,
+    for_each_part, held_value, know_expressions, let_instance_reads, members_with,
+    references_state,
 };
 use crate::shared_values::{KnownValues, combined_hash};
 use crate::substitution::{is_free_of_let_instances, substitute_expr};
 
-/// How many values are remembered for one part, and for all the parts of one [`Conditions`].
+/// How many values are remembered for one part.
 const REMEMBERED_BY_PART: usize = 1 << 16;
-const REMEMBERED: usize = 1 << 18;
+
+/// How many members the values remembered for all the parts of one [`Conditions`] have together
+/// with what they were found for, which can be of a state that is kept nowhere else.
+const REMEMBERED_MEMBERS: usize = 1 << 21;
 
 /// How many times a part is asked before it has to know the value half of the times.
 const TRIED: usize = 1 << 12;
@@ -61,6 +65,7 @@ enum Shape {
 #[derive(Default)]
 struct Known {
     values: KnownValues,
+    members: usize,
     asked: usize,
     found: usize,
 }
@@ -91,7 +96,7 @@ impl<'a> Conditions<'a> {
         Self {
             vars,
             defs,
-            room: Cell::new(REMEMBERED),
+            room: Cell::new(REMEMBERED_MEMBERS),
         }
     }
 
@@ -299,8 +304,7 @@ impl<'a> Conditions<'a> {
     }
 
     /// Whether `expr` is an entry of a variable, such as `f[i]` or `f[g[i]].r`, that
-    /// [`held_value`]
-    /// can find.
+    /// [`held_value`] can find.
     fn is_entry(&self, expr: &Expr, bound: &[Arc<str>], inner: &[Arc<str>]) -> bool {
         match expr {
             Expr::Var(name) => !inner.contains(name) && self.vars.contains(name),
@@ -326,7 +330,8 @@ impl<'a> Conditions<'a> {
         let is_worth_asking = condition.known.borrow().is_worth_asking();
         if !is_worth_asking {
             let mut known = condition.known.borrow_mut();
-            self.room.set(self.room.get() + known.values.len());
+            self.room.set(self.room.get() + known.members);
+            known.members = 0;
             known.values = KnownValues::default();
             drop(known);
             return self.value_of_parts(condition, env);
@@ -340,14 +345,22 @@ impl<'a> Conditions<'a> {
         };
         let value = self.value_of_parts(condition, env)?;
         let mut known = condition.known.borrow_mut();
-        if self.room.get() > 0 && known.values.len() < REMEMBERED_BY_PART {
-            let read = reads
+        if known.values.len() < REMEMBERED_BY_PART {
+            let read: Option<Vec<Value>> = reads
                 .iter()
                 .map(|read| held_value(read, env).cloned())
                 .collect();
-            if let Some(read) = read {
-                known.values.insert(hash, read, value.clone());
-                self.room.set(self.room.get() - 1);
+            let room = self.room.get();
+            let sized = read.and_then(|read| {
+                let members = members_with(1, read.iter().chain([&value]), room)?;
+                Some((read, members))
+            });
+            if let Some((read, members)) = sized {
+                known
+                    .values
+                    .insert(hash, read.into_iter().collect(), value.clone());
+                known.members += members;
+                self.room.set(room - members);
             }
         }
         Some(value)

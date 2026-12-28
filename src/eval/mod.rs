@@ -98,7 +98,7 @@ pub(crate) use self::ast_utils::{
     visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::{
-    collection_address, is_known_same, keep_constant_expressions, know_expressions,
+    collection_address, is_known_same, keep_constant_expressions, know_expressions, members_with,
 };
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, held_value, operator_call};
 pub(crate) use self::global_state::copy_let_instance;
