@@ -1824,7 +1824,14 @@ fn instance_reads_unless_seen(
 /// `TLCGetOrDefault`), directly or through the definitions it calls. A call to an
 /// unknown operator counts as a reference.
 pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
-    refers_to_state(expr, vars, defs, true)
+    refers_to_state(expr, defs, &|e| reads_state_itself(e, vars, true))
+}
+
+/// [`references_state`] for a constant that the cfg replaces too, whose definition says so.
+pub(super) fn varies_in_run(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    refers_to_state(expr, defs, &|e| {
+        !matches!(e, Expr::ReplacedConstant(..)) && reads_state_itself(e, vars, true)
+    })
 }
 
 /// Whether `expr` reads one of `vars` (or primes a variable, or uses `ENABLED`),
@@ -1833,7 +1840,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
 /// those read no variable, and `Trace` evaluated before every variable is
 /// assigned fails as in TLC.
 pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
-    refers_to_state(expr, vars, defs, false)
+    refers_to_state(expr, defs, &|e| reads_state_itself(e, vars, false))
 }
 
 /// [`reads_variables`], where a call to an unknown operator, such as one of an instance
@@ -1904,6 +1911,27 @@ pub(crate) fn references_state_through(
         &|e| reads_state_itself(e, vars, true) || call(e),
         KNOWN_CALLS,
     )
+}
+
+/// Whether TLC gives `expr` a level above that of a constant: it reads one of `vars`, primes,
+/// is temporal, or uses `TLCGet`. The other built-ins whose value depends on the run are
+/// constants to TLC.
+pub(crate) fn is_above_constant_level(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let is_above = |e: &Expr| {
+        matches!(
+            e,
+            Expr::TLCGet(_)
+                | Expr::Always(_)
+                | Expr::Eventually(_)
+                | Expr::LeadsTo(..)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::WeakFairness(..)
+                | Expr::StrongFairness(..)
+        ) || matches!(e, Expr::QualifiedCall(_, name, _) if name.as_ref() == "TLCGet")
+            || reads_state_itself(e, vars, false)
+    };
+    refers_through_defs(expr, defs, &mut Visits::default(), &is_above, KNOWN_CALLS)
 }
 
 /// The names `expr` binds, in quantifiers and the like, `LET`s, `LAMBDA`s and the
@@ -2072,19 +2100,13 @@ fn reads_state_itself(e: &Expr, vars: &[Arc<str>], counts_run_dependent: bool) -
     }
 }
 
-fn refers_to_state(
-    expr: &Expr,
-    vars: &[Arc<str>],
-    defs: &Definitions,
-    counts_run_dependent: bool,
-) -> bool {
+fn refers_to_state(expr: &Expr, defs: &Definitions, is_state: &dyn Fn(&Expr) -> bool) -> bool {
     let mut visited = Visits::default();
-    let is_state = |e: &Expr| reads_state_itself(e, vars, counts_run_dependent);
     refers_through_defs(
         expr,
         defs,
         &mut visited,
-        &is_state,
+        is_state,
         Walk {
             substitutes_operators: true,
             lets: LetScope::Resolved,
