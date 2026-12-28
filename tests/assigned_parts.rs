@@ -175,6 +175,8 @@ fn a_subset_relation_gives_each_subset() {
     }
     let copied = "(f' = {3} \\/ f' \\subseteq {1, 2}) /\\ b' = f'";
     assert_run("copied", EMPTY, copied, States(6));
+    let of_another = "b' \\in {{1, 2}} /\\ (f' = {b} \\/ f' \\subseteq b')";
+    assert_run("of_another", EMPTY, of_another, States(7));
     let stays = "UNCHANGED <<b, f>>";
     assert_run("initial", "f \\subseteq {1, 2}", stays, States(4));
     assert_run(

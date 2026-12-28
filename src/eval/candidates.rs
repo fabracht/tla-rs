@@ -274,7 +274,10 @@ impl CandidateSources<'_> {
                 self.visit_assignment(l, r);
                 self.visit_assignment(r, l);
             }
-            Expr::In(elem, set) | Expr::Subset(elem, set) => self.visit_assignment(elem, set),
+            Expr::In(elem, set) => self.visit_assignment(elem, set),
+            Expr::Subset(part, whole) => {
+                self.visit_assignment(part, &Expr::Powerset(whole.clone()));
+            }
             Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
                 self.visit(l);
                 self.visit(r);
