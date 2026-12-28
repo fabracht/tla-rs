@@ -1131,6 +1131,10 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         Expr::LabeledAction(_label, action) => eval(action, env, defs),
 
         Expr::ReplacedConstant(name, definition) => replaced_value(name, definition, env, defs),
+
+        Expr::RandomConstant(name, read, body) => {
+            super::random_constants::value(name, read, body, env, defs)
+        }
     }
 }
 
@@ -2438,13 +2442,15 @@ fn t_l_c_to_string_value(val: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 }
 
 fn random_element_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    note_effect();
     let set = eval_set(set_expr, env, defs)?;
     if set.is_empty() {
         return Err(EvalError::domain_error("RandomElement of empty set"));
     }
     let elements: Vec<_> = set.into_iter().collect();
-    let idx = RNG.with(|rng| rng.borrow_mut().usize(..elements.len()));
+    let idx = super::random_constants::choice(elements.len()).unwrap_or_else(|| {
+        note_effect();
+        RNG.with(|rng| rng.borrow_mut().usize(..elements.len()))
+    });
     elements
         .into_iter()
         .nth(idx)

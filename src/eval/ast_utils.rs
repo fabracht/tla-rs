@@ -202,6 +202,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         }
         Expr::LabeledAction(name, _) => name.to_string(),
         Expr::ReplacedConstant(name, _) => crate::ast::written_name(name).into_owned(),
+        Expr::RandomConstant(_, _, body) => format_expr_brief(body),
         Expr::If(c, t, e) => format!(
             "IF {} THEN {} ELSE {}",
             format_expr_brief(c),
@@ -270,6 +271,7 @@ fn format_operand(expr: &Expr) -> String {
         | Expr::StrongFairness(..)
         | Expr::LabeledAction(..)
         | Expr::ReplacedConstant(..)
+        | Expr::RandomConstant(..)
         | Expr::SetEnum(_)
         | Expr::TupleLit(_)
         | Expr::SeqSet(_)
@@ -2648,6 +2650,10 @@ pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr))
                 visit(value);
             }
         }
+        Expr::RandomConstant(_, read, body) => {
+            read.iter().for_each(&mut *visit);
+            visit(body);
+        }
         Expr::InstanceEnabled(bindings, action) => {
             bindings.iter().for_each(|(_, value)| visit(value));
             visit(action);
@@ -2776,7 +2782,9 @@ pub(super) fn definition<'a>(
 /// parameterized definitions (each name with the same operator arguments at most
 /// once per path), and with
 /// [`LetScope::Resolved`] the operators of enclosing `LET`s where they are called. A
-/// call to an unknown operator counts as satisfying `leaf`.
+/// call to an unknown operator counts as satisfying `leaf`. The choices inside an
+/// [`Expr::RandomConstant`] are not offered to `leaf`, since they are the same for the
+/// whole run.
 fn refers_through_defs(
     expr: &Expr,
     defs: &Definitions,
@@ -3070,6 +3078,10 @@ fn refers_through_defs(
         Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
             refers_through_defs(a, defs, visited, leaf, scope)
         }
+        Expr::RandomConstant(_, _, body) => {
+            let leaf = |part: &Expr| !matches!(part, Expr::RandomElement(_)) && leaf(part);
+            refers_through_defs(body, defs, &mut Visits::default(), &leaf, scope)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -3346,9 +3358,9 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::Case(branches) => branches.iter().any(|(c, r)| {
             refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
         }),
-        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
-            refers_to_name(a, name, counts_calls)
-        }
+        Expr::LabeledAction(_, a)
+        | Expr::ReplacedConstant(_, a)
+        | Expr::RandomConstant(_, _, a) => refers_to_name(a, name, counts_calls),
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -3489,7 +3501,9 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         Expr::Case(branches) => branches
             .iter()
             .any(|(c, r)| expr_contains(c, needle) || expr_contains(r, needle)),
-        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => expr_contains(a, needle),
+        Expr::LabeledAction(_, a)
+        | Expr::ReplacedConstant(_, a)
+        | Expr::RandomConstant(_, _, a) => expr_contains(a, needle),
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)

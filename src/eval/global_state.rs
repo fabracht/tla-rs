@@ -583,12 +583,14 @@ pub fn enum_caps() -> EnumCaps {
 
 pub fn set_random_seed(seed: u64) {
     RNG.with(|rng| *rng.borrow_mut() = fastrand::Rng::with_seed(seed));
+    super::random_constants::set_seed(seed);
 }
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
     update_checker_stats(CheckerStats::new());
     set_initial_states(0);
+    super::random_constants::forget();
     crate::lazy_value::take_undecided();
 }
 
@@ -840,16 +842,6 @@ pub fn resolved_instance_def_names(alias: &str) -> Option<Vec<Arc<str>>> {
 /// if the alias was not resolved.
 pub fn resolved_instance_definitions(alias: &str) -> Option<super::Definitions> {
     RESOLVED_INSTANCES.with(|inst| inst.borrow().get(alias).cloned())
-}
-
-/// The instances of the run without parameters, by alias.
-pub(crate) fn resolved_instances() -> ResolvedInstances {
-    RESOLVED_INSTANCES.with_borrow(Clone::clone)
-}
-
-/// Makes `definitions` those of the instance `alias` of the run.
-pub(crate) fn replace_resolved_instance(alias: &Arc<str>, definitions: super::Definitions) {
-    RESOLVED_INSTANCES.with_borrow_mut(|instances| instances.insert(alias.clone(), definitions));
 }
 
 /// The declared variables of a non-parameterized `INSTANCE` alias's abstract

@@ -439,6 +439,7 @@ Current behavior where tla-rs and TLC disagree on the same input. For the operat
 | cfg `CONSTANT c <- D`, and a use of `D` by its own name, where `D` reads the search | Evaluated at each use, as `c` is | `D` has one value and only `c` changes: with `D == TLCGet("level")` the invariant `D < 3` holds when `c < 3` is violated |
 | cfg `CONSTANT c <- D` where `D` reads `TLCGet("distinct")`, `"generated"`, `"diameter"`, `"queue"` or `"stats"`, or reads the level and also sets a register | Evaluated at each use | Error before the search: "substitutes constant c with non-constant D" |
 | cfg `CONSTANT c <- D` where the evaluation of `D` needs `c` itself | An error once 1,000 of these evaluations are nested in one another. Fewer can end, when a register that `D` sets decides so | A StackOverflowError when the Java stack is full, for a small `D` after more than 200 and less than 1,000 |
+| A definition of an instance that chooses at random, `I!D` with `D == RandomElement(1..n)` and `I == INSTANCE M WITH n <- 5` | One value for the whole run, as for a definition of the root, so `I!D = I!D` is TRUE | Another element at each use, so `I!D = I!D` can be FALSE |
 | cfg `CONSTANT c <- D` with `D == RandomElement(S)` | `c` has one value for the whole run, as a constant has in TLA+, so `c = c` is TRUE | Another element at each use, so `c = c` can be FALSE |
 | `JavaTime` | Error | Current time |
 | cfg `ALIAS` and `_RL_REWARD` | Ignored, with the warning "not yet supported, ignoring" | Supported |

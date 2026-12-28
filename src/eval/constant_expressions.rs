@@ -243,6 +243,7 @@ pub(super) fn is_costly(expr: &Expr) -> bool {
             | Expr::FnDef(..)
             | Expr::FnCall(..)
             | Expr::CustomOp(..)
+            | Expr::RandomConstant(..)
     )
 }
 
@@ -675,6 +676,7 @@ fn node_read(expr: &Expr) -> NodeRead<'_> {
             | CommunityOperator::Reduce => NodeRead::Nothing,
         },
         Expr::Lit(_)
+        | Expr::RandomConstant(..)
         | Expr::Unparsed(_)
         | Expr::And(..)
         | Expr::Or(..)

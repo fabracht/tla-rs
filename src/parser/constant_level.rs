@@ -1,14 +1,13 @@
 //! The definitions without arguments that the parser leaves as names. TLC evaluates one whose
 //! value no state changes once, before the search, and walks an equal formula written in an
 //! action at each step. Where a step can run a side effect, the use of the definition has to be
-//! told from the formula. One that makes a random choice has one value for the whole run, which
-//! the search is given before it starts.
+//! told from the formula.
 
 use std::sync::Arc;
 
 use super::lexing::Parser;
 use crate::ast::{Expr, TlcExtOperator};
-use crate::eval::{binder_names, for_each_part, visit_subexpressions};
+use crate::eval::{binder_names, for_each_part, names_in, visit_subexpressions};
 
 /// What the parser knows of the value of an expression, the least certain last.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,11 +46,61 @@ impl Parser {
         };
         if params.is_none()
             && level != Level::Varies
-            && (can_branch(body, &|name| self.is_declared_constant(name))
-                || chooses_at_random(body))
+            && can_branch(body, &|name| self.is_declared_constant(name))
         {
             self.named_definitions.insert(name.clone());
         }
+    }
+
+    /// `body`, that of the definition `name` without parameters, as an [`Expr::RandomConstant`]
+    /// when it is a constant that makes a random choice. The parser tells one that uses nothing
+    /// but built-in operators and the constants of its module. The modules together tell the
+    /// others, which are among the `random_constants` when the module is parsed again.
+    pub(super) fn with_one_choice(&self, name: &Arc<str>, body: Expr) -> Expr {
+        if !self.chooses_at_random {
+            return body;
+        }
+        let used = names_in(&body);
+        let bound = binder_names(&body);
+        let applies_itself = matches!(body, Expr::FnDef(..)) && used.contains(name);
+        let is_bound = |used: &Arc<str>| {
+            used.starts_with('$') || bound.contains(used) || (applies_itself && used == name)
+        };
+        let is_built_in = |used: &Arc<str>| {
+            super::builtin_arity(used).is_some() || matches!(used.as_ref(), "BOOLEAN" | "STRING")
+        };
+        let is_random_constant = self.random_constants.contains(name)
+            || (visit_subexpressions(&body, &|part| matches!(part, Expr::RandomElement(_)))
+                && !visit_subexpressions(&body, &|part| {
+                    crate::eval::is_changing(part) || matches!(part, Expr::QualifiedCall(..))
+                })
+                && used.iter().all(|used| {
+                    is_bound(used) || is_built_in(used) || self.constants.contains(used)
+                }));
+        if !is_random_constant {
+            return body;
+        }
+        let read = used
+            .into_iter()
+            .filter(|used| {
+                !is_bound(used)
+                    && !is_built_in(used)
+                    && !self.definitions.contains_key(used)
+                    && !self.fn_definitions.contains_key(used)
+            })
+            .chain((!self.constants.is_empty()).then(|| crate::ast::INSTANCE_NAME.into()))
+            .map(Expr::Var)
+            .collect();
+        let body = match applies_itself {
+            true => Expr::Let(
+                name.clone(),
+                Box::new(body),
+                Box::new(Expr::Var(name.clone())),
+            ),
+            false => body,
+        };
+        let module = self.module_name.as_deref().unwrap_or_default();
+        Expr::RandomConstant(format!("{module}!{name}").into(), read, Box::new(body))
     }
 
     fn level(&self, expr: &Expr, bound: &[Arc<str>]) -> Level {
@@ -95,6 +144,7 @@ impl Parser {
             | Expr::Unparsed(_)
             | Expr::TLCGet(_)
             | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
+            | Expr::RandomElement(_)
             | Expr::JavaTime
             | Expr::SystemTime => Level::Varies,
             _ => Level::Constant,
@@ -119,11 +169,6 @@ impl Parser {
     fn is_declared_constant(&self, name: &Arc<str>) -> bool {
         self.constants.contains(name) || self.imported_constants.contains(name)
     }
-}
-
-/// Whether a part of `expr` is a `RandomElement`.
-pub(crate) fn chooses_at_random(expr: &Expr) -> bool {
-    visit_subexpressions(expr, &|part| matches!(part, Expr::RandomElement(_)))
 }
 
 /// Whether a walk of `expr` as an action can take more than one branch: it reaches a `\/`, a

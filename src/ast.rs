@@ -637,6 +637,12 @@ pub enum Expr {
     /// What a constant stands for that the cfg replaces by a definition whose value changes
     /// during the search: its name, and the definition, evaluated at each use.
     ReplacedConstant(Arc<str>, Box<Expr>),
+
+    /// The body of a definition without parameters that is a constant and makes a random
+    /// choice: it has one value for the whole run. The first part tells the definition from
+    /// others. The second is what the definition reads that its module does not define, which
+    /// tells the copies of the definition in the instances of the module from one another.
+    RandomConstant(Arc<str>, Vec<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -798,15 +804,6 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
     alias.contains('@') && !is_old_value_name(alias)
 }
 
-/// The operator that the definition `name` is of, as its module writes it: `Pick` for `Pick` and
-/// for `G!Pick#2`, by which the module `G` reaches its own.
-pub(crate) fn written_operator(name: &str) -> &str {
-    let operator = name.rsplit_once('!').map_or(name, |(_, operator)| operator);
-    operator
-        .split_once('#')
-        .map_or(operator, |(operator, _)| operator)
-}
-
 const USED_SUFFIX: &str = "$used";
 
 /// The alias by which the definitions of a module reach its named instance
@@ -933,6 +930,19 @@ pub(crate) fn imported_constant_key(name: &str) -> Arc<str> {
 pub(crate) fn imported_candidate_key(name: &str) -> Arc<str> {
     format!("{name}(?)").into()
 }
+
+/// The key in [`Spec::infix_symbols`] that tells that a module makes a random choice.
+pub(crate) const RANDOM_KEY: &str = "(random)";
+
+/// The key in [`Spec::infix_symbols`] of the definition `name`, which makes a random choice
+/// through what other definitions choose and is a constant.
+pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
+    format!("{name}{RANDOM_KEY}").into()
+}
+
+/// What an [`Expr::RandomConstant`] of a module with constants reads to know the instance it is
+/// in, where it stands for the alias: two instances choose apart from one another.
+pub(crate) const INSTANCE_NAME: &str = "$instance";
 
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
 /// can write it: a string has no escape for its first character.
@@ -1085,8 +1095,9 @@ pub struct Spec {
     /// defining, declaring or importing, so that a use of a built-in symbol among them
     /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
     /// modules around it import too. The constants of other modules that it was parsed as using
-    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`], and
-    /// [`SIDE_EFFECT_KEY`].
+    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
+    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`] and the definitions of the module named by a
+    /// [`random_constant_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1240,10 +1251,14 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
-    /// Whether a module of the specification is known to have a side effect or to make a random
-    /// choice.
+    /// Whether a module of the specification is known to have a side effect.
     pub(crate) fn has_side_effect(&self) -> bool {
         self.infix_symbols.contains(SIDE_EFFECT_KEY)
+    }
+
+    /// Whether the module is known to make a random choice.
+    pub(crate) fn chooses_at_random(&self) -> bool {
+        self.infix_symbols.contains(RANDOM_KEY)
     }
 
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name

@@ -1,5 +1,5 @@
 //! A constant definition that makes a random choice has one value for the whole run, in the
-//! states, the invariants and the properties, on both state engines, as in TLC 1.8.0.
+//! states, the invariants and the properties, on both state engines.
 
 use std::process::Command;
 
@@ -15,6 +15,13 @@ const SHARED: &str = "---- MODULE Shared ----
 EXTENDS Integers, TLC
 Far == RandomElement(1..100000)
 Large == 100000
+Of(S) == RandomElement(S)
+====
+";
+
+const USERS: &str = "---- MODULE Users ----
+EXTENDS Shared
+Again == Far
 ====
 ";
 
@@ -43,6 +50,7 @@ fn outputs(name: &str, definitions: &str, constants: &str) -> [String; 2] {
             ("Root.cfg", &cfg),
             ("Picks.tla", PICKS),
             ("Shared.tla", SHARED),
+            ("Users.tla", USERS),
         ] {
             std::fs::write(dir.join(file), text).unwrap();
         }
@@ -71,7 +79,24 @@ fn a_random_constant_has_one_value() {
         ),
         (
             "through_an_operator",
-            "Of(S) == RandomElement(S)\nD == Of(1..100000)\nAlso == D = D",
+            "Take(S) == RandomElement(S)\nD == Take(1..100000)\nAlso == D = D",
+        ),
+        (
+            "through_an_extended_operator",
+            "D == Of(1..100000) + 1\nAlso == D = D",
+        ),
+        (
+            "function",
+            "F == [i \\in 1..9 |-> RandomElement(1..100000)]\nD == F[1]\nAlso == F = F /\\ F[1] # F[2]",
+        ),
+        (
+            "function_that_applies_itself",
+            "F[i \\in 0..9] == IF i = 0 THEN RandomElement(1..100000) ELSE F[i - 1] + 1\n\
+             D == F[9]\nAlso == D = F[0] + 9",
+        ),
+        (
+            "in_a_set_too_large_to_build",
+            "Z == RandomElement(2..9)\nF == [1..40 -> 1..Z]\nD == Z\nAlso == [i \\in 1..40 |-> 2] \\in F",
         ),
         ("extended", "D == Far\nAlso == D = Far"),
         (
@@ -93,6 +118,33 @@ fn a_random_constant_of_an_instance_has_one_value() {
         (
             "of_a_random_constant",
             "Z == RandomElement({50000, 100000})\nI == INSTANCE Picks WITH n <- Z\nD == I!Pick\nAlso == D <= Z",
+        ),
+        (
+            "of_a_random_constant_of_an_instance",
+            "J == INSTANCE Picks WITH n <- 100000\nI == INSTANCE Picks WITH n <- J!Pick\n\
+             D == I!Pick\nAlso == D <= J!Pick",
+        ),
+        (
+            "of_each_instance",
+            "I == INSTANCE Picks WITH n <- 100000\nJ == INSTANCE Picks WITH n <- 100000\n\
+             D == I!Pick\nAlso == D # J!Pick",
+        ),
+        (
+            "of_a_module_extended_twice",
+            "I == INSTANCE Users\nD == Far\nAlso == D = I!Again",
+        ),
+        (
+            "of_the_state",
+            "I == INSTANCE Picks WITH n <- x + 1\nD == 1\nAlso == I!Pick \\in 1..(x + 1) /\\ I!Pick = I!Pick",
+        ),
+        (
+            "with_an_argument",
+            "I(n) == INSTANCE Picks\nD == I(100000)!Pick\nAlso == \\A i \\in 1..50 : I(i)!Pick \\in 1..i",
+        ),
+        (
+            "of_the_same_name_as_another",
+            "Pick == RandomElement(1..100000)\nI == INSTANCE Picks WITH n <- 100000\nD == Pick\n\
+             Also == D # I!Pick",
         ),
         (
             "unnamed",

@@ -461,6 +461,7 @@ impl Parser {
                         }),
                         Definition::Function(body) => {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
+                            let body = self.with_one_choice(&name, body);
                             self.function_names.insert(name.clone());
                             self.classify_definition(&name, None, &body);
                             self.definitions.insert(name, body);
@@ -475,6 +476,10 @@ impl Parser {
                                     None => Expr::Var(target),
                                 },
                                 None => self.native_body(&name, params.as_deref(), body),
+                            };
+                            let body = match params {
+                                Some(_) => body,
+                                None => self.with_one_choice(&name, body),
                             };
                             self.classify_definition(&name, params.as_deref(), &body);
                             let is_zero_arg = params.is_none();
@@ -623,6 +628,15 @@ impl Parser {
                 .chain(
                     self.has_side_effect
                         .then(|| crate::ast::SIDE_EFFECT_KEY.into()),
+                )
+                .chain(
+                    self.chooses_at_random
+                        .then(|| crate::ast::RANDOM_KEY.into()),
+                )
+                .chain(
+                    self.random_constants
+                        .iter()
+                        .map(|name| crate::ast::random_constant_key(name)),
                 )
                 .collect(),
             local_definitions: self.local_definitions.clone(),
@@ -1545,6 +1559,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Lambda(..)
         | Expr::LabeledAction(..)
         | Expr::ReplacedConstant(..) => 1,
+        Expr::RandomConstant(_, _, body) => sany_argument_count(body),
         Expr::And(..)
         | Expr::Or(..)
         | Expr::Implies(..)

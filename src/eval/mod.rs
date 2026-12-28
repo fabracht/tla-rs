@@ -16,6 +16,7 @@ mod helpers;
 mod infinite_sets;
 mod init;
 mod operator_calls;
+mod random_constants;
 mod recursive;
 mod search_reads;
 mod set_facts;
@@ -106,15 +107,14 @@ pub(crate) use self::global_state::{
     track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{
-    replace_resolved_instance, resolved_instances, set_checks_deadlock, set_constants_are_named,
-    spec_mentions_enabled, with_enabled_in_run,
+    set_checks_deadlock, set_constants_are_named, spec_mentions_enabled, with_enabled_in_run,
 };
 pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
-    calls_instance, is_random_constant, reads_search_data, uses_definition_of,
-    uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_within_step,
+    calls_instance, is_changing, is_random_constant, reads_search_data, uses_run_dependent_builtin,
+    uses_search_data, varies_in_search, varies_within_step,
 };
 pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};

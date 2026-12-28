@@ -7,7 +7,7 @@ mod primary;
 mod spec;
 mod subexpression;
 
-pub(crate) use self::constant_level::{can_branch, chooses_at_random};
+pub(crate) use self::constant_level::can_branch;
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 pub(crate) use self::spec::sany_argument_count;
@@ -203,6 +203,10 @@ fn parse_as_written(
     for symbol in symbols {
         if **symbol == *crate::ast::SIDE_EFFECT_KEY {
             parser.has_side_effect = true;
+        } else if **symbol == *crate::ast::RANDOM_KEY {
+            parser.chooses_at_random = true;
+        } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {
+            parser.random_constants.insert(name.into());
         } else if let Some(candidate) = symbol.strip_suffix("(?)") {
             parser.imported_candidates.insert(candidate.into());
         } else if let Some(constant) = symbol.strip_suffix("()") {

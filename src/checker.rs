@@ -1095,83 +1095,6 @@ fn substituted_value(
     })
 }
 
-/// Gives each constant definition without parameters that depends on a `RandomElement`, of the
-/// specification and of its instances without parameters, the value it has in the whole run, as
-/// TLC does before the search.
-fn fix_random_definitions(spec: &Spec, constants: &mut Env, defs: &mut Definitions) {
-    if !spec.has_side_effect() {
-        return;
-    }
-    let names = |defs: &Definitions, calls_instance: bool| -> Vec<Arc<str>> {
-        defs.iter()
-            .filter(|(_, (_, body))| crate::eval::calls_instance(body, defs, &[]) == calls_instance)
-            .map(|(name, _)| name.clone())
-            .collect()
-    };
-    fix_random_values(names(defs, false), spec, constants, defs);
-    for (alias, mut instance) in crate::eval::resolved_instances() {
-        let prefix = crate::ast::instance_key(&alias, "");
-        let keys = instance.keys().filter(|name| name.starts_with(&*prefix));
-        let keys: Vec<Arc<str>> = keys.cloned().collect();
-        let mut merged = crate::eval::with_instance_definitions(defs, &alias, &instance);
-        for key in fix_random_values(keys, spec, constants, &mut merged) {
-            instance.insert(key[prefix.len()..].into(), merged[&key].clone());
-            instance.insert(key.clone(), merged[&key].clone());
-        }
-        crate::eval::replace_resolved_instance(&alias, instance);
-    }
-    fix_random_values(names(defs, true), spec, constants, defs);
-}
-
-/// Puts the value of each of the definitions `names` that is a random constant in place of its
-/// body, and returns those. One that uses another is given its value after that one, and an
-/// operator that has a definition of its own for the module it is written in has one value. One
-/// that has no value yet, or that uses a register, stays as it is.
-fn fix_random_values(
-    names: Vec<Arc<str>>,
-    spec: &Spec,
-    constants: &mut Env,
-    defs: &mut Definitions,
-) -> Vec<Arc<str>> {
-    let mut waiting: Vec<Arc<str>> = names
-        .into_iter()
-        .filter(|name| {
-            let (params, body) = &defs[name];
-            params.is_empty() && crate::eval::is_random_constant(body, &spec.vars, defs)
-        })
-        .collect();
-    let mut fixed = Vec::new();
-    while let Some(next) = next_random_definition(&waiting, defs) {
-        let name = waiting.swap_remove(next);
-        let body = defs[&name].1.clone();
-        let Ok(value) = eval(&body, constants, defs) else {
-            continue;
-        };
-        let value = Arc::new(Expr::Lit(value));
-        let written = crate::ast::written_operator(&name);
-        let (same, others): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|other| {
-            crate::ast::written_operator(other) == written && defs[other].1 == body
-        });
-        waiting = others;
-        for name in same.into_iter().chain([name]) {
-            defs.insert(name.clone(), (Vec::new(), value.clone()));
-            fixed.push(name);
-        }
-    }
-    fixed
-}
-
-/// The position in `waiting` of a definition that uses no other of them, or of any if each
-/// does.
-fn next_random_definition(waiting: &[Arc<str>], defs: &Definitions) -> Option<usize> {
-    let uses_another = |name: &Arc<str>| {
-        let others: Vec<Arc<str>> = waiting.iter().filter(|n| *n != name).cloned().collect();
-        crate::eval::uses_definition_of(&defs[name].1, defs, &others)
-    };
-    let free = waiting.iter().position(|name| !uses_another(name));
-    free.or((!waiting.is_empty()).then_some(0))
-}
-
 /// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant` or a sweep
 /// value takes precedence). A constant declared with parameters becomes the operator
 /// `Definition` in `defs`, as in TLC. The others take the value of `Definition`, which can
@@ -1482,9 +1405,7 @@ pub fn prepare_spec(
         }
     }
 
-    fix_random_definitions(spec, &mut domains, &mut defs);
     substitute_constants(spec, &mut domains, &mut defs)?;
-    fix_random_definitions(spec, &mut domains, &mut defs);
 
     let missing: Vec<_> = spec
         .unassigned_constants(&domains)
