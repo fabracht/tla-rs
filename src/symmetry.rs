@@ -1,10 +1,13 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::{State, Value};
+use crate::eval::{collection_address, is_known_same};
 
 /// A renaming of the elements of the symmetric sets, each element to an element of
 /// its own set.
@@ -15,6 +18,35 @@ pub struct SymmetryConfig {
     elements: Vec<Value>,
     element_index: BTreeMap<Value, usize>,
     set_ranges: Vec<Range<usize>>,
+    recent: RefCell<Recent>,
+}
+
+/// How many values [`Recent`] keeps of each kind, a power of two.
+const REMEMBERED_VALUES: usize = 1 << 12;
+
+/// How many renamings [`Recent`] tells apart.
+const REMEMBERED_RENAMINGS: usize = 1 << 10;
+
+/// What was found of the collections that the variables had last, by their address, each with the
+/// collection, so that no other one takes its address: a successor has most of the values of the
+/// state it comes from.
+#[derive(Default)]
+struct Recent {
+    parts: Vec<Option<(Value, Rc<Occurrences>)>>,
+    renamings: BTreeMap<Permutation, usize>,
+    images: Vec<Option<RecentImage>>,
+}
+
+/// The image of `value` by a renaming, `None` when it is `value` itself.
+struct RecentImage {
+    value: Value,
+    renaming: usize,
+    image: Option<Value>,
+}
+
+/// The place of the value at `address` among [`REMEMBERED_VALUES`], other for each `renaming`.
+fn recent_place(address: usize, renaming: usize) -> usize {
+    (address >> 4 ^ address >> 16 ^ renaming.wrapping_mul(0x9e5)) & (REMEMBERED_VALUES - 1)
 }
 
 impl SymmetryConfig {
@@ -24,6 +56,7 @@ impl SymmetryConfig {
             elements: Vec::new(),
             element_index: BTreeMap::new(),
             set_ranges: Vec::new(),
+            recent: RefCell::default(),
         }
     }
 
@@ -36,6 +69,7 @@ impl SymmetryConfig {
                 self.elements.push(element.clone());
             }
             self.set_ranges.push(start..self.elements.len());
+            self.recent = RefCell::default();
             self.symmetric_sets.push(elements);
         }
     }
@@ -156,7 +190,7 @@ impl SymmetryConfig {
         let colors = tree.refine(colors);
         let Some((first, rest)) = tree.first_shared_color(&colors) else {
             let placement = self.placement(&colors);
-            return (rename_state(state, &placement), placement);
+            return (self.image(state, &placement), placement);
         };
         let mut representatives: Vec<usize> = Vec::new();
         for element in rest {
@@ -215,20 +249,91 @@ impl SymmetryConfig {
         ]
         .into_iter()
         .collect();
-        *rename_state(state, &swap) == *state
+        *self.image(state, &swap) == *state
+    }
+
+    /// `state` renamed by `mapping`, with the images of its values looked up among the recent ones.
+    fn image<'a>(&self, state: &'a State, mapping: &Permutation) -> Cow<'a, State> {
+        let mut recent = self.recent.borrow_mut();
+        let known = recent.renamings.get(mapping).copied();
+        let renaming = known.unwrap_or_else(|| {
+            if recent.renamings.len() == REMEMBERED_RENAMINGS {
+                recent.renamings.clear();
+                recent.images.clear();
+            }
+            let renaming = recent.renamings.len();
+            recent.renamings.insert(mapping.clone(), renaming);
+            renaming
+        });
+        if recent.images.is_empty() {
+            recent.images.resize_with(REMEMBERED_VALUES, || None);
+        }
+        let images = &mut recent.images;
+        let mut image_of = |value: &Value| {
+            let Some(address) = collection_address(value) else {
+                return renamed(value, mapping);
+            };
+            let place = recent_place(address, renaming);
+            match &images[place] {
+                Some(known) if known.renaming == renaming && is_known_same(&known.value, value) => {
+                    known.image.clone()
+                }
+                _ => {
+                    let image = renamed(value, mapping);
+                    images[place] = Some(RecentImage {
+                        value: value.clone(),
+                        renaming,
+                        image: image.clone(),
+                    });
+                    image
+                }
+            }
+        };
+        let images: Vec<Option<Value>> = state.values.iter().map(&mut image_of).collect();
+        if images.iter().all(Option::is_none) {
+            return Cow::Borrowed(state);
+        }
+        let values = images.into_iter().zip(&state.values);
+        Cow::Owned(State {
+            values: values
+                .map(|(image, value)| image.unwrap_or_else(|| value.clone()))
+                .collect(),
+        })
     }
 
     /// The values of `state` as a tree in preorder, with the subtrees that hold no
     /// element of the symmetric sets collapsed to their hash.
     fn occurrences(&self, state: &State) -> Occurrences {
-        let mut tree = Occurrences {
-            nodes: Vec::new(),
-            held: vec![false; self.elements.len()],
-        };
+        let mut tree = Occurrences::none(self.elements.len());
         for (variable, value) in state.values.iter().enumerate() {
-            self.flatten(value, None, variable as u64, &mut tree);
+            tree.add(&self.occurrences_in(value), variable as u64);
         }
         tree
+    }
+
+    /// The tree of `value` alone, looked up among the recent ones.
+    fn occurrences_in(&self, value: &Value) -> Rc<Occurrences> {
+        let find = || {
+            let mut tree = Occurrences::none(self.elements.len());
+            self.flatten(value, None, 0, &mut tree);
+            Rc::new(tree)
+        };
+        let Some(address) = collection_address(value) else {
+            return find();
+        };
+        let parts = &mut self.recent.borrow_mut().parts;
+        if parts.is_empty() {
+            parts.resize_with(REMEMBERED_VALUES, || None);
+        }
+        let place = &mut parts[recent_place(address, 0)];
+        match place {
+            Some((known, tree)) if is_known_same(known, value) => tree.clone(),
+            _ => {
+                let tree = find();
+                *place = Some((value.clone(), tree.clone()));
+                tree
+            }
+        }
     }
 
     fn flatten(
@@ -347,12 +452,14 @@ struct Occurrences {
     held: Vec<bool>,
 }
 
+#[derive(Clone, Copy)]
 struct Node {
     parent: Option<usize>,
     position: u64,
     content: Content,
 }
 
+#[derive(Clone, Copy)]
 enum Content {
     Member(usize),
     Leaf(u64),
@@ -360,6 +467,26 @@ enum Content {
 }
 
 impl Occurrences {
+    fn none(elements: usize) -> Self {
+        Self {
+            nodes: Vec::new(),
+            held: vec![false; elements],
+        }
+    }
+
+    /// Adds the tree of the value of `variable`.
+    fn add(&mut self, tree: &Occurrences, variable: u64) {
+        let start = self.nodes.len();
+        self.nodes.extend(tree.nodes.iter().map(|node| Node {
+            parent: node.parent.map(|parent| parent + start),
+            position: node.parent.map_or(variable, |_| node.position),
+            content: node.content,
+        }));
+        for (held, is_held) in self.held.iter_mut().zip(&tree.held) {
+            *held |= is_held;
+        }
+    }
+
     /// `colors` split by the contexts each element occurs in until no color splits
     /// or every held element has a color of its own. The colors are ranks: a split
     /// keeps the order of the colors it splits, so renaming the state renames the

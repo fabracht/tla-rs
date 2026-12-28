@@ -236,6 +236,40 @@ impl ReadRegisters {
     }
 }
 
+/// Whether `expr` makes a random choice, through what it uses as well, and its value depends on
+/// nothing else that changes in a run: a variable of `vars`, an action, a register or the time.
+pub(crate) fn is_random_constant(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let chooses = |part: &Expr| matches!(part, Expr::RandomElement(_));
+    reaches(expr, defs, &[], &chooses)
+        && !reaches(expr, defs, &[], &|part| {
+            is_changing(part) || matches!(part, Expr::Var(name) if vars.contains(name))
+        })
+}
+
+/// Whether the value of `expr` can change in a run by what `expr` itself is, other than a name
+/// or a random choice.
+pub(crate) fn is_changing(expr: &Expr) -> bool {
+    is_search_data(expr)
+        || matches!(
+            expr,
+            Expr::JavaTime
+                | Expr::SystemTime
+                | Expr::Prime(_)
+                | Expr::Unchanged(_)
+                | Expr::EnabledOp(_)
+                | Expr::InstanceEnabled(..)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::ActionCompose(..)
+                | Expr::Always(_)
+                | Expr::Eventually(_)
+                | Expr::LeadsTo(..)
+                | Expr::WeakFairness(..)
+                | Expr::StrongFairness(..)
+                | Expr::Unparsed(_)
+        )
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,
@@ -272,6 +306,7 @@ fn reaches(
     let mut search = Search {
         is_sought,
         pending: Vec::new(),
+        in_constant: false,
     };
     if search.finds(expr, &mut Vec::new()) {
         return true;
@@ -291,12 +326,13 @@ fn reaches(
         };
         if let Some((params, body)) = found {
             let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
+            search.in_constant = used.in_constant;
             if search.finds(&body, &mut bound) {
                 return true;
             }
         } else if used.instance.is_none() {
             let replacement = replacements.iter().find(|(name, _)| *name == used.name);
-            let target = replacement.map(|(_, target)| Use::of_name(target));
+            let target = replacement.map(|(_, target)| Use::of_name(target, used.in_constant));
             search.pending.extend(target);
         }
     }
@@ -343,14 +379,17 @@ struct Use {
     instance: Option<Arc<str>>,
     name: Arc<str>,
     bound: BTreeSet<Arc<str>>,
+    /// Whether an [`Expr::RandomConstant`] uses it, whose choices do not change in the run.
+    in_constant: bool,
 }
 
 impl Use {
-    fn of_name(name: &Arc<str>) -> Self {
+    fn of_name(name: &Arc<str>, in_constant: bool) -> Self {
         Self {
             instance: None,
             name: name.clone(),
             bound: BTreeSet::new(),
+            in_constant,
         }
     }
 }
@@ -359,6 +398,8 @@ struct Search<'a> {
     is_sought: &'a dyn Fn(&Expr) -> bool,
     /// What the expressions looked at use.
     pending: Vec<Use>,
+    /// [`Use::in_constant`] of the expression looked at.
+    in_constant: bool,
 }
 
 impl Search<'_> {
@@ -366,7 +407,8 @@ impl Search<'_> {
     /// `bound`. If not, what `expr` uses is pending.
     fn finds(&mut self, expr: &Expr, bound: &mut Vec<Arc<str>>) -> bool {
         let outside = bound.len();
-        let found = (self.is_sought)(expr) || self.finds_inside(expr, bound);
+        let is_fixed = self.in_constant && matches!(expr, Expr::RandomElement(_));
+        let found = (!is_fixed && (self.is_sought)(expr)) || self.finds_inside(expr, bound);
         bound.truncate(outside);
         found
     }
@@ -398,6 +440,12 @@ impl Search<'_> {
                 bound.truncate(outside);
                 in_binding || self.finds_with(name, body, bound)
             }
+            Expr::RandomConstant(_, _, body) => {
+                let outside = std::mem::replace(&mut self.in_constant, true);
+                let found = self.finds(body, bound);
+                self.in_constant = outside;
+                found
+            }
             Expr::QualifiedCall(instance, operator, args) => {
                 if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
                     let reads_bound = names_let_instance(instance);
@@ -405,6 +453,7 @@ impl Search<'_> {
                         instance: Some(alias.clone()),
                         name: operator.clone(),
                         bound: bound.iter().filter(|_| reads_bound).cloned().collect(),
+                        in_constant: self.in_constant,
                     });
                 }
                 let given = match instance.as_ref() {
@@ -418,7 +467,9 @@ impl Search<'_> {
             }
             _ => {
                 let free = names_of(expr).iter().filter(|name| !bound.contains(name));
-                self.pending.extend(free.map(Use::of_name));
+                let in_constant = self.in_constant;
+                self.pending
+                    .extend(free.map(|name| Use::of_name(name, in_constant)));
                 let mut found = false;
                 for_each_part(expr, &mut |part| found = found || self.finds(part, bound));
                 found

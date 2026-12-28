@@ -124,7 +124,8 @@ impl<'a> LevelAnalysis<'a> {
             | Expr::RecordAccess(e, _)
             | Expr::TupleAccess(e, _)
             | Expr::LabeledAction(_, e)
-            | Expr::ReplacedConstant(_, e) => self.levels_in(e, locals),
+            | Expr::ReplacedConstant(_, e)
+            | Expr::RandomConstant(_, _, e) => self.levels_in(e, locals),
             Expr::And(l, r)
             | Expr::Or(l, r)
             | Expr::Implies(l, r)

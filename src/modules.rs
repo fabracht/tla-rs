@@ -639,6 +639,11 @@ impl ModuleRegistry {
         Ok(())
     }
 
+    /// Whether one of the modules loaded so far makes a random choice.
+    fn has_random_choice(&self) -> bool {
+        self.modules.values().any(Spec::chooses_at_random)
+    }
+
     /// The module `name` of the text `content`, parsed with its uses of the
     /// built-in infix `symbols` applying definitions it extends, and a nested
     /// module also knowing the symbols that the modules around it extend; `None`
@@ -1928,6 +1933,12 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     )
     .into_iter()
     .chain(constants)
+    .chain(random_constants(
+        &spec.definitions,
+        &spec.vars,
+        &declarations,
+        spec.chooses_at_random() || resolver.registry.has_random_choice(),
+    ))
     .filter(|symbol| !spec.infix_symbols.contains(symbol))
     .collect();
     if !inherited.is_empty() {
@@ -2691,6 +2702,40 @@ impl Declarations {
     }
 }
 
+/// The [`random_constant_key`](crate::ast::random_constant_key) of each definition of a module
+/// with the variables `vars` that makes a random choice and is a constant but was not parsed as
+/// one, because it uses other definitions, those of `declarations` included. With one of them
+/// comes [`RANDOM_KEY`](crate::ast::RANDOM_KEY). There are none in a specification that never
+/// `chooses` at random.
+fn random_constants(
+    definitions: &DefinitionMap,
+    vars: &[Arc<str>],
+    declarations: &Declarations,
+    chooses: bool,
+) -> BTreeSet<Arc<str>> {
+    if !chooses {
+        return BTreeSet::new();
+    }
+    let all_vars: Vec<Arc<str>> = vars.iter().chain(&declarations.vars).cloned().collect();
+    let mut all = declarations.definitions.clone();
+    all.extend(
+        definitions
+            .iter()
+            .map(|(name, definition)| (name.clone(), definition.clone())),
+    );
+    let mut keys: BTreeSet<Arc<str>> = definitions
+        .iter()
+        .filter(|(_, (params, body))| {
+            params.is_empty() && crate::eval::is_random_constant(body, &all_vars, &all)
+        })
+        .map(|(name, _)| crate::ast::random_constant_key(name))
+        .collect();
+    if !keys.is_empty() {
+        keys.insert(crate::ast::RANDOM_KEY.into());
+    }
+    keys
+}
+
 /// The names of `declarations` that the definitions of a module with the variables `vars` use
 /// that can be constants, by their [`imported_constant_key`](crate::ast::imported_constant_key)
 /// or, if they cannot be told to be constants, [`imported_candidate_key`].
@@ -3033,6 +3078,8 @@ fn collect_declarations(
     for inner in &extends {
         collect_declarations(inner, resolver, visited, declarations)?;
     }
+    let has_side_effect = infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY);
+    let chooses_at_random = resolver.registry.has_random_choice();
     let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
         &extends,
         &instances,
@@ -3040,8 +3087,9 @@ fn collect_declarations(
         &resolver.spec_path,
     )
     .into_iter()
-    .chain(match infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
-        true => {
+    .chain(match (has_side_effect, chooses_at_random) {
+        (false, false) => BTreeSet::new(),
+        _ => {
             let importer = Importer {
                 name,
                 instances: &instances,
@@ -3064,9 +3112,12 @@ fn collect_declarations(
             if let Ok(imports) = resolver.imports(&importer, &mut Vec::new()) {
                 seen.import(&imports, imports.links.iter());
             }
-            imported_constants(&written.0, &vars, &seen)
+            let mut keys = random_constants(&written.0, &vars, &seen, chooses_at_random);
+            if has_side_effect {
+                keys.extend(imported_constants(&written.0, &vars, &seen));
+            }
+            keys
         }
-        false => BTreeSet::new(),
     })
     .filter(|symbol| !infix_symbols.contains(symbol))
     .collect();
@@ -3436,10 +3487,18 @@ impl InstanceResolver {
                 .into_iter()
                 .chain(local)
                 .collect();
-            let substitutions: Vec<(Arc<str>, Expr)> = written
+            let mut substitutions: Vec<(Arc<str>, Expr)> = written
                 .into_iter()
                 .chain(self.implicit_imports(importer.name, inst, &earlier))
                 .collect();
+            if !substitutions.is_empty() {
+                let site = format!("{} {:?}", importer.name, inst.site);
+                let place = Expr::TupleLit(vec![
+                    Expr::Lit(crate::ast::Value::Str(site.into())),
+                    Expr::Var(crate::ast::INSTANCE_NAME.into()),
+                ]);
+                substitutions.push((crate::ast::INSTANCE_NAME.into(), place));
+            }
             let Some(instance) = self.instantiate(
                 &inst.module_name,
                 &substitutions,
@@ -4978,6 +5037,13 @@ pub fn resolve_instance_list(
                     &scoped,
                     twin_renames,
                 );
+                let own_choices = match () {
+                    () if crate::ast::is_let_instance_alias(&alias) => Some(crate::ast::EACH_USE),
+                    () if !registry.has_random_choice() => None,
+                    () => Some(Expr::Lit(crate::ast::Value::Str(alias.clone()))),
+                };
+                substitutions
+                    .extend(own_choices.map(|place| (crate::ast::INSTANCE_NAME.into(), place)));
                 let mut substituted = apply_instance_substitutions(
                     &scoped,
                     &substitutions,
@@ -5015,7 +5081,7 @@ pub fn resolve_instance_list(
                             || !matches!(with, Expr::Var(name) if crate::substitution::is_owned(name)))
                 });
                 let substitutions: Vec<(Arc<str>, Expr)> = outer.chain(&renames).cloned().collect();
-                let (params, substitutions) = parameters_apart(
+                let (params, mut substitutions) = parameters_apart(
                     &inst.params,
                     &substitutions,
                     &declared_names(module),
@@ -5030,6 +5096,9 @@ pub fn resolve_instance_list(
                     &module_defs,
                     twin_renames,
                 );
+                if registry.has_random_choice() {
+                    substitutions.push((crate::ast::INSTANCE_NAME.into(), crate::ast::EACH_USE));
+                }
                 parameterized.insert(
                     alias,
                     Arc::new(ParameterizedInstance {
