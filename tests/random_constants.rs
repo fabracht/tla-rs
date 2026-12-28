@@ -16,6 +16,23 @@ EXTENDS Integers, TLC
 Far == RandomElement(1..100000)
 Large == 100000
 Of(S) == RandomElement(S)
+Chosen[i \\in 0..2] == IF i = 0 THEN RandomElement(1..100000) ELSE Chosen[i - 1]
+====
+";
+
+/// A definition that reads the constant of the module it extends only through an operator.
+const THROUGH: &str = "---- MODULE Through ----
+EXTENDS Base
+Pick == Take(0)
+Chain[i \\in 0..2] == IF i = 0 THEN RandomElement({n}) ELSE Chain[i - 1]
+In == RandomElement({[i \\in 1..14 |-> n] \\in S})
+====
+";
+
+const BASE: &str = "---- MODULE Base ----
+EXTENDS Integers, TLC
+CONSTANTS n, S
+Take(k) == RandomElement({n + k})
 ====
 ";
 
@@ -51,6 +68,8 @@ fn outputs(name: &str, definitions: &str, constants: &str) -> [String; 2] {
             ("Picks.tla", PICKS),
             ("Shared.tla", SHARED),
             ("Users.tla", USERS),
+            ("Base.tla", BASE),
+            ("Through.tla", THROUGH),
         ] {
             std::fs::write(dir.join(file), text).unwrap();
         }
@@ -139,7 +158,7 @@ fn a_random_constant_of_an_instance_has_one_value() {
         ),
         (
             "with_an_argument",
-            "I(n) == INSTANCE Picks\nD == I(100000)!Pick\nAlso == \\A i \\in 1..50 : I(i)!Pick \\in 1..i",
+            "I(n) == INSTANCE Picks\nD == 1\nAlso == \\A i \\in 1..50 : I(i)!Pick \\in 1..i",
         ),
         (
             "of_the_same_name_as_another",
@@ -149,6 +168,38 @@ fn a_random_constant_of_an_instance_has_one_value() {
         (
             "unnamed",
             "n == 100000\nINSTANCE Picks\nD == Twice\nAlso == D = Pick * 2",
+        ),
+    ] {
+        outputs(name, definitions, "");
+    }
+}
+
+/// Each use of an instance with arguments or in a `LET` has the constants of that use.
+#[test]
+fn a_random_choice_follows_the_arguments_of_the_instance() {
+    for (name, definitions) in [
+        (
+            "of_each_argument",
+            "I(n) == INSTANCE Through WITH S <- {}\nD == 1\n\
+             Also == \\A k \\in 1..3 : I(k)!Pick = k /\\ I(k)!Chain[2] = k",
+        ),
+        (
+            "in_a_let",
+            "D == 1\nAlso == \\A k \\in 1..3 : LET I == INSTANCE Through WITH n <- k, S <- {} IN I!Pick = k",
+        ),
+        (
+            "apart",
+            "I(n) == INSTANCE Picks\nJ(n) == INSTANCE Picks\nD == 1\n\
+             Also == I(100000)!Pick # J(100000)!Pick",
+        ),
+        (
+            "of_a_large_set",
+            "I == INSTANCE Through WITH n <- 1, S <- [1..14 -> 1..3]\nD == 1\nAlso == I!In",
+        ),
+        (
+            "beside_a_side_effect",
+            "I == INSTANCE Through WITH n <- 5, S <- {}\nShow == PrintT(1)\nD == I!Chain[2]\n\
+             Also == Chosen[2] = Chosen[0]",
         ),
     ] {
         outputs(name, definitions, "");

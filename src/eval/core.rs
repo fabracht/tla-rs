@@ -1148,8 +1148,8 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 
         Expr::ReplacedConstant(name, definition) => replaced_value(name, definition, env, defs),
 
-        Expr::RandomConstant(name, read, body) => {
-            super::random_constants::value(name, read, body, env, defs)
+        Expr::RandomConstant(name, instance, body) => {
+            super::random_constants::value((name, instance), body, env, defs)
         }
     }
 }

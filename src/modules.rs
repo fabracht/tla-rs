@@ -3487,10 +3487,18 @@ impl InstanceResolver {
                 .into_iter()
                 .chain(local)
                 .collect();
-            let substitutions: Vec<(Arc<str>, Expr)> = written
+            let mut substitutions: Vec<(Arc<str>, Expr)> = written
                 .into_iter()
                 .chain(self.implicit_imports(importer.name, inst, &earlier))
                 .collect();
+            if !substitutions.is_empty() {
+                let site = format!("{} {:?}", importer.name, inst.site);
+                let place = Expr::TupleLit(vec![
+                    Expr::Lit(crate::ast::Value::Str(site.into())),
+                    Expr::Var(crate::ast::INSTANCE_NAME.into()),
+                ]);
+                substitutions.push((crate::ast::INSTANCE_NAME.into(), place));
+            }
             let Some(instance) = self.instantiate(
                 &inst.module_name,
                 &substitutions,
@@ -5029,10 +5037,13 @@ pub fn resolve_instance_list(
                     &scoped,
                     twin_renames,
                 );
-                substitutions.push((
-                    crate::ast::INSTANCE_NAME.into(),
-                    Expr::Lit(crate::ast::Value::Str(alias.clone())),
-                ));
+                let own_choices = match () {
+                    () if crate::ast::is_let_instance_alias(&alias) => Some(crate::ast::EACH_USE),
+                    () if substitutions.is_empty() => None,
+                    () => Some(Expr::Lit(crate::ast::Value::Str(alias.clone()))),
+                };
+                substitutions
+                    .extend(own_choices.map(|place| (crate::ast::INSTANCE_NAME.into(), place)));
                 let mut substituted = apply_instance_substitutions(
                     &scoped,
                     &substitutions,
@@ -5070,7 +5081,7 @@ pub fn resolve_instance_list(
                             || !matches!(with, Expr::Var(name) if crate::substitution::is_owned(name)))
                 });
                 let substitutions: Vec<(Arc<str>, Expr)> = outer.chain(&renames).cloned().collect();
-                let (params, substitutions) = parameters_apart(
+                let (params, mut substitutions) = parameters_apart(
                     &inst.params,
                     &substitutions,
                     &declared_names(module),
@@ -5085,6 +5096,9 @@ pub fn resolve_instance_list(
                     &module_defs,
                     twin_renames,
                 );
+                if registry.has_random_choice() {
+                    substitutions.push((crate::ast::INSTANCE_NAME.into(), crate::ast::EACH_USE));
+                }
                 parameterized.insert(
                     alias,
                     Arc::new(ParameterizedInstance {

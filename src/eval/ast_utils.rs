@@ -2656,8 +2656,8 @@ pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr))
                 visit(value);
             }
         }
-        Expr::RandomConstant(_, read, body) => {
-            read.iter().for_each(&mut *visit);
+        Expr::RandomConstant(_, instance, body) => {
+            visit(instance);
             visit(body);
         }
         Expr::InstanceEnabled(bindings, action) => {
@@ -3364,9 +3364,12 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::Case(branches) => branches.iter().any(|(c, r)| {
             refers_to_name(c, name, counts_calls) || refers_to_name(r, name, counts_calls)
         }),
-        Expr::LabeledAction(_, a)
-        | Expr::ReplacedConstant(_, a)
-        | Expr::RandomConstant(_, _, a) => refers_to_name(a, name, counts_calls),
+        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
+            refers_to_name(a, name, counts_calls)
+        }
+        Expr::RandomConstant(_, instance, body) => {
+            refers_to_name(instance, name, counts_calls) || refers_to_name(body, name, counts_calls)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)

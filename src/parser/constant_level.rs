@@ -80,27 +80,22 @@ impl Parser {
         if !is_random_constant {
             return body;
         }
-        let read = used
-            .into_iter()
-            .filter(|used| {
-                !is_bound(used)
-                    && !is_built_in(used)
-                    && !self.definitions.contains_key(used)
-                    && !self.fn_definitions.contains_key(used)
-            })
-            .chain((!self.constants.is_empty()).then(|| crate::ast::INSTANCE_NAME.into()))
-            .map(Expr::Var)
-            .collect();
         let body = match applies_itself {
-            true => Expr::Let(
-                name.clone(),
-                Box::new(body),
-                Box::new(Expr::Var(name.clone())),
-            ),
+            true => {
+                let own: Arc<str> = format!("{name}$own").into();
+                let subs = [(name.clone(), Expr::Var(own.clone()))];
+                let function = crate::substitution::substitute_expr(&body, &subs);
+                Expr::Let(own.clone(), Box::new(function), Box::new(Expr::Var(own)))
+            }
             false => body,
         };
         let module = self.module_name.as_deref().unwrap_or_default();
-        Expr::RandomConstant(format!("{module}!{name}").into(), read, Box::new(body))
+        let instance = Expr::Var(crate::ast::INSTANCE_NAME.into());
+        Expr::RandomConstant(
+            format!("{module}!{name}").into(),
+            Box::new(instance),
+            Box::new(body),
+        )
     }
 
     fn level(&self, expr: &Expr, bound: &[Arc<str>]) -> Level {

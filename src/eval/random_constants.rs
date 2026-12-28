@@ -1,7 +1,7 @@
 //! The value of an [`Expr::RandomConstant`]. TLC evaluates such a definition once, before the
 //! search. Here its choices are drawn from numbers that depend on the seed of the run, on the
-//! definition and on what the definition reads, so that every evaluation of it, in any order,
-//! gives the same value, and one that nothing needs is not evaluated.
+//! definition and on the instance it is in, so that every evaluation of it, in any order, gives
+//! the same value, and one that nothing needs is not evaluated.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -13,8 +13,8 @@ use super::global_state::{effects_silenced, with_state_vars_in_scope};
 use super::{Definitions, Env, eval, reads_variables};
 use crate::ast::{Expr, Value};
 
-/// A definition as it is written in one place, and the values of what it reads.
-type Evaluated = (Arc<str>, Vec<Option<Value>>, Expr);
+/// A definition, by its name and the instance it is in, and its body there.
+type Evaluated = ((Arc<str>, Expr), Expr);
 
 thread_local! {
     static SEED: Cell<u64> = const { Cell::new(0) };
@@ -47,24 +47,23 @@ impl Drop for RestoreChoices {
     }
 }
 
-/// The value of the definition `name`, whose `body` reads `read`. In an instance that puts an
-/// expression of the state for a constant, the value belongs to the state, and is not kept.
+/// The value of the definition `name` in `instance`, whose body is `body`. In an instance that
+/// puts an expression of the state for a constant, the value belongs to the state, and is not
+/// kept.
 #[inline(never)]
 pub(super) fn value(
-    name: &Arc<str>,
-    read: &[Expr],
+    (name, instance): (&Arc<str>, &Expr),
     body: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let read: Vec<Option<Value>> = read.iter().map(|expr| eval(expr, env, defs).ok()).collect();
     let state: Option<Vec<Option<Value>>> = with_state_vars_in_scope(|vars| {
         vars.filter(|vars| reads_variables(body, vars, defs))
             .map(|vars| vars.iter().map(|var| env.get(var).cloned()).collect())
     });
     let mut hasher = DefaultHasher::new();
-    (SEED.with(Cell::get), name, &read, &state).hash(&mut hasher);
-    let evaluated = (name.clone(), read, body.clone());
+    (SEED.with(Cell::get), name, instance, &state).hash(&mut hasher);
+    let evaluated = ((name.clone(), instance.clone()), body.clone());
     let kept = match state {
         Some(_) => None,
         None => VALUES.with_borrow(|values| values.get(&evaluated).cloned()),

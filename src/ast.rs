@@ -640,9 +640,9 @@ pub enum Expr {
 
     /// The body of a definition without parameters that is a constant and makes a random
     /// choice: it has one value for the whole run. The first part tells the definition from
-    /// others. The second is what the definition reads that its module does not define, which
-    /// tells the copies of the definition in the instances of the module from one another.
-    RandomConstant(Arc<str>, Vec<Expr>, Box<Expr>),
+    /// others. The second, [`INSTANCE_NAME`] or what stands for it, tells the copies of the
+    /// definition in the instances of the module from one another.
+    RandomConstant(Arc<str>, Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -940,9 +940,14 @@ pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
     format!("{name}{RANDOM_KEY}").into()
 }
 
-/// What an [`Expr::RandomConstant`] of a module with constants reads to know the instance it is
-/// in, where it stands for the alias: two instances choose apart from one another.
+/// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
+/// two instances of a module with constants choose apart from one another.
 pub(crate) const INSTANCE_NAME: &str = "$instance";
+
+/// What [`INSTANCE_NAME`] stands for in an instance whose constants can differ from one use of
+/// it to the next, one with arguments or in a `LET`. A definition has no single value there,
+/// and the choice is made at each use.
+pub(crate) const EACH_USE: Expr = Expr::Lit(Value::Bool(false));
 
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
 /// can write it: a string has no escape for its first character.

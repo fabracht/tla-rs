@@ -331,8 +331,8 @@ impl<'a> Parts<'a> {
             | Expr::ReplacedConstant(name, part)
             | Expr::RecordAccess(part, name) => Self::new(one(name), [Some(part), None, None], &[]),
             Expr::Lambda(params, body) => Self::new(params, [Some(body), None, None], &[]),
-            Expr::RandomConstant(name, read, body) => {
-                Self::new(one(name), [Some(body), None, None], read)
+            Expr::RandomConstant(name, instance, body) => {
+                Self::new(one(name), [Some(instance), Some(body), None], &[])
             }
             Expr::FnCall(name, args) => Self::new(one(name), [None; 3], args),
             Expr::QualifiedCall(instance, name, args) => {
