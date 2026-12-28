@@ -21,10 +21,10 @@ enum Level {
 
 impl Parser {
     /// In a specification with a side effect, records what is known of the definition `name`,
-    /// whose `body` was just parsed: whether it is or can be a constant, and whether its uses are left as
-    /// names. They are where it can be a constant, for the walker to find out. A definition that
-    /// uses a name of another module is known to be one when the module is parsed again with
-    /// that name among its `imported_constants`.
+    /// whose `body` was just parsed: whether it is or can be a constant, and whether its uses
+    /// are left as names. They are where it can be a constant, for the walker to find out. A
+    /// definition that uses a name of another module is known to be one when the module is
+    /// parsed again with that name among its `imported_constants`.
     pub(super) fn classify_definition(
         &mut self,
         name: &Arc<str>,

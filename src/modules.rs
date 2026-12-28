@@ -2894,19 +2894,24 @@ pub fn instance_interfaces(
 /// The standard modules with a definition that TLC does not take for a constant.
 const VARYING_STANDARD_MODULES: [&str; 4] = ["TLC", "FiniteSets", "Bags", "Toolbox"];
 
-/// The instances that the `LET`s of `spec` declare whose module shows a definition that TLC does
-/// not take for a constant, itself, through what it imports or through its named instances.
-/// `resolved` has the definitions of each with its substitutions applied.
+/// Those of `instances`, all of the run, that a `LET` declares and whose module shows a
+/// definition that TLC does not take for a constant, itself, through what it imports or through
+/// its named instances. `resolution` has the definitions of each, with its substitutions applied
+/// if it has no parameters.
 pub(crate) fn varying_let_instances(
+    instances: &[InstanceDecl],
+    resolution: &InstanceResolution,
     spec: &Spec,
-    resolved: &BTreeMap<Arc<str>, Definitions>,
     spec_path: &Path,
 ) -> BTreeSet<Arc<str>> {
-    let declared: Vec<(&Arc<str>, &Arc<str>)> = spec
-        .instances
+    let is_of_let = |alias: &Arc<str>| {
+        let written = alias.rsplit('!').next().unwrap_or(alias);
+        crate::ast::is_let_instance_alias(written)
+    };
+    let declared: Vec<(&Arc<str>, &Arc<str>)> = instances
         .iter()
         .filter_map(|inst| Some((inst.alias.as_ref()?, &inst.module_name)))
-        .filter(|(alias, _)| crate::ast::is_let_instance_alias(alias))
+        .filter(|(alias, _)| is_of_let(alias))
         .collect();
     if declared.is_empty() || !spec.infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
         return BTreeSet::new();
@@ -2915,7 +2920,7 @@ pub(crate) fn varying_let_instances(
     declared
         .into_iter()
         .filter(|(alias, module)| {
-            shows_varying_definition(alias, module, (spec, resolved), &mut resolver)
+            shows_varying_definition(alias, module, (spec, resolution), &mut resolver)
         })
         .map(|(alias, _)| alias.clone())
         .collect()
@@ -2924,7 +2929,7 @@ pub(crate) fn varying_let_instances(
 fn shows_varying_definition(
     alias: &Arc<str>,
     module: &Arc<str>,
-    (spec, resolved): (&Spec, &BTreeMap<Arc<str>, Definitions>),
+    (spec, resolution): (&Spec, &InstanceResolution),
     resolver: &mut InstanceResolver,
 ) -> bool {
     let imported =
@@ -2942,18 +2947,29 @@ fn shows_varying_definition(
         .registry
         .get(module)
         .map_or_else(BTreeSet::new, |module| module.theorem_names.clone());
-    let varies = resolved.get(alias).is_some_and(|definitions| {
-        shown.definitions.difference(&theorems).any(|name| {
-            definitions.get(name).is_some_and(|(_, body)| {
-                crate::eval::is_above_constant_level(body, &spec.vars, definitions)
+    let (resolved, parameterized, _) = resolution;
+    let template = || {
+        parameterized
+            .get(alias)
+            .map(|instance| &instance.module_defs)
+    };
+    let varies = resolved
+        .get(alias)
+        .or_else(template)
+        .is_some_and(|definitions| {
+            shown.definitions.difference(&theorems).any(|name| {
+                let key = instance_key(alias, name);
+                let definition = definitions.get(name).or_else(|| definitions.get(&key));
+                definition.is_some_and(|(_, body)| {
+                    crate::eval::is_above_constant_level(body, &spec.vars, definitions)
+                })
             })
-        })
-    });
+        });
     varies
         || shown.instances.iter().any(|inst| {
             inst.alias.as_ref().is_some_and(|inner| {
                 let nested = nested_alias(alias, inner);
-                shows_varying_definition(&nested, &inst.module_name, (spec, resolved), resolver)
+                shows_varying_definition(&nested, &inst.module_name, (spec, resolution), resolver)
             })
         })
 }
@@ -3026,7 +3042,31 @@ fn collect_declarations(
     )
     .into_iter()
     .chain(match infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
-        true => imported_constants(&written.0, &vars, declarations),
+        true => {
+            let importer = Importer {
+                name,
+                instances: &instances,
+                vars: &vars
+                    .iter()
+                    .chain(&declarations.vars)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                captured: &captured,
+                scopes: &declarations.scopes,
+                own: &[],
+                merged: true,
+            };
+            let mut seen = Declarations {
+                vars: declarations.vars.clone(),
+                constants: declarations.constants.clone(),
+                definitions: declarations.definitions.clone(),
+                ..Declarations::default()
+            };
+            if let Ok(imports) = resolver.imports(&importer, &mut Vec::new()) {
+                seen.import(&imports, imports.links.iter());
+            }
+            imported_constants(&written.0, &vars, &seen)
+        }
         false => BTreeSet::new(),
     })
     .filter(|symbol| !infix_symbols.contains(symbol))
