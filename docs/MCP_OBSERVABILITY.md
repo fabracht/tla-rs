@@ -65,14 +65,11 @@ structurally.
 
 ### ✅ #3: Bounded Nat in TypeOK
 
-`seq: Nat` in a TypeOK is essentially unbounded for TLC. By default tla-rs
-enumerates `Nat` as `0..100` and `Int` as `-100..100`, so quantifiers over `Nat`
-miss larger values (with a warning); membership is exact, so `x \in Nat` holds
-for any natural `x`, as in TLC. Symbolic integers are opt-in (MCP
-`symbolic_integers`, cfg `SYMBOLIC_INTEGERS TRUE` or `--symbolic-integers`) and
-make enumerating `Nat`/`Int` an error, as in TLC. The `validate_spec` tool description recommends
-`seq: 0..MaxSeq` (or similar), which is both correct and cheaper to check, so
-the caller sees it before launching a slow run.
+`seq: Nat` in a TypeOK is unbounded. Membership in `Nat` and `Int` is exact, so
+`x \in Nat` holds for any natural `x`, and what needs all their elements, such as a
+quantifier over `Nat` or `x \in Nat` in `Init`, is an error, as in TLC. The
+`validate_spec` tool description recommends `seq: 0..MaxSeq` (or similar), which is
+both correct and cheaper to check, so the caller sees it before launching a slow run.
 
 ### ✅ #4: Budget advisories
 

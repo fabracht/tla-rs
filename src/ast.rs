@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// An infinite set decided by membership rather than enumerated: `Nat` and `Int`
-/// under symbolic integers, and `STRING`, the set of all strings.
+/// and `STRING`, the set of all strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IntDomain {
     Nat,

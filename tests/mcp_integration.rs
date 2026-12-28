@@ -387,24 +387,15 @@ fn bounded_integer_warnings(symbolic_integers: Option<bool>) -> Vec<String> {
         .warnings
         .into_iter()
         .map(|w| w.message)
-        .filter(|message| message.contains("--symbolic-integers"))
+        .filter(|message| message.contains("symbolic integers"))
         .collect()
 }
 
 #[test]
-fn check_spec_warns_once_when_nat_is_enumerated_over_the_bound() {
-    let warnings = bounded_integer_warnings(None);
-    assert_eq!(warnings.len(), 1, "got: {warnings:?}");
-    assert!(
-        warnings[0].contains("Nat was enumerated as 0..100"),
-        "got: {warnings:?}"
-    );
-}
-
-#[test]
-fn check_spec_does_not_warn_about_the_bound_with_symbolic_integers() {
-    let warnings = bounded_integer_warnings(Some(true));
-    assert!(warnings.is_empty(), "got: {warnings:?}");
+fn check_spec_warns_that_symbolic_integers_cannot_be_turned_off() {
+    for (input, warnings) in [(None, 0), (Some(true), 0), (Some(false), 1)] {
+        assert_eq!(bounded_integer_warnings(input).len(), warnings, "{input:?}");
+    }
 }
 
 #[test]

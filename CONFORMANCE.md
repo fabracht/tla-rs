@@ -225,12 +225,13 @@ The groups below hold errors in TLC where TLA+ gives a value. Page numbers are t
   of a cycle lead to new entries until the constraint ends them, so TLC finds no cycle.
   Fixture: `tests/view_values.rs` (#756).
 
-Ten kept differences have no corpus case:
+These kept differences have no corpus case:
 
 - The sets built from `Nat` and `Int` have one value, so `Nat \subseteq Int` is TRUE and
   `Nat = 0..100` is FALSE. TLC cannot enumerate an infinite set, a documented limit, and
   reports an error. Where tla-rs cannot compute the answer either, as for
-  `{n \in Nat : n < 5} = 0..4`, it reports an error too. The cases are the unit tests of
+  `{n \in Nat : n < 5} = 0..4`, it reports an error too, and always when a quantifier,
+  `CHOOSE` or an assignment needs their elements (#430). The cases are the unit tests of
   `src/eval/infinite_sets.rs` and `tests/infinite_sets/expressions.txt`, which records
   TLC's outcome beside each verdict.
 - `x + 1 = x'` assigns `x'`, as `x' = x + 1` does, and `0 = x` in the initial predicate
@@ -244,10 +245,18 @@ Ten kept differences have no corpus case:
 - `f'[1] = 0 /\ f' = f` has the next states of `f' = f /\ f'[1] = 0`, because a conjunction
   does not depend on the order of its conjuncts. TLC evaluates them from left to right and
   reports a primed variable that is read before it is assigned, a documented limit (pages
-  238-239). The default engine does this for an equality or membership of a part of the
-  variable; any other early read, such as `x' > 0 /\ x' = 1`, is still an error, a limit
+  238-239). The default engine does this for an equality of a part of the variable, or
+  its membership in a set that can be enumerated; any other early read, such as `x' > 0 /\ x' = 1`, is still an error, a limit
   that tla-rs shares. Fixture:
   `test_cases/should_pass/prime_read_before_assigned.tla` (#549).
+- `(x >= 0 \/ 1 \div 0 = 1) /\ x' = x + 1` in the next-state action does not evaluate the
+  division: a conjunct without primed variables has a value, and its first true disjunct (or
+  the first witness of an `\E`) decides it. While a primed variable is still unassigned, TLC
+  takes each disjunct as a separate way to a next state and evaluates them all, so it reports
+  the error. Read literally, case 1 above would follow it; the maintainer decided otherwise,
+  because the states found are the same: only an error in the skipped disjunct is missed,
+  and with `TLA_ENGINE=inference` a side effect such as `TLCSet` too, which the default
+  engine runs. Fixture: `test_cases/should_pass/decided_conjunct_skips_disjunct.tla` (#342).
 - With both `SYMMETRY` and `VIEW`, a state is left out when the view of any renaming of it
   has been found (pages 243-246). TLC takes the view of one renaming only, the least one by
   its order of the variables, which follows their names: in the fixture it finds 18

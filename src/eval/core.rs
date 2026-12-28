@@ -17,9 +17,9 @@ use super::global_state::{
     note_stats_read, tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
-    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_int, eval_set,
-    eval_set_within_bound, eval_tuple, function_map, in_set_symbolic, is_structural_set_expr,
-    is_symbolic_set_expr, subseq_range,
+    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_elements, eval_int, eval_set,
+    eval_tuple, function_map, in_set_symbolic, is_structural_set_expr, is_symbolic_set_expr,
+    subseq_range,
 };
 use super::infinite_sets::{self, is_infinite, undecided};
 use super::operator_calls::{applied_call, repeated_parameters};
@@ -1697,7 +1697,7 @@ fn exists_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set_within_bound(domain, env, defs)?;
+    let dom = eval_elements(domain, env, defs)?;
     let prev = env.remove(var);
     let mut found = false;
     for val in dom {
@@ -1726,7 +1726,7 @@ fn forall_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set_within_bound(domain, env, defs)?;
+    let dom = eval_elements(domain, env, defs)?;
     let prev = env.remove(var);
     let mut holds = true;
     for val in dom {
@@ -1754,7 +1754,7 @@ fn choose_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set_within_bound(domain, env, defs)?;
+    let dom = eval_elements(domain, env, defs)?;
     let prev = env.remove(var);
     let mut chosen = None;
     for val in &dom {

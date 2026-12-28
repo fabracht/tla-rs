@@ -8,6 +8,11 @@ use crate::ast::{
 };
 use crate::checker::{CheckerConfig, LivenessEngine, Postcondition};
 
+/// The warning for a run that asks for the bounded `Nat` and `Int` of earlier versions.
+pub const BOUNDED_INTEGERS_WARNING: &str = "symbolic integers cannot be turned off: Nat and Int \
+     are infinite sets, as in TLC, and enumerating them is an error; replace them with a finite \
+     set, such as the cfg CONSTANT Nat <- Small, to enumerate one";
+
 #[derive(Debug)]
 pub struct TlcConfig {
     pub init: Option<Arc<str>>,
@@ -23,6 +28,7 @@ pub struct TlcConfig {
     pub view: Option<Arc<str>>,
     pub unsupported: Vec<(String, Arc<str>)>,
     pub check_deadlock: Option<bool>,
+    /// `SYMBOLIC_INTEGERS`, which has no effect: `Nat` and `Int` are always infinite.
     pub symbolic_integers: Option<bool>,
     pub constraints: Vec<Arc<str>>,
     pub action_constraints: Vec<Arc<str>>,
@@ -2093,8 +2099,8 @@ fn apply_parsed_config(
         checker_config.allow_deadlock = !check_dl;
     }
 
-    if let Some(symbolic_integers) = cfg.symbolic_integers {
-        checker_config.symbolic_integers = symbolic_integers;
+    if cfg.symbolic_integers == Some(false) {
+        warnings.push(BOUNDED_INTEGERS_WARNING.to_string());
     }
 
     for c in &cfg.constraints {
