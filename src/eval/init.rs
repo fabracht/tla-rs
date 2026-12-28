@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
@@ -5,15 +6,15 @@ use std::time::Instant;
 
 use super::Definitions;
 use super::ast_utils::infix_call;
+use super::bounded_integers::enumerations_ever;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
-use super::error::{EvalError, Result};
+use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{forget_walked_for_effects, without_effects};
-use super::helpers::{elements_within_bound, eval_bool, eval_set_within_bound};
-use super::infinite_sets::is_infinite;
+use super::helpers::{eval_bool, eval_set_within_bound};
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, State, Value};
 
@@ -61,13 +62,19 @@ pub(crate) fn observed_initial_states(
         return super::walk::walk_init(init, &mut initial_env, vars, defs, observe);
     }
     let mut results = Vec::new();
-    let (enumerated, seen) = without_effects(|| {
-        enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)
-    });
-    if super::ast_utils::needs_effects_in_order(init, defs, seen) {
+    let search = InitSearch {
+        init,
+        vars,
+        domains,
+        defs,
+    };
+    let (enumerated, seen) =
+        without_effects(|| search.enumerate(&mut initial_env, vars, &mut results));
+    if super::ast_utils::needs_effects_in_order(init, defs, seen)
+        || !matches!(enumerated, Ok(Coverage::Complete))
+    {
         return super::walk::walk_init(init, &mut domains.clone(), vars, defs, None);
     }
-    enumerated?;
 
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| {
@@ -83,82 +90,127 @@ pub(crate) fn observed_initial_states(
     })
 }
 
-fn enumerate_init(
-    init: &Expr,
-    env: &mut Env,
-    vars: &[Arc<str>],
-    var_idx: usize,
-    domains: &Env,
-    defs: &Definitions,
-    results: &mut Vec<State>,
-) -> Result<()> {
-    if var_idx >= vars.len() {
-        if with_on_mismatch(OnMismatch::False, || eval_bool(init, env, defs))? {
-            let values: Vec<Value> = vars
-                .iter()
-                .filter_map(|var| env.get(var).cloned())
-                .collect();
-            results.push(super::infinite_sets::state_of(vars, values)?);
+/// Whether what was gathered is known to hold everything it can.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Complete,
+    Partial,
+}
+
+impl Coverage {
+    /// That of a conjunction or of a disjunction, by what is asked of its parts.
+    fn when(is_complete: bool) -> Self {
+        match is_complete {
+            true => Coverage::Complete,
+            false => Coverage::Partial,
         }
-        return Ok(());
     }
 
-    let var = &vars[var_idx];
-
-    let candidates = match domains.get(var) {
-        Some(Value::Set(s)) => s.iter().cloned().collect::<Vec<_>>(),
-        _ => infer_init_candidates(init, env, &vars[var_idx..], defs)?,
-    };
-
-    let var = var.clone();
-    for candidate in candidates {
-        env.insert(var.clone(), candidate);
-        enumerate_init(init, env, vars, var_idx + 1, domains, defs, results)?;
+    fn is_complete(self) -> bool {
+        self == Coverage::Complete
     }
-    env.remove(&var);
+}
 
-    Ok(())
+/// An initial predicate and what it is evaluated with.
+struct InitSearch<'a> {
+    init: &'a Expr,
+    vars: &'a [Arc<str>],
+    domains: &'a Env,
+    defs: &'a Definitions,
+}
+
+impl InitSearch<'_> {
+    /// Adds the states of `Init` that agree with the variables assigned in `env` to
+    /// `results`, giving each of `unassigned` a value. They are not all found where `Init`
+    /// has a disjunct that leaves the values of each variable open until another one has a
+    /// value. An error can be one of a disjunct that TLC does not reach, so whether `Init`
+    /// has it is left to the walker.
+    fn enumerate(
+        &self,
+        env: &mut Env,
+        unassigned: &[Arc<str>],
+        results: &mut Vec<State>,
+    ) -> Result<Coverage> {
+        if unassigned.is_empty() {
+            if with_on_mismatch(OnMismatch::False, || eval_bool(self.init, env, self.defs))? {
+                let values: Vec<Value> = self
+                    .vars
+                    .iter()
+                    .filter_map(|var| env.get(var).cloned())
+                    .collect();
+                results.push(super::infinite_sets::state_of(self.vars, values)?);
+            }
+            return Ok(Coverage::Complete);
+        }
+        let Some((position, candidates)) = self.next_assignment(env, unassigned) else {
+            return Ok(Coverage::Partial);
+        };
+        let var = &unassigned[position];
+        let others: Cow<'_, [Arc<str>]> = match position {
+            0 => Cow::Borrowed(&unassigned[1..]),
+            _ => unassigned
+                .iter()
+                .filter(|other| *other != var)
+                .cloned()
+                .collect(),
+        };
+        let mut coverage = Coverage::Complete;
+        for candidate in candidates {
+            env.insert(var.clone(), candidate);
+            coverage = self.enumerate(env, &others, results)?;
+            if !coverage.is_complete() {
+                break;
+            }
+        }
+        env.remove(var);
+        Ok(coverage)
+    }
+
+    /// The first of `unassigned`, by its position, whose values are all known with the
+    /// variables assigned so far, and these values. A variable that is compared with one
+    /// without a value yet has to wait for it. The conditions of `Init` are evaluated only
+    /// where they decide this: a disjunct that is FALSE gives no value and leaves none out.
+    fn next_assignment(
+        &self,
+        env: &mut Env,
+        unassigned: &[Arc<str>],
+    ) -> Option<(usize, Vec<Value>)> {
+        if let Some(Value::Set(domain)) = self.domains.get(&unassigned[0]) {
+            return Some((0, domain.iter().cloned().collect()));
+        }
+        for evaluates_conditions in [false, true] {
+            for (position, var) in unassigned.iter().enumerate() {
+                let mut collector = Collector {
+                    var,
+                    vars: self.vars,
+                    unassigned,
+                    candidates: BTreeSet::new(),
+                    evaluates_conditions,
+                    fails: false,
+                    expanding: Vec::new(),
+                    calls: 0,
+                };
+                let coverage = collector.collect(self.init, env, self.defs, true);
+                if collector.fails {
+                    return None;
+                }
+                if coverage.is_complete() {
+                    return Some((position, collector.candidates.into_iter().collect()));
+                }
+            }
+        }
+        None
+    }
 }
 
 /// How deeply one recursive operator that can assign the variable is followed,
 /// and how many calls of such operators are followed in all, while collecting
-/// the variable's candidates. Past either, the collection stops with an error
-/// rather than return candidates that may be incomplete.
+/// the variable's candidates. Past either, the candidates count as incomplete.
 const MAX_INIT_RECURSION_DEPTH: usize = 4096;
 const MAX_INIT_RECURSIVE_CALLS: usize = 100_000;
 /// How deeply one recursive operator is followed with its arguments substituted,
 /// which can grow at each call.
 const MAX_INIT_SUBSTITUTED_DEPTH: usize = 256;
-
-/// `unassigned` holds the variable whose candidates are collected, then the
-/// variables after it, none of which is assigned yet.
-fn infer_init_candidates(
-    init: &Expr,
-    env: &mut Env,
-    unassigned: &[Arc<str>],
-    defs: &Definitions,
-) -> Result<Vec<Value>> {
-    let var = &unassigned[0];
-    let mut collector = Collector {
-        var,
-        unassigned,
-        candidates: BTreeSet::new(),
-        not_enumerable: None,
-        pending_error: None,
-        expanding: Vec::new(),
-        calls: 0,
-    };
-    collector.collect(init, env, defs, true)?;
-    if let Some(error) = collector.pending_error {
-        return Err(error);
-    }
-    if collector.candidates.is_empty()
-        && let Some(source) = collector.not_enumerable
-    {
-        return Err(EvalError::not_enumerable(var.clone(), source));
-    }
-    Ok(collector.candidates.into_iter().collect())
-}
 
 /// The values `var` is compared with or drawn from in an `Init`, gathered with
 /// the variables before it assigned.
@@ -167,24 +219,27 @@ fn infer_init_candidates(
 /// initial states with the variables assigned so far: every conjunct before it
 /// on its path holds and every `IF`/`CASE` guard above it selects its branch.
 /// An evaluation error in a reached expression that reads no unassigned
-/// variable is the spec's own error and is returned; anywhere else an error
+/// variable can be the spec's own, which `fails` tells; anywhere else an error
 /// only means the expression does not give a candidate. A conjunct is taken to
-/// hold for the one after it, whose error is kept in `pending_error`; the
-/// conjunct is evaluated only then, to keep the error or drop it. Nothing is
+/// hold for the one after it, and evaluated only when that one has an error, to
+/// tell whether it is reached. Nothing is
 /// collected twice, so the check evaluates nothing more often.
 struct Collector<'v> {
     var: &'v Arc<str>,
+    vars: &'v [Arc<str>],
     unassigned: &'v [Arc<str>],
     candidates: BTreeSet<Value>,
-    not_enumerable: Option<String>,
-    pending_error: Option<EvalError>,
+    /// Whether a condition that decides nothing else is evaluated to learn if it is FALSE.
+    evaluates_conditions: bool,
+    /// Whether an expression that is reached has an error.
+    fails: bool,
     expanding: Vec<Arc<str>>,
     calls: usize,
 }
 
 /// An operator body entered with its parameters bound to the evaluated
-/// arguments, or with the arguments substituted when one of them does not
-/// evaluate, so a parameter never reads a binding of the caller.
+/// arguments, or, when one of them does not evaluate, with that argument and the
+/// values of the others substituted, so a parameter never reads a binding of the caller.
 enum CallBody {
     Bound(Vec<(Arc<str>, Option<Value>)>),
     Substituted(Expr),
@@ -197,37 +252,92 @@ fn enter_call(
     env: &mut Env,
     defs: &Definitions,
 ) -> CallBody {
-    match args
-        .iter()
-        .map(|arg| eval(arg, env, defs))
-        .collect::<Result<Vec<_>>>()
-    {
-        Ok(values) => CallBody::Bound(
-            params
-                .iter()
-                .zip(values)
-                .map(|(param, value)| (param.clone(), env.insert(param.clone(), value)))
-                .collect(),
-        ),
-        Err(_) => {
-            let bindings: Vec<(Arc<str>, Expr)> =
-                params.iter().cloned().zip(args.iter().cloned()).collect();
-            CallBody::Substituted(crate::substitution::applied(body, &bindings))
-        }
+    let values: Vec<Option<Value>> = args.iter().map(|arg| eval(arg, env, defs).ok()).collect();
+    if values.iter().all(Option::is_some) {
+        let bound = params
+            .iter()
+            .zip(values)
+            .filter_map(|(param, value)| Some((param.clone(), env.insert(param.clone(), value?))));
+        return CallBody::Bound(bound.collect());
     }
+    let bindings: Vec<(Arc<str>, Expr)> = params
+        .iter()
+        .zip(args)
+        .zip(values)
+        .map(|((param, arg), value)| (param.clone(), value.map_or_else(|| arg.clone(), Expr::Lit)))
+        .collect();
+    CallBody::Substituted(crate::substitution::applied(body, &bindings))
+}
+
+/// The elements of the set `expr`, and whether these are all of them: of a set built from `Nat`
+/// or `Int`, only those within the bound are listed.
+fn listed_elements(
+    expr: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Option<(BTreeSet<Value>, Coverage)> {
+    let enumerations = enumerations_ever();
+    let elements = eval_set_within_bound(expr, env, defs).ok()?;
+    Some((
+        elements,
+        Coverage::when(enumerations == enumerations_ever()),
+    ))
 }
 
 impl Collector<'_> {
+    /// Gathers the values `expr` gives the variable, and whether these are all the values it
+    /// has where `expr` holds.
     fn collect(
         &mut self,
         expr: &Expr,
         env: &mut Env,
         defs: &Definitions,
         reached: bool,
-    ) -> Result<()> {
-        stacker::maybe_grow(super::STACK_RED_ZONE, super::STACK_GROWTH, || {
+    ) -> Coverage {
+        let coverage = stacker::maybe_grow(super::STACK_RED_ZONE, super::STACK_GROWTH, || {
             self.collect_node(expr, env, defs, reached)
-        })
+        });
+        match self.evaluates_conditions && !coverage.is_complete() {
+            true => Coverage::when(self.is_false(expr, env, defs, reached)),
+            false => coverage,
+        }
+    }
+
+    /// Whether `condition` is known to be FALSE. Its error counts when it is reached.
+    fn is_false(
+        &mut self,
+        condition: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> bool {
+        if !self.settled(condition, defs)
+            || super::ast_utils::evaluation_is_observable(condition, defs)
+        {
+            return false;
+        }
+        match eval_bool(condition, env, defs) {
+            Ok(holds) => !holds,
+            Err(_) => {
+                self.fails |= reached;
+                false
+            }
+        }
+    }
+
+    /// [`Self::collect`] with `name` bound to `value`.
+    fn collect_with_value(
+        &mut self,
+        (name, value): (&Arc<str>, Value),
+        body: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Coverage {
+        let outer = env.insert(name.clone(), value);
+        let coverage = self.collect(body, env, defs, reached);
+        restore_env(env, vec![(name.clone(), outer)]);
+        coverage
     }
 
     /// Whether `expr` reads none of the variables not yet assigned, so that its
@@ -238,7 +348,7 @@ impl Collector<'_> {
         !super::ast_utils::reads_variables(expr, self.unassigned, defs)
     }
 
-    /// The value `var` takes from `var = value_side`: an error is kept pending
+    /// The value `var` takes from `var = value_side`: an error counts
     /// when the equation is reached and `value_side` reads no unassigned
     /// variable.
     fn assigned_value(
@@ -250,10 +360,8 @@ impl Collector<'_> {
     ) -> Option<Value> {
         match eval(value_side, env, defs) {
             Ok(value) => Some(value),
-            Err(error) => {
-                if reached && self.settled(value_side, defs) {
-                    self.pending_error.get_or_insert(error);
-                }
+            Err(_) => {
+                self.fails |= reached && self.settled(value_side, defs);
                 None
             }
         }
@@ -261,8 +369,8 @@ impl Collector<'_> {
 
     /// Evaluates the guard of an `IF` or `CASE` branch, once, as without the
     /// check. When the guard is reached and reads no unassigned variable, its
-    /// truth decides whether its branches are reached and its error is kept
-    /// pending; otherwise its truth is `None`.
+    /// truth decides whether its branches are reached and its error
+    /// counts; otherwise its truth is `None`.
     fn guard(
         &mut self,
         guard: &Expr,
@@ -276,8 +384,8 @@ impl Collector<'_> {
         }
         let truth = match &holds {
             Ok(value) => Some(*value),
-            Err(error) => {
-                self.pending_error.get_or_insert(error.clone());
+            Err(_) => {
+                self.fails = true;
                 None
             }
         };
@@ -285,13 +393,16 @@ impl Collector<'_> {
     }
 
     /// Whether TLC goes past the conjunct `guard` with the variables assigned so
-    /// far: it reads no unassigned variable, evaluating it once more could not be
-    /// observed, and it holds. Its error is returned.
-    fn passes_conjunct(&self, guard: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
-        if !self.settled(guard, defs) || super::ast_utils::evaluation_is_observable(guard, defs) {
-            return Ok(false);
-        }
-        eval_bool(guard, env, defs)
+    /// far, or stops at its error: it reads no unassigned variable, evaluating it once
+    /// more could not be observed, and it is not FALSE.
+    fn passes_conjunct(&self, guard: &Expr, env: &mut Env, defs: &Definitions) -> bool {
+        self.settled(guard, defs)
+            && !super::ast_utils::evaluation_is_observable(guard, defs)
+            && !matches!(eval_bool(guard, env, defs), Ok(false))
+    }
+
+    fn is_variable(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Var(name) if name == self.var)
     }
 
     fn collect_node(
@@ -300,342 +411,229 @@ impl Collector<'_> {
         env: &mut Env,
         defs: &Definitions,
         reached: bool,
-    ) -> Result<()> {
-        let var = self.var;
+    ) -> Coverage {
         match expr {
             Expr::Eq(l, r) => {
-                if let Expr::Var(name) = l.as_ref()
-                    && name == var
-                    && let Some(val) = self.assigned_value(r, env, defs, reached)
-                {
-                    self.candidates.insert(val);
-                }
-                if let Expr::Var(name) = r.as_ref()
-                    && name == var
-                    && let Some(val) = self.assigned_value(l, env, defs, reached)
-                {
-                    self.candidates.insert(val);
-                }
-            }
-            Expr::In(elem, set) => {
-                if let Expr::Var(name) = elem.as_ref()
-                    && name == var
-                {
-                    match eval(set, env, defs).and_then(|value| match value {
-                        _ if matches!(value, Value::Set(_)) || is_infinite(&value) => {
-                            elements_within_bound(&value).map(Ok)
-                        }
-                        other => Ok(Err(other)),
-                    }) {
-                        Ok(Ok(elements)) => self.candidates.extend(elements),
-                        Ok(Err(other)) => {
-                            self.not_enumerable.get_or_insert(format!(
-                                "{} \\in <set>: expected Set, got {}",
-                                name,
-                                super::error::value_type_name(&other)
-                            ));
-                        }
-                        Err(e) => {
-                            self.not_enumerable.get_or_insert(format!(
-                                "{} \\in <set>: {}",
-                                name,
-                                e.short_description()
-                            ));
-                        }
+                let mut coverage = Coverage::Partial;
+                for (assigned, value_side) in [(l, r), (r, l)] {
+                    if self.is_variable(assigned)
+                        && let Some(value) = self.assigned_value(value_side, env, defs, reached)
+                    {
+                        self.candidates.insert(value);
+                        coverage = Coverage::Complete;
                     }
                 }
+                coverage
+            }
+            Expr::In(elem, set) if self.is_variable(elem) => {
+                let Some((elements, coverage)) = listed_elements(set, env, defs) else {
+                    return Coverage::Partial;
+                };
+                self.candidates.extend(elements);
+                coverage
             }
             Expr::And(l, r) => {
-                let outer = self.pending_error.take();
                 let left = self.collect(l, env, defs, reached);
-                let left_pending = self.pending_error.take();
+                let already_fails = std::mem::take(&mut self.fails);
                 let right = self.collect(r, env, defs, reached);
-                let kept = match self.pending_error.take() {
-                    Some(error) => match self.passes_conjunct(l, env, defs) {
-                        Ok(true) => Some(error),
-                        Ok(false) => None,
-                        Err(guard_error) => Some(guard_error),
-                    },
-                    None => None,
-                };
-                self.pending_error = outer.or(left_pending).or(kept);
-                if left.is_err() && !fixes_variable(r, var, env, defs) {
-                    left?;
-                }
-                if right.is_err() && !fixes_variable(l, var, env, defs) {
-                    right?;
-                }
+                self.fails = already_fails || (self.fails && self.passes_conjunct(l, env, defs));
+                Coverage::when(left.is_complete() || right.is_complete())
             }
             Expr::Or(l, r) => {
-                self.collect(l, env, defs, reached)?;
-                self.collect(r, env, defs, reached)?;
+                let left = self.collect(l, env, defs, reached);
+                let right = self.collect(r, env, defs, reached);
+                Coverage::when(left.is_complete() && right.is_complete())
             }
-            Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs, reached)?,
-            Expr::QualifiedCall(instance_expr, op, args) => {
-                use super::global_state::RESOLVED_INSTANCES;
-
-                let instance_call = match instance_expr.as_ref() {
-                    Expr::Var(instance_name) => RESOLVED_INSTANCES.with(|inst_ref| {
-                        let instances = inst_ref.borrow();
-                        let instance_defs = instances.get(instance_name)?;
-                        let (params, body) = instance_defs.get(op)?;
-                        (params.len() == args.len()).then(|| {
-                            (
-                                params.clone(),
-                                body.clone(),
-                                super::with_instance_definitions(
-                                    defs,
-                                    instance_name,
-                                    instance_defs,
-                                ),
-                            )
-                        })
-                    }),
-                    Expr::FnCall(instance_name, instance_args) => {
-                        let instance_defs = super::global_state::parameterized_definitions(
-                            instance_name,
-                            instance_args.clone(),
-                        );
-                        instance_defs.and_then(|instance_defs| {
-                            let scoped = crate::ast::instance_key(instance_name, op);
-                            let (params, body) = instance_defs.get(&scoped)?;
-                            (params.len() == args.len()).then(|| {
-                                (
-                                    params.clone(),
-                                    body.clone(),
-                                    super::with_instance_definitions(
-                                        defs,
-                                        instance_name,
-                                        &instance_defs,
-                                    ),
-                                )
-                            })
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some((params, body, merged_defs)) = instance_call {
-                    match enter_call(&params, args, &body, env, defs) {
-                        CallBody::Bound(saved) => {
-                            let collected = self.collect(&body, env, &merged_defs, reached);
-                            restore_env(env, saved);
-                            collected?;
-                        }
-                        CallBody::Substituted(applied) => {
-                            self.collect(&applied, env, &merged_defs, reached)?;
-                        }
-                    }
-                }
+            Expr::LabeledAction(_, labeled) => self.collect(labeled, env, defs, reached),
+            Expr::QualifiedCall(instance, op, args) => {
+                self.collect_instance_call(instance, op, args, env, defs, reached)
             }
             Expr::Exists(bound, domain, body) => {
-                if may_assign(body, var, &[], &[], defs, &mut Vec::new())
-                    && let Ok(domain) = eval_set_within_bound(domain, env, defs)
-                {
-                    let prev = env.get(bound).cloned();
-                    let mut collected = Ok(());
-                    for val in domain {
-                        env.insert(bound.clone(), val);
-                        collected = self.collect(body, env, defs, reached);
-                        if collected.is_err() {
-                            break;
-                        }
-                    }
-                    match prev {
-                        Some(v) => env.insert(bound.clone(), v),
-                        None => env.remove(bound),
-                    };
-                    collected?;
+                if !may_assign(body, self.var, &[], &[], defs, &mut Vec::new()) {
+                    return Coverage::Partial;
                 }
+                let Some((domain, listed)) = listed_elements(domain, env, defs) else {
+                    return Coverage::Partial;
+                };
+                let mut are_complete = listed.is_complete();
+                for value in domain {
+                    let coverage =
+                        self.collect_with_value((bound, value), body, env, defs, reached);
+                    are_complete &= coverage.is_complete();
+                }
+                Coverage::when(are_complete)
             }
             Expr::If(condition, then_branch, else_branch) => {
                 let (condition, truth) = self.guard(condition, env, defs, reached);
-                if !matches!(condition, Ok(false)) {
-                    self.collect(then_branch, env, defs, truth == Some(true))?;
+                let mut are_complete = true;
+                for (taken_when, branch) in [(true, then_branch), (false, else_branch)] {
+                    if !matches!(condition, Ok(holds) if holds != taken_when) {
+                        let is_taken = truth == Some(taken_when);
+                        let coverage = self.collect(branch, env, defs, is_taken);
+                        are_complete &= coverage.is_complete();
+                    }
                 }
-                if !matches!(condition, Ok(true)) {
-                    self.collect(else_branch, env, defs, truth == Some(false))?;
-                }
+                Coverage::when(are_complete)
             }
             Expr::Case(branches) => {
                 let mut undecided = reached;
+                let mut are_complete = true;
+                let mut may_have_branch = false;
                 for (guard, result) in branches {
                     let (holds, truth) = self.guard(guard, env, defs, undecided);
                     undecided = truth == Some(false);
                     if !matches!(holds, Ok(false)) {
-                        self.collect(result, env, defs, truth == Some(true))?;
+                        may_have_branch = true;
+                        let coverage = self.collect(result, env, defs, truth == Some(true));
+                        are_complete &= coverage.is_complete();
                     }
                 }
+                Coverage::when(may_have_branch && are_complete)
             }
             Expr::Let(bound, binding, body) => {
-                if let Some((params, op_body)) = super::ast_utils::let_definition(binding) {
-                    let mut local_defs = defs.clone();
-                    local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
-                    self.collect(body, env, &local_defs, reached)?;
-                } else if let Ok(val) = eval(binding, env, defs) {
-                    let prev = env.insert(bound.clone(), val);
-                    let collected = self.collect(body, env, defs, reached);
-                    match prev {
-                        Some(v) => env.insert(bound.clone(), v),
-                        None => env.remove(bound),
-                    };
-                    collected?;
-                } else {
-                    let applied = crate::substitution::substitute_expr(
-                        body,
-                        &[(bound.clone(), (**binding).clone())],
-                    );
-                    self.collect(&applied, env, defs, reached)?;
-                }
+                self.collect_let((bound, binding, body), env, defs, reached)
             }
             Expr::Var(name) => {
                 if let Some((params, body)) = defs.get(name)
                     && params.is_empty()
                     && !self.expanding.contains(name)
                 {
-                    let body = body.clone();
                     self.expanding.push(name.clone());
-                    let collected = self.collect(&body, env, defs, reached);
+                    let coverage = self.collect(body, env, defs, reached);
                     self.expanding.pop();
-                    collected?;
+                    return coverage;
                 }
+                Coverage::Partial
             }
             Expr::CustomOp(name, left, right) => {
-                self.collect(&infix_call(name, left, right), env, defs, reached)?;
+                self.collect(&infix_call(name, left, right), env, defs, reached)
             }
-            Expr::FnCall(name, args) => {
+            Expr::FnCall(name, args)
                 if let Some((params, body)) = defs.get(name)
                     && params.len() == args.len()
-                    && may_assign(expr, var, &[], &[], defs, &mut Vec::new())
-                {
-                    let params = params.clone();
-                    let body = body.clone();
-                    let recursive = super::ast_utils::calls_itself(name, &body, defs);
-                    let written = crate::ast::written_name(name);
-                    let depth = self.expanding.iter().filter(|open| *open == name).count();
-                    let entered = enter_call(&params, args, &body, env, defs);
-                    let collected = match entered {
-                        CallBody::Bound(saved)
-                            if recursive
-                                && (depth >= MAX_INIT_RECURSION_DEPTH
-                                    || self.calls >= MAX_INIT_RECURSIVE_CALLS) =>
-                        {
-                            restore_env(env, saved);
-                            Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{written}` does not settle while variables it reads are not yet assigned"
-                            )))
-                        }
-                        CallBody::Bound(saved) => {
-                            if recursive {
-                                self.calls += 1;
-                            }
-                            self.expanding.push(name.clone());
-                            let collected = self.collect(&body, env, defs, reached);
-                            self.expanding.pop();
-                            restore_env(env, saved);
-                            collected
-                        }
-                        CallBody::Substituted(_)
-                            if recursive && grows_when_substituted(args, env, defs) =>
-                        {
-                            Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{written}` is called with an argument that depends on variables not yet assigned and is not a name"
-                            )))
-                        }
-                        CallBody::Substituted(_)
-                            if recursive
-                                && (depth >= MAX_INIT_SUBSTITUTED_DEPTH
-                                    || self.calls >= MAX_INIT_RECURSIVE_CALLS) =>
-                        {
-                            Err(EvalError::domain_error(format!(
-                                "cannot collect the initial values of {var}: recursive `{written}` does not settle while variables it reads are not yet assigned"
-                            )))
-                        }
-                        CallBody::Substituted(applied) => {
-                            if recursive {
-                                self.calls += 1;
-                            }
-                            self.expanding.push(name.clone());
-                            let collected = self.collect(&applied, env, defs, reached);
-                            self.expanding.pop();
-                            collected
-                        }
-                    };
-                    collected?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-/// Whether `expr` alone fixes the values `var` can take in an `Init`: an
-/// `=` with `var` whose other side evaluates, an `\in` with `var` whose set
-/// evaluates to a set, a conjunction with such a conjunct, a disjunction or
-/// `\E` whose every case fixes them, or a call of an operator that does. The
-/// candidates of the other conjuncts of a conjunction are then not needed.
-fn fixes_variable(expr: &Expr, var: &Arc<str>, env: &mut Env, defs: &Definitions) -> bool {
-    let is_var = |e: &Expr| matches!(e, Expr::Var(name) if name == var);
-    match expr {
-        Expr::Eq(l, r) => {
-            (is_var(l) && eval(r, env, defs).is_ok()) || (is_var(r) && eval(l, env, defs).is_ok())
-        }
-        Expr::In(elem, set) => is_var(elem) && eval_set_within_bound(set, env, defs).is_ok(),
-        Expr::And(l, r) => fixes_variable(l, var, env, defs) || fixes_variable(r, var, env, defs),
-        Expr::Or(l, r) => fixes_variable(l, var, env, defs) && fixes_variable(r, var, env, defs),
-        Expr::Exists(bound, domain, body) => {
-            let Ok(domain) = eval_set_within_bound(domain, env, defs) else {
-                return false;
-            };
-            let outer = env.get(bound).cloned();
-            let fixes = domain.into_iter().all(|value| {
-                env.insert(bound.clone(), value);
-                fixes_variable(body, var, env, defs)
-            });
-            restore_env(env, vec![(bound.clone(), outer)]);
-            fixes
-        }
-        Expr::Let(name, binding, body) if super::ast_utils::is_operator_argument(binding, defs) => {
-            let passed = [(name.clone(), binding.as_ref().clone())];
-            let body = crate::substitution::substitute_expr(body, &passed);
-            fixes_variable(&body, var, env, defs)
-        }
-        Expr::Let(name, binding, body)
-            if super::ast_utils::let_definition(binding).is_none() && name != var =>
-        {
-            let Ok(value) = eval(binding, env, defs) else {
-                return false;
-            };
-            let outer = env.insert(name.clone(), value);
-            let fixes = fixes_variable(body, var, env, defs);
-            restore_env(env, vec![(name.clone(), outer)]);
-            fixes
-        }
-        Expr::LabeledAction(_, labeled) => fixes_variable(labeled, var, env, defs),
-        Expr::CustomOp(name, left, right) => {
-            fixes_variable(&infix_call(name, left, right), var, env, defs)
-        }
-        Expr::FnCall(name, args) => match defs.get(name) {
-            Some((params, body))
-                if params.len() == args.len()
-                    && !super::ast_utils::calls_itself(name, body, defs) =>
+                    && may_assign(expr, self.var, &[], &[], defs, &mut Vec::new()) =>
             {
-                let bindings: Vec<(Arc<str>, Expr)> =
-                    params.iter().cloned().zip(args.iter().cloned()).collect();
-                let applied = crate::substitution::substitute_expr(body, &bindings);
-                fixes_variable(&applied, var, env, defs)
+                self.collect_call(name, (params, body), args, env, defs, reached)
             }
-            _ => false,
-        },
-        _ => false,
+            _ => Coverage::Partial,
+        }
+    }
+
+    fn collect_let(
+        &mut self,
+        (bound, binding, body): (&Arc<str>, &Expr, &Expr),
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Coverage {
+        if let Some((params, op_body)) = super::ast_utils::let_definition(binding) {
+            let mut local_defs = defs.clone();
+            local_defs.insert(bound.clone(), (params, Arc::new(op_body.clone())));
+            return self.collect(body, env, &local_defs, reached);
+        }
+        if let Some(operator) =
+            super::ast_utils::operator_read_by_instance(bound, binding, body, env, defs)
+        {
+            return self.collect_let((bound, &operator, body), env, defs, reached);
+        }
+        match eval(binding, env, defs) {
+            Ok(value) => self.collect_with_value((bound, value), body, env, defs, reached),
+            Err(_) => {
+                super::core::let_substituted(bound, binding, body, env, defs, |body, env, defs| {
+                    self.collect(body, env, defs, reached)
+                })
+            }
+        }
+    }
+
+    fn collect_instance_call(
+        &mut self,
+        instance: &Expr,
+        op: &Arc<str>,
+        args: &[Expr],
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Coverage {
+        let operator_in = |alias: &Arc<str>, key: &Arc<str>, definitions: &Definitions| {
+            let (params, body) = definitions.get(key)?;
+            (params.len() == args.len()).then(|| {
+                let merged = super::with_instance_definitions(defs, alias, definitions);
+                (params.clone(), body.clone(), merged)
+            })
+        };
+        let operator = match instance {
+            Expr::Var(alias) => super::global_state::RESOLVED_INSTANCES.with(|instances| {
+                let instances = instances.borrow();
+                operator_in(alias, op, instances.get(alias)?)
+            }),
+            Expr::FnCall(alias, instance_args) => {
+                let given = super::instance_arguments(instance_args, env, defs, Some(self.vars));
+                super::global_state::parameterized_definitions(alias, given).and_then(
+                    |definitions| {
+                        operator_in(alias, &crate::ast::instance_key(alias, op), &definitions)
+                    },
+                )
+            }
+            _ => None,
+        };
+        let Some((params, body, merged_defs)) = operator else {
+            return Coverage::Partial;
+        };
+        match enter_call(&params, args, &body, env, defs) {
+            CallBody::Bound(saved) => {
+                let coverage = self.collect(&body, env, &merged_defs, reached);
+                restore_env(env, saved);
+                coverage
+            }
+            CallBody::Substituted(applied) => self.collect(&applied, env, &merged_defs, reached),
+        }
+    }
+
+    fn collect_call(
+        &mut self,
+        name: &Arc<str>,
+        (params, body): (&[Arc<str>], &Expr),
+        args: &[Expr],
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Coverage {
+        let is_recursive = super::ast_utils::calls_itself(name, body, defs);
+        let depth = self.expanding.iter().filter(|open| *open == name).count();
+        let entered = enter_call(params, args, body, env, defs);
+        let max_depth = match entered {
+            CallBody::Bound(_) => MAX_INIT_RECURSION_DEPTH,
+            CallBody::Substituted(_) => MAX_INIT_SUBSTITUTED_DEPTH,
+        };
+        let is_followed = !is_recursive
+            || (depth < max_depth
+                && self.calls < MAX_INIT_RECURSIVE_CALLS
+                && !(matches!(entered, CallBody::Substituted(_))
+                    && grows_when_substituted(args, env, defs)));
+        self.calls += usize::from(is_recursive);
+        self.expanding.push(name.clone());
+        let coverage = match &entered {
+            _ if !is_followed => Coverage::Partial,
+            CallBody::Bound(_) => self.collect(body, env, defs, reached),
+            CallBody::Substituted(applied) => self.collect(applied, env, defs, reached),
+        };
+        self.expanding.pop();
+        if let CallBody::Bound(saved) = entered {
+            restore_env(env, saved);
+        }
+        coverage
     }
 }
 
 /// Whether substituting the arguments of a recursive call can make them grow
-/// at each call: an argument that does not evaluate yet and is not a name.
+/// at each call: an argument that does not evaluate yet and is neither a name nor an operator.
 fn grows_when_substituted(args: &[Expr], env: &mut Env, defs: &Definitions) -> bool {
-    args.iter()
-        .any(|arg| !matches!(arg, Expr::Var(_)) && eval(arg, env, defs).is_err())
+    args.iter().any(|arg| {
+        !matches!(arg, Expr::Var(_))
+            && !super::ast_utils::is_operator_reference(arg, env, defs)
+            && eval(arg, env, defs).is_err()
+    })
 }
 
 /// An operator being looked through by `may_assign`: its name, its definition
