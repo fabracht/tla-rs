@@ -436,6 +436,7 @@ pub struct ModuleRegistry {
     search_paths: Vec<PathBuf>,
     overrides: parser::OperatorOverrides,
     selections: BTreeSet<Selection>,
+    has_side_effect: bool,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
     trailing_files: RefCell<BTreeMap<PathBuf, Option<Arc<TrailingFile>>>>,
     outlines: BTreeMap<Arc<str>, Arc<Outline>>,
@@ -478,11 +479,21 @@ impl ModuleRegistry {
             search_paths: Vec::new(),
             overrides,
             selections: BTreeSet::new(),
+            has_side_effect: false,
             written: BTreeMap::new(),
             trailing_files: RefCell::new(BTreeMap::new()),
             outlines: BTreeMap::new(),
             exported: BTreeMap::new(),
             declared: BTreeMap::new(),
+        }
+    }
+
+    /// A registry that parses each module as one of the modules of `spec`.
+    pub(crate) fn for_spec(spec: &Spec) -> Self {
+        Self {
+            has_side_effect: spec.has_side_effect(),
+            ..Self::with_overrides(spec.operator_overrides.clone())
+                .with_selections(spec.selections.keys().cloned().collect())
         }
     }
 
@@ -639,7 +650,11 @@ impl ModuleRegistry {
         symbols: &BTreeSet<Arc<str>>,
         base_path: &Path,
     ) -> Result<Option<ParsedModule>, parser::ParseError> {
-        let parsed = parse_module_source(content, &self.overrides, symbols, &self.selections)?;
+        let side_effect = self
+            .has_side_effect
+            .then(|| crate::ast::SIDE_EFFECT_KEY.into());
+        let symbols: BTreeSet<Arc<str>> = symbols.iter().cloned().chain(side_effect).collect();
+        let parsed = parse_module_source(content, &self.overrides, &symbols, &self.selections)?;
         let Some(module) = nested_module(parsed, name) else {
             return Ok(None);
         };
@@ -1038,8 +1053,10 @@ impl ModuleRegistry {
         let content = self
             .module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut written = Self::with_overrides(uses_only.clone())
-            .with_selections(self.selections.clone())
+        let mut registry =
+            Self::with_overrides(uses_only.clone()).with_selections(self.selections.clone());
+        registry.has_side_effect = self.has_side_effect;
+        let mut written = registry
             .parse_named(name, &content, &BTreeSet::new(), base_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?
             .ok_or_else(|| ModuleError::NotFound(name.into()).describe(name))?
@@ -1278,8 +1295,7 @@ impl FileImports {
 /// that one of these files gives to a nested module can mean that one, so it closes none.
 fn file_circle(spec: &Spec, spec_path: &Path) -> Option<Vec<Arc<str>>> {
     let root: Arc<str> = spec_path.file_stem()?.to_str()?.into();
-    let registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-        .with_selections(spec.selections.keys().cloned().collect());
+    let registry = ModuleRegistry::for_spec(spec);
     let of_root = FileImports::of(&root, spec);
     let mut pending: VecDeque<Arc<str>> = of_root.imported.iter().cloned().collect();
     let mut files = IndexMap::from([(root, of_root)]);
@@ -1832,11 +1848,7 @@ fn merge_reparsing(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Rep
 }
 
 fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<MergePass, String> {
-    let mut resolver = InstanceResolver::new(
-        spec_path,
-        spec.operator_overrides.clone(),
-        spec.selections.keys().cloned().collect(),
-    );
+    let mut resolver = InstanceResolver::new(spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
     let omitted = resolver.omitted_infix_constants(&spec.instances);
     spec.instances = std::mem::take(&mut spec.instances)
@@ -1892,22 +1904,35 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     }
     declarations.import(&imports, imports.links.iter());
 
+    let source = resolver.registry.module_source(source_path);
+    let constants = match source {
+        Ok(_) if spec.has_side_effect() => {
+            imported_constants(&spec.definitions, &spec.vars, &declarations)
+        }
+        Ok(_)
+            if resolver
+                .registry
+                .modules
+                .values()
+                .any(Spec::has_side_effect) =>
+        {
+            BTreeSet::from([crate::ast::SIDE_EFFECT_KEY.into()])
+        }
+        _ => BTreeSet::new(),
+    };
     let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
         &spec.extends,
         &spec.instances,
         &mut resolver.registry,
         spec_path,
     )
-    .difference(&spec.infix_symbols)
-    .cloned()
+    .into_iter()
+    .chain(constants)
+    .filter(|symbol| !spec.infix_symbols.contains(symbol))
     .collect();
     if !inherited.is_empty() {
-        let content = resolver
-            .registry
-            .module_source(source_path)
-            .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-            .with_selections(spec.selections.keys().cloned().collect());
+        let content = source.map_err(|error| format!("{}: {error}", source_path.display()))?;
+        let mut registry = ModuleRegistry::for_spec(spec);
         let (reparsed, warnings) = reparse_with_infix_symbols(
             spec,
             &content,
@@ -2666,6 +2691,75 @@ impl Declarations {
     }
 }
 
+/// The names of `declarations` that the definitions of a module with the variables `vars` use
+/// that can be constants, by their [`imported_constant_key`](crate::ast::imported_constant_key)
+/// or, if they cannot be told to be constants, [`imported_candidate_key`].
+///
+/// [`imported_candidate_key`]: crate::ast::imported_candidate_key
+///
+/// The module has to be parsed knowing them when one of these constants has no parameters and
+/// can branch: the parser tells the use of such a definition from the formula it is defined
+/// as. A root module given as text, without a file, is not parsed again for them.
+fn imported_constants(
+    definitions: &DefinitionMap,
+    vars: &[Arc<str>],
+    declarations: &Declarations,
+) -> BTreeSet<Arc<str>> {
+    let is_imported = |name: &Arc<str>| {
+        !definitions.contains_key(name)
+            && (declarations.definitions.contains_key(name)
+                || declarations.constants.contains(name))
+    };
+    let imported_by = |body: &Expr| {
+        let found = RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(body, &|part| {
+            let used = crate::eval::names_of(part).iter();
+            found
+                .borrow_mut()
+                .extend(used.filter(|name| is_imported(name)).cloned());
+            false
+        });
+        found.into_inner()
+    };
+    let users: Vec<(bool, &Expr, BTreeSet<Arc<str>>)> = definitions
+        .values()
+        .map(|(params, body)| (params.is_empty(), body.as_ref(), imported_by(body)))
+        .filter(|(_, _, imported)| !imported.is_empty())
+        .collect();
+    if users.is_empty() {
+        return BTreeSet::new();
+    }
+    let all_vars: Vec<Arc<str>> = vars.iter().chain(&declarations.vars).cloned().collect();
+    let mut all = declarations.definitions.clone();
+    all.extend(
+        definitions
+            .iter()
+            .map(|(name, d)| (name.clone(), d.clone())),
+    );
+    let candidates: Vec<_> = users
+        .into_iter()
+        .filter(|(_, body, _)| {
+            !crate::eval::references_state_through(body, &all_vars, &all, &|_| false)
+        })
+        .collect();
+    let is_named = candidates
+        .iter()
+        .any(|(is_plain, body, _)| *is_plain && parser::can_branch(body, &is_imported));
+    if !is_named {
+        return BTreeSet::new();
+    }
+    candidates
+        .into_iter()
+        .flat_map(|(_, _, imported)| imported)
+        .map(|name| match declarations.definitions.get(&name) {
+            Some((_, body)) if crate::eval::references_state(body, &all_vars, &all) => {
+                crate::ast::imported_candidate_key(&name)
+            }
+            _ => crate::ast::imported_constant_key(&name),
+        })
+        .collect()
+}
+
 /// The built-in infix symbols, by their [`infix_key`], that a module with these imports does
 /// not use as built in: the ones defined by what it imports, and those that are constants of
 /// what it extends. An `INSTANCE` shows no constants.
@@ -2781,7 +2875,8 @@ pub fn instance_interfaces(
     spec_path: &Path,
     overrides: &parser::OperatorOverrides,
 ) -> InstanceInterfaces {
-    let mut resolver = InstanceResolver::new(spec_path, overrides.clone(), BTreeSet::new());
+    let mut resolver =
+        InstanceResolver::new(spec_path, ModuleRegistry::with_overrides(overrides.clone()));
     let mut interfaces = InstanceInterfaces::new();
     for inst in instances.iter().filter(|inst| inst.alias.is_some()) {
         if !interfaces.contains_key(&inst.module_name) {
@@ -2793,6 +2888,89 @@ pub fn instance_interfaces(
         }
     }
     interfaces
+}
+
+/// The standard modules with a definition that TLC does not take for a constant.
+const VARYING_STANDARD_MODULES: [&str; 4] = ["TLC", "FiniteSets", "Bags", "Toolbox"];
+
+/// Those of `instances`, all of the run, that a `LET` declares and whose module shows a
+/// definition that TLC does not take for a constant, itself, through what it imports or through
+/// its named instances. `resolution` has the definitions of each, with its substitutions applied
+/// if it has no parameters.
+pub(crate) fn varying_let_instances(
+    instances: &[InstanceDecl],
+    resolution: &InstanceResolution,
+    spec: &Spec,
+    spec_path: &Path,
+) -> BTreeSet<Arc<str>> {
+    let is_of_let = |alias: &Arc<str>| {
+        let written = alias.rsplit('!').next().unwrap_or(alias);
+        crate::ast::is_let_instance_alias(written)
+    };
+    let declared: Vec<(&Arc<str>, &Arc<str>)> = instances
+        .iter()
+        .filter_map(|inst| Some((inst.alias.as_ref()?, &inst.module_name)))
+        .filter(|(alias, _)| is_of_let(alias))
+        .collect();
+    if declared.is_empty() || !spec.infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
+        return BTreeSet::new();
+    }
+    let mut resolver = InstanceResolver::new(spec_path, ModuleRegistry::for_spec(spec));
+    declared
+        .into_iter()
+        .filter(|(alias, module)| {
+            shows_varying_definition(alias, module, (spec, resolution), &mut resolver)
+        })
+        .map(|(alias, _)| alias.clone())
+        .collect()
+}
+
+fn shows_varying_definition(
+    alias: &Arc<str>,
+    module: &Arc<str>,
+    (spec, resolution): (&Spec, &InstanceResolution),
+    resolver: &mut InstanceResolver,
+) -> bool {
+    let imported =
+        exported_standard_modules(std::slice::from_ref(module), resolver, &mut Vec::new());
+    if VARYING_STANDARD_MODULES
+        .iter()
+        .any(|name| imported.contains(*name))
+    {
+        return true;
+    }
+    let shown = resolver
+        .registry
+        .exported_names(module, &resolver.spec_path.clone());
+    let theorems = resolver
+        .registry
+        .get(module)
+        .map_or_else(BTreeSet::new, |module| module.theorem_names.clone());
+    let (resolved, parameterized, _) = resolution;
+    let template = || {
+        parameterized
+            .get(alias)
+            .map(|instance| &instance.module_defs)
+    };
+    let varies = resolved
+        .get(alias)
+        .or_else(template)
+        .is_some_and(|definitions| {
+            shown.definitions.difference(&theorems).any(|name| {
+                let key = instance_key(alias, name);
+                let definition = definitions.get(name).or_else(|| definitions.get(&key));
+                definition.is_some_and(|(_, body)| {
+                    crate::eval::is_above_constant_level(body, &spec.vars, definitions)
+                })
+            })
+        });
+    varies
+        || shown.instances.iter().any(|inst| {
+            inst.alias.as_ref().is_some_and(|inner| {
+                let nested = nested_alias(alias, inner);
+                shows_varying_definition(&nested, &inst.module_name, (spec, resolution), resolver)
+            })
+        })
 }
 
 fn collect_declarations(
@@ -2861,8 +3039,36 @@ fn collect_declarations(
         &mut resolver.registry,
         &resolver.spec_path,
     )
-    .difference(&infix_symbols)
-    .cloned()
+    .into_iter()
+    .chain(match infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
+        true => {
+            let importer = Importer {
+                name,
+                instances: &instances,
+                vars: &vars
+                    .iter()
+                    .chain(&declarations.vars)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                captured: &captured,
+                scopes: &declarations.scopes,
+                own: &[],
+                merged: true,
+            };
+            let mut seen = Declarations {
+                vars: declarations.vars.clone(),
+                constants: declarations.constants.clone(),
+                definitions: declarations.definitions.clone(),
+                ..Declarations::default()
+            };
+            if let Ok(imports) = resolver.imports(&importer, &mut Vec::new()) {
+                seen.import(&imports, imports.links.iter());
+            }
+            imported_constants(&written.0, &vars, &seen)
+        }
+        false => BTreeSet::new(),
+    })
+    .filter(|symbol| !infix_symbols.contains(symbol))
     .collect();
     let (definitions, assumes, instances, written_conjuncts) = match inherited.is_empty() {
         true => (written.0, written.1, instances, written_conjuncts),
@@ -3182,13 +3388,9 @@ struct InstanceResolver {
 }
 
 impl InstanceResolver {
-    fn new(
-        spec_path: &Path,
-        overrides: parser::OperatorOverrides,
-        selections: BTreeSet<Selection>,
-    ) -> Self {
+    fn new(spec_path: &Path, registry: ModuleRegistry) -> Self {
         Self {
-            registry: ModuleRegistry::with_overrides(overrides).with_selections(selections),
+            registry,
             spec_path: spec_path.to_path_buf(),
             deferred_modules: Vec::new(),
         }
