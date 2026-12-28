@@ -1149,7 +1149,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         Expr::ReplacedConstant(name, definition) => replaced_value(name, definition, env, defs),
 
         Expr::RandomConstant(name, instance, body) => {
-            super::random_constants::value((name, instance), body, env, defs)
+            super::random_constants::value(expr, (name, instance, body), env, defs)
         }
     }
 }
@@ -2820,9 +2820,29 @@ fn is_rigid_function(definition: &FunctionDefinition, defs: &Definitions) -> boo
 
 /// The function definition an application `f[k]` applies, and where.
 enum FunctionTarget<'a> {
+    Random(&'a Expr),
     Current(Option<&'a Arc<str>>, FunctionDefinition<'a>),
     Next(&'a Arc<str>, FunctionDefinition<'a>),
-    Instance(&'a Arc<str>, Arc<str>, Definitions),
+    Instance(Arc<str>, Definitions),
+}
+
+/// The random constant that is a function and that `name` stands for in `defs`.
+fn random_function<'a>(name: &Arc<str>, defs: &'a Definitions) -> Option<&'a Expr> {
+    defs.get(name)
+        .filter(|(params, _)| params.is_empty())
+        .map(|(_, body)| body.as_ref())
+        .filter(|body| super::random_constants::is_function(body, defs))
+}
+
+fn is_function(name: &Arc<str>, defs: &Definitions) -> bool {
+    function_definition(name, defs).is_some() || random_function(name, defs).is_some()
+}
+
+fn apply_random(constant: &Expr, key: Value, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    match super::random_constants::applied(constant, key.clone(), env, defs) {
+        Some(value) => value,
+        None => apply_fn_value(eval(constant, env, defs)?, key),
+    }
 }
 
 /// `f[arg]` when `f` is a function definition, `f[x \in S] == e`, its primed
@@ -2835,6 +2855,15 @@ fn apply_function_definition_at(
     defs: &Definitions,
 ) -> Option<Result<Value>> {
     let target = match f {
+        Expr::RandomConstant(..) if super::random_constants::is_function(f, defs) => {
+            FunctionTarget::Random(f)
+        }
+        Expr::Var(name)
+            if !env.contains_key(name)
+                && let Some(constant) = random_function(name, defs) =>
+        {
+            FunctionTarget::Random(constant)
+        }
         Expr::Var(name) if !env.contains_key(name) => {
             FunctionTarget::Current(Some(name), function_definition(name, defs)?)
         }
@@ -2851,7 +2880,7 @@ fn apply_function_definition_at(
         Expr::FnDef(..) => FunctionTarget::Current(None, FunctionDefinition::of(f)?),
         Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
             match instance_definitions(instance, op, env, defs)? {
-                Ok((key, instance_defs)) => FunctionTarget::Instance(op, key, instance_defs),
+                Ok((key, instance_defs)) => FunctionTarget::Instance(key, instance_defs),
                 Err(error) => return Some(Err(error)),
             }
         }
@@ -2862,6 +2891,7 @@ fn apply_function_definition_at(
         Err(error) => return Some(Err(error)),
     };
     Some(match target {
+        FunctionTarget::Random(constant) => apply_random(constant, key, env, defs),
         FunctionTarget::Current(name, definition) => {
             apply_function(name, &definition, key, env, defs)
         }
@@ -2870,12 +2900,16 @@ fn apply_function_definition_at(
                 apply_function_anew(Some(name), &definition, key, env, defs)
             })
         }
-        FunctionTarget::Instance(op, scoped, instance_defs) => {
+        FunctionTarget::Instance(scoped, instance_defs) => {
+            if let Some(constant) = random_function(&scoped, &instance_defs) {
+                return Some(apply_random(constant, key, env, &instance_defs));
+            }
             match function_definition(&scoped, &instance_defs) {
                 Some(definition) => {
                     apply_function(Some(&scoped), &definition, key, env, &instance_defs)
                 }
-                None => Err(EvalError::domain_error(format!("`{op}` is not a function"))),
+                None => eval(&Expr::Var(scoped), env, &instance_defs)
+                    .and_then(|function| apply_fn_value(function, key)),
             }
         }
     })
@@ -2895,17 +2929,15 @@ fn instance_definitions(
         Expr::Var(name) => RESOLVED_INSTANCES.with(|instances| {
             let instances = instances.borrow();
             let instance_defs = instances.get(name)?;
-            function_definition(op, instance_defs)?;
+            is_function(op, instance_defs).then_some(())?;
             Some((name, instance_defs.clone()))
         })?,
         Expr::FnCall(name, args) => {
             let parameterized = PARAMETERIZED_INSTANCES.with(|instances| {
                 let instances = instances.borrow();
                 let parameterized = instances.get(name)?;
-                function_definition(
-                    &crate::ast::instance_key(name, op),
-                    &parameterized.module_defs,
-                )?;
+                let key = crate::ast::instance_key(name, op);
+                is_function(&key, &parameterized.module_defs).then_some(())?;
                 Some(parameterized.clone())
             })?;
             if parameterized.params.len() != args.len() {

@@ -266,6 +266,63 @@ fn a_recursive_operator_chooses_until_it_ends() {
     outputs("recursive", definitions, "");
 }
 
+/// A function chooses at each point apart from the others: one that has no value does not
+/// matter elsewhere, and the function has the same value there however it is reached.
+#[test]
+fn a_random_function_has_one_value_at_each_point() {
+    for (name, definitions) in [
+        (
+            "without_a_value_at_one",
+            "F == [S \\in SUBSET {1, 2, 3} |-> RandomElement(S)]\nD == F[{1, 2, 3}]\n\
+             Also == F[{2}] = 2 /\\ D = F[{1, 2, 3}]",
+        ),
+        (
+            "that_applies_itself_without_a_value_at_one",
+            "F[i \\in 0..3] == IF i = 0 THEN RandomElement({}) ELSE IF i = 1 THEN \
+             RandomElement(1..100000) ELSE F[i - 1] + 1\nD == F[3]\nAlso == D = F[1] + 2",
+        ),
+        (
+            "on_an_infinite_set",
+            "F == [n \\in Nat |-> RandomElement(1..100000)]\nG == [F EXCEPT ![0] = 0]\nD == F[7]\n\
+             Also == D = G[7] /\\ F[7] # F[8] /\\ G[0] = 0",
+        ),
+        (
+            "whole_and_at_a_point",
+            "F == [n \\in 1..5 |-> RandomElement(1..100000)]\nD == F[2]\n\
+             Also == [F EXCEPT ![1] = 0][2] = D /\\ \\A n \\in DOMAIN F : [F EXCEPT ![n] = 0][n] = 0",
+        ),
+        (
+            "of_an_instance",
+            "I == INSTANCE Shared\nD == I!Chosen[2]\nAlso == I!Chosen[0] = D /\\ [I!Chosen EXCEPT ![0] = 1][1] = D",
+        ),
+        (
+            "of_the_state",
+            "I == INSTANCE Base WITH n <- x, S <- {}\nT == INSTANCE Through WITH n <- x, S <- {}\nD == 1\n\
+             Also == T!Chain[2] = x /\\ T!Chain[0] = x",
+        ),
+    ] {
+        outputs(name, definitions, "");
+    }
+}
+
+/// A constant that a `RECURSIVE` operator uses, and that uses it, ends as the choices do.
+#[test]
+fn a_constant_takes_part_in_a_recursion() {
+    for (name, definitions) in [
+        (
+            "of_definitions",
+            "RECURSIVE B\nA == IF RandomElement(1..20) = 1 THEN 1 ELSE B\nB == A\nD == 1\nAlso == A = 1",
+        ),
+        (
+            "of_a_table",
+            "RECURSIVE Best(_)\nTable == [k \\in 0..8 |-> IF k = 0 THEN RandomElement(1..100000) \
+             ELSE Best(k - 1) + 1]\nBest(k) == Table[k]\nD == Best(8)\nAlso == D = Table[0] + 8",
+        ),
+    ] {
+        outputs(name, definitions, "");
+    }
+}
+
 /// What a random constant prints is printed once.
 #[test]
 fn a_random_constant_is_evaluated_once() {
