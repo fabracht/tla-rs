@@ -106,114 +106,94 @@ fn replaced_part(before: &[Value], after: &[Value]) -> (usize, usize) {
 }
 
 /// The most pairs of elements of two parts that are all compared by [`cheapest_edits`].
-const COMPARED_PAIRS: usize = 16;
+const COMPARED_PAIRS: usize = 1024;
 
 /// Where [`size`] stops counting.
-const LARGE: usize = 1 << 12;
+const LARGE: usize = 64;
 
 /// How many values `value` holds, at most [`LARGE`].
 fn size(value: &Value) -> usize {
-    let add = |total: usize, inner: &Value| match total < LARGE {
-        true => total + size(inner),
-        false => LARGE,
+    let mut counted = 1;
+    let mut pending = vec![value];
+    while let Some(next) = pending.pop() {
+        let room = LARGE.saturating_sub(counted);
+        let before = pending.len();
+        match next {
+            Value::Set(members) => pending.extend(members.iter().take(room)),
+            Value::Tuple(elements) => pending.extend(elements.iter().take(room)),
+            Value::Record(fields) => pending.extend(fields.values().take(room)),
+            Value::Fn(points) => pending.extend(points.values().take(room)),
+            _ => {}
+        }
+        counted += pending.len() - before;
+        if counted >= LARGE {
+            return LARGE;
+        }
+    }
+    counted
+}
+
+/// About how many values are kept when `before` becomes `after`: for two collections of one
+/// kind as many as one has more than the other, as when it grows.
+fn estimated_change(before: &Value, after: &Value) -> usize {
+    let grown = match (before, after) {
+        _ if before == after => return 0,
+        (Value::Set(before), Value::Set(after)) => before.len().abs_diff(after.len()),
+        (Value::Tuple(before), Value::Tuple(after)) => before.len().abs_diff(after.len()),
+        (Value::Record(before), Value::Record(after)) => before.len().abs_diff(after.len()),
+        (Value::Fn(before), Value::Fn(after)) => before.len().abs_diff(after.len()),
+        _ => return size(before) + size(after),
     };
-    match value {
-        Value::Set(members) => members.iter().fold(1, add),
-        Value::Tuple(elements) => elements.iter().fold(1, add),
-        Value::Record(fields) => fields.values().fold(1, add),
-        Value::Fn(points) => points
-            .iter()
-            .flat_map(|(key, value)| [key, value])
-            .fold(1, add),
-        _ => 1,
-    }
+    grown.clamp(1, LARGE)
 }
 
-/// How many values keeping `change` takes.
-fn size_of_change(change: &Change) -> usize {
-    fn of_points<K>(points: &Points<K>) -> usize {
-        points
-            .iter()
-            .map(|(_, change)| match change {
-                PointChange::Added(value) | PointChange::Removed(value) => 1 + size(value),
-                PointChange::Changed(change) => 1 + size_of_change(change),
-            })
-            .sum()
-    }
-    let of_values = |values: &[Value]| -> usize { values.iter().map(size).sum() };
-    match change {
-        Change::Whole(before, after) => size(before) + size(after),
-        Change::Members { added, removed } => of_values(added) + of_values(removed),
-        Change::Points(points) => of_points(points),
-        Change::Fields(fields) => of_points(fields),
-        Change::Edits(edits) => (edits.iter())
-            .map(|edit| match &edit.replaced {
-                Replaced::Element(change) => size_of_change(change),
-                Replaced::Part { before, after } => of_values(before) + of_values(after),
-            })
-            .sum(),
-    }
-}
-
-/// The edits that make `after`, which starts at `start` in its sequence, of `before` with the
-/// fewest values to keep. The two are short: every element of one is compared with every one
-/// of the other.
+/// The edits that make `after`, which starts at `start` in its sequence, of `before` with
+/// about the fewest values to keep. Every element of one is compared with every one of the
+/// other, but only those that belong together are looked into.
 fn cheapest_edits(before: &[Value], after: &[Value], start: usize) -> Vec<Edit> {
-    let changes: Vec<Vec<(usize, Change)>> = (before.iter())
-        .map(|old| {
-            let with = |new| {
-                let change = change(old, new);
-                (size_of_change(&change), change)
-            };
-            after.iter().map(with).collect()
-        })
+    let removed: Vec<usize> = before.iter().map(size).collect();
+    let added: Vec<usize> = after.iter().map(size).collect();
+    let changed: Vec<Vec<usize>> = (before.iter())
+        .map(|old| after.iter().map(|new| estimated_change(old, new)).collect())
         .collect();
     let mut costs = vec![vec![0; after.len() + 1]; before.len() + 1];
     for from in (0..=before.len()).rev() {
         for to in (0..=after.len()).rev() {
-            let removed = before.get(from).map(|old| size(old) + costs[from + 1][to]);
-            let added = after.get(to).map(|new| size(new) + costs[from][to + 1]);
-            let changed = (changes.get(from).and_then(|row| row.get(to)))
-                .map(|(cost, _)| cost + costs[from + 1][to + 1]);
-            costs[from][to] = [removed, added, changed]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap_or(0);
+            costs[from][to] = match (from < before.len(), to < after.len()) {
+                (true, true) => (changed[from][to] + costs[from + 1][to + 1])
+                    .min(removed[from] + costs[from + 1][to])
+                    .min(added[to] + costs[from][to + 1]),
+                (true, false) => removed[from] + costs[from + 1][to],
+                (false, true) => added[to] + costs[from][to + 1],
+                (false, false) => 0,
+            };
         }
     }
     let mut edits = Vec::new();
     let (mut from, mut to) = (0, 0);
-    for row in changes.into_iter().map(Some).chain([None]) {
-        let part = |before: &[Value], after: &[Value]| Replaced::Part {
-            before: before.to_vec(),
-            after: after.to_vec(),
-        };
-        while to < after.len() && costs[from][to] == size(&after[to]) + costs[from][to + 1] {
-            let replaced = part(&[], &after[to..=to]);
-            edits.push(Edit {
-                at: start + to,
-                replaced,
-            });
-            to += 1;
-        }
-        let Some(row) = row else {
-            return edits;
-        };
-        let changed = row.into_iter().nth(to);
-        let replaced = match changed {
-            Some((cost, change)) if costs[from][to] == cost + costs[from + 1][to + 1] => {
-                to += 1;
-                Replaced::Element(change)
+    while from < before.len() || to < after.len() {
+        let at = start + to;
+        let both = from < before.len() && to < after.len();
+        if both && costs[from][to] == changed[from][to] + costs[from + 1][to + 1] {
+            if changed[from][to] > 0 {
+                let replaced = Replaced::Element(change(&before[from], &after[to]));
+                edits.push(Edit { at, replaced });
             }
-            _ => part(&before[from..=from], &[]),
+            (from, to) = (from + 1, to + 1);
+            continue;
+        }
+        let is_removed =
+            from < before.len() && costs[from][to] == removed[from] + costs[from + 1][to];
+        let (old, new) = match is_removed {
+            true => (&before[from..=from], &after[to..to]),
+            false => (&before[from..from], &after[to..=to]),
         };
-        let at = match &replaced {
-            Replaced::Element(_) => start + to - 1,
-            Replaced::Part { .. } => start + to,
+        let replaced = Replaced::Part {
+            before: old.to_vec(),
+            after: new.to_vec(),
         };
         edits.push(Edit { at, replaced });
-        from += 1;
+        (from, to) = (from + old.len(), to + new.len());
     }
     edits
 }
@@ -580,6 +560,20 @@ mod tests {
         }
     }
 
+    /// Values whose innermost elements all change are compared once at each level.
+    #[test]
+    fn a_nested_sequence_is_compared_level_by_level() {
+        fn nested(depth: usize, innermost: i64) -> Value {
+            match depth {
+                0 => Value::Int(innermost),
+                _ => Value::tuple(vec![nested(depth - 1, innermost); 3]),
+            }
+        }
+        let (before, after) = (nested(9, 0), nested(9, 1));
+        let change = change(&before, &after);
+        assert_eq!(applied(before, &change, Direction::Forward), after);
+    }
+
     /// A register that collects a value in every state keeps each value once, also deep in it.
     #[test]
     fn a_collection_is_not_kept_for_each_state() {
@@ -595,6 +589,9 @@ mod tests {
             let last_two = vec![members.clone(), previous];
             let mut after_header = numbers(count).into_iter().rev().collect::<Vec<_>>();
             after_header.insert(0, members.clone());
+            let last_ten = (0..10)
+                .map(|back| Value::set(numbers(count - back).into_iter().collect()))
+                .collect();
             let mut middle = numbers(count / 2);
             middle.extend((count / 2..count).rev().map(Value::Int));
             history.note(
@@ -611,9 +608,10 @@ mod tests {
                     (9, Value::tuple(middle)),
                     (10, Value::tuple(last_two)),
                     (11, Value::tuple(after_header)),
+                    (12, Value::tuple(last_ten)),
                 ]),
             );
         }
-        assert!(history.values().len() < 12_000);
+        assert!(history.values().len() < 14_000);
     }
 }
