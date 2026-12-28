@@ -2861,6 +2861,9 @@ fn apply_function_definition_at(
         Expr::RandomConstant(..) if super::random_constants::is_function(f, defs) => {
             FunctionTarget::Random(f)
         }
+        Expr::RandomConstant(_, _, body) if super::uses_search_data(body, defs) => {
+            FunctionTarget::Current(None, FunctionDefinition::of(body)?)
+        }
         Expr::Var(name)
             if !env.contains_key(name)
                 && let Some(constant) = random_function(name, defs) =>

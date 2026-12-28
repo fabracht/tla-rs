@@ -57,7 +57,7 @@ impl Parser {
     /// but built-in operators and the constants of its module. The modules together tell the
     /// others, which are among the `random_constants` when the module is parsed again. A
     /// `RECURSIVE` operator chooses again when it uses itself, or it would never end. A filter
-    /// `{x \in S : P}` becomes `{x \in S : [x \in S |-> P][x]}`, whose function is the constant,
+    /// `{x \in S : P}` becomes `{x \in S : [x \in Any |-> P][x]}`, whose function is the constant,
     /// so that an element is looked for without the others.
     pub(super) fn with_one_choice(&self, name: &Arc<str>, body: Expr) -> Expr {
         let is_function = matches!(body, Expr::FnDef(..));
@@ -100,7 +100,7 @@ impl Parser {
                     matches!(part, Expr::RandomElement(_))
                 }) =>
             {
-                let chosen = Expr::FnDef(param.clone(), domain.clone(), condition);
+                let chosen = Expr::FnDef(param.clone(), Box::new(Expr::Any), condition);
                 let holds = Expr::FnApp(
                     Box::new(with_choice(chosen)),
                     Box::new(Expr::Var(param.clone())),
