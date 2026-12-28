@@ -802,11 +802,13 @@ pub(crate) fn is_target_copy(name: &str) -> bool {
     name.ends_with(TARGET_SUFFIX)
 }
 
-/// Whether `name` is a definition the spec declares, rather than one made for
-/// a cfg value ([`is_value_definition`]), a copy of a cfg substitution's target, or an abstract copy of an instance's
-/// definition ([`crate::substitution::InstanceAbstraction::abstract_key`]).
+/// Whether `name` is a definition that the root module sees, rather than one made for a cfg
+/// value ([`is_value_definition`]), a copy of a cfg substitution's target, an abstract copy of
+/// an instance's definition ([`crate::substitution::InstanceAbstraction::abstract_key`]), or
+/// one that only an imported module uses ([`crate::ast::local_key`]).
 pub fn is_declared_definition(name: &str) -> bool {
     !is_value_definition(name)
+        && !crate::ast::is_local_key(name)
         && !is_target_copy(name)
         && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }

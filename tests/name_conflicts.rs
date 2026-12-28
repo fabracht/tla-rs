@@ -211,3 +211,71 @@ fn operators_and_replacements_follow_the_same_rule() {
         "<<9, 9, 2>>",
     );
 }
+
+/// A `LOCAL` definition is not what its module shows: it leaves the others of that name in
+/// conflict, and hides what an instance of its module brings in.
+#[test]
+fn a_local_definition_is_not_shown() {
+    let hiding = ("Hiding", "LOCAL D == 0\nUsesHiding == D");
+    let first = ("First", "EXTENDS Hiding, One");
+    let second = ("Second", "EXTENDS Hiding, Two");
+    let modules = [ONE, TWO, hiding, first, second];
+    for (name, imports, expected) in [
+        (
+            "local_one",
+            "INSTANCE First\nINSTANCE Second",
+            "<<1, 0, 1, 2>>",
+        ),
+        (
+            "local_two",
+            "INSTANCE Second\nINSTANCE First",
+            "<<2, 0, 1, 2>>",
+        ),
+    ] {
+        let imports = format!("VARIABLE out\n{imports}");
+        let value = "<<D, UsesHiding, UsesOne, UsesTwo>>";
+        assert_value(name, &modules, &imports, value, expected);
+    }
+    let hiding = ("Hiding", "LOCAL D == 0\nINSTANCE Two\nUsesHiding == D");
+    let own = ("Own", "EXTENDS Hiding\nD == 1\nUsesOwn == D");
+    let third = ("Third", "D == 3\nUsesThird == D");
+    assert_value(
+        "local_hides",
+        &[TWO, hiding, own, third],
+        "EXTENDS Own, Third\nVARIABLE out",
+        "<<D, UsesHiding, UsesOwn, UsesThird, UsesTwo>>",
+        "<<1, 0, 1, 3, 2>>",
+    );
+}
+
+/// The definitions kept for the imported modules are neither counted nor taken for a use of
+/// the predicate that the root sees.
+#[test]
+fn the_other_definitions_are_not_reported() {
+    let dir = std::env::temp_dir().join("tla_name_conflicts_reported");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [
+        ("First", "VARIABLE x\nSafe == x = 0"),
+        ("Second", "VARIABLE x\nSafe == x = 1"),
+        (
+            "Spec",
+            "EXTENDS First, Second\nInit == x = 2\nNext == UNCHANGED x",
+        ),
+    ] {
+        let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+        std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Spec.tla")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+    };
+    let (checked, validated) = (run(&[]), run(&["--validate"]));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(checked.contains("not being checked: Safe."), "{checked}");
+    assert!(validated.contains("Definitions: 3 declared"), "{validated}");
+}

@@ -864,6 +864,7 @@ impl ModuleRegistry {
                 .is_none_or(|scope| !scope.captured.contains(*name))
         };
         let public = public_instances(loaded);
+        let local = loaded.local_names();
         let mut names = ScopeNames {
             variables: loaded.vars.iter().filter(own).cloned().collect(),
             constants: loaded.constants.iter().filter(own).cloned().collect(),
@@ -885,6 +886,7 @@ impl ModuleRegistry {
         names.include(&self.imported_names(&extends, &[], base_path));
         let mut instanced = self.imported_names(&[], &public, base_path);
         instanced.forget(&captured.unwrap_or_default());
+        instanced.forget(&local);
         names.include_definitions(&instanced);
         let names = Arc::new(names);
         self.exported.insert(module.clone(), names.clone());
@@ -3642,7 +3644,7 @@ impl InstanceResolver {
 
     /// What tells the definition or named instance `name` that `module` shows from others of
     /// that name: the module that writes it, and each `INSTANCE` on the way that makes
-    /// definitions of its own.
+    /// definitions of its own. `None` when `module` has the name only as a `LOCAL` one.
     fn provider(
         &mut self,
         name: &Arc<str>,
@@ -3653,10 +3655,13 @@ impl InstanceResolver {
             return None;
         }
         let loaded = self.registry.load(module, &self.spec_path).ok()?;
+        if loaded.local_names().contains(name) {
+            return None;
+        }
         if loaded.definitions.contains_key(name) || declares_instance(&loaded.instances, name) {
             return Some(module.clone());
         }
-        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        let (extends, instances) = (loaded.extends.clone(), public_instances(loaded));
         visiting.push(module.clone());
         let extended = (extends.iter()).find_map(|used| self.provider(name, used, visiting));
         let found = extended.or_else(|| {
