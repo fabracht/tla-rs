@@ -2148,12 +2148,12 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
 
 /// Whether `expr`, a definition it uses or a parameterized instance of the run names an
 /// infinite set: `Nat`, `Int`, `STRING`, a constant that has one as its value or in it, or
-/// `Seq(S)`. Any other one that appears while `expr` is evaluated comes from the state.
+/// `Seq(S)`. A register can hold one, so reading one counts too. Any other one that appears while `expr` is evaluated comes from the state.
 pub(crate) fn names_infinite_set(expr: &Expr, env: &Env, defs: &Definitions) -> bool {
     let is_infinite_set = |part: &Expr| match part {
         Expr::Var(name) => env.get(name).is_some_and(holds_infinite),
         Expr::Lit(value) => holds_infinite(value),
-        Expr::SeqSet(_) => true,
+        Expr::SeqSet(_) | Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::GetOrDefault, _) => true,
         _ => false,
     };
     super::global_state::any_in_parameterized_instances(&|text| {
@@ -3002,8 +3002,13 @@ fn refers_through_defs(
             refers_through_call(name, args.into_iter(), defs, visited, leaf, scope)
         }
         Expr::QualifiedCall(instance_expr, op, args) => {
-            if args
+            let instance_args = match instance_expr.as_ref() {
+                Expr::FnCall(_, instance_args) => instance_args.as_slice(),
+                _ => &[],
+            };
+            if instance_args
                 .iter()
+                .chain(args)
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
             {
                 return true;

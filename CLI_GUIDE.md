@@ -201,7 +201,7 @@ Without `--continue`, the checker stops at the first violation. With it, all vio
 tla spec.tla --allow-deadlock --continue
 ```
 
-`--count-satisfying` measures what fraction of reachable states satisfy a predicate. Add `--verbose` to get per-depth breakdowns showing at which exploration depth violations start appearing:
+`--count-satisfying` measures what fraction of reachable states satisfy a predicate. Add `--verbose` to get per-depth breakdowns showing at which exploration depth violations start appearing. States in which the definition has no boolean value, because its evaluation fails, count as not satisfying it, and a line below the result says how many there are and why:
 
 ```bash
 tla spec.tla --allow-deadlock --continue \

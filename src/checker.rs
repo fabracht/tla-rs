@@ -270,8 +270,23 @@ pub struct PropertyStats {
     pub satisfied: usize,
     pub violated: usize,
     pub errors: usize,
+    /// Why the definition has no boolean value in the first state counted in `errors`.
+    pub first_error: Option<String>,
     pub depth_satisfied: BTreeMap<usize, usize>,
     pub depth_total: BTreeMap<usize, usize>,
+}
+
+impl PropertyStats {
+    /// The states in which the definition has no boolean value, and why in the first one.
+    pub fn error_summary(&self) -> Option<String> {
+        self.first_error.as_ref().map(|first| {
+            let states = match self.errors {
+                1 => "1 state".to_owned(),
+                errors => format!("{errors} states"),
+            };
+            format!("no value in {states}: {first}")
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1999,6 +2014,7 @@ fn check_prepared(
             satisfied: 0,
             violated: 0,
             errors: 0,
+            first_error: None,
             depth_satisfied: BTreeMap::new(),
             depth_total: BTreeMap::new(),
         })
@@ -2396,7 +2412,15 @@ fn check_prepared(
                         *entry.depth_satisfied.entry(depth).or_default() += 1;
                     }
                     Ok(Value::Bool(false)) => entry.violated += 1,
-                    _ => entry.errors += 1,
+                    failed => {
+                        entry.errors += 1;
+                        entry.first_error.get_or_insert_with(|| match failed {
+                            Ok(value) => {
+                                format!("the value is not a boolean: {}", format_value(&value))
+                            }
+                            Err(error) => error.to_string(),
+                        });
+                    }
                 }
             }
         }

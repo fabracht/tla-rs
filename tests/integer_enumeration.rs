@@ -4,6 +4,7 @@
 //! both engines.
 
 use std::path::Path;
+use std::process::Command;
 
 use tla_checker::ast::Env;
 use tla_checker::checker::{CheckResult, CheckerConfig, check};
@@ -158,6 +159,82 @@ fn an_infinite_set_in_an_instance_is_found_after_a_call_that_looked_through_the_
         assert!(
             matches!(&result, CheckResult::NextError(error, ..) if error.to_string().contains("enumerate")),
             "inference={use_inference_engine}: {result:?}"
+        );
+    }
+}
+
+/// The infinite set before a FALSE conjunct can be an argument of the instance the action is
+/// taken from, or the value of a register.
+#[test]
+fn an_infinite_set_given_to_an_instance_or_a_register_is_found_before_a_false_conjunct() {
+    let path = Path::new("test_cases/walker/integers_as_instance_argument.tla");
+    let source = std::fs::read_to_string(path).expect("the spec is there");
+    for use_inference_engine in [false, true] {
+        for next in ["OfArgument", "OfRegister"] {
+            let mut spec = parse(&source).expect("the spec parses");
+            let mut config = CheckerConfig {
+                spec_path: Some(path.to_path_buf()),
+                use_inference_engine,
+                quiet: true,
+                ..Default::default()
+            };
+            let cfg = parse_cfg(&format!("INIT Init\nNEXT {next}\n")).expect("the cfg parses");
+            apply_config(
+                &cfg,
+                &mut spec,
+                &mut Env::new(),
+                &mut config,
+                &[],
+                &[],
+                false,
+            )
+            .expect("the cfg applies");
+            let result = check(&spec, &Env::new(), &config);
+            assert!(
+                matches!(&result, CheckResult::NextError(error, ..) if error.to_string().contains("enumerate")),
+                "{next}, inference={use_inference_engine}: {result:?}"
+            );
+        }
+    }
+}
+
+/// A counted definition that fails has no value: the output says so instead of only counting
+/// the state as not satisfying it.
+#[test]
+fn a_counted_definition_that_lists_the_integers_is_reported() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("integer_enumeration_counted");
+    std::fs::create_dir_all(&dir).expect("the folder is made");
+    let spec = "---- MODULE Counted ----\nEXTENDS Integers\nCONSTANT N\nVARIABLE x\n\
+                Init == x = 0\nNext == x < N /\\ x' = x + 1\n\
+                Found == \\E n \\in Nat : n = x\nSmall == x < 2\n====\n";
+    std::fs::write(dir.join("Counted.tla"), spec).expect("the spec is written");
+    std::fs::write(
+        dir.join("Counted.cfg"),
+        format!("{BEHAVIOR}CONSTANT N = 3\n"),
+    )
+    .expect("the cfg is written");
+    let output = |options: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .args(["Counted.tla", "--count-satisfying", "Found"])
+            .args(["--count-satisfying", "Small"])
+            .args(options)
+            .current_dir(&dir)
+            .output()
+            .expect("tla runs");
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let reason = "cannot enumerate the infinite set Nat";
+    let counted = output(&[]);
+    assert!(
+        counted.contains(&format!("Found: no value in 4 states: {reason}")),
+        "{counted}"
+    );
+    assert!(!counted.contains("Small: no value"), "{counted}");
+    let swept = output(&["--sweep", "N=0;2"]);
+    for states in ["1 state", "3 states"] {
+        assert!(
+            swept.contains(&format!("Found: no value in {states}: {reason}")),
+            "{swept}"
         );
     }
 }

@@ -352,6 +352,12 @@ fn run_sweep(
             println!();
             any_error = true;
         }
+        let counted = extract_stats(result).map_or(&[][..], |stats| &stats.property_stats);
+        for property in counted {
+            if let Some(errors) = property.error_summary() {
+                println!("  {}: {errors}", property.name);
+            }
+        }
         let failures = sweep_failures(result, spec);
         for failure in &failures {
             println!("  {failure}");
@@ -1500,6 +1506,9 @@ fn main() -> ExitCode {
                         );
                     } else {
                         println!("  {}: no states evaluated", p.name);
+                    }
+                    if let Some(errors) = p.error_summary() {
+                        println!("  {}: {errors}", p.name);
                     }
 
                     if config.verbosity >= 2 && !p.depth_total.is_empty() {
