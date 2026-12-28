@@ -322,6 +322,16 @@ fn a_let_value_uses_a_later_recursive_definition() {
          IN h = 6",
         HOLDS,
     );
+    assert_invariant(
+        "inner_name",
+        "LET y == LET a == 1 IN a
+             RECURSIVE F(_)
+             a == F(y)
+             M == INSTANCE Inner WITH w <- 1 + a
+             F(n) == IF n <= 0 THEN y ELSE 1
+         IN M!Value = 2",
+        HOLDS,
+    );
     for (name, primed) in [
         ("value", "LET RECURSIVE A, B A == B B == x IN A"),
         (

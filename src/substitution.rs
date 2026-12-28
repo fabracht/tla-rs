@@ -29,9 +29,15 @@ fn reaches_operator(expr: &Expr, operator: &Arc<str>, scope: &Definitions) -> bo
         || crate::eval::refers_through_definitions(expr, scope, &primes)
 }
 
-/// Whether `expr` names `operator`, directly or in what it primes.
+/// Whether `expr` names `operator`, directly or in what it primes, and not another of the
+/// same name that is defined inside `expr`.
 pub(crate) fn uses_operator(expr: &Expr, operator: &Arc<str>) -> bool {
-    reaches_operator(expr, operator, &Definitions::new())
+    mentions(expr, operator)
+        || crate::eval::visit_subexpressions(expr, &|part| match part {
+            Expr::Prime(name) => name == operator,
+            Expr::Unchanged(names) => names.contains(operator),
+            _ => false,
+        })
 }
 
 /// Whether a `LET` operator's `name` is an identifier, which [`reaches_operator`] finds,
