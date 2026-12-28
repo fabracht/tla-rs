@@ -66,6 +66,12 @@ pub struct Parser {
     pub(super) fn_definitions: BTreeMap<Arc<str>, (Vec<Arc<str>>, Expr)>,
     pub(super) recursive_names: BTreeSet<Arc<str>>,
     pub(super) function_names: BTreeSet<Arc<str>>,
+    /// The definitions of the module that are known to be constants.
+    pub(super) constant_definitions: BTreeSet<Arc<str>>,
+    /// The names of other modules that are known to be constants.
+    pub(super) imported_constants: BTreeSet<Arc<str>>,
+    /// The ones of `constant_definitions` whose uses are left as names, not inlined.
+    pub(super) named_definitions: BTreeSet<Arc<str>>,
     pub(super) variables: Vec<Arc<str>>,
     pub(super) constants: Vec<Arc<str>>,
     pub(super) extends: Vec<Arc<str>>,
@@ -258,6 +264,9 @@ impl Parser {
             fn_definitions: BTreeMap::new(),
             recursive_names: BTreeSet::new(),
             function_names: BTreeSet::new(),
+            constant_definitions: BTreeSet::new(),
+            imported_constants: BTreeSet::new(),
+            named_definitions: BTreeSet::new(),
             variables: Vec::new(),
             constants: Vec::new(),
             extends: Vec::new(),

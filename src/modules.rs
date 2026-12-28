@@ -1912,20 +1912,23 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     }
     declarations.import(&imports, imports.links.iter());
 
+    let source = resolver.registry.module_source(source_path);
+    let constants = match source {
+        Ok(_) => imported_constants(&spec.definitions, &spec.vars, &declarations),
+        Err(_) => BTreeSet::new(),
+    };
     let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
         &spec.extends,
         &spec.instances,
         &mut resolver.registry,
         spec_path,
     )
-    .difference(&spec.infix_symbols)
-    .cloned()
+    .into_iter()
+    .chain(constants)
+    .filter(|symbol| !spec.infix_symbols.contains(symbol))
     .collect();
     if !inherited.is_empty() {
-        let content = resolver
-            .registry
-            .module_source(source_path)
-            .map_err(|error| format!("{}: {error}", source_path.display()))?;
+        let content = source.map_err(|error| format!("{}: {error}", source_path.display()))?;
         let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
             .with_selections(spec.selections.keys().cloned().collect());
         let (reparsed, warnings) = reparse_with_infix_symbols(
@@ -2686,6 +2689,64 @@ impl Declarations {
     }
 }
 
+/// The names of `declarations` that the constants among the `definitions` of a module with the
+/// variables `vars` use, by their [`imported_constant_key`](crate::ast::imported_constant_key).
+/// The module has to be parsed knowing them when one of these constants has no parameters and
+/// can branch: the parser tells the use of such a definition from the formula it is defined
+/// as. A root module given as text, without a file, is not parsed again for them.
+fn imported_constants(
+    definitions: &DefinitionMap,
+    vars: &[Arc<str>],
+    declarations: &Declarations,
+) -> BTreeSet<Arc<str>> {
+    let is_imported = |name: &Arc<str>| {
+        !definitions.contains_key(name)
+            && (declarations.definitions.contains_key(name)
+                || declarations.constants.contains(name))
+    };
+    let imported_by = |body: &Expr| {
+        let found = RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(body, &|part| {
+            let used = crate::eval::names_of(part).iter();
+            found
+                .borrow_mut()
+                .extend(used.filter(|name| is_imported(name)).cloned());
+            false
+        });
+        found.into_inner()
+    };
+    let users: Vec<(bool, &Expr, BTreeSet<Arc<str>>)> = definitions
+        .values()
+        .map(|(params, body)| (params.is_empty(), body.as_ref(), imported_by(body)))
+        .filter(|(_, _, imported)| !imported.is_empty())
+        .collect();
+    if users.is_empty() {
+        return BTreeSet::new();
+    }
+    let all_vars: Vec<Arc<str>> = vars.iter().chain(&declarations.vars).cloned().collect();
+    let mut all = declarations.definitions.clone();
+    all.extend(
+        definitions
+            .iter()
+            .map(|(name, d)| (name.clone(), d.clone())),
+    );
+    let constants: Vec<_> = users
+        .into_iter()
+        .filter(|(_, body, _)| !crate::eval::references_state(body, &all_vars, &all))
+        .collect();
+    let is_named = constants
+        .iter()
+        .any(|(is_plain, body, _)| *is_plain && parser::can_branch(body, &is_imported));
+    match is_named {
+        true => constants
+            .into_iter()
+            .flat_map(|(_, _, imported)| imported)
+            .map(|name| crate::ast::imported_constant_key(&name))
+            .collect(),
+        false => BTreeSet::new(),
+    }
+}
+
 /// The built-in infix symbols that a module with these imports does not use as built in:
 /// the ones defined by what it imports, and, by their [`infix_key`](crate::ast::infix_key),
 /// those that are constants of what it extends. An `INSTANCE` shows no constants.
@@ -2882,8 +2943,9 @@ fn collect_declarations(
         &mut resolver.registry,
         &resolver.spec_path,
     )
-    .difference(&infix_symbols)
-    .cloned()
+    .into_iter()
+    .chain(imported_constants(&written.0, &vars, declarations))
+    .filter(|symbol| !infix_symbols.contains(symbol))
     .collect();
     let (definitions, assumes, instances, written_conjuncts) = match inherited.is_empty() {
         true => (written.0, written.1, instances, written_conjuncts),

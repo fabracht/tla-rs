@@ -1,3 +1,4 @@
+mod constant_level;
 mod error;
 mod expr;
 pub(crate) mod lexing;
@@ -6,6 +7,7 @@ mod primary;
 mod spec;
 mod subexpression;
 
+pub(crate) use self::constant_level::can_branch;
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 pub(crate) use self::spec::sany_argument_count;
@@ -140,7 +142,8 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
 /// `symbols` refer to definitions it extends, or to constants it extends where a symbol
-/// is given as its [`infix_key`](crate::ast::infix_key).
+/// is given as its [`infix_key`](crate::ast::infix_key). They can hold the
+/// [`imported_constant_key`](crate::ast::imported_constant_key) of other names too.
 pub fn parse_with_infix_symbols(
     input: &str,
     overrides: &OperatorOverrides,
@@ -197,9 +200,10 @@ fn parse_as_written(
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
     for symbol in symbols {
-        match symbol.strip_prefix('\\') {
-            Some(constant) => parser.infix_constants.insert(constant.into()),
-            None => parser.user_infix_ops.insert(symbol.clone()),
+        match (symbol.strip_prefix('\\'), symbol.strip_suffix("()")) {
+            (_, Some(constant)) => parser.imported_constants.insert(constant.into()),
+            (Some(constant), None) => parser.infix_constants.insert(constant.into()),
+            (None, None) => parser.user_infix_ops.insert(symbol.clone()),
         };
     }
     parser.requested_selections = selections.clone();

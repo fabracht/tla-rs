@@ -22,7 +22,7 @@ use std::sync::Arc;
 use super::Definitions;
 use super::ast_utils::{
     collect_disjuncts_with_labels, contains_prime_ref, infix_call, let_definition,
-    references_state, refers_through_definitions,
+    refers_through_definitions, varies_in_run,
 };
 use super::compare::values_equal;
 use super::core::{
@@ -30,7 +30,7 @@ use super::core::{
     value_of_let_instance,
 };
 use super::error::{EvalError, Result};
-use super::global_state::without_effects;
+use super::global_state::{ConstantValue, constant_value, without_effects};
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
@@ -228,6 +228,9 @@ struct Run<'r> {
     /// The `LET` operators defined around the expression walked: a call of one
     /// stays in the scope of the body that defines it (see [`enter_call`]).
     local_operators: Vec<Arc<str>>,
+    /// How many operators of instances were entered on the way to the expression walked: a
+    /// definition of one can use what is bound around the instance.
+    instances: usize,
     /// The `(state key, key path)` pairs already assigned on the current branch.
     /// A second assignment to the same path is a *constraint* (compare), not an
     /// overwrite — `f'[1] = 5 /\ f'[1] = 6` is unsatisfiable, and a `\A` that
@@ -297,6 +300,7 @@ pub(crate) fn walk_next(
         results,
         journal: Vec::new(),
         local_operators: Vec::new(),
+        instances: 0,
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
@@ -336,6 +340,7 @@ pub(crate) fn walk_init(
             results: &mut results,
             journal: Vec::new(),
             local_operators: Vec::new(),
+            instances: 0,
             assigned_paths: Vec::new(),
             fully_assigned: Vec::new(),
             deferred_guards: Vec::new(),
@@ -384,6 +389,7 @@ pub(crate) fn walk_action_enabled(
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
+        instances: 0,
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
@@ -421,6 +427,7 @@ pub(crate) fn walk_action_successors(
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
+        instances: 0,
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
         deferred_guards: Vec::new(),
@@ -448,10 +455,8 @@ fn walk(
         if ctx.satisfied(run) {
             return Ok(());
         }
-        let has_branches =
-            ctx.side_effects.get() && branches_as_action(node, ctx.defs, &mut Vec::new());
-        let value = match has_branches {
-            true => value_of_constant_definition(node, env, ctx, run),
+        let value = match ctx.side_effects.get() {
+            true => value_of_definition_used(node, env, ctx, run)?,
             false => None,
         };
         match value {
@@ -462,9 +467,9 @@ fn walk(
     })
 }
 
-/// The walk of a use of a constant that the cfg replaces by `definition`. TLC walks the
-/// definition at each use, also one that [`value_of_constant_definition`] has a value for,
-/// unless [`rest_is_condition`].
+/// The walk of a use of a constant that the cfg replaces by `definition`. TLC walks what the
+/// definition is written as at each use, unless [`rest_is_condition`]. A definition used in it
+/// has its value.
 fn walk_replacement(
     definition: &Expr,
     cont: &Cont<'_>,
@@ -472,17 +477,20 @@ fn walk_replacement(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
-    let body = match definition {
+    let written = match definition {
         Expr::Var(name) if ctx.side_effects.get() && !rest_is_condition(env, ctx, run) => {
             ctx.defs.get(name)
         }
         _ => None,
     };
-    match body {
+    match written {
         Some((params, body)) if params.is_empty() && !contains_prime_ref(body, ctx.defs) => {
-            stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
-                walk_inner(body, cont, env, ctx, run)
-            })
+            match body.as_ref() {
+                Expr::Var(_) => walk(body, cont, env, ctx, run),
+                _ => stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+                    walk_inner(body, cont, env, ctx, run)
+                }),
+            }
         }
         _ => walk(definition, cont, env, ctx, run),
     }
@@ -591,7 +599,9 @@ fn walk_inner(
             }
             _ => walk_bool(node, cont, env, ctx, run),
         },
-        Expr::CustomOp(name, left, right) if !primeless && ctx.defs.contains_key(name) => {
+        Expr::CustomOp(name, left, right)
+            if (!primeless || walks_primeless) && ctx.defs.contains_key(name) =>
+        {
             walk(&infix_call(name, left, right), cont, env, ctx, run)
         }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
@@ -818,30 +828,75 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
         })
 }
 
-/// The value of `node` if TLC uses one for it instead of walking it: `node` is the body of a
-/// definition without arguments, as the parser inlines it, that reads no state. TLC evaluates
-/// such a definition once, before the search, where no register can be set, so one whose
-/// evaluation runs a `TLCSet` has no value and each of its disjuncts is walked, unless
-/// [`rest_is_condition`].
-fn value_of_constant_definition(
+/// The value of `node` if it is the use of a definition that TLC has one for instead of
+/// walking it. The parser leaves such a use as a name when it can tell that the definition is
+/// a constant. It cannot for one that calls an operator of an instance, which it inlines, so a
+/// disjunction or `\E` with such a call is taken for the definition it is equal to.
+fn value_of_definition_used(
     node: &Expr,
     env: &mut Env,
     ctx: &WalkCtx<'_>,
     run: &Run<'_>,
-) -> Option<bool> {
-    let is_constant = ctx.defs.values().any(|(params, body)| {
-        params.is_empty() && body.as_ref() == node && !references_state(body, ctx.vars, ctx.defs)
-    });
-    if !is_constant {
-        return None;
+) -> Result<Option<bool>> {
+    match node {
+        Expr::Var(name) if !run.local_operators.contains(name) => match ctx.defs.get(name) {
+            Some((params, body))
+                if params.is_empty() && !matches!(body.as_ref(), Expr::ReplacedConstant(..)) =>
+            {
+                value_of_constant(body, env, ctx, run)
+            }
+            _ => Ok(None),
+        },
+        Expr::Or(..) | Expr::Exists(..) if ctx.phase == Phase::Next => {
+            let calls_instance = super::ast_utils::visit_subexpressions(node, &|part| {
+                matches!(part, Expr::QualifiedCall(..))
+            });
+            let defined =
+                calls_instance.then(|| ctx.defs.values().find(|(_, body)| body.as_ref() == node));
+            match defined.flatten() {
+                Some((params, body)) if params.is_empty() => value_of_constant(body, env, ctx, run),
+                _ => Ok(None),
+            }
+        }
+        _ => Ok(None),
     }
-    if rest_is_condition(env, ctx, run) {
-        return eval_bool(node, env, ctx.defs).ok();
-    }
-    match without_effects(|| eval_bool(node, env, ctx.defs).ok()) {
-        (_, seen) if seen.register_set => None,
-        (value, seen) if !seen.effect_run => value,
-        _ => eval_bool(node, env, ctx.defs).ok(),
+}
+
+/// The value of a definition without arguments, whose body is `body`, if TLC has one: no state
+/// changes it, and it has one before the search, where TLC evaluates it once and no register
+/// can be set. One whose evaluation runs a `TLCSet` is walked, unless [`rest_is_condition`].
+/// So is one whose evaluation fails, which then fails where it is used.
+fn value_of_constant(
+    body: &Arc<Expr>,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> Result<Option<bool>> {
+    let evaluate = |env: &mut Env| {
+        let is_constant = branches_as_action(body, ctx.defs, &mut Vec::new())
+            && !varies_in_run(body, ctx.vars, ctx.defs);
+        if !is_constant {
+            return ConstantValue::Varies;
+        }
+        match without_effects(|| eval_bool(body, env, ctx.defs)) {
+            (_, seen) if seen.register_set => ConstantValue::SetsRegister,
+            (Ok(value), seen) if !seen.effect_run => ConstantValue::Known(value),
+            (Ok(_), _) => {
+                eval_bool(body, env, ctx.defs).map_or(ConstantValue::Varies, ConstantValue::Known)
+            }
+            (Err(_), _) => ConstantValue::Varies,
+        }
+    };
+    let value = match run.instances {
+        0 => constant_value(body, || evaluate(env)),
+        _ => evaluate(env),
+    };
+    match value {
+        ConstantValue::Known(value) => Ok(Some(value)),
+        ConstantValue::SetsRegister if rest_is_condition(env, ctx, run) => {
+            eval_bool(body, env, ctx.defs).map(Some)
+        }
+        ConstantValue::SetsRegister | ConstantValue::Varies => Ok(None),
     }
 }
 
@@ -1473,9 +1528,21 @@ fn walk_qualified_call(
         Expr::FnCall(_, instance_args) => instance_args.iter().chain(args).cloned().collect(),
         _ => args.to_vec(),
     };
-    in_call(None, &arguments, env, run, |env, run| {
-        walk(&bound_body, cont, env, &sub_ctx, run)
-    })
+    let body = Arc::new(bound_body);
+    run.instances += 1;
+    let walked = in_call(None, &arguments, env, run, |env, run| {
+        let value = match args.is_empty() && sub_ctx.side_effects.get() {
+            true => value_of_constant(&body, env, &sub_ctx, run)?,
+            false => None,
+        };
+        match value {
+            Some(true) => advance(cont, env, &sub_ctx, run),
+            Some(false) => Ok(()),
+            None => walk(&body, cont, env, &sub_ctx, run),
+        }
+    });
+    run.instances -= 1;
+    walked
 }
 
 /// Whether `arg` uses a `LET` operator defined around the call it is an argument of.

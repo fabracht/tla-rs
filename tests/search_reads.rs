@@ -1,7 +1,8 @@
 //! What reads the search, with `TLCGet` or a register, is read where TLC reads it: at each
 //! use of a constant the cfg replaces by such a definition (#790), and for each copy of a
 //! state that one step generates, in a constraint (#787). A definition that sets a register is
-//! walked at each use (#803). The counts and verdicts are TLC's.
+//! walked at each use (#803), and a formula is not taken for a definition with the same body
+//! (#561). The counts and verdicts are TLC's.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -199,8 +200,17 @@ UnsetOver == TRUE \\/ Either
 UnsetWitness == 1 < 2 /\\ \\E i \\in {1, 2} : i = 1 \\/ TLCSet(1, i)
 UnsetGuarded == (1 > 2 /\\ TLCSet(1, 2)) \\/ TRUE
 UnsetByName == Named!Unset
+UnsetOverExtended == 1 < 2 /\\ (TRUE \\/ Extended)
 BesideUnset == TLCSet(1, 1) \\/ Unset
+UnsetBesideExtended == 1 < 2 /\\ (TRUE \\/ (Extended /\\ 2 < 1) \\/ TLCSet(1, 2))
 OnlyPrints == 1 < 2 /\\ (PrintT(\"a\") \\/ PrintT(\"b\"))
+UsesReplaced == c
+UsesReplacedWithin == 1 < 2 /\\ c
+Renames == Unset
+OfReplaced == INSTANCE Given WITH n <- c
+p ++ q == p \\/ q
+Joined == TLCSet(1, 1) ++ TLCSet(1, 2)
+JoinedUnset == (1 < 2 \\/ TLCSet(1, 2)) ++ FALSE
 Init == x = 0 /\\ TLCSet(1, 0)
 Small == x < 2
 Always == x < 9
@@ -215,6 +225,7 @@ Reaches == <>(x >= 3)
 Step == @ /\\ x < 3 /\\ x' = TLCGet(1)
 Count == @ /\\ TLCSet(1, TLCGet(1) + 1) /\\ x < 3 /\\ x' = TLCGet(1)
 Before == TLCSet(1, 0) /\\ @ /\\ x = TLCGet(1)
+Unnamed == (x < 3 /\\ (@ \\/ x' = 1) /\\ x' = TLCGet(1)) \\/ (x = 7 /\\ x' = x)
 Stay == UNCHANGED x
 ====
 ";
@@ -230,6 +241,7 @@ EXTENDS Integers, TLC
 CONSTANT n
 Set == TLCSet(1, n) \\/ TLCSet(1, n + 1)
 Unset == TRUE \\/ TLCSet(1, n + 1)
+Itself == n
 ====
 ";
 
@@ -879,6 +891,7 @@ fn a_definition_that_does_not_reach_a_register_has_one_value() {
         "UnsetWitness",
         "UnsetGuarded",
         "UnsetByName",
+        "UnsetOverExtended",
     ] {
         let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
         assert_setters(&format!("one_value_{used}"), used, cfg, HOLDS, (2, 1));
@@ -907,6 +920,88 @@ fn a_definition_that_replaces_a_constant_is_walked_at_each_use() {
     ] {
         let cfg = format!("CONSTANT c <- Unset\n{cfg}");
         assert_replaced(&format!("replaced_{name}"), "c", &cfg, exit_code, counts);
+    }
+}
+
+/// A definition that uses the replaced constant is evaluated once, also through an instance,
+/// and so is a definition that the one replacing it uses.
+#[test]
+fn a_definition_that_uses_a_replaced_constant_has_one_value() {
+    for (used, replacement) in [
+        ("UsesReplaced", "Unset"),
+        ("UsesReplacedWithin", "Unset"),
+        ("OfReplaced!Itself", "Unset"),
+        ("c", "Renames"),
+    ] {
+        let name = used.replace('!', "_");
+        for (from, behavior) in [
+            ("step", "INIT Init\nNEXT Step"),
+            ("initial", "INIT Before\nNEXT Stay"),
+        ] {
+            let cfg = format!("CONSTANT c <- {replacement}\nINVARIANT Small\n{behavior}");
+            assert_replaced(&format!("{from}_{name}"), used, &cfg, HOLDS, (2, 1));
+        }
+    }
+}
+
+/// A formula written in an action is walked, also when a definition of the module has the
+/// same body (#561).
+#[test]
+fn a_formula_equal_to_a_definition_is_walked() {
+    for (name, used) in [
+        ("disjunction", "(TRUE \\/ TLCSet(1, 2))"),
+        ("conjunction", "(1 < 2 /\\ (TRUE \\/ TLCSet(1, 2)))"),
+        (
+            "extended",
+            "(1 < 2 /\\ (TRUE \\/ (Extended /\\ 2 < 1) \\/ TLCSet(1, 2)))",
+        ),
+        ("local", "(LET G == 1 < 2 /\\ (TRUE \\/ TLCSet(1, 2)) IN G)"),
+    ] {
+        let step = "INIT Init\nNEXT Step\nINVARIANT Small";
+        let name = format!("equal_{name}");
+        assert_setters(&name, used, step, INVARIANT_VIOLATED, (3, 2));
+        let initial = "INIT Before\nNEXT Stay";
+        assert_setters(&format!("{name}_initial"), used, initial, HOLDS, (4, 2));
+    }
+}
+
+/// An infix operator of the module is walked as an operator called by its name is.
+#[test]
+fn an_infix_operator_that_sets_a_register_is_walked() {
+    let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+    for (name, used) in [
+        ("infix", "Joined"),
+        ("infix_written", "(TLCSet(1, 1) ++ TLCSet(1, 2))"),
+    ] {
+        assert_setters(name, used, cfg, INVARIANT_VIOLATED, (3, 3));
+    }
+    assert_setters(
+        "infix_last",
+        "(TLCSet(1, 2) ++ TLCSet(1, 1))",
+        cfg,
+        INVARIANT_VIOLATED,
+        (2, 2),
+    );
+    assert_setters("infix_unset", "JoinedUnset", cfg, HOLDS, (2, 1));
+}
+
+/// The value of a definition is one disjunct beside others, one that primes a variable too.
+#[test]
+fn a_definition_with_one_value_is_one_disjunct() {
+    let cfg = "INIT Init\nNEXT Unnamed\nINVARIANT Small";
+    assert_setters("one_disjunct", "Unset", cfg, HOLDS, (2, 1));
+}
+
+/// A definition that prints does so when it is evaluated, once in a run.
+#[test]
+fn a_definition_that_prints_does_it_once() {
+    let setters = SETTERS.replace('@', "OnlyPrints");
+    let modules = [("Setters", &*setters), ("Shared", SHARED), ("Given", GIVEN)];
+    let cfg = "CONSTANT c <- Either\nCHECK_DEADLOCK FALSE\nINIT Init\nNEXT Count\n";
+    for (run, output) in outcomes("prints_once", &modules, cfg, &[]) {
+        let shown = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert_eq!(shown.matches("[Print]").count(), 1, "{run}: {shown}");
     }
 }
 

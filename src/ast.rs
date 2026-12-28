@@ -882,6 +882,12 @@ pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
 }
 
+/// The key in [`Spec::infix_symbols`] of `name`, which another module defines or declares and
+/// which is a constant.
+pub(crate) fn imported_constant_key(name: &str) -> Arc<str> {
+    format!("{name}()").into()
+}
+
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
 /// can write it: a string has no escape for its first character.
 const ITEM_CHECK: &str = "\0item";
@@ -1039,7 +1045,8 @@ pub struct Spec {
     /// The built-in infix symbols (`:>`, `@@`, `\oplus`, ...) the module was parsed
     /// as defining itself, so that their uses apply its definition, and those it was
     /// parsed as declaring constants, by their [`infix_key`]. A nested module has the
-    /// infix operators that the modules around it import too.
+    /// infix operators that the modules around it import too. The constants of other modules
+    /// that it was parsed as using are here as well, by their [`imported_constant_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The infix symbols the module defines `LOCAL`: the modules extending it do
     /// not see those definitions.

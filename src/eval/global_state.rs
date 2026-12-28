@@ -94,6 +94,8 @@ thread_local! {
     static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
     static STATS_READS: Cell<u64> = const { Cell::new(0) };
     static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
+    static CONSTANT_VALUES: RefCell<BTreeMap<usize, (Arc<Expr>, ConstantValue)>> =
+        const { RefCell::new(BTreeMap::new()) };
     static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
 }
 
@@ -108,6 +110,29 @@ pub(crate) fn remember_walked_for_effects(action: &Expr) {
 pub(crate) fn forget_walked_for_effects() {
     WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
     ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
+    CONSTANT_VALUES.with_borrow_mut(BTreeMap::clear);
+}
+
+/// What the walk of an action makes of the use of a definition without arguments.
+#[derive(Clone, Copy)]
+pub(crate) enum ConstantValue {
+    Known(bool),
+    SetsRegister,
+    Varies,
+}
+
+/// What `evaluate` returns for the definition whose body is `body`, asked once per run.
+pub(crate) fn constant_value(
+    body: &Arc<Expr>,
+    evaluate: impl FnOnce() -> ConstantValue,
+) -> ConstantValue {
+    let key = Arc::as_ptr(body) as usize;
+    if let Some(value) = CONSTANT_VALUES.with_borrow(|values| values.get(&key).map(|(_, v)| *v)) {
+        return value;
+    }
+    let value = evaluate();
+    CONSTANT_VALUES.with_borrow_mut(|values| values.insert(key, (body.clone(), value)));
+    value
 }
 
 /// Whether `action` can run a side effect, computed by `performs` once per run

@@ -450,6 +450,7 @@ impl Parser {
                         } => {
                             self.user_infix_ops.insert(symbol.clone());
                             self.defined_infix_ops.insert(symbol.clone());
+                            self.classify_definition(&symbol, Some(&params), &body);
                             self.fn_definitions.insert(symbol, (params, body));
                         }
                         Definition::Instance(inst) => self.instances.push(InstanceDecl {
@@ -459,6 +460,7 @@ impl Parser {
                         Definition::Function(body) => {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
                             self.function_names.insert(name.clone());
+                            self.classify_definition(&name, None, &body);
                             self.definitions.insert(name, body);
                         }
                         Definition::Operator { params, body } => {
@@ -472,6 +474,7 @@ impl Parser {
                                 },
                                 None => self.native_body(&name, params.as_deref(), body),
                             };
+                            self.classify_definition(&name, params.as_deref(), &body);
                             let is_zero_arg = params.is_none();
                             if is_zero_arg && name.ends_with("Spec") {
                                 self.specification_names.push((name.clone(), name_span));
@@ -609,6 +612,11 @@ impl Parser {
                     self.infix_constants
                         .iter()
                         .map(|name| crate::ast::infix_key(name)),
+                )
+                .chain(
+                    self.imported_constants
+                        .iter()
+                        .map(|name| crate::ast::imported_constant_key(name)),
                 )
                 .collect(),
             local_infix_symbols: self.local_infix_ops.clone(),

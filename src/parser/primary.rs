@@ -318,6 +318,7 @@ impl Parser {
                     Ok(Expr::Var(name))
                 } else if !self.let_scope.contains(&name)
                     && !self.function_names.contains(&name)
+                    && !self.named_definitions.contains(&name)
                     && let Some(def) = self.definitions.get(&name)
                 {
                     Ok(def.clone())
