@@ -18,12 +18,17 @@ enum Change {
     },
     Points(Points<Value>),
     Fields(Points<Arc<str>>),
-    /// What two sequences have after the elements they start with alike.
-    Rest {
-        common: usize,
-        before: Vec<Value>,
-        after: Vec<Value>,
-    },
+    Elements(Vec<(usize, Change)>),
+    /// What was replaced in a sequence, at its start and then at its end.
+    Ends([Splice; 2]),
+}
+
+/// The elements `before` that `after` replaced at a place in a sequence.
+#[derive(Debug)]
+struct Splice {
+    at: usize,
+    before: Vec<Value>,
+    after: Vec<Value>,
 }
 
 /// What changed in a map.
@@ -50,17 +55,59 @@ fn change(before: &Value, after: &Value) -> Change {
         },
         (Value::Fn(before), Value::Fn(after)) => Change::Points(changes(before, after)),
         (Value::Record(before), Value::Record(after)) => Change::Fields(changes(before, after)),
-        (Value::Tuple(before), Value::Tuple(after)) => {
-            let alike = before.iter().zip(after.iter());
-            let common = alike.take_while(|(before, after)| before == after).count();
-            Change::Rest {
-                common,
-                before: before[common..].to_vec(),
-                after: after[common..].to_vec(),
-            }
-        }
+        (Value::Tuple(before), Value::Tuple(after)) => change_of_sequence(before, after),
         _ => Change::Whole(before.clone(), after.clone()),
     }
+}
+
+/// The change of a sequence with the least to keep: the elements that differ, or what is
+/// before and after a part that the two have in common, as one that grows at either end or
+/// that loses elements at one end and gets others at the other has.
+fn change_of_sequence(before: &[Value], after: &[Value]) -> Change {
+    let place = |value: Option<&Value>, sequence: &[Value]| {
+        value.and_then(|value| sequence.iter().position(|other| other == value))
+    };
+    let alike_from = |(from, to): (usize, usize)| {
+        let pairs = before[from..].iter().zip(&after[to..]);
+        pairs.take_while(|(before, after)| before == after).count()
+    };
+    let backwards = before.iter().rev().zip(after.iter().rev());
+    let at_end = backwards
+        .take_while(|(before, after)| before == after)
+        .count();
+    let starts = [
+        Some((0, 0)),
+        Some((before.len() - at_end, after.len() - at_end)),
+        place(after.first(), before).map(|from| (from, 0)),
+        place(before.first(), after).map(|to| (0, to)),
+    ];
+    let (common, (from, to)) = starts
+        .into_iter()
+        .flatten()
+        .map(|start| (alike_from(start), start))
+        .max()
+        .unwrap_or_default();
+    let replaced = before.len() + after.len() - 2 * common;
+    let pairs = || before.iter().zip(after).enumerate();
+    let differing = pairs().filter(|(_, (before, after))| before != after);
+    if before.len() == after.len() && differing.clone().count() <= replaced {
+        return Change::Elements(
+            differing
+                .map(|(index, (before, after))| (index, change(before, after)))
+                .collect(),
+        );
+    }
+    let start = Splice {
+        at: 0,
+        before: before[..from].to_vec(),
+        after: after[..to].to_vec(),
+    };
+    let end = Splice {
+        at: to + common,
+        before: before[from + common..].to_vec(),
+        after: after[to + common..].to_vec(),
+    };
+    Change::Ends([start, end])
 }
 
 fn changes<K: Ord + Clone>(before: &BTreeMap<K, Value>, after: &BTreeMap<K, Value>) -> Points<K> {
@@ -101,17 +148,29 @@ fn applied(value: Value, change: &Change, direction: Direction) -> Value {
             apply(Arc::make_mut(&mut fields), changes, direction);
             Value::Record(fields)
         }
-        (
-            Value::Tuple(mut elements),
-            Change::Rest {
-                common,
-                before,
-                after,
-            },
-        ) => {
+        (Value::Tuple(mut elements), Change::Elements(changes)) => {
             let all: &mut Vec<Value> = Arc::make_mut(&mut elements);
-            all.truncate(*common);
-            all.extend_from_slice(if forward { after } else { before });
+            for (index, change) in changes {
+                if let Some(element) = all.get_mut(*index) {
+                    let value = std::mem::replace(element, Value::Bool(false));
+                    *element = applied(value, change, direction);
+                }
+            }
+            Value::Tuple(elements)
+        }
+        (Value::Tuple(mut elements), Change::Ends([start, end])) => {
+            let all: &mut Vec<Value> = Arc::make_mut(&mut elements);
+            let splices = match forward {
+                true => [start, end],
+                false => [end, start],
+            };
+            for Splice { at, before, after } in splices {
+                let (old, new) = match forward {
+                    true => (before, after),
+                    false => (after, before),
+                };
+                all.splice(*at..at + old.len(), new.iter().cloned());
+            }
             Value::Tuple(elements)
         }
         (_, Change::Whole(before, after)) => if forward { after } else { before }.clone(),
@@ -156,15 +215,13 @@ pub struct RegisterHistory {
 impl RegisterHistory {
     /// Notes that the state `index` left `registers`. A state before it that was not noted has
     /// them too.
-    pub(crate) fn note(&mut self, index: usize, registers: &BTreeMap<Value, Value>) {
+    pub(crate) fn note(&mut self, index: usize, registers: BTreeMap<Value, Value>) {
         if index < self.changes.len() {
             return;
         }
-        self.changes.push(changes(&self.last, registers));
+        self.changes.push(changes(&self.last, &registers));
         self.changes.resize_with(index + 1, Vec::new);
-        if self.last != *registers {
-            self.last.clone_from(registers);
-        }
+        self.last = registers;
     }
 
     /// The values in the changes, each as a state, which hold every element that a register
@@ -199,7 +256,16 @@ fn collect_change(change: &Change, values: &mut Vec<Value>) {
         Change::Members { added, removed } => values.extend(added.iter().chain(removed).cloned()),
         Change::Points(changes) => collect(changes, values, Value::clone),
         Change::Fields(changes) => collect(changes, values, |field| Value::Str(field.clone())),
-        Change::Rest { before, after, .. } => values.extend(before.iter().chain(after).cloned()),
+        Change::Elements(changes) => {
+            for (_, change) in changes {
+                collect_change(change, values);
+            }
+        }
+        Change::Ends(splices) => {
+            for Splice { before, after, .. } in splices {
+                values.extend(before.iter().chain(after).cloned());
+            }
+        }
     }
 }
 
@@ -298,6 +364,7 @@ mod tests {
     fn registers_are_found_again_in_any_order() {
         let set = |count| Value::set(numbers(count).into_iter().collect());
         let sequence = |count| Value::tuple(numbers(count));
+        let window = |first, end| Value::tuple((first..end).map(Value::Int).collect());
         let function = |count| {
             Value::func(
                 (0..count)
@@ -314,17 +381,24 @@ mod tests {
             registers(&[(1, set(1)), (2, sequence(4)), (3, function(3))]),
             registers(&[(1, Value::Bool(true)), (2, sequence(1)), (3, function(2))]),
             registers(&[(2, record(1)), (3, function(4))]),
-            registers(&[(2, record(5)), (3, set(2))]),
+            registers(&[(2, record(5)), (3, set(2)), (4, window(0, 5))]),
+            registers(&[(4, window(1, 6))]),
+            registers(&[(4, window(0, 7))]),
+            registers(&[(4, Value::tuple(vec![window(0, 7), set(1)]))]),
+            registers(&[(4, Value::tuple(vec![window(3, 9), set(2)]))]),
+            registers(&[(4, Value::tuple(vec![set(2), set(2), set(2)]))]),
+            registers(&[(4, Value::tuple(vec![set(2), set(3), set(2)]))]),
+            registers(&[(4, Value::tuple(vec![]))]),
         ];
         let mut history = RegisterHistory::default();
         for (index, registers) in left.iter().enumerate() {
-            history.note(index, registers);
+            history.note(index, registers.clone());
         }
         let mut cursor = RegisterCursor::new(StateRegisters {
             history: &history,
             renamed: None,
         });
-        for index in [3, 0, 6, 2, 5, 4, 1, 6, 6, 0] {
+        for index in [3, 0, 6, 2, 5, 13, 4, 1, 9, 6, 6, 12, 7, 11, 8, 10, 13, 0] {
             cursor.set_for(index);
             assert_eq!(crate::eval::registers(), left[index], "{index}");
         }
@@ -338,11 +412,19 @@ mod tests {
         for count in 0..200 {
             let members = Value::set(numbers(count).into_iter().collect());
             let nested = Value::func([(Value::Int(0), members.clone())].into());
+            let window = (count..count + 100).map(Value::Int).collect();
             history.note(
                 usize::try_from(count).unwrap(),
-                &registers(&[(1, members), (2, nested), (3, Value::tuple(numbers(count)))]),
+                registers(&[
+                    (1, members.clone()),
+                    (2, nested),
+                    (3, Value::tuple(numbers(count))),
+                    (4, Value::tuple((0..count).rev().map(Value::Int).collect())),
+                    (5, Value::tuple(window)),
+                    (6, Value::tuple(vec![members, Value::Int(count)])),
+                ]),
             );
         }
-        assert!(history.values().len() < 2000);
+        assert!(history.values().len() < 5000);
     }
 }
