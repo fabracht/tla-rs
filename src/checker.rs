@@ -2008,9 +2008,11 @@ fn check_prepared(
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
     let max_violation_traces: usize = 10;
     let stats_at_error = |mut stats: CheckStats,
+                          diameter: usize,
                           by_invariant: &[usize],
                           by_property: &BTreeMap<Arc<str>, usize>| {
         stats.elapsed_secs = elapsed_secs();
+        stats.max_depth_reached = stats.max_depth_reached.max(diameter);
         record_violation_breakdown(&mut stats, by_invariant, &spec.invariant_names, by_property);
         stats
     };
@@ -2149,41 +2151,50 @@ fn check_prepared(
             duration: elapsed_secs_i64(),
             generated: initial_generated as i64,
         });
-        let (within_constraints, view_key, verdict, violated_properties) = match initial_emissions
-            .remove(&first_generated_at)
-        {
-            Some(Emission {
-                outcome: Some(Checked::Failed(_, e)),
-                ..
-            }) => {
-                return CheckResult::InitError(
-                    e,
-                    stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
-                );
-            }
-            Some(emission) => {
-                let verdict = match emission.outcome {
-                    Some(Checked::Invariants(verdict)) => Some(verdict),
-                    _ => None,
-                };
-                let Emission {
-                    within,
-                    view_key,
-                    violated_properties,
+        let (within_constraints, view_key, verdict, violated_properties) =
+            match initial_emissions.remove(&first_generated_at) {
+                Some(Emission {
+                    outcome: Some(Checked::Failed(_, e)),
                     ..
-                } = emission;
-                (within, view_key, verdict, violated_properties)
-            }
-            None => match state_passes_constraints(&state, &mut constraint_env) {
-                Ok(passes) => (passes, None, None, None),
-                Err(e) => {
+                }) => {
                     return CheckResult::InitError(
                         e,
-                        stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
                     );
                 }
-            },
-        };
+                Some(emission) => {
+                    let verdict = match emission.outcome {
+                        Some(Checked::Invariants(verdict)) => Some(verdict),
+                        _ => None,
+                    };
+                    let Emission {
+                        within,
+                        view_key,
+                        violated_properties,
+                        ..
+                    } = emission;
+                    (within, view_key, verdict, violated_properties)
+                }
+                None => match state_passes_constraints(&state, &mut constraint_env) {
+                    Ok(passes) => (passes, None, None, None),
+                    Err(e) => {
+                        return CheckResult::InitError(
+                            e,
+                            stats_at_error(
+                                stats,
+                                kept_diameter,
+                                &violation_counts_by_inv,
+                                &property_violation_counts,
+                            ),
+                        );
+                    }
+                },
+            };
         if let Err(error) = unjudged.judge(spec, &domains, &defs) {
             return CheckResult::PrepareError(error);
         }
@@ -2194,7 +2205,12 @@ fn check_prepared(
                 Err(e) => {
                     return CheckResult::InitError(
                         e,
-                        stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
                     );
                 }
             };
@@ -2239,7 +2255,12 @@ fn check_prepared(
                     vec![None],
                     dot,
                     InvariantState::Initial,
-                    stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                    stats_at_error(
+                        stats,
+                        kept_diameter,
+                        &violation_counts_by_inv,
+                        &property_violation_counts,
+                    ),
                 );
             }
         };
@@ -2295,7 +2316,12 @@ fn check_prepared(
             Err(e) => {
                 return CheckResult::InitError(
                     e,
-                    stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                    stats_at_error(
+                        stats,
+                        kept_diameter,
+                        &violation_counts_by_inv,
+                        &property_violation_counts,
+                    ),
                 );
             }
         }
@@ -2325,7 +2351,12 @@ fn check_prepared(
                 Err(e) => {
                     return CheckResult::InitError(
                         e,
-                        stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
                     );
                 }
             }
@@ -2334,7 +2365,12 @@ fn check_prepared(
     if let Some(e) = init_error {
         return CheckResult::InitError(
             e,
-            stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+            stats_at_error(
+                stats,
+                kept_diameter,
+                &violation_counts_by_inv,
+                &property_violation_counts,
+            ),
         );
     }
 
@@ -2452,7 +2488,12 @@ fn check_prepared(
                 vec![],
                 vec![],
                 None,
-                stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                stats_at_error(
+                    stats,
+                    kept_diameter,
+                    &violation_counts_by_inv,
+                    &property_violation_counts,
+                ),
             );
         };
         let mut env = base_env.clone();
@@ -2694,6 +2735,7 @@ fn check_prepared(
                             Err(failed) => {
                                 return failed.ending_with(stats_at_error(
                                     stats,
+                                    kept_diameter,
                                     &violation_counts_by_inv,
                                     &property_violation_counts,
                                 ));
@@ -2721,7 +2763,12 @@ fn check_prepared(
                         trace,
                         actions,
                         dot,
-                        stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
                     );
                 }
                 other => other,
@@ -2745,7 +2792,12 @@ fn check_prepared(
                         trace,
                         actions,
                         dot,
-                        stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
                     );
                 }
             };
@@ -2771,6 +2823,7 @@ fn check_prepared(
                             dot,
                             stats_at_error(
                                 stats,
+                                kept_diameter,
                                 &violation_counts_by_inv,
                                 &property_violation_counts,
                             ),
@@ -2853,6 +2906,7 @@ fn check_prepared(
                             checked,
                             stats_at_error(
                                 stats,
+                                kept_diameter,
                                 &violation_counts_by_inv,
                                 &property_violation_counts,
                             ),
@@ -2941,6 +2995,7 @@ fn check_prepared(
                             dot,
                             stats_at_error(
                                 stats,
+                                kept_diameter,
                                 &violation_counts_by_inv,
                                 &property_violation_counts,
                             ),
@@ -2985,6 +3040,7 @@ fn check_prepared(
                             dot,
                             stats_at_error(
                                 stats,
+                                kept_diameter,
                                 &violation_counts_by_inv,
                                 &property_violation_counts,
                             ),
@@ -3009,6 +3065,7 @@ fn check_prepared(
                     Err(failed) => {
                         return failed.ending_with(stats_at_error(
                             stats,
+                            kept_diameter,
                             &violation_counts_by_inv,
                             &property_violation_counts,
                         ));
@@ -3047,7 +3104,12 @@ fn check_prepared(
                 trace,
                 actions,
                 dot,
-                stats_at_error(stats, &violation_counts_by_inv, &property_violation_counts),
+                stats_at_error(
+                    stats,
+                    kept_diameter,
+                    &violation_counts_by_inv,
+                    &property_violation_counts,
+                ),
             );
         }
     }

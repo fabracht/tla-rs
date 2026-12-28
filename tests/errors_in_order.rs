@@ -1,6 +1,7 @@
 //! TLC checks a state when it generates it, so what the states before an error in `Init`
 //! (#808) or `Next` (#813) violate is reported, and the error only when they violate
-//! nothing. Exit codes, counts and traces are TLC's.
+//! nothing. Verdicts, counts and traces are TLC's, and so are the exit codes, except that TLC
+//! exits 255 for an error in `Next`.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -397,6 +398,7 @@ fn json_lists_the_violations_before_an_error_under_continue() {
         assert_eq!(run.status, Some(ERROR), "{}: {}", run.name, run.stderr);
         run.says(r#""status": "next_error""#);
         run.says(r#""violations_by_invariant": [{"name": "NotOne", "count": 1}]"#);
+        run.says(r#""max_depth": 2"#);
     }
     let clean = format!("INIT Init\nNEXT Step\nINVARIANT NotNine\n{DEADLOCK_FREE}");
     for run in runs("json_clean", &clean, &["--continue", "--json"]) {
