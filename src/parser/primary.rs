@@ -268,10 +268,11 @@ impl Parser {
                 let weak = name.starts_with("WF_");
                 let named: Arc<str> = name[3..].into();
                 self.advance();
-                let subscript = if named.is_empty() {
-                    self.parse_subscript()?
-                } else {
-                    self.qualified_subscript(named)?
+                let subscript = match named.as_ref() {
+                    "" => self.parse_subscript()?,
+                    "TRUE" => Expr::Lit(Value::Bool(true)),
+                    "FALSE" => Expr::Lit(Value::Bool(false)),
+                    _ => self.qualified_subscript(named)?,
                 };
                 self.expect(Token::LParen)?;
                 let action = self.parse_expr()?;
@@ -1452,10 +1453,10 @@ impl Parser {
                 bindings.push((var, fn_def));
             } else if *self.peek() == Token::LParen {
                 self.advance();
-                let mut params = vec![self.expect_ident()?];
+                let mut params = vec![self.parse_param()?];
                 while *self.peek() == Token::Comma {
                     self.advance();
-                    params.push(self.expect_ident()?);
+                    params.push(self.parse_param()?);
                 }
                 self.expect(Token::RParen)?;
                 self.expect(Token::EqEq)?;

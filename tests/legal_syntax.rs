@@ -1,0 +1,141 @@
+use std::process::Command;
+
+const HOLDS: i32 = 0;
+const INVARIANT_VIOLATED: i32 = 12;
+const PROPERTY_VIOLATED: i32 = 13;
+const DOES_NOT_PARSE: i32 = 150;
+
+/// The exit code and output of `tla` with `engine` for the module `M` of the text `module`.
+fn run(name: &str, engine: &str, module: &str, cfg: &str) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("tla_legal_syntax_{name}_{engine}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!("---- MODULE M ----\n{module}\n====\n");
+    std::fs::write(dir.join("M.tla"), text).unwrap();
+    std::fs::write(dir.join("M.cfg"), format!("{cfg}\nCHECK_DEADLOCK FALSE\n")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg("M.tla")
+        .env("TLA_ENGINE", engine)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code(), text)
+}
+
+fn assert_exit(name: &str, module: &str, cfg: &str, expected: i32) {
+    for engine in ["walker", "inference"] {
+        let (code, output) = run(name, engine, module, cfg);
+        assert_eq!(code, Some(expected), "{name} {engine}\n{output}");
+    }
+}
+
+/// `definitions` beside a counter `x` that goes from 0 to 2.
+fn counting(definitions: &str) -> String {
+    format!(
+        "EXTENDS Integers\nVARIABLE x\nInit == x = 0\nNext == x < 2 /\\ x' = x + 1\n{definitions}"
+    )
+}
+
+/// An operator that a `LET` defines can have operators among its parameters (#423).
+#[test]
+fn a_let_operator_takes_operators() {
+    for (name, invariant, expected) in [
+        (
+            "defined",
+            r"LET Ap(g(_), a) == g(a)  Pos(v) == v >= 0 IN Ap(Pos, x)",
+            HOLDS,
+        ),
+        (
+            "violated",
+            r"LET Ap(g(_), a) == g(a)  Low(v) == v < 2 IN Ap(Low, x)",
+            INVARIANT_VIOLATED,
+        ),
+        (
+            "two_arguments",
+            r"LET Ap(g(_, _), a) == g(a, 1) IN Ap(LAMBDA u, w : u + w >= 1, x) /\ Ap(>=, 5)",
+            HOLDS,
+        ),
+        (
+            "nested",
+            r"LET Ap(g(_), a) == LET In(h(_), b) == h(b) /\ g(a) IN In(g, a)
+              IN Ap(LAMBDA v : v >= 0, x)",
+            HOLDS,
+        ),
+        (
+            "recursive",
+            r"LET RECURSIVE Sum(_, _)
+                  Sum(g(_), n) == IF n = 0 THEN 0 ELSE g(n) + Sum(g, n - 1)
+              IN Sum(LAMBDA k : k * 2, x) = x * (x + 1)",
+            HOLDS,
+        ),
+    ] {
+        let module = counting(&format!("Inv == {invariant}"));
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+        assert_exit(name, &module, cfg, expected);
+    }
+}
+
+#[test]
+fn an_action_is_applied_through_an_operator_of_a_let() {
+    let module = counting(
+        "Step(v) == v' = v + 1\nSteps == LET Ap(g(_), a) == g(a) IN x < 2 /\\ Ap(Step, x)\nInv == x < 2",
+    );
+    let cfg = "INIT Init\nNEXT Steps\nINVARIANT Inv";
+    assert_exit("action", &module, cfg, INVARIANT_VIOLATED);
+}
+
+/// `_` stands for an argument of a parameter and is no parameter itself, as in SANY.
+#[test]
+fn an_underscore_is_no_parameter() {
+    for (name, definitions) in [
+        ("in_let", "Inv == LET Ap(_, a) == a > 0 IN Ap(1, 2)"),
+        ("in_module", "P(_, a) == a > 0\nInv == P(1, 2)"),
+    ] {
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+        assert_exit(name, &counting(definitions), cfg, DOES_NOT_PARSE);
+    }
+}
+
+/// A record field can have the name of an operator of a standard module, whether the module
+/// extends it or not (#358).
+#[test]
+fn a_record_field_is_named_like_an_operator() {
+    for (name, extends) in [
+        ("beside", "EXTENDS Integers, Sequences, Bags\n"),
+        ("alone", ""),
+    ] {
+        let module = format!(
+            "{extends}VARIABLE r\n\
+             Init == r = [Head |-> 0, Len |-> 0, EmptyBag |-> 1]\n\
+             Next == r.Head = 0 /\\ r' = [r EXCEPT !.Head = 5]\n\
+             Shape == r \\in [Head : {{0, 5}}, Len : {{0}}, EmptyBag : {{1}}]\n\
+             Inv == r.Head = 0 /\\ r.EmptyBag = 1"
+        );
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Shape";
+        assert_exit(&format!("{name}_shape"), &module, cfg, HOLDS);
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+        assert_exit(name, &module, cfg, INVARIANT_VIOLATED);
+    }
+}
+
+/// No step changes `TRUE` or `FALSE`, so fairness with one of them as subscript asks for
+/// nothing, and is always met (#429).
+#[test]
+fn fairness_over_a_constant_subscript_asks_for_nothing() {
+    for (name, fairness, required, expected) in [
+        ("weak", "WF_TRUE(Next)", "<>(x = 2)", PROPERTY_VIOLATED),
+        ("strong", "SF_FALSE(Next)", "<>(x = 2)", PROPERTY_VIOLATED),
+        ("variable", "WF_x(Next)", "<>(x = 2)", HOLDS),
+        ("required", "TRUE", "SF_FALSE(Next)", HOLDS),
+    ] {
+        let module = counting(&format!(
+            "Spec == Init /\\ [][Next]_x /\\ {fairness}\nProp == {required}"
+        ));
+        assert_exit(name, &module, "SPECIFICATION Spec\nPROPERTY Prop", expected);
+    }
+}

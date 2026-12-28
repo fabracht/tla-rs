@@ -1407,7 +1407,25 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        name_record_fields(&mut tokens);
         Ok(tokens)
+    }
+}
+
+/// Makes a built-in operator's keyword an identifier where it names a record field: after a
+/// dot, and before the `|->` or `:` of a field in brackets. No operator can stand there.
+fn name_record_fields(tokens: &mut [Spanned<Token>]) {
+    for at in 1..tokens.len().saturating_sub(1) {
+        let is_field = match &tokens[at - 1].value {
+            Token::Dot => true,
+            Token::LBracket | Token::Comma => {
+                matches!(tokens[at + 1].value, Token::MapsTo | Token::Colon)
+            }
+            _ => false,
+        };
+        if is_field && let Some((name, _)) = builtin_operator(&tokens[at].value) {
+            tokens[at].value = Token::Ident(crate::intern::intern(name));
+        }
     }
 }
 

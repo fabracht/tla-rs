@@ -1409,7 +1409,7 @@ impl Parser {
         Ok(vars)
     }
 
-    fn parse_param(&mut self) -> Result<Arc<str>> {
+    pub(super) fn parse_param(&mut self) -> Result<Arc<str>> {
         self.parse_declared_param().map(|(name, _)| name)
     }
 
@@ -1436,13 +1436,9 @@ impl Parser {
                 }
                 Ok((name, arity))
             }
-            Token::Underscore => {
-                self.advance();
-                Ok(("_".into(), 0))
-            }
             other => Err(ParseError::new(format!("unexpected {other}"))
                 .with_span(span)
-                .with_context("identifier or `_`", format!("{other}"))),
+                .with_context("identifier", format!("{other}"))),
         }
     }
 }
