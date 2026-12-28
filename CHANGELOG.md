@@ -28,6 +28,7 @@
 ### Fixed
 
 - An operator that a `LET` defines could not have an operator parameter: `LET Ap(g(_), a) == g(a) IN Ap(Pos, x)` and `LET F(_ \prec _) == 1 \prec 2 IN F(<)` did not parse (#423).
+- The infix parameter of an operator was read as the built-in operator where a part of the operator is selected, as in `F(-, 7)!1` for `F(_ / _, a) == <<a / 2, 0>>`, and in the `WITH` of an instance with such a parameter, `J(_ / _, k) == INSTANCE M WITH K <- k / 2`. A violated invariant could pass.
 - A record field could not have the name of an operator of a standard module: `[Head |-> 0]`, `[Len : S]`, `r.Head` and `[r EXCEPT !.Head = 5]` did not parse, also in a module that does not extend the standard one (#358).
 - `WF_TRUE(A)` and `SF_FALSE(A)` were an error, "undefined variable `TRUE`". A constant subscript never changes, so such a condition asks for nothing, as in TLC (#429).
 - `_` was accepted as the name of a parameter, as in `P(_, a) == a`, where SANY refuses it. The definition now does not parse, which is an error where it is used.

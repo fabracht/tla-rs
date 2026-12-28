@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ast::{Expr, InstanceDecl, TuplePattern, Unmatched, Value, infix_symbol};
+use crate::ast::{Expr, InstanceDecl, TuplePattern, Unmatched, Value};
 use crate::lexer::Token;
 use crate::span::{Span, Spanned};
 
@@ -1459,16 +1459,15 @@ impl Parser {
                 self.expect(Token::RParen)?;
                 self.expect(Token::EqEq)?;
                 if *self.peek() == Token::Instance {
-                    self.parse_let_instance(var, params)?;
+                    self.with_infix_params(&params.clone(), true, |parser| {
+                        parser.parse_let_instance(var, params)
+                    })?;
                 } else {
                     let start = self.pos;
                     let before = self.instances.len();
-                    let enclosing = self.infix_params.clone();
-                    let infix = params.iter().filter(|name| infix_symbol(name).is_some());
-                    self.infix_params.extend(infix.cloned());
-                    let body = self.within_definition(Self::parse_expr);
-                    self.infix_params = enclosing;
-                    let body = body?;
+                    let body = self.with_infix_params(&params, true, |parser| {
+                        parser.within_definition(Self::parse_expr)
+                    })?;
                     self.bind_around(before..self.instances.len(), &params);
                     self.let_bodies.push((
                         var.clone(),

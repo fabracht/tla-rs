@@ -357,11 +357,13 @@ impl Parser {
             .filter_map(|name| self.fn_definitions.remove_entry(name))
             .collect();
         let declared = self.instances.len();
-        let expr = self.parse_selected(&selected, top_level);
+        let params: Vec<Arc<str>> = body.params.iter().chain(&selected.names).cloned().collect();
+        let expr = self.with_infix_params(&params, !top_level, |parser| {
+            parser.parse_selected(&selected, top_level)
+        });
         self.definitions.extend(hidden_definitions);
         self.fn_definitions.extend(hidden_functions);
         let expr = expr?;
-        let params = body.params.iter().cloned().chain(selected.names).collect();
         Ok(self.own_scopes(params, expr, declared))
     }
 
@@ -464,6 +466,26 @@ impl Parser {
             }
             Operand::Arm(..) => Err(ParseError::new("a CASE arm is not an expression")),
         }
+    }
+
+    /// What `parse` returns when the infix symbols among `params` are the parameters of the
+    /// definition it reads, together with those of the definitions around it when it is
+    /// `nested` in them.
+    pub(super) fn with_infix_params<T>(
+        &mut self,
+        params: &[Arc<str>],
+        nested: bool,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outside = self.infix_params.clone();
+        let around = outside.iter().filter(|_| nested);
+        let own = params
+            .iter()
+            .filter(|param| crate::ast::infix_symbol(param).is_some());
+        self.infix_params = around.chain(own).cloned().collect();
+        let parsed = parse(self);
+        self.infix_params = outside;
+        parsed
     }
 
     fn tokens_of(&self, range: Range) -> Vec<Spanned<Token>> {

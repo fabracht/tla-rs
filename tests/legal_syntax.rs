@@ -152,6 +152,38 @@ fn the_constant_subscript_of_a_fairness_condition_is_selected() {
     assert_exit("subscript", &module, cfg, HOLDS);
 }
 
+/// The infix parameter of an operator is the one its body uses, also where a part of the body
+/// is selected and in the `WITH` of an instance.
+#[test]
+fn an_infix_parameter_is_used_in_every_part_of_the_operator() {
+    let nested = "---- MODULE Small ----\nEXTENDS Integers\nCONSTANT K\nHolds == K = 5\n====\n";
+    let instance = "INSTANCE Small WITH K <- k / 2";
+    for (name, module) in [
+        (
+            "selected_in_let",
+            counting("Inv == LET F(_ / _, a) == <<a / 2, 0>> IN F(-, 7)!1 = 5"),
+        ),
+        (
+            "selected",
+            counting("F(_ / _, a) == <<a / 2, 0>>\nInv == F(-, 7)!1 = 5"),
+        ),
+        (
+            "with_in_let",
+            nested.to_owned()
+                + &counting(&format!(
+                    "Inv == LET J(_ / _, k) == {instance} IN J(-, 7)!Holds"
+                )),
+        ),
+        (
+            "with",
+            nested.to_owned()
+                + &counting(&format!("J(_ / _, k) == {instance}\nInv == J(-, 7)!Holds")),
+        ),
+    ] {
+        assert_exit(name, &module, "INIT Init\nNEXT Next\nINVARIANT Inv", HOLDS);
+    }
+}
+
 /// A record field can have the name of an operator of a standard module, whether the module
 /// extends it or not (#358).
 #[test]
