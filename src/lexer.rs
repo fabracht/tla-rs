@@ -1416,11 +1416,12 @@ impl<'a> Lexer<'a> {
 
 /// Makes a built-in operator's keyword an identifier where it names a record field: after a
 /// dot, and in `[` `]` where a `|->` or `:` follows the name of a field. The names that a
-/// `LAMBDA` binds in there are none.
+/// `LAMBDA` binds in there are none. The `<<` and `>>` of a selector, `D!<<`, enclose nothing.
 fn name_record_fields(tokens: &mut [Spanned<Token>]) {
     let mut enclosing: Vec<Token> = Vec::new();
     for at in 0..tokens.len() {
         let before = at.checked_sub(1).map(|before| &tokens[before].value);
+        let is_selector = before == Some(&Token::Bang);
         let after = tokens.get(at + 1).map(|token| &token.value);
         let is_field = match before {
             Some(Token::Dot) => true,
@@ -1434,6 +1435,7 @@ fn name_record_fields(tokens: &mut [Spanned<Token>]) {
             tokens[at].value = Token::Ident(crate::intern::intern(name));
         }
         match &tokens[at].value {
+            Token::LAngle | Token::RAngle if is_selector => {}
             opening @ (Token::LParen
             | Token::LBrace
             | Token::LBracket

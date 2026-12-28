@@ -414,6 +414,11 @@ pub(crate) fn let_substituted<T>(
     defs: &Definitions,
     evaluate: impl FnOnce(&Expr, &mut Env, &Definitions) -> T,
 ) -> T {
+    if let Some(operator) = super::ast_utils::operator_primed_by_instance(name, binding, body, defs)
+    {
+        let body = Expr::Let(name.clone(), Box::new(operator), Box::new(body.clone()));
+        return evaluate(&body, env, defs);
+    }
     let subs = [(name.clone(), binding.clone())];
     let (body, read) = crate::substitution::called(body, &subs, &|_| false);
     let Some((name, binding)) = read.first() else {
@@ -700,23 +705,30 @@ fn closed_over(expr: &Expr, env: &Env) -> Expr {
 /// the state variables are known ([`super::global_state::with_state_vars`]), one
 /// that has no next-state value yet is unbound while the body is evaluated, so
 /// reading it fails, as in TLC; otherwise the state variables are taken to be the
-/// names the environment holds a next-state value for.
+/// names the environment holds a next-state value for. An operator that reads no state
+/// variable has its value before any of them has a next-state value.
 fn in_next_state(
     name: &dyn std::fmt::Display,
     env: &mut Env,
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
-    let vars = super::global_state::state_vars_in_scope().unwrap_or_else(|| {
+    let known = super::global_state::state_vars_in_scope();
+    let are_known = known.is_some();
+    let vars = known.unwrap_or_else(|| {
         env.keys()
             .filter_map(|key| key.strip_suffix('\'').map(crate::intern::intern))
             .filter(|base| env.contains_key(base))
             .collect()
     });
     let primed: Vec<Arc<str>> = vars.iter().map(|v| crate::intern::primed_name(v)).collect();
-    if !primed.iter().any(|p| env.contains_key(p)) {
-        return Err(EvalError::domain_error(format!(
+    let has_next_state = primed.iter().any(|p| env.contains_key(p));
+    let no_next_state = || {
+        EvalError::domain_error(format!(
             "cannot evaluate `{name}'`: no next-state values are in scope"
-        )));
+        ))
+    };
+    if !has_next_state && !are_known {
+        return Err(no_next_state());
     }
     let saved: Vec<(Arc<str>, Option<Value>)> = vars
         .iter()
@@ -751,6 +763,8 @@ fn in_next_state(
     result.map_err(|error| {
         if unassigned.is_empty() {
             error
+        } else if !has_next_state {
+            no_next_state()
         } else {
             EvalError::domain_error(format!(
                 "cannot evaluate `{name}'`: {} has no next-state value here ({error})",
