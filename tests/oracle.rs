@@ -4239,40 +4239,84 @@ fn test_should_violate_init_instance_parameter_on_both_engines() {
     }
 }
 
-/// A recursion in `Init` whose conditions read a variable the inference engine has not
-/// assigned yet does not settle there, so that engine leaves `Init` to the walker: both find
-/// TLC's states, or its error, and no search runs without end.
+/// A recursion in `Init` whose conditions read a variable declared later settles once that
+/// variable has a value, so the inference engine gives it one first. Both engines find TLC's
+/// states.
 #[test]
-fn test_init_recursion_that_inference_cannot_settle_is_walked() {
+fn test_init_recursion_waits_for_the_variable_it_reads() {
     for use_inference_engine in [false, true] {
         let check = |name: &str| {
-            check_loaded(
-                Path::new(&format!("test_cases/walker/{name}.tla")),
-                CheckerConfig {
-                    use_inference_engine,
-                    ..Default::default()
-                },
-            )
+            let config = CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            };
+            check_loaded(Path::new(&format!("test_cases/walker/{name}.tla")), config)
         };
-        for violated in [
-            "init_recursion_unsettled",
-            "init_unassigned_equality_beside_recursion",
-        ] {
-            let result = check(violated);
-            assert!(
-                matches!(result, CheckResult::InvariantViolation(_, _)),
-                "{violated}.tla, inference engine {use_inference_engine}: {result:?}"
-            );
-        }
+        let unsettled = check("init_recursion_unsettled");
+        assert!(
+            matches!(unsettled, CheckResult::InvariantViolation(_, _)),
+            "inference engine: {use_inference_engine}: expected the violation at y = 70, got: {unsettled:?}"
+        );
         let branching = check("init_recursion_branching");
         assert!(
             matches!(&branching, CheckResult::Ok(stats) if stats.states_explored == 21),
-            "inference engine {use_inference_engine}: expected 21 states, got: {branching:?}"
+            "inference engine: {use_inference_engine}: expected 21 states, got: {branching:?}"
         );
-        let growing = check("init_recursion_growing_argument");
+    }
+}
+
+/// A recursion in `Init` that reads a variable which in turn waits for the result is an error
+/// on both engines, as in TLC, not a search that does not end.
+#[test]
+fn test_init_recursion_that_never_settles_is_an_error() {
+    let expected = "undefined variable";
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let path = Path::new("test_cases/walker/init_recursion_circular.tla");
+        let result = check_loaded(path, config);
+        assert!(
+            matches!(&result, CheckResult::InitError(e, _) if e.to_string().contains(expected)),
+            "inference engine: {use_inference_engine}: expected `{expected}`, got: {result:?}"
+        );
+    }
+}
+
+/// A recursive call in `Init` whose argument reads a variable without a value is an error on
+/// both engines, as in TLC.
+#[test]
+fn test_init_growing_recursive_argument_is_an_error() {
+    for use_inference_engine in [false, true] {
+        let growing = check_loaded(
+            Path::new("test_cases/walker/init_recursion_growing_argument.tla"),
+            CheckerConfig {
+                use_inference_engine,
+                ..Default::default()
+            },
+        );
         assert!(
             matches!(&growing, CheckResult::InitError(e, _) if e.to_string().contains("undefined variable")),
-            "inference engine {use_inference_engine}: expected an undefined variable, got: {growing:?}"
+            "inference engine: {use_inference_engine}: expected an undefined variable, got: {growing:?}"
+        );
+    }
+}
+
+/// A call that cannot be looked through until `x` has a value does not keep the inference engine
+/// from taking it from `y`, declared later: both engines find the violation at `x = 2`.
+#[test]
+fn test_init_equality_beside_a_growing_recursion_gives_the_value() {
+    let path = Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla");
+    for use_inference_engine in [false, true] {
+        let config = CheckerConfig {
+            use_inference_engine,
+            ..Default::default()
+        };
+        let result = check_loaded(path, config);
+        assert!(
+            matches!(result, CheckResult::InvariantViolation(_, _)),
+            "inference engine: {use_inference_engine}: expected the violation at x = 2, got: {result:?}"
         );
     }
 }

@@ -684,3 +684,248 @@ fn an_instance_is_looked_up_in_the_module_that_names_it() {
         }
     }
 }
+
+/// Writes `Lib`, `Root` and `Root.cfg` to a folder of their own and gives the exit code and the
+/// output of `tla` on `Root` with each engine.
+fn check_root(
+    name: &str,
+    lib: &str,
+    root: &str,
+    cfg: &str,
+) -> [(&'static str, Option<i32>, String); 2] {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (module, text) in [("Lib", lib), ("Root", root)] {
+        std::fs::write(
+            dir.join(format!("{module}.tla")),
+            format!("---- MODULE {module} ----\nEXTENDS Naturals\n{text}\n====\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("Root.cfg"),
+        format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{cfg}"),
+    )
+    .unwrap();
+    ["walker", "inference"].map(|engine| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .env("TLA_ENGINE", engine)
+            .arg(dir.join("Root.tla"))
+            .output()
+            .expect("tla runs");
+        let printed = [output.stdout, output.stderr].concat();
+        (
+            engine,
+            output.status.code(),
+            String::from_utf8_lossy(&printed).into_owned(),
+        )
+    })
+}
+
+/// `Init` gives a variable every value it can have where one of them is that of a variable
+/// declared later, whichever way it is written (#776). The numbers of states are TLC's.
+#[test]
+fn an_initial_value_waits_for_the_variable_it_reads() {
+    let lib = "VARIABLE u\nIs(x) == x = u\nIn(x) == x \\in {u, 7}\nAp(F(_), x) == F(x)\n\
+               If(x) == IF u = 0 THEN x = u ELSE x = 4";
+    for (index, (init, states)) in [
+        ("b \\in 0..1 /\\ (a = 9 \\/ I!Is(a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ P(1)!Is(a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ K(b)!Is(a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ a = b)", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ Is(a))", 4),
+        ("b \\in 0..1 /\\ I!In(a)", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ I!If(a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ I!Ap(LAMBDA q : q = b, a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ I!Ap(I!Is, a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ Give(I!Is, a))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ RecGive(I!Is, a, 2))", 4),
+        ("b \\in 0..1 /\\ (a = 9 \\/ LET w == a IN I!Is(w))", 4),
+        (
+            "b \\in 0..1 /\\ (a = 9 \\/ LET Z == INSTANCE Lib WITH u <- b IN Z!Is(a))",
+            4,
+        ),
+        (
+            "b \\in 0..1 /\\ (a = 9 \\/ LET Z(k) == INSTANCE Lib WITH u <- b + k IN Z(1)!Is(a))",
+            4,
+        ),
+        ("b \\in 0..1 /\\ \\E i \\in 0..b : I!Is(a) \\/ a = i + 3", 5),
+        ("b \\in 0..1 /\\ \\A i \\in {b} : a = i", 2),
+        ("b \\in 0..1 /\\ (b = 0 => a = 1) /\\ (b = 1 => a = 2)", 2),
+        ("(a = 1 /\\ b \\in 0..a) \\/ (b = 1 /\\ a \\in 0..b)", 3),
+        ("(a = 1 /\\ b = a) \\/ (b = 2 /\\ a = b)", 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = format!(
+            "VARIABLES a, b\nI == INSTANCE Lib WITH u <- b\nP(m) == INSTANCE Lib WITH u <- b\n\
+             K(u) == INSTANCE Lib\nIs(x) == x = b\nGive(H(_), x) == H(x)\n\
+             RECURSIVE RecGive(_, _, _)\n\
+             RecGive(H(_), x, n) == IF n = 0 THEN H(x) ELSE RecGive(H, x, n - 1)\n\
+             Init == {init}\nNext == UNCHANGED <<a, b>>"
+        );
+        for (engine, code, printed) in check_root(&format!("init_reads_{index}"), lib, &root, "") {
+            assert_eq!(code, Some(0), "{init} {engine}: {printed}");
+            assert!(
+                printed.contains(&format!(" {states} distinct")),
+                "{init} {engine}: expected {states} states: {printed}"
+            );
+        }
+    }
+}
+
+/// A variable that `Init` also restricts to `Nat`, or to a set built from it, keeps a value that
+/// another variable gives it beyond the range `Nat` is listed in. The numbers of states are TLC's.
+#[test]
+fn an_initial_value_beyond_the_listed_integers_is_kept() {
+    for (index, (init, restriction, states)) in [
+        (
+            "(a \\in {0, 5000} /\\ b = a) \\/ (FALSE /\\ a = b)",
+            "b \\in Nat",
+            2,
+        ),
+        ("b \\in {0, 5000} /\\ a = b", "a \\in Nat", 2),
+        (
+            "b \\in {0, 5000} /\\ (a = b \\/ a = b + 1)",
+            "a \\in Nat",
+            4,
+        ),
+        (
+            "a \\in {0, 5000} /\\ (a = 0 => b = 1) /\\ (a # 0 => b = a)",
+            "b \\in Nat",
+            2,
+        ),
+        (
+            "b \\in {0, 5000} /\\ a = [i \\in {1} |-> b]",
+            "a \\in [{1} -> Nat]",
+            2,
+        ),
+        ("b \\in {0, 5000} /\\ a = [x |-> b]", "a \\in [x : Nat]", 2),
+        ("b \\in {0, 5000} /\\ a = <<b, 1>>", "a \\in Nat \\X {1}", 2),
+        (
+            "b \\in {0, 5000} /\\ a = b",
+            "a \\in {n \\in Nat : n >= 0}",
+            2,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = format!(
+            "VARIABLES a, b\nInit == ({init}) /\\ {restriction}\nNext == UNCHANGED <<a, b>>"
+        );
+        let name = format!("init_beyond_{index}");
+        for (engine, code, printed) in check_root(&name, "Unused == TRUE", &root, "") {
+            assert_eq!(code, Some(0), "{root} {engine}: {printed}");
+            assert!(
+                printed.contains(&format!(" {states} distinct")),
+                "{root} {engine}: expected {states} states: {printed}"
+            );
+        }
+    }
+}
+
+/// An `Init` whose values cannot all be inferred is left to the default engine, also when
+/// looking for them meets an error, such as `"z" = 1`, in a disjunct that TLC does not reach.
+/// The numbers of states are TLC's.
+#[test]
+fn an_error_on_the_way_to_the_initial_values_is_not_one_of_init() {
+    for (index, (init, states)) in [
+        ("(a = \"z\" /\\ b = 1) \\/ (a = 1 /\\ b \\in 0..a)", 3),
+        ("(a = \"z\" /\\ b = 1) \\/ (a = 1 /\\ b = a + 1)", 2),
+        (
+            "(a = \"z\" /\\ b = 0) \\/ (a = [n |-> 1] /\\ b \\in 0..a.n)",
+            3,
+        ),
+        (
+            "(a = \"z\" /\\ b = 0) \\/ (a = 1 /\\ b \\in [1..2 -> 0..a])",
+            5,
+        ),
+        ("(b = 0 /\\ Up(a, b + 1, 1)) \\/ (a = 0 /\\ b = a)", 2),
+        ("(b = 0 /\\ Up(a, b + 1, 2)) \\/ (a = 1 /\\ b = a)", 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for variables in ["a, b", "b, a"] {
+            let root = format!(
+                "VARIABLES {variables}\nRECURSIVE Up(_, _, _)\n\
+                 Up(x, y, n) == IF n = 0 THEN x = y ELSE Up(x, y, n - 1) \\/ x = n\n\
+                 Init == {init}\nNext == UNCHANGED <<a, b>>"
+            );
+            let name = format!("init_error_{index}_{}", &variables[..1]);
+            for (engine, code, printed) in check_root(&name, "Unused == TRUE", &root, "") {
+                assert_eq!(code, Some(0), "{root} {engine}: {printed}");
+                assert!(
+                    printed.contains(&format!(" {states} distinct")),
+                    "{root} {engine}: expected {states} states: {printed}"
+                );
+            }
+        }
+    }
+}
+
+/// Where `Init` leaves a variable without a value, or fails to compute one, for some values of
+/// the others, both engines report an error, as TLC does, and not the states they found.
+#[test]
+fn an_initial_value_that_cannot_be_found_is_an_error() {
+    for (index, (init, expected)) in [
+        ("b \\in 0..1 /\\ (b = 1 \\/ a = 1)", "not assigned: a"),
+        ("a = 1 \\/ b = 2", "not assigned: b"),
+        (
+            "b \\in 0..1 /\\ (a = 1 \\/ a = 1 \\div 0)",
+            "division by zero",
+        ),
+        (
+            "b \\in 0..1 /\\ (a = 1 \\/ (b = 1 /\\ a = 1 \\div 0))",
+            "division by zero",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = format!("VARIABLES a, b\nInit == {init}\nNext == UNCHANGED <<a, b>>");
+        let name = format!("init_leaves_{index}");
+        for (engine, code, printed) in check_root(&name, "Unused == TRUE", &root, "") {
+            assert_eq!(code, Some(75), "{init} {engine}: {printed}");
+            assert!(printed.contains(expected), "{init} {engine}: {printed}");
+        }
+    }
+}
+
+/// An operator that primes its parameter primes the variable it is applied to by the operator
+/// it is passed to, without an instance too (#791). The numbers of states are TLC's.
+#[test]
+fn an_operator_passed_on_primes_the_variable_it_is_applied_to() {
+    for (index, action) in [
+        "Give(LAMBDA q : q' = 2, a)",
+        "Outer(LAMBDA q : q' = 2, a)",
+        "Deep(LAMBDA q : q' \\in {2}, a)",
+        "Give(LAMBDA q : Give(LAMBDA r : r' = 2, q), a)",
+        "Give(LAMBDA q : UNCHANGED q \\/ q' = 2, a)",
+        "\\E i \\in {2} : Give(LAMBDA q : q' = i, a)",
+        "LET w == a IN Give(LAMBDA q : IF q = 1 THEN q' = 2 ELSE UNCHANGED q, w)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = |next: &str| {
+            format!(
+                "VARIABLE a\nGive(H(_), x) == H(x)\nOuter(H(_), x) == Give(H, x)\n\
+                 Deep(H(_), x) == Outer(LAMBDA t : H(t), x)\nAct == {action}\nInit == a = 1\n\
+                 Next == {next}\nProp == [][Act]_a\nStays == a # 2"
+            )
+        };
+        for (kind, next, cfg, expected) in [
+            ("step", "Act", "INVARIANT Stays\n", 12),
+            ("checked", "a' \\in 0..2 /\\ Act", "INVARIANT Stays\n", 12),
+            ("property", "a = 1 /\\ a' = 2", "PROPERTY Prop\n", 0),
+        ] {
+            let name = format!("passed_on_{kind}_{index}");
+            for (engine, code, printed) in check_root(&name, "Unused == TRUE", &root(next), cfg) {
+                assert_eq!(code, Some(expected), "{action} {kind} {engine}: {printed}");
+            }
+        }
+    }
+}
