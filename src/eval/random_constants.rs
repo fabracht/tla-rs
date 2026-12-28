@@ -7,13 +7,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use super::error::Result;
+use super::error::{EvalError, Result};
 use super::global_state::{effects_silenced, with_state_vars_in_scope};
 use super::helpers::apply_fn_value;
 use super::infinite_sets;
-use super::recursive::{FunctionDefinition, apply_function_anew};
+use super::recursive::{FunctionDefinition, KeptFunction, apply_function_keeping};
 use super::{
     Definitions, Env, eval, reads_variables, refers_through_definitions, uses_search_data,
 };
@@ -28,10 +29,12 @@ type StateRead = Option<Vec<Option<Value>>>;
 /// The most points of functions that are kept.
 const KEPT_POINTS: usize = 1 << 20;
 
-/// What the points of a function whose choices are random are known to be, in one state.
+/// What is known in one state of a function whose choices are random: its domain, which
+/// `function` holds, and its values at points.
 #[derive(Default)]
 struct KeptPoints {
     state: StateRead,
+    function: Rc<KeptFunction>,
     values: BTreeMap<Value, Value>,
 }
 
@@ -43,6 +46,8 @@ thread_local! {
     static POINTS_KEPT: Cell<usize> = const { Cell::new(0) };
     /// The numbers that the choices being made started from.
     static ACTIVE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The functions of which every point is being evaluated.
+    static BUILDING: RefCell<Vec<Evaluated>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn set_seed(seed: u64) {
@@ -65,6 +70,32 @@ fn forget_points() {
 /// outside of one.
 pub(super) fn choice(count: usize) -> Option<usize> {
     CHOICES.with_borrow_mut(|choices| choices.as_mut().map(|numbers| numbers.usize(..count)))
+}
+
+struct Building;
+
+impl Building {
+    /// Notes that every point of `function` is evaluated, which one of them cannot need.
+    fn start(function: Evaluated) -> Result<Self> {
+        if BUILDING.with_borrow(|building| building.contains(&function)) {
+            let ((name, _), _) = &function;
+            let name = name
+                .rsplit_once('!')
+                .map_or(name.as_ref(), |(_, name)| name);
+            return Err(EvalError::domain_error(format!(
+                "`{}` is used as a whole value in its own definition",
+                crate::ast::written_name(name)
+            )));
+        }
+        BUILDING.with_borrow_mut(|building| building.push(function));
+        Ok(Self)
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        BUILDING.with_borrow_mut(Vec::pop);
+    }
 }
 
 struct RestoreChoices(Option<fastrand::Rng>);
@@ -134,6 +165,18 @@ pub(super) fn is_function(expr: &Expr, defs: &Definitions) -> bool {
     matches!(expr, Expr::RandomConstant(_, _, body) if RandomFunction::of(body, defs).is_some())
 }
 
+/// The domain of `expr` as it is written, when that is a random constant that is a function, and
+/// the name of the constant.
+pub(super) fn written_domain<'a>(
+    expr: &'a Expr,
+    defs: &Definitions,
+) -> Option<(&'a Arc<str>, &'a Expr)> {
+    let Expr::RandomConstant(name, _, body) = expr else {
+        return None;
+    };
+    RandomFunction::of(body, defs).map(|function| (name, function.definition.domain))
+}
+
 /// `constant` applied to `key`, evaluated at that point only; `None` when it is no random
 /// constant that is a function.
 #[inline(never)]
@@ -153,14 +196,18 @@ pub(super) fn applied(
         return Some(apply_fn_value(whole, key));
     }
     let state = state_read(body, env, defs);
-    let known = POINTS.with_borrow(|points| {
+    let (known, kept) = POINTS.with_borrow(|points| {
         points
             .get(&evaluated)
             .filter(|kept| kept.state == state)
-            .and_then(|kept| kept.values.get(&key).cloned())
+            .map(|kept| (kept.values.get(&key).cloned(), kept.function.clone()))
+            .unwrap_or_default()
     });
     if let Some(value) = known {
         return Some(Ok(value));
+    }
+    if !effects_silenced() {
+        keep_domain(&evaluated, &state, &kept);
     }
     let inside = function.own_name.map(|own| {
         let mut inside = defs.clone();
@@ -169,30 +216,43 @@ pub(super) fn applied(
     });
     let defs = inside.as_ref().unwrap_or(defs);
     let value = choosing((name, instance, &state, &key), || {
-        apply_function_anew(None, &function.definition, key.clone(), env, defs)
+        apply_function_keeping(kept, &function.definition, key.clone(), env, defs)
     });
     if let Ok(value) = &value
         && !effects_silenced()
     {
-        keep_point(evaluated, state, key, value.clone());
+        keep_point(&evaluated, &state, key, value.clone());
     }
     Some(value)
 }
 
-fn keep_point(evaluated: Evaluated, state: StateRead, key: Value, value: Value) {
+/// Keeps `function`, which holds the domain once a point is evaluated, for the other points.
+fn keep_domain(evaluated: &Evaluated, state: &StateRead, function: &Rc<KeptFunction>) {
+    POINTS.with_borrow_mut(|points| {
+        let is_kept = |kept: &KeptPoints| kept.state == *state;
+        if !points.get(evaluated).is_some_and(is_kept) {
+            let kept = KeptPoints {
+                state: state.clone(),
+                function: function.clone(),
+                values: BTreeMap::new(),
+            };
+            points.insert(evaluated.clone(), kept);
+        }
+    });
+}
+
+/// Keeps `value` at `key`, unless the function has been forgotten or is kept for another state.
+fn keep_point(evaluated: &Evaluated, state: &StateRead, key: Value, value: Value) {
     if POINTS_KEPT.get() >= KEPT_POINTS {
         forget_points();
     }
-    POINTS_KEPT.set(POINTS_KEPT.get() + 1);
     POINTS.with_borrow_mut(|points| {
-        let kept = points.entry(evaluated).or_default();
-        if kept.state != state {
-            *kept = KeptPoints {
-                state,
-                values: BTreeMap::new(),
-            };
+        if let Some(kept) = points.get_mut(evaluated)
+            && kept.state == *state
+        {
+            POINTS_KEPT.set(POINTS_KEPT.get() + 1);
+            kept.values.insert(key, value);
         }
-        kept.values.insert(key, value);
     });
 }
 
@@ -211,7 +271,11 @@ fn whole_function(
         let value = at(Expr::Var(point.clone()));
         return Ok(infinite_sets::function(&point, domain, &value, env, defs));
     }
-    infinite_sets::listed(domain)?
+    let Expr::RandomConstant(name, instance, body) = constant else {
+        return eval(constant, env, defs);
+    };
+    let building = Building::start(((name.clone(), (**instance).clone()), (**body).clone()))?;
+    let whole = infinite_sets::listed(domain)?
         .into_iter()
         .map(|key| {
             let value = match applied(constant, key.clone(), env, defs) {
@@ -221,7 +285,9 @@ fn whole_function(
             Ok((key, value))
         })
         .collect::<Result<BTreeMap<_, _>>>()
-        .map(Value::func)
+        .map(Value::func);
+    drop(building);
+    whole
 }
 
 /// The value of `constant`, an [`Expr::RandomConstant`]. In an instance that puts an expression

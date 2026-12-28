@@ -2114,9 +2114,12 @@ pub(crate) fn written_domain<'a>(
 ) -> Option<(Option<&'a Arc<str>>, &'a Expr)> {
     match f {
         Expr::FnDef(_, domain, _) => Some((None, domain)),
-        Expr::Var(name) if !env.contains_key(name) => {
-            function_definition(name, defs).map(|definition| (Some(name), definition.domain))
-        }
+        Expr::RandomConstant(..) => super::random_constants::written_domain(f, defs)
+            .map(|(name, domain)| (Some(name), domain)),
+        Expr::Var(name) if !env.contains_key(name) => match function_definition(name, defs) {
+            Some(definition) => Some((Some(name), definition.domain)),
+            None => written_domain(random_function(name, defs)?, env, defs),
+        },
         _ => None,
     }
 }

@@ -66,7 +66,7 @@ fn outputs(name: &str, definitions: &str, constants: &str) -> [String; 2] {
         let dir = std::env::temp_dir().join(format!("tla_random_constants_{name}_{engine}"));
         std::fs::create_dir_all(&dir).unwrap();
         let root = format!(
-            "---- MODULE Root ----\nEXTENDS Integers, TLC, Shared\nVARIABLES x, y\n\
+            "---- MODULE Root ----\nEXTENDS Integers, FiniteSets, TLC, Shared\nVARIABLES x, y\n\
              {definitions}\n{USES}\n====\n"
         );
         let cfg = format!(
@@ -303,6 +303,68 @@ fn a_random_function_has_one_value_at_each_point() {
     ] {
         outputs(name, definitions, "");
     }
+}
+
+/// The domain of a random function is read without its points, and a filter is asked for one
+/// element without the others.
+#[test]
+fn a_random_function_or_filter_is_evaluated_only_where_it_is_used() {
+    for (name, definitions) in [
+        (
+            "domain_with_a_point_without_a_value",
+            "F == [S \\in SUBSET {1, 2, 3} |-> RandomElement(S)]\nD == F[{2}]\n\
+             Also == {} \\in DOMAIN F /\\ Cardinality(DOMAIN F) = 8",
+        ),
+        (
+            "domain_in_its_own_body",
+            "F[i \\in 1..4] == IF i + 1 \\in DOMAIN F THEN F[i + 1] ELSE RandomElement(1..100000)\n\
+             D == F[1]\nAlso == D = F[4]",
+        ),
+        (
+            "deep_on_an_interval",
+            "F[i \\in 0..3000] == IF i = 0 THEN RandomElement(1..100000) ELSE F[i - 1]\n\
+             D == F[3000]\nAlso == D = F[0]",
+        ),
+        (
+            "member_of_a_large_filter",
+            "F == {s \\in SUBSET (1..60) : Cardinality(s) > RandomElement(0..3)}\nD == 1..5 \\in F\n\
+             Also == D /\\ {} \\notin F",
+        ),
+        (
+            "member_of_a_filter",
+            "F == {n \\in 1..50 : n > RandomElement(1..50)}\nD == F\n\
+             Also == \\A n \\in 1..50 : (n \\in F) = (n \\in {m \\in F : TRUE})",
+        ),
+        (
+            "member_of_an_infinite_filter",
+            "F == {n \\in Nat : n > RandomElement(1..50)}\nD == 25 \\in F\n\
+             Also == 51 \\in F /\\ 0 \\notin F",
+        ),
+    ] {
+        outputs(name, definitions, "");
+    }
+}
+
+/// A function that is used as a whole at one of its points is an error and not an endless
+/// recursion.
+#[test]
+fn a_random_function_built_in_its_own_body_is_an_error() {
+    let dir = std::env::temp_dir().join("tla_random_constants_whole_in_its_body");
+    std::fs::create_dir_all(&dir).unwrap();
+    let module = "---- MODULE Spec ----\nEXTENDS Integers, TLC\nVARIABLE x\n\
+                  F[i \\in 1..3] == IF i = 1 THEN RandomElement(1..9) ELSE [F EXCEPT ![2] = 0][1]\n\
+                  Init == x = F\nNext == x' = x\n====\n";
+    std::fs::write(dir.join("Spec.tla"), module).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg("Spec.tla")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    let expected = "`F` is used as a whole value in its own definition";
+    assert_eq!(output.status.code(), Some(75), "{text}");
+    assert!(text.contains(expected), "{text}");
 }
 
 /// A constant that a `RECURSIVE` operator uses, and that uses it, ends as the choices do.

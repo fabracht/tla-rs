@@ -56,7 +56,9 @@ impl Parser {
     /// when it is a constant that makes a random choice. The parser tells one that uses nothing
     /// but built-in operators and the constants of its module. The modules together tell the
     /// others, which are among the `random_constants` when the module is parsed again. A
-    /// `RECURSIVE` operator chooses again when it uses itself, or it would never end.
+    /// `RECURSIVE` operator chooses again when it uses itself, or it would never end. A filter
+    /// `{x \in S : P}` becomes `{x \in S : [x \in S |-> P][x]}`, whose function is the constant,
+    /// so that an element is looked for without the others.
     pub(super) fn with_one_choice(&self, name: &Arc<str>, body: Expr) -> Expr {
         let is_function = matches!(body, Expr::FnDef(..));
         if !self.chooses_at_random || (self.recursive_names.contains(name) && !is_function) {
@@ -91,6 +93,25 @@ impl Parser {
             }
             false => body,
         };
+        let with_choice = |body: Expr| self.random_constant(name, body);
+        match body {
+            Expr::SetFilter(param, domain, condition)
+                if !visit_subexpressions(&domain, &|part| {
+                    matches!(part, Expr::RandomElement(_))
+                }) =>
+            {
+                let chosen = Expr::FnDef(param.clone(), domain.clone(), condition);
+                let holds = Expr::FnApp(
+                    Box::new(with_choice(chosen)),
+                    Box::new(Expr::Var(param.clone())),
+                );
+                Expr::SetFilter(param, domain, Box::new(holds))
+            }
+            body => with_choice(body),
+        }
+    }
+
+    fn random_constant(&self, name: &Arc<str>, body: Expr) -> Expr {
         let module = self.module_name.as_deref().unwrap_or_default();
         let instance = Expr::Var(crate::ast::INSTANCE_NAME.into());
         Expr::RandomConstant(
