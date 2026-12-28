@@ -168,6 +168,10 @@ fn an_infix_parameter_is_used_in_every_part_of_the_operator() {
             counting("F(_ / _, a) == <<a / 2, 0>>\nInv == F(-, 7)!1 = 5"),
         ),
         (
+            "operator_in_let",
+            counting("F(_ / _, a) == LET G(b) == b / 2 IN G(a)\nInv == F(-, 7) = 5"),
+        ),
+        (
             "with_in_let",
             nested.to_owned()
                 + &counting(&format!(
@@ -203,6 +207,18 @@ fn a_record_field_is_named_like_an_operator() {
         assert_exit(&format!("{name}_shape"), &module, cfg, HOLDS);
         let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
         assert_exit(name, &module, cfg, INVARIANT_VIOLATED);
+    }
+}
+
+/// The brackets of a selector do not enclose the fields after it (#839).
+#[test]
+fn a_field_named_like_an_operator_follows_a_selector() {
+    for (name, selector) in [("first", "<<"), ("second", ">>")] {
+        let module = counting(&format!(
+            "F == <<1, 2>>\nInv == [f |-> F!{selector}, Len |-> 3].Len = 3"
+        ));
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+        assert_exit(&format!("selector_{name}"), &module, cfg, HOLDS);
     }
 }
 
