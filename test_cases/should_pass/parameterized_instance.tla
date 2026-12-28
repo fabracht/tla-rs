@@ -12,10 +12,13 @@ Init ==
 
 Send(id, msg) ==
     /\ Len(channels[id]) < 2
+    /\ channels' = [channels EXCEPT ![id] = Append(@, msg)]
     /\ Channel(id)!Send(msg)
 
 Recv(id) ==
-    Channel(id)!Recv
+    /\ channels[id] # <<>>
+    /\ channels' = [channels EXCEPT ![id] = Tail(@)]
+    /\ Channel(id)!Recv
 
 Next ==
     \E id \in Ids:

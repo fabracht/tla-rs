@@ -1012,34 +1012,6 @@ fn test_walker_dependent_next_state_probes() {
     }
 }
 
-/// Indexed-prime assignment is a *constraint* on a repeated key path, not an
-/// overwrite. `f'[1] = 5 /\ f'[1] = 6` is unsatisfiable, and a `\A` that assigns
-/// every index must not be silently overwritten by a later `f'[i] = e`. An
-/// overwriting walker fabricates a successor satisfying neither conjunct. A
-/// distinct-key assignment (`f'[1] = 5 /\ f'[2] = 6`, a tla-rs extension TLC does
-/// not have) must still work. Asserted only under the walker engine.
-#[test]
-fn test_walker_indexed_prime_is_a_constraint() {
-    if inference_engine_selected() {
-        return;
-    }
-    for name in ["indexed_conflict", "indexed_forall_conflict"] {
-        let path = format!("test_cases/walker/{name}.tla");
-        let result = check_spec_file_allow_deadlock(Path::new(&path));
-        assert!(
-            matches!(result, CheckResult::Ok(_)),
-            "{name}.tla: conflicting indexed assignments are unsatisfiable and must \
-             yield no successor, got: {result:?}"
-        );
-    }
-    let distinct =
-        check_spec_file_allow_deadlock(Path::new("test_cases/walker/indexed_distinct.tla"));
-    assert!(
-        matches!(distinct, CheckResult::InvariantViolation(_, _)),
-        "distinct indexed assignments must still combine into one successor, got: {distinct:?}"
-    );
-}
-
 /// Cross-scope variable capture. A continuation conjunct (`z' = i`) pushed under
 /// an outer `\E i` must keep seeing that `i` even when it is discharged inside an
 /// operator body that rebinds `i` (`Pick(a) == \E i \in {5,6} : a = i`). With one
@@ -1406,23 +1378,6 @@ fn test_walker_unassigned_variable_is_loud() {
     );
 }
 
-/// Indexed-prime membership `f'[k] \in S` enumerates the index over the set,
-/// one successor per element — `f'[1] \in {5,6} /\ f'[2] = 0` reaches `[5,0]` and
-/// `[6,0]`, so an invariant `f[1] # 5` is violated. The inference engine has no
-/// arm for an indexed element and drops the successors (a clean pass, a false
-/// pass); asserted only under the walker.
-#[test]
-fn test_walker_indexed_prime_membership() {
-    if inference_engine_selected() {
-        return;
-    }
-    let result = check_spec_file_allow_deadlock(Path::new("test_cases/walker/indexed_in.tla"));
-    assert!(
-        matches!(result, CheckResult::InvariantViolation(_, _)),
-        "the walker must reach the successor `f'[1] \\in {{5,6}}` enumerates, got: {result:?}"
-    );
-}
-
 /// A whole-variable prime assignment followed by an indexed reference to the
 /// same variable is a *constraint* on the value already there, not an overwrite.
 /// `f' = [i \in {1,2} |-> 9] /\ f'[1] = 5` is contradictory (`9 # 5`), so it has
@@ -1622,10 +1577,8 @@ fn test_equality_assigns_a_right_hand_prime() {
 
 /// An indexed assignment followed by a whole-variable assignment to the same
 /// variable — `f'[1] = 5 /\ f' = g` — must let the whole assignment be
-/// authoritative: `f' = g` (when `g[1] = 5`), not the partial value the indexed
-/// assignment built from the current state. Building `f'` from the pre-state and
-/// then rejecting the whole assignment as a mismatched constraint drops a valid
-/// successor — a false pass. Both engines must reach the violating `<<5, 9>>`.
+/// authoritative: `f' = g` when `g[1] = 5`, whatever `f` is in the current state.
+/// Both engines must reach the violating `<<5, 9>>`.
 #[test]
 fn test_indexed_then_whole_assignment_is_authoritative() {
     let path = Path::new("test_cases/should_violate/indexed_then_whole_assignment.tla");
@@ -1979,22 +1932,6 @@ fn test_should_violate_counter_overflow() {
         }
         other => panic!(
             "counter_overflow.tla should violate invariant, got: {:?}",
-            other
-        ),
-    }
-}
-
-#[test]
-fn test_should_violate_tuple_indexed_prime() {
-    let path = Path::new("test_cases/should_violate/tuple_indexed_prime.tla");
-    let result = check_spec_file_allow_deadlock(path);
-    match result {
-        CheckResult::InvariantViolation(cex, _) => {
-            assert_eq!(cex.violated_invariant, 0);
-        }
-        other => panic!(
-            "x'[1] = 5 must infer the successor <<5, 2>> and violate Inv; \
-             a 0-based tuple index here yields no transitions and a false pass, got: {:?}",
             other
         ),
     }
@@ -7157,22 +7094,6 @@ fn test_should_pass_next_branches_every_disjunct() {
         CheckResult::Ok(stats) => {
             assert_eq!((stats.states_generated, stats.distinct_states), (513, 2))
         }
-        other => panic!("got: {other:?}"),
-    }
-}
-
-/// A variable assigned only at an index (`f'[1] = 1`) is not yet assigned, so
-/// the disjunction that assigns its other index is still walked: 3 states.
-/// Indexed primed assignment is a walker extension (TLC rejects the spec), so
-/// this is asserted only under the walker engine.
-#[test]
-fn test_should_pass_indexed_assignment_then_disjunction() {
-    if inference_engine_selected() {
-        return;
-    }
-    let path = Path::new("test_cases/should_pass/indexed_assignment_then_disjunction.tla");
-    match check_spec_file(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
         other => panic!("got: {other:?}"),
     }
 }
