@@ -106,7 +106,9 @@ Two opt-in inputs turn a run into a measurement:
   at the first, reported as `stats.violations: [{kind, name, count}]` and
   `stats.violation_count`; a run whose only failures were counted returns
   `invariant_violation` (or `property_violation`) with the first recorded
-  trace, as the CLI's `--continue --json` does
+  trace, as the CLI's `--continue --json` does; when an evaluation error ends the
+  search, the outcome is the `error` and `partial_stats` holds the violations
+  counted before it
 
 ### 🔭 #1: Pre-flight branching-factor estimator
 
