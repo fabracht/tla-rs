@@ -141,6 +141,81 @@ Inv == x < 2"
     }
 }
 
+/// The same where the replacement, the replaced definition or its use is in another module, also
+/// for a constant that an instance takes from the root by its name.
+#[test]
+fn each_disjunct_is_taken_from_another_module() {
+    let taken = (
+        INVARIANT_VIOLATED,
+        "3 states generated, 2 distinct states found",
+    );
+    let valued = (HOLDS, "2 states generated, 1 distinct states found");
+    let target = "D == TRUE \\/ TLCSet(1, 2)";
+    let replaced = "E == TRUE";
+    let effect = "EXTENDS TLC\n";
+    let both = format!("{effect}{target}\n{replaced}");
+    let used = format!("{replaced}\nUses(p) == p /\\ E");
+    for (name, other, own, guard, replacement, (exit_code, shown)) in [
+        (
+            "target",
+            format!("{effect}{target}"),
+            replaced,
+            "E",
+            "E <- D",
+            taken,
+        ),
+        (
+            "replaced",
+            replaced.to_owned(),
+            target,
+            "E",
+            "E <- D",
+            taken,
+        ),
+        ("used", used, target, "Uses(TRUE)", "E <- D", taken),
+        ("both", both.clone(), "", "E", "E <- D", taken),
+        (
+            "scoped",
+            replaced.to_owned(),
+            target,
+            "E",
+            "E <- [Other] D",
+            taken,
+        ),
+        ("alias", both, "Uses == E", "Uses", "E <- D", valued),
+    ] {
+        let root = format!(
+            "EXTENDS Integers, TLC, Other
+VARIABLE x
+{own}
+Init == x = 0 /\\ TLCSet(1, 0)
+Next == {guard} /\\ x < 3 /\\ x' = TLCGet(1)
+Inv == x < 2"
+        );
+        let files = [("Spec", root.as_str()), ("Other", other.as_str())];
+        assert_run(
+            &format!("other_{name}"),
+            &files,
+            replacement,
+            exit_code,
+            shown,
+        );
+    }
+    let root = format!(
+        "EXTENDS Integers, TLC
+VARIABLE x
+{target}
+{replaced}
+I == INSTANCE Other
+Init == x = 0 /\\ TLCSet(1, 0)
+Next == I!Uses(TRUE) /\\ x < 3 /\\ x' = TLCGet(1)
+Inv == x < 2"
+    );
+    let other = ("Other", "CONSTANT E\nUses(p) == p /\\ E");
+    let files = [("Spec", root.as_str()), other];
+    assert_run("other_implicit", &files, "E <- D", taken.0, taken.1);
+}
+
 /// A replacement that reads a variable is the variable where it is primed, also in a spec with
 /// a side effect.
 #[test]
@@ -161,4 +236,16 @@ Inv == TRUE";
         HOLDS,
         " 4 distinct states found",
     );
+    let root = "EXTENDS Integers, TLC
+VARIABLE x
+I == INSTANCE Other
+D == I!Value
+E == 5
+Mark == TLCSet(1, 2)
+Init == x = 0
+Next == x < 3 /\\ E' = x + 1
+Inv == TRUE";
+    let files = [("Spec", root), ("Other", "VARIABLE x\nValue == x")];
+    let shown = " 4 distinct states found";
+    assert_run("primed_instance", &files, "E <- D", HOLDS, shown);
 }

@@ -982,7 +982,8 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 /// The value of `node` if it is the use of a definition that TLC has one for instead of
 /// walking it. In a specification with a side effect the parser leaves the use of each
 /// definition that can be a constant as a name, so a formula that is equal to the body of one
-/// is not taken for it.
+/// is not taken for it. What the cfg puts in the place of a definition is walked as it is
+/// written, unless [`rest_is_condition`].
 fn value_of_definition_used(
     node: &Expr,
     env: &mut Env,
@@ -996,9 +997,16 @@ fn value_of_definition_used(
         Some((params, body))
             if params.is_empty()
                 && !run.local_operators.contains(name)
-                && !matches!(body.as_ref(), Expr::ReplacedConstant(own, _) if own == name) =>
+                && !matches!(body.as_ref(), Expr::ReplacedConstant(..)) =>
         {
-            value_of_constant(body, env, ctx, run)
+            match (
+                crate::config::is_target_copy(name),
+                rest_is_condition(env, ctx, run),
+            ) {
+                (true, false) => Ok(None),
+                (true, true) => eval_bool(body, env, ctx.defs).map(Some),
+                (false, _) => value_of_constant(body, env, ctx, run),
+            }
         }
         _ => Ok(None),
     }

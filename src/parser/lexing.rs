@@ -227,24 +227,13 @@ impl Parser {
             .filter(|name| Some(*name) != bound)
             .filter_map(|name| {
                 self.override_here(name)
-                    .map(|replaced| (name.clone(), self.use_of(name, &replaced.target)))
+                    .map(|replaced| (name.clone(), Expr::Var(replaced.target.clone())))
             })
             .collect();
         if renames.is_empty() {
             (params.to_vec(), body.clone())
         } else {
             crate::substitution::substitute_operator(params, body, &renames)
-        }
-    }
-
-    /// What a use of `name`, which the cfg replaces by `target`, becomes. A definition that is
-    /// left as a name because TLC has its value is marked as a replacement, which TLC walks as
-    /// it is written at each use.
-    fn use_of(&self, name: &Arc<str>, target: &Arc<str>) -> Expr {
-        let definition = Expr::Var(target.clone());
-        match self.named_definitions.contains(target) {
-            true => Expr::ReplacedConstant(name.clone(), Box::new(definition)),
-            false => definition,
         }
     }
 

@@ -1860,9 +1860,12 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
 
     let source = resolver.registry.module_source(source_path);
     let constants = match source {
-        Ok(_) if spec.has_side_effect() => {
-            imported_constants(&spec.definitions, &spec.vars, &declarations)
-        }
+        Ok(_) if spec.has_side_effect() => imported_constants(
+            &spec.definitions,
+            &spec.vars,
+            &declarations,
+            &spec.operator_overrides,
+        ),
         Ok(_)
             if resolver
                 .registry
@@ -2686,7 +2689,7 @@ fn random_constants(
 }
 
 /// The names of `declarations` that the definitions of a module with the variables `vars` use
-/// that can be constants, by their [`imported_constant_key`](crate::ast::imported_constant_key)
+/// that can be constants, also those that the cfg replaces by one of `overrides`, by their [`imported_constant_key`](crate::ast::imported_constant_key)
 /// or, if they cannot be told to be constants, [`imported_candidate_key`].
 ///
 /// [`imported_candidate_key`]: crate::ast::imported_candidate_key
@@ -2698,19 +2701,34 @@ fn imported_constants(
     definitions: &DefinitionMap,
     vars: &[Arc<str>],
     declarations: &Declarations,
+    overrides: &parser::OperatorOverrides,
 ) -> BTreeSet<Arc<str>> {
     let is_imported = |name: &Arc<str>| {
         !definitions.contains_key(name)
             && (declarations.definitions.contains_key(name)
                 || declarations.constants.contains(name))
     };
+    let replaced_by = |target: &Arc<str>| {
+        let is_replaced = |replacements: &[parser::Override]| {
+            crate::config::is_target_copy(target)
+                && replacements
+                    .iter()
+                    .any(|replaced| replaced.target == *target)
+        };
+        let replaced = overrides
+            .iter()
+            .filter(move |(_, found)| is_replaced(found));
+        replaced.map(|(name, _)| name.clone()).collect::<Vec<_>>()
+    };
     let imported_by = |body: &Expr| {
         let found = RefCell::new(BTreeSet::new());
         crate::eval::visit_subexpressions(body, &|part| {
             let used = crate::eval::names_of(part).iter();
-            found
-                .borrow_mut()
-                .extend(used.filter(|name| is_imported(name)).cloned());
+            let names = used.flat_map(|name| match is_imported(name) {
+                true => vec![name.clone()],
+                false => replaced_by(name),
+            });
+            found.borrow_mut().extend(names);
             false
         });
         found.into_inner()
@@ -2736,9 +2754,11 @@ fn imported_constants(
             !crate::eval::references_state_through(body, &all_vars, &all, &|_| false)
         })
         .collect();
-    let is_named = candidates
-        .iter()
-        .any(|(is_plain, body, _)| *is_plain && parser::can_branch(body, &is_imported));
+    let is_named = candidates.iter().any(|(is_plain, body, _)| {
+        let is_branching =
+            |name: &Arc<str>| is_imported(name) || crate::config::is_target_copy(name);
+        *is_plain && parser::can_branch(body, &is_branching)
+    });
     if !is_named {
         return BTreeSet::new();
     }
@@ -3063,7 +3083,8 @@ fn collect_declarations(
             }
             let mut keys = random_constants(&written.0, &vars, &seen, chooses_at_random);
             if has_side_effect {
-                keys.extend(imported_constants(&written.0, &vars, &seen));
+                let overrides = &resolver.registry.overrides;
+                keys.extend(imported_constants(&written.0, &vars, &seen, overrides));
             }
             keys
         }

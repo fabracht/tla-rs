@@ -792,7 +792,7 @@ pub fn is_value_definition(name: &str) -> bool {
 const TARGET_SUFFIX: &str = "$cfg";
 
 /// The copy of the definition `target` that a cfg substitution by `target` puts in
-/// the modules that see another definition of that name.
+/// the place of another definition ([`separate_targets`]).
 fn target_copy_name(target: &str) -> Arc<str> {
     Arc::from(format!("{target}{TARGET_SUFFIX}"))
 }
@@ -1100,8 +1100,10 @@ fn show_replacements(overridden: &mut Spec) {
 
 /// Points each of `overrides` whose uses are in a module that sees another
 /// definition of the target's name at a copy of the target, which is the one the
-/// root sees: the module would take the name for the definition it sees. Returns
-/// the targets to copy.
+/// root sees: the module would take the name for the definition it sees. In a
+/// specification with a side effect every target without parameters is copied: TLC
+/// walks it as it is written where it replaces another, and uses its value elsewhere.
+/// Returns the targets to copy.
 fn separate_targets(
     spec: &Spec,
     view: &mut ModuleView,
@@ -1110,7 +1112,11 @@ fn separate_targets(
     let mut copied = BTreeSet::new();
     for replaced in overrides.values_mut().flatten() {
         let target = replaced.target.clone();
-        if spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target) {
+        let is_walked = spec.has_side_effect()
+            && (spec.definitions.get(&target)).is_some_and(|(params, _)| params.is_empty());
+        if is_walked
+            || spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target)
+        {
             replaced.target = target_copy_name(&target);
             copied.insert(target);
         }
