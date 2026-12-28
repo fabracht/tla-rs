@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::ast::{Expr, Selection, Selector, Value};
+use crate::ast::{Expr, Selection, Selector, Value, name_shown};
 use crate::lexer::Token;
 use crate::span::{Span, Spanned};
 
@@ -250,10 +250,11 @@ impl Parser {
                 || self.definitions.contains_key(&name)
                 || self.fn_definitions.contains_key(&name);
             if declared {
-                return Err(
-                    ParseError::new(format!("cannot take subexpression of `{name}`"))
-                        .with_span(name_span),
-                );
+                return Err(ParseError::new(format!(
+                    "cannot take subexpression of `{}`",
+                    name_shown(&name)
+                ))
+                .with_span(name_span));
             }
             let selection = Selection {
                 base: name,
@@ -271,7 +272,8 @@ impl Parser {
         };
         if body.params.len() != arguments.len() {
             return Err(ParseError::new(format!(
-                "the operator {name} requires {} arguments",
+                "the operator {} requires {} arguments",
+                name_shown(&name),
                 body.params.len()
             ))
             .with_span(name_span));

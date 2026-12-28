@@ -4,6 +4,6 @@ VARIABLES x
 
 Init == x \in 0..5
 
-Next == x' \in Nat /\ x' = x + 1 /\ x < 10
+Next == x < 10 /\ x' = x + 1 /\ x' \in Nat
 
 Inv == x <= 10

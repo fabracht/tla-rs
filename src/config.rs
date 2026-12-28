@@ -8,6 +8,11 @@ use crate::ast::{
 };
 use crate::checker::{CheckerConfig, LivenessEngine, Postcondition};
 
+/// The warning for a run that asks for the bounded `Nat` and `Int` of earlier versions.
+pub const BOUNDED_INTEGERS_WARNING: &str = "symbolic integers cannot be turned off: Nat and Int \
+     are infinite sets, as in TLC, and enumerating them is an error; replace them with a finite \
+     set, such as the cfg CONSTANT Nat <- Small, to enumerate one";
+
 #[derive(Debug)]
 pub struct TlcConfig {
     pub init: Option<Arc<str>>,
@@ -23,6 +28,7 @@ pub struct TlcConfig {
     pub view: Option<Arc<str>>,
     pub unsupported: Vec<(String, Arc<str>)>,
     pub check_deadlock: Option<bool>,
+    /// `SYMBOLIC_INTEGERS`, which has no effect: `Nat` and `Int` are always infinite.
     pub symbolic_integers: Option<bool>,
     pub constraints: Vec<Arc<str>>,
     pub action_constraints: Vec<Arc<str>>,
@@ -1156,10 +1162,41 @@ fn restore_named_definitions(
     }
     for name in restored {
         if let Some(definition) = written.definitions.get(&name) {
-            overridden.definitions.insert(name, definition.clone());
+            overridden
+                .definitions
+                .insert(name.clone(), definition.clone());
+            add_used_definitions(&name, &written, overridden);
         }
     }
     Ok(())
+}
+
+/// Gives `overridden` the definitions that the one of `name` uses, directly or through others,
+/// and that only `written` has: the copies that its own merge made of an instanced module's.
+fn add_used_definitions(name: &Arc<str>, written: &Spec, overridden: &mut Spec) {
+    let mut pending = vec![name.clone()];
+    while let Some(user) = pending.pop() {
+        let Some((_, body)) = written.definitions.get(&user) else {
+            continue;
+        };
+        let used = std::cell::RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(body, &|part| {
+            used.borrow_mut()
+                .extend(crate::eval::names_of(part).iter().cloned());
+            false
+        });
+        for copied in used.into_inner() {
+            if overridden.definitions.contains_key(&copied) {
+                continue;
+            }
+            if let Some(definition) = written.definitions.get(&copied) {
+                overridden
+                    .definitions
+                    .insert(copied.clone(), definition.clone());
+                pending.push(copied);
+            }
+        }
+    }
 }
 
 /// A cfg value given to the definition of `name` a module sees
@@ -2062,8 +2099,8 @@ fn apply_parsed_config(
         checker_config.allow_deadlock = !check_dl;
     }
 
-    if let Some(symbolic_integers) = cfg.symbolic_integers {
-        checker_config.symbolic_integers = symbolic_integers;
+    if cfg.symbolic_integers == Some(false) {
+        warnings.push(BOUNDED_INTEGERS_WARNING.to_string());
     }
 
     for c in &cfg.constraints {
@@ -3516,9 +3553,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3588,9 +3623,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3660,9 +3693,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3734,9 +3765,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3810,9 +3839,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3932,9 +3959,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),

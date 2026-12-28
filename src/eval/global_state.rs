@@ -88,39 +88,103 @@ thread_local! {
 }
 
 thread_local! {
+    static VARYING_INSTANCES: RefCell<BTreeSet<Arc<str>>> = const { RefCell::new(BTreeSet::new()) };
     static EFFECTS_SILENCED: Cell<bool> = const { Cell::new(false) };
     static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
+    static REGISTERS_SET: Cell<u64> = const { Cell::new(0) };
     static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
     static STATS_READS: Cell<u64> = const { Cell::new(0) };
-    static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
+    static CONSTANT_VALUES: RefCell<BTreeMap<usize, (Arc<Expr>, ConstantValue)>> =
+        const { RefCell::new(BTreeMap::new()) };
+    static CONSTANTS_ARE_NAMED: Cell<bool> = const { Cell::new(false) };
+    static ENUMERATIONS_REFUSED: Cell<u64> = const { Cell::new(0) };
+    static WALKED_IN_ORDER: Cell<usize> = const { Cell::new(0) };
     static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    static ACTION_INFINITE_SETS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    static INITIAL_INFINITE_SETS: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(crate) fn walked_for_effects(action: &Expr) -> bool {
-    WALKED_FOR_EFFECTS.with(Cell::get) == std::ptr::from_ref(action) as usize
+pub(crate) fn walked_in_order(action: &Expr) -> bool {
+    WALKED_IN_ORDER.with(Cell::get) == std::ptr::from_ref(action) as usize
 }
 
-pub(crate) fn remember_walked_for_effects(action: &Expr) {
-    WALKED_FOR_EFFECTS.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
+pub(crate) fn remember_walked_in_order(action: &Expr) {
+    WALKED_IN_ORDER.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
 }
 
-pub(crate) fn forget_walked_for_effects() {
-    WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
-    ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
+pub(crate) fn forget_walked_in_order() {
+    WALKED_IN_ORDER.with(|cell| cell.set(0));
+    ACTION_SIDE_EFFECTS.set((0, false));
+    ACTION_INFINITE_SETS.set((0, false));
+    INITIAL_INFINITE_SETS.set(false);
+    CONSTANT_VALUES.with_borrow_mut(BTreeMap::clear);
+}
+
+/// Records whether the parser left the uses of constant definitions in actions as names, as it
+/// does for a specification with a side effect.
+pub fn set_constants_are_named(are_named: bool) {
+    CONSTANTS_ARE_NAMED.with(|cell| cell.set(are_named));
+}
+
+pub(crate) fn constants_are_named() -> bool {
+    CONSTANTS_ARE_NAMED.with(Cell::get)
+}
+
+/// What the walk of an action makes of the use of a definition without arguments.
+#[derive(Clone, Copy)]
+pub(crate) enum ConstantValue {
+    Known(bool),
+    SetsRegister,
+    Varies,
+}
+
+/// What `evaluate` returns for the definition whose body is `body`, asked once per run.
+pub(crate) fn constant_value(
+    body: &Arc<Expr>,
+    evaluate: impl FnOnce() -> ConstantValue,
+) -> ConstantValue {
+    let key = Arc::as_ptr(body) as usize;
+    if let Some(value) = CONSTANT_VALUES.with_borrow(|values| values.get(&key).map(|(_, v)| *v)) {
+        return value;
+    }
+    let value = evaluate();
+    CONSTANT_VALUES.with_borrow_mut(|values| values.insert(key, (body.clone(), value)));
+    value
 }
 
 /// Whether `action` can run a side effect, computed by `performs` once per run
 /// for the action last asked about.
 pub(crate) fn action_side_effects(action: &Expr, performs: impl FnOnce() -> bool) -> bool {
+    ACTION_SIDE_EFFECTS.with(|cell| known_of_action(cell, action, performs))
+}
+
+/// Remembers for the run whether its initial predicate names an infinite set, which a state
+/// can then hold.
+pub(crate) fn remember_initial_infinite_sets(are_named: bool) {
+    INITIAL_INFINITE_SETS.set(are_named);
+}
+
+/// Whether evaluating `action` can meet an infinite set: the initial predicate names one, or
+/// `action` does, computed by `names` once per run for the action last asked about.
+pub(crate) fn action_infinite_sets(action: &Expr, names: impl FnOnce() -> bool) -> bool {
+    INITIAL_INFINITE_SETS.get()
+        || ACTION_INFINITE_SETS.with(|cell| known_of_action(cell, action, names))
+}
+
+fn known_of_action(
+    known: &Cell<(usize, bool)>,
+    action: &Expr,
+    compute: impl FnOnce() -> bool,
+) -> bool {
     let key = std::ptr::from_ref(action) as usize;
-    ACTION_SIDE_EFFECTS.with(|cell| match cell.get() {
-        (cached, effects) if cached == key => effects,
+    match known.get() {
+        (cached, answer) if cached == key => answer,
         _ => {
-            let effects = performs();
-            cell.set((key, effects));
-            effects
+            let answer = compute();
+            known.set((key, answer));
+            answer
         }
-    })
+    }
 }
 
 pub(crate) fn note_register_read() {
@@ -129,6 +193,11 @@ pub(crate) fn note_register_read() {
 
 pub(crate) fn note_stats_read() {
     STATS_READS.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+/// Notes that the elements of a set were asked for and it cannot be enumerated.
+pub(crate) fn note_enumeration_refused() {
+    ENUMERATIONS_REFUSED.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
 /// `body`, and whether it read a `TLCSet` register or the statistics of `TLCGet`, whose
@@ -143,8 +212,10 @@ pub(crate) fn noting_search_reads<T>(body: impl FnOnce() -> T) -> (T, bool) {
 #[derive(Clone, Copy)]
 pub(crate) struct EffectsSeen {
     pub(crate) effect_run: bool,
+    pub(crate) register_set: bool,
     pub(crate) register_read: bool,
     pub(crate) stats_read: bool,
+    pub(crate) enumeration_refused: bool,
 }
 
 pub(crate) fn effects_silenced() -> bool {
@@ -153,6 +224,10 @@ pub(crate) fn effects_silenced() -> bool {
 
 pub(crate) fn note_effect() {
     EFFECTS_RUN.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+pub(crate) fn note_register_set() {
+    REGISTERS_SET.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
 /// The registers of `TLCSet` and the state of `RandomElement`.
@@ -193,13 +268,17 @@ pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
         state: EffectState::now(),
     };
     let effects_before = EFFECTS_RUN.with(Cell::get);
+    let sets_before = REGISTERS_SET.with(Cell::get);
     let reads_before = REGISTER_READS.with(Cell::get);
     let stats_reads_before = STATS_READS.with(Cell::get);
+    let refused_before = ENUMERATIONS_REFUSED.with(Cell::get);
     let result = body();
     let seen = EffectsSeen {
         effect_run: EFFECTS_RUN.with(Cell::get) != effects_before,
+        register_set: REGISTERS_SET.with(Cell::get) != sets_before,
         register_read: REGISTER_READS.with(Cell::get) != reads_before,
         stats_read: STATS_READS.with(Cell::get) != stats_reads_before,
+        enumeration_refused: ENUMERATIONS_REFUSED.with(Cell::get) != refused_before,
     };
     drop(undo);
     (result, seen)
@@ -416,7 +495,6 @@ pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
 }
 
 thread_local! {
-    static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
     static CHECKS_DEADLOCK: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -463,14 +541,6 @@ pub(crate) fn tlc_config_record() -> Value {
             Value::Bool(CHECKS_DEADLOCK.with(|c| c.get())),
         ),
     ]))
-}
-
-pub fn set_symbolic_integers(on: bool) {
-    SYMBOLIC_INTEGERS.with(|c| c.set(on));
-}
-
-pub fn symbolic_integers() -> bool {
-    SYMBOLIC_INTEGERS.with(|c| c.get())
 }
 
 /// Maximum sizes for the eager set-enumeration operators that would otherwise
@@ -724,6 +794,7 @@ pub fn clear_resolved_instances() {
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
+    VARYING_INSTANCES.with(|varying| varying.borrow_mut().clear());
 }
 
 pub fn set_parameterized_instances(instances: ParameterizedInstances) {
@@ -739,6 +810,15 @@ pub(crate) fn loaded_instances() -> (ResolvedInstances, ParameterizedInstances) 
         RESOLVED_INSTANCES.with(|instances| instances.borrow().clone()),
         PARAMETERIZED_INSTANCES.with(|instances| instances.borrow().clone()),
     )
+}
+
+/// Sets the instances that define something whose value can change during a search.
+pub fn set_varying_instances(aliases: BTreeSet<Arc<str>>) {
+    VARYING_INSTANCES.with(|varying| *varying.borrow_mut() = aliases);
+}
+
+pub(crate) fn is_varying_instance(alias: &str) -> bool {
+    VARYING_INSTANCES.with(|varying| varying.borrow().contains(alias))
 }
 
 pub fn set_resolved_instance_vars(vars: BTreeMap<Arc<str>, Vec<Arc<str>>>) {

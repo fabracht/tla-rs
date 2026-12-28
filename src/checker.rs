@@ -30,7 +30,10 @@ use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
+use crate::modules::{
+    InstanceResolution, ModuleError, ModuleRegistry, declared_instances, resolve_instance_list,
+    varying_let_instances,
+};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
@@ -88,9 +91,6 @@ pub struct CheckerConfig {
     pub postconditions: Vec<Postcondition>,
     pub allow_unassigned_stutter: bool,
     pub use_inference_engine: bool,
-    /// Treat `Nat` and `Int` as symbolic infinite sets (membership works,
-    /// enumeration errors) instead of the bounded finite approximation.
-    pub symbolic_integers: bool,
     /// Maximum enumerable sizes for the eager set-enumeration operators
     /// (`SUBSET`, `Permutations`, `SubBag`); raising them trades safety against
     /// state/space blowup.
@@ -160,7 +160,6 @@ impl Default for CheckerConfig {
             postconditions: Vec::new(),
             allow_unassigned_stutter: false,
             use_inference_engine: false,
-            symbolic_integers: false,
             max_powerset: 20,
             max_permutations: 10,
             max_subbag_copies: 20,
@@ -274,8 +273,23 @@ pub struct PropertyStats {
     pub satisfied: usize,
     pub violated: usize,
     pub errors: usize,
+    /// Why the definition has no boolean value in the first state counted in `errors`.
+    pub first_error: Option<String>,
     pub depth_satisfied: BTreeMap<usize, usize>,
     pub depth_total: BTreeMap<usize, usize>,
+}
+
+impl PropertyStats {
+    /// The states in which the definition has no boolean value, and why in the first one.
+    pub fn error_summary(&self) -> Option<String> {
+        self.first_error.as_ref().map(|first| {
+            let states = match self.errors {
+                1 => "1 state".to_owned(),
+                errors => format!("{errors} states"),
+            };
+            format!("no value in {states}: {first}")
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,8 +652,7 @@ fn constraints_of(config: &CheckerConfig) -> impl Iterator<Item = ConstantCondit
 
 /// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
 /// equal to FALSE, which leaves nothing to check. One that is no Boolean, has no
-/// [`value_in_run`], prints or takes a random element, or is FALSE only for `Nat` or `Int`
-/// enumerated up to a bound is kept for the search.
+/// [`value_in_run`], or prints or takes a random element is kept for the search.
 fn refuse_false_constraint(
     constraint: &ConstantCondition<'_>,
     spec: &Spec,
@@ -650,12 +663,9 @@ fn refuse_false_constraint(
         return Ok(());
     }
     let is_false = |constants: &Env| {
-        let enumerations = crate::eval::enumerations_ever();
         let (value, seen) =
             crate::eval::without_effects(|| value_in_run(constraint.expr, constants, defs));
-        value == Some(Value::Bool(false))
-            && !seen.effect_run
-            && crate::eval::enumerations_ever() == enumerations
+        value == Some(Value::Bool(false)) && !seen.effect_run
     };
     if !is_false(domains) {
         return Ok(());
@@ -864,8 +874,7 @@ pub fn unimported_standard_operator(
         .collect();
     let mut pending: Vec<Arc<str>> = spec.extends.clone();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-        .with_selections(spec.selections.keys().cloned().collect());
+    let mut registry = ModuleRegistry::for_spec(spec);
     while let Some(module) = pending.pop() {
         if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
             continue;
@@ -1182,9 +1191,18 @@ pub fn resolve_spec_instances(
     spec: &Spec,
     spec_path: &std::path::Path,
     quiet: bool,
-) -> Result<Result<crate::modules::InstanceResolution, ModuleError>, PrepareSpecError> {
-    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-        .with_selections(spec.selections.keys().cloned().collect());
+) -> Result<Result<InstanceResolution, ModuleError>, PrepareSpecError> {
+    resolve_run_instances(spec, spec_path, quiet).map(|(_, resolution)| resolution)
+}
+
+/// What [`resolve_spec_instances`] gives, with the instances it is of.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_run_instances(
+    spec: &Spec,
+    spec_path: &std::path::Path,
+    quiet: bool,
+) -> Result<(Vec<InstanceDecl>, Result<InstanceResolution, ModuleError>), PrepareSpecError> {
+    let mut registry = ModuleRegistry::for_spec(spec);
     let mut loaded: BTreeSet<Arc<str>> = BTreeSet::new();
     let mut pending: VecDeque<(InstanceDecl, Vec<Arc<str>>)> = spec
         .instances
@@ -1227,12 +1245,8 @@ pub fn resolve_spec_instances(
     }
     let interfaces =
         crate::modules::instance_interfaces(&instances, spec_path, &spec.operator_overrides);
-    Ok(resolve_instance_list(
-        &instances,
-        &spec.vars,
-        &registry,
-        &interfaces,
-    ))
+    let resolution = resolve_instance_list(&instances, &spec.vars, &registry, &interfaces);
+    Ok((instances, resolution))
 }
 
 /// Makes the instances of `spec`, whose definitions are `defs`, those of the run.
@@ -1246,14 +1260,11 @@ pub(crate) fn load_instances(
     if spec.instances.is_empty() {
         return Ok(());
     }
-    match resolve_spec_instances(spec, spec_path, quiet)? {
-        Ok((mut static_instances, mut param_instances, instance_vars)) => {
-            crate::scopes::separate_instances(
-                spec,
-                defs,
-                &mut static_instances,
-                &mut param_instances,
-            );
+    let (instances, resolution) = resolve_run_instances(spec, spec_path, quiet)?;
+    match resolution {
+        Ok(mut resolution) => {
+            let (static_instances, param_instances, _) = &mut resolution;
+            crate::scopes::separate_instances(spec, defs, static_instances, param_instances);
             let total = static_instances
                 .keys()
                 .chain(param_instances.keys())
@@ -1267,8 +1278,11 @@ pub(crate) fn load_instances(
             if total > 0 && !quiet {
                 eprintln!("  Resolved {} instance(s)", total);
             }
+            let varying = varying_let_instances(&instances, &resolution, spec, spec_path);
+            let (static_instances, param_instances, instance_vars) = resolution;
             set_resolved_instances(static_instances);
             set_parameterized_instances(param_instances);
+            crate::eval::set_varying_instances(varying);
             crate::eval::set_resolved_instance_vars(instance_vars);
             crate::scopes::load_renamed_instances(spec, defs);
             let written = defs.values().map(|(_, body)| body.as_ref());
@@ -1286,6 +1300,18 @@ pub(crate) fn load_instances(
     Ok(())
 }
 
+/// Whether a side effect is written in `defs` or in the instances of the run. The parser knows
+/// of those of other modules once [`crate::modules::merge_extended_declarations`] has read them,
+/// which a caller of the library may leave out.
+#[cfg(not(target_arch = "wasm32"))]
+fn loaded_have_side_effect(defs: &Definitions) -> bool {
+    let of_instances = crate::eval::definitions_of_instances();
+    let bodies = defs.values().map(|(_, body)| body);
+    bodies
+        .chain(of_instances.iter().map(|(_, body)| body))
+        .any(|body| crate::eval::visit_subexpressions(body, &crate::eval::runs_effect))
+}
+
 /// The constants and definitions of `spec` once its modules are loaded and its
 /// ASSUMEs hold. `checks_deadlock` is the run's deadlock setting, which
 /// `TLCGet("config").deadlock` reports to the ASSUMEs and to every evaluation
@@ -1298,6 +1324,7 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))] quiet: bool,
 ) -> Result<(Env, Definitions), PrepareSpecError> {
     crate::eval::set_checks_deadlock(checks_deadlock);
+    crate::eval::set_constants_are_named(spec.has_side_effect());
     crate::eval::clear_resolved_instances();
     let user_constants = domains.clone();
     let mut domains = Env::new();
@@ -1316,8 +1343,7 @@ pub fn prepare_spec(
     let mut is_merged = true;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spec_path) = spec_path {
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-            .with_selections(spec.selections.keys().cloned().collect());
+        let mut registry = ModuleRegistry::for_spec(spec);
         let mut ancestors: Vec<Arc<str>> = Vec::new();
         for module in &spec.extends {
             if stdlib::is_stdlib_module(module) {
@@ -1374,6 +1400,9 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spec_path) = spec_path {
         load_instances(spec, &defs, spec_path, quiet)?;
+        if !spec.has_side_effect() {
+            crate::eval::set_constants_are_named(loaded_have_side_effect(&defs));
+        }
     }
 
     substitute_constants(spec, &mut domains, &mut defs)?;
@@ -1381,7 +1410,7 @@ pub fn prepare_spec(
     let missing: Vec<_> = spec
         .unassigned_constants(&domains)
         .into_iter()
-        .cloned()
+        .map(|name| crate::ast::name_shown(name).into())
         .collect();
     if !missing.is_empty() {
         return Err(PrepareSpecError::MissingConstants(missing));
@@ -1424,7 +1453,6 @@ pub fn liveness_property_error(
     if !needs_liveness_check(spec, config) {
         return None;
     }
-    crate::eval::set_symbolic_integers(config.symbolic_integers);
     let (domains, defs) = prepare_spec(
         spec,
         domains,
@@ -1441,7 +1469,6 @@ pub fn liveness_property_error(
 
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
     crate::eval::reset_tlc_state();
-    crate::eval::reset_bounded_integer_notes();
     crate::eval::reset_user_notes();
     crate::eval::with_state_vars(&spec.vars, || check_with_state_vars(spec, domains, config))
 }
@@ -1451,7 +1478,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         config.use_inference_engine,
         config.allow_unassigned_stutter,
     );
-    crate::eval::set_symbolic_integers(config.symbolic_integers);
     crate::eval::set_enum_caps(crate::eval::EnumCaps {
         powerset: config.max_powerset,
         permutations: config.max_permutations,
@@ -2050,6 +2076,7 @@ fn check_prepared(
             satisfied: 0,
             violated: 0,
             errors: 0,
+            first_error: None,
             depth_satisfied: BTreeMap::new(),
             depth_total: BTreeMap::new(),
         })
@@ -2520,7 +2547,15 @@ fn check_prepared(
                         *entry.depth_satisfied.entry(depth).or_default() += 1;
                     }
                     Ok(Value::Bool(false)) => entry.violated += 1,
-                    _ => entry.errors += 1,
+                    failed => {
+                        entry.errors += 1;
+                        entry.first_error.get_or_insert_with(|| match failed {
+                            Ok(value) => {
+                                format!("the value is not a boolean: {}", format_value(&value))
+                            }
+                            Err(error) => error.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -5136,9 +5171,7 @@ fn quantifier_elements(
 ) -> Result<Vec<Value>, EvalError> {
     match crate::eval::eval_constant_domain(domain, vars, domains, defs)? {
         set @ (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)) => {
-            Ok(crate::eval::elements_within_bound(&set)?
-                .into_iter()
-                .collect())
+            Ok(crate::eval::every_element(&set)?.into_iter().collect())
         }
         other => Err(EvalError::domain_error(format!(
             "quantified fairness/liveness domain must evaluate to a set, got {other:?}"
@@ -5758,8 +5791,7 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
 
 /// Whether an `init` for which no state was found has none, so that every property
 /// holds. It may have some when the inference engine, which can miss states, looked
-/// for them, when `Nat` or `Int` was enumerated up to a bound, or when a variable was
-/// given a value as if it were a constant. An `init` that is a
+/// for them, or when a variable was given a value as if it were a constant. An `init` that is a
 /// constant is refused, as in TLC.
 fn has_no_behavior(
     init: &Expr,
@@ -5770,7 +5802,6 @@ fn has_no_behavior(
 ) -> bool {
     !config.use_inference_engine
         && (reads_variables(init, &spec.vars, defs) || crate::eval::uses_search_data(init, defs))
-        && crate::eval::bounded_integer_warnings().is_empty()
         && !spec.vars.iter().any(|var| domains.contains_key(var))
 }
 
@@ -6295,9 +6326,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6409,9 +6438,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6467,9 +6494,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6531,9 +6556,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6655,9 +6678,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6709,9 +6730,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6756,9 +6775,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6820,9 +6837,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6882,9 +6897,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -6957,9 +6970,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -7013,9 +7024,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -7071,9 +7080,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -7147,9 +7154,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -7212,9 +7217,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),

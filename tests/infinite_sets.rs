@@ -15,13 +15,7 @@ use tla_checker::parser::parse;
 
 const FOLDER: &str = "tests/infinite_sets";
 
-fn check_source(
-    source: &str,
-    cfg: &str,
-    path: &Path,
-    use_inference_engine: bool,
-    symbolic_integers: bool,
-) -> CheckResult {
+fn check_source(source: &str, cfg: &str, path: &Path, use_inference_engine: bool) -> CheckResult {
     let mut spec = parse(source).unwrap_or_else(|error| panic!("{source}\n{}", error.message));
     tla_checker::modules::merge_extended_declarations(&mut spec, path).expect("modules load");
     let cfg = parse_cfg(cfg).expect("the cfg parses");
@@ -35,7 +29,6 @@ fn check_source(
     };
     apply_config(&cfg, &mut spec, &mut domains, &mut config, &[], &[], false)
         .expect("the cfg applies");
-    config.symbolic_integers |= symbolic_integers;
     config.quiet = true;
     check(&spec, &domains, &config)
 }
@@ -75,19 +68,13 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
-fn wrong_verdicts(use_inference_engine: bool, symbolic_integers: bool) -> String {
+fn wrong_verdicts(use_inference_engine: bool) -> String {
     let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
     let mut wrong = String::new();
     for Case { expected, source } in cases() {
-        let result = check_source(
-            &source,
-            cfg,
-            Path::new("Case.tla"),
-            use_inference_engine,
-            symbolic_integers,
-        );
+        let result = check_source(&source, cfg, Path::new("Case.tla"), use_inference_engine);
         let found = verdict(&result);
-        if found != expected && !(symbolic_integers && found == "error") {
+        if found != expected {
             writeln!(wrong, "expected {expected}, found {found}:\n{source}").expect("a string");
         }
     }
@@ -98,7 +85,7 @@ fn wrong_verdicts(use_inference_engine: bool, symbolic_integers: bool) -> String
 fn expressions_over_infinite_sets_have_their_verdict() {
     assert!(cases().len() > 300);
     for use_inference_engine in [false, true] {
-        let wrong = wrong_verdicts(use_inference_engine, false);
+        let wrong = wrong_verdicts(use_inference_engine);
         assert!(
             wrong.is_empty(),
             "inference={use_inference_engine}\n{wrong}"
@@ -106,19 +93,10 @@ fn expressions_over_infinite_sets_have_their_verdict() {
     }
 }
 
-/// With `--symbolic-integers` a construct that enumerates within the bound is an
-/// error, so a verdict that changes otherwise would come from an enumeration that
-/// nothing reports.
-#[test]
-fn no_verdict_changes_when_nothing_is_enumerated_within_the_bound() {
-    let wrong = wrong_verdicts(false, true);
-    assert!(wrong.is_empty(), "{wrong}");
-}
-
 fn check_spec(name: &str, cfg: &str, use_inference_engine: bool) -> CheckResult {
     let path = format!("{FOLDER}/specs/{name}.tla");
     let source = std::fs::read_to_string(&path).expect("the spec");
-    check_source(&source, cfg, Path::new(&path), use_inference_engine, false)
+    check_source(&source, cfg, Path::new(&path), use_inference_engine)
 }
 
 #[test]
@@ -134,7 +112,7 @@ fn specs_with_infinite_sets_have_their_verdict() {
         ("ConstantRecords", "holds", Some(1)),
         ("ConstantSequences", "holds", Some(2)),
         ("EveryPlace", "violated", None),
-        ("FilterInInit", "holds", Some(5)),
+        ("FilterInInit", "error", None),
         ("FilterOverOperatorInInit", "holds", Some(4)),
         ("FilterOverOperatorInNext", "violated", None),
         ("FiniteIntersectionInVariable", "holds", Some(4)),
@@ -165,34 +143,6 @@ fn specs_with_infinite_sets_have_their_verdict() {
             if let (Some(states), CheckResult::Ok(stats)) = (states, &result) {
                 assert_eq!(stats.states_explored, states, "{context}");
             }
-        }
-    }
-}
-
-/// `S` is enumerated within the bound in the first states and asked about in the
-/// last ones: what the first left behind must not answer.
-#[test]
-fn a_set_enumerated_within_the_bound_still_answers_as_the_infinite_set() {
-    for (invariant, expected) in [
-        ("InvCard1", "error"),
-        ("InvCard2", "error"),
-        ("InvCard3", "error"),
-        ("InvCard4", "error"),
-        ("InvEq", "error"),
-        ("InvEqNot", "error"),
-        ("InvSub", "error"),
-        ("InvIn", "holds"),
-        ("InvNotIn", "violated"),
-        ("InvTuple", "holds"),
-    ] {
-        let cfg = format!("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nINVARIANT {invariant}\n");
-        for use_inference_engine in [false, true] {
-            let result = check_spec("EnumeratedThenAsked", &cfg, use_inference_engine);
-            assert_eq!(
-                verdict(&result),
-                expected,
-                "{invariant} inference={use_inference_engine}: {result:?}"
-            );
         }
     }
 }

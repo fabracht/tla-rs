@@ -1,5 +1,4 @@
 use super::Definitions;
-use super::bounded_integers::Listing;
 use super::compare::{
     MembersKind, every_part_contained, is_untyped_model, not_a_member_kind, not_in_interval,
     operand, set_contains, set_values_equal, value_contains,
@@ -7,9 +6,10 @@ use super::compare::{
 use super::constant_expressions::{constant_value, in_constant_filter, known_in_filter};
 use super::core::{eval, with_written_domain, written_domain};
 use super::error::{EvalError, Result};
+use super::global_state::note_enumeration_refused;
 use super::infinite_sets::{
-    apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
-    is_listed_within_bound, is_subset, listed, not_a_member_or_undecided, sets_equal, updated,
+    Listing, apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
+    is_subset, listed, not_a_member_or_undecided, sets_equal, updated,
 };
 use crate::ast::{AsFunction, Env, Expr, Value};
 use crate::checker::format_value;
@@ -201,45 +201,6 @@ fn is_symbolic_through(
 
 fn set_op_is_symbolic(l: &Expr, r: &Expr, env: &Env, defs: &Definitions) -> bool {
     is_symbolic_set_expr(l, env, defs) || is_symbolic_set_expr(r, env, defs)
-}
-
-/// Whether `eval_set` cannot enumerate this set because it denotes an infinite
-/// set (`Nat`/`Int`, `Seq(S)`, or a set-op/structural set built over one). Unlike
-/// `is_symbolic_set_expr`, a finite structural set (`SUBSET {1,2}`, `[D -> {0,1}]`)
-/// is enumerable, so this recurses into structural contents rather than treating
-/// every structural set as symbolic. Mirrors what `eval_set` can actually build.
-pub(crate) fn is_non_enumerable_set_expr(
-    expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Result<bool> {
-    Ok(match expr {
-        Expr::SeqSet(_) => true,
-        Expr::Var(_) => !is_listed_within_bound(&eval(expr, env, defs)?),
-        Expr::Powerset(e) => is_non_enumerable_set_expr(e, env, defs)?,
-        Expr::FunctionSet(d, c) => {
-            is_non_enumerable_set_expr(d, env, defs)? || is_non_enumerable_set_expr(c, env, defs)?
-        }
-        Expr::RecordSet(fields) => {
-            for (_, ty) in fields {
-                if is_non_enumerable_set_expr(ty, env, defs)? {
-                    return Ok(true);
-                }
-            }
-            false
-        }
-        Expr::Union(l, r) => {
-            is_non_enumerable_set_expr(l, env, defs)? || is_non_enumerable_set_expr(r, env, defs)?
-        }
-        Expr::Intersect(l, r) => {
-            is_non_enumerable_set_expr(l, env, defs)? && is_non_enumerable_set_expr(r, env, defs)?
-        }
-        Expr::SetMinus(l, _) => is_non_enumerable_set_expr(l, env, defs)?,
-        Expr::Cartesian(sets) => sets.iter().try_fold(false, |found, set| -> Result<bool> {
-            Ok(found || is_non_enumerable_set_expr(set, env, defs)?)
-        })?,
-        _ => false,
-    })
 }
 
 /// A set resolved once for repeated membership tests: its values, an infinite
@@ -883,7 +844,7 @@ pub(crate) fn in_set_symbolic(
         })
         .unwrap_or_else(|| in_evaluated_set(val, set_expr, env, defs)),
         Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
-            Some((params, body)) if params.is_empty() && is_symbolic_set_expr(body, env, defs) => {
+            Some((params, body)) if params.is_empty() && is_tested_in_parts(body, env, defs) => {
                 in_set_symbolic(val, body, env, defs)
             }
             _ => in_evaluated_set(val, set_expr, env, defs),
@@ -919,6 +880,23 @@ pub(crate) fn in_set_symbolic(
         },
         _ => in_evaluated_set(val, set_expr, env, defs),
     }
+}
+
+/// Whether [`in_set_symbolic`] decides membership in the set `body` of a definition without
+/// building the set. Any other set is built once and kept.
+fn is_tested_in_parts(body: &Expr, env: &Env, defs: &Definitions) -> bool {
+    let in_parts = match body {
+        Expr::SetRange(..) => true,
+        Expr::Let(_, _, inner) => is_tested_in_parts(inner, env, defs),
+        Expr::If(_, then, otherwise) => {
+            is_tested_in_parts(then, env, defs) && is_tested_in_parts(otherwise, env, defs)
+        }
+        Expr::FnCall(name, _) => defs
+            .get(name)
+            .is_some_and(|(_, called)| is_structural_set_expr(called)),
+        _ => false,
+    };
+    in_parts || is_symbolic_set_expr(body, env, defs)
 }
 
 /// `val \in LET var == binding IN body` with `var` bound to the binding's value,
@@ -1024,22 +1002,21 @@ pub(crate) fn eval_set(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
     listed(eval(expr, env, defs)?)
 }
 
-/// The elements a quantifier, `CHOOSE` or assignment over the set `expr` takes: of
-/// one built from `Nat` or `Int`, those within the bound of
-/// [`super::bounded_integers`].
-pub(crate) fn eval_set_within_bound(
+/// The elements a quantifier, `CHOOSE` or assignment over the set `expr` takes; an error
+/// for a set that cannot be enumerated, such as one built from `Nat` or `Int`.
+pub(crate) fn eval_elements(
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<BTreeSet<Value>> {
     match eval(expr, env, defs)? {
         Value::Set(set) => Ok(Arc::unwrap_or_clone(set)),
-        set => elements_within_bound(&set),
+        set => every_element(&set),
     }
 }
 
-pub(crate) fn elements_within_bound(set: &Value) -> Result<BTreeSet<Value>> {
-    elements(set, Listing::WithinBound)
+pub(crate) fn every_element(set: &Value) -> Result<BTreeSet<Value>> {
+    elements(set, Listing::Every).inspect_err(|_| note_enumeration_refused())
 }
 
 /// The function `value` as a map, an error when it is over a set that is not
@@ -1319,5 +1296,34 @@ pub(crate) fn update_nested_value(base: &Value, keys: &[Value], val: Value) -> R
             context: Some("nested EXCEPT update"),
             span: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_tested(set: &str) -> bool {
+        let source = format!(
+            "---- MODULE M ----\nEXTENDS Integers\nCONSTANT N\n\
+             Pairs(m) == [a : 0..m, b : 0..m]\nD == {set}\n====\n"
+        );
+        let spec = crate::parser::parse(&source).unwrap();
+        let (_, body) = &spec.definitions["D"];
+        is_tested_in_parts(body, &Env::new(), &spec.definitions)
+    }
+
+    #[test]
+    fn a_defined_set_with_a_large_part_is_not_built_for_a_membership() {
+        for set in [
+            "0..N",
+            "LET q == N IN 0..q",
+            "Pairs(N)",
+            "LET q == N IN [1..12 -> 0..q] \\cup [1..11 -> 0..q]",
+            "IF N > 1 THEN 0..N ELSE SUBSET (1..N)",
+        ] {
+            assert!(is_tested(set), "{set}");
+        }
+        assert!(!is_tested("{q + 1 : q \\in 0..N}"));
     }
 }

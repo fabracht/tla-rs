@@ -6,7 +6,6 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 
 use super::Definitions;
-use super::bounded_integers::{enumerations_ever, repeat_enumeration};
 use super::constant_expressions::with_constant_function;
 use super::core::{STACK_GROWTH, STACK_RED_ZONE, eval};
 use super::error::{EvalError, Result, value_type_name};
@@ -139,15 +138,12 @@ fn parts_within(value: &Value, limit: usize) -> Option<usize> {
 /// which it may call itself. Its domain is resolved once, the first time an argument
 /// is checked: only the points an application reaches are evaluated, as in TLC, each
 /// once. `kept` holds what may outlive the application, `values` the other points.
-/// `enumerated` once its domain or one of its values was found by enumerating the
-/// bounded `Nat` or `Int`.
 pub(super) struct RecursiveFunction {
     name: Option<Arc<str>>,
     body: *const Expr,
     kept: Rc<KeptFunction>,
     values: RefCell<BTreeMap<Value, Value>>,
     building: Cell<bool>,
-    enumerated: Cell<bool>,
 }
 
 impl RecursiveFunction {
@@ -162,7 +158,6 @@ impl RecursiveFunction {
             kept,
             values: RefCell::new(BTreeMap::new()),
             building: Cell::new(false),
-            enumerated: Cell::new(false),
         }
     }
 
@@ -188,23 +183,6 @@ impl RecursiveFunction {
         }
     }
 
-    /// `evaluate`, noting whether it enumerated a bounded set.
-    fn noting<T>(&self, evaluate: impl FnOnce() -> T) -> T {
-        let before = enumerations_ever();
-        let result = evaluate();
-        if enumerations_ever() != before {
-            self.enumerated.set(true);
-        }
-        result
-    }
-
-    /// Counts the enumerations behind the values that are about to be reused.
-    fn repeat_enumerations(&self) {
-        if self.enumerated.get() {
-            repeat_enumeration();
-        }
-    }
-
     /// Whether `name` refers to this function in `defs`, and not to another
     /// function of the same name, as a `LET` inside its evaluation may define.
     fn is(&self, name: &Arc<str>, body: &Expr) -> bool {
@@ -221,8 +199,7 @@ impl RecursiveFunction {
         let domain = match self.kept.domain.get() {
             Some(domain) => domain,
             None => {
-                let resolved =
-                    self.noting(|| ResolvedDomain::resolve(definition.domain, env, defs))?;
+                let resolved = ResolvedDomain::resolve(definition.domain, env, defs)?;
                 self.kept.domain.get_or_init(|| resolved)
             }
         };
@@ -383,7 +360,6 @@ fn build_function(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    function.repeat_enumerations();
     if let Some(whole) = function.kept.whole.borrow().clone() {
         return Ok(whole);
     }
@@ -396,7 +372,7 @@ fn build_function(
             "`{name}` is used as a whole value in its own definition"
         )));
     }
-    let domain = function.noting(|| eval(definition.domain, env, defs));
+    let domain = eval(definition.domain, env, defs);
     let result = domain.and_then(|domain| {
         if is_infinite(&domain) {
             let FunctionDefinition { param, body, .. } = definition;
@@ -466,7 +442,6 @@ fn apply_memoized(
     defs: &Definitions,
     function: &RecursiveFunction,
 ) -> Result<Value> {
-    function.repeat_enumerations();
     match function.known_at(&key) {
         Some(value) => Ok(value),
         None => apply_at_new_point(definition, key, env, defs, function),
@@ -513,7 +488,7 @@ fn value_at_new_point(
 ) -> Result<Value> {
     let param = definition.param;
     let prev = env.insert(param.clone(), key.clone());
-    let result = function.noting(|| eval_with_memo(definition.body, env, defs, function));
+    let result = eval_with_memo(definition.body, env, defs, function);
     match prev {
         Some(old) => {
             env.insert(param.clone(), old);

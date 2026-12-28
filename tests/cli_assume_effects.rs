@@ -16,14 +16,15 @@ fn run(spec: &str, args: &[&str]) -> String {
     )
 }
 
-/// An ASSUME that enumerates `Nat` cannot be decided over the infinite set and is
-/// evaluated again over the bounded one; its `PrintT` still prints once, as TLC
-/// prints it once (TLC then fails on enumerating `Nat`, where tla-rs takes the
-/// bounded set).
+/// The `PrintT` of an ASSUME that then fails on enumerating `Nat` prints once, as in TLC.
 #[test]
-fn an_assume_evaluated_again_prints_once() {
+fn an_assume_that_fails_prints_once() {
     let output = run("assume_print_once.tla", &[]);
     assert_eq!(output.matches("[Print]").count(), 1, "{output}");
+    assert!(
+        output.contains("cannot enumerate the infinite set Nat"),
+        "{output}"
+    );
 }
 
 /// A scenario reads `TLCGet("config").deadlock` from the cfg's `CHECK_DEADLOCK`, as

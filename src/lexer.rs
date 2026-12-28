@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::ast::{infix_key, name_shown};
 use crate::span::{Span, Spanned};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +150,7 @@ pub enum Token {
     BagAdd,
     BagSub,
     SqSubseteq,
+    /// An infix operator that only users define, by its [`infix_key`].
     CustomOp(Arc<str>),
 
     Eof,
@@ -374,7 +376,7 @@ impl std::fmt::Display for Token {
             Token::BagAdd => write!(f, "`(+)`"),
             Token::BagSub => write!(f, "`(-)`"),
             Token::SqSubseteq => write!(f, "`\\sqsubseteq`"),
-            Token::CustomOp(name) => write!(f, "operator `{name}`"),
+            Token::CustomOp(name) => write!(f, "operator `{}`", name_shown(name)),
             Token::Eof => write!(f, "end of input"),
         }
     }
@@ -853,7 +855,7 @@ impl<'a> Lexer<'a> {
             "lnot" | "neg" => Token::Not,
             "equiv" => Token::Equiv,
             "o" | "circ" => Token::Concat,
-            other => Token::CustomOp(other.into()),
+            other => Token::CustomOp(infix_key(other)),
         })
     }
 
@@ -863,7 +865,7 @@ impl<'a> Lexer<'a> {
             .filter(|symbol| self.starts_with(symbol))
             .max_by_key(|symbol| symbol.len())?;
         self.pos += symbol.len();
-        Some(Token::CustomOp((*symbol).into()))
+        Some(Token::CustomOp(infix_key(symbol)))
     }
 
     fn consume(&mut self, s: &str) -> bool {
@@ -1062,13 +1064,13 @@ impl<'a> Lexer<'a> {
             return Ok(Token::Subseteq);
         }
         if self.consume("⊂") {
-            return Ok(Token::CustomOp("subset".into()));
+            return Ok(Token::CustomOp(infix_key("subset")));
         }
         if self.consume("⊇") {
-            return Ok(Token::CustomOp("supseteq".into()));
+            return Ok(Token::CustomOp(infix_key("supseteq")));
         }
         if self.consume("⊃") {
-            return Ok(Token::CustomOp("supset".into()));
+            return Ok(Token::CustomOp(infix_key("supset")));
         }
         if self.consume("×") {
             return Ok(Token::Times);
@@ -1080,13 +1082,13 @@ impl<'a> Lexer<'a> {
             return Ok(Token::BagSub);
         }
         if self.consume("(.)") {
-            return Ok(Token::CustomOp("odot".into()));
+            return Ok(Token::CustomOp(infix_key("odot")));
         }
         if self.consume("(/)") {
-            return Ok(Token::CustomOp("oslash".into()));
+            return Ok(Token::CustomOp(infix_key("oslash")));
         }
         if self.consume("(\\X)") {
-            return Ok(Token::CustomOp("otimes".into()));
+            return Ok(Token::CustomOp(infix_key("otimes")));
         }
         if self.consume("⊑") {
             return Ok(Token::SqSubseteq);
@@ -1769,8 +1771,8 @@ mod tests {
                 ident("s"),
                 Token::Concat,
                 ident("t"),
-                Token::CustomOp("odot".into()),
-                Token::CustomOp("prec".into()),
+                Token::CustomOp(infix_key("odot")),
+                Token::CustomOp(infix_key("prec")),
                 Token::Int(5),
                 Token::Int(15),
                 Token::Int(255),
@@ -1807,7 +1809,7 @@ mod tests {
         let mut lexer = Lexer::new(
             "|-> |- ... .. ::= :: := :> @@ ## # ** * -- - (/) (.) (\\X) (+) <: < ^^ ^+ || |",
         );
-        let custom = |name: &str| Token::CustomOp(name.into());
+        let custom = |symbol: &str| Token::CustomOp(infix_key(symbol));
         assert_eq!(
             lexer.tokenize(),
             Ok(vec![

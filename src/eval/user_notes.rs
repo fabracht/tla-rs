@@ -20,7 +20,5 @@ pub(crate) fn reset_user_notes() {
 
 /// The warnings of the run that ended last, for every entry point to show.
 pub fn run_warnings() -> Vec<String> {
-    let mut warnings = super::bounded_integer_warnings();
-    NOTES.with_borrow(|notes| warnings.extend(notes.iter().cloned()));
-    warnings
+    NOTES.with_borrow(Clone::clone)
 }

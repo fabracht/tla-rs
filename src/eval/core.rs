@@ -13,13 +13,13 @@ use super::except::updated_at;
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
     CHECKER_STATS, PARAMETERIZED_INSTANCES, RESOLVED_INSTANCES, RNG, TLC_STATE, current_trace,
-    effects_silenced, is_named_register, note_effect, note_register_read, note_stats_read,
-    tlc_config_record, tlc_get_or_default, tlc_stats_record,
+    effects_silenced, is_named_register, note_effect, note_register_read, note_register_set,
+    note_stats_read, tlc_config_record, tlc_get_or_default, tlc_stats_record,
 };
 use super::helpers::{
-    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_int, eval_set,
-    eval_set_within_bound, eval_tuple, function_map, in_set_symbolic, is_structural_set_expr,
-    is_symbolic_set_expr, subseq_range,
+    Sequence, TestedSet, apply_fn_value, as_record, eval_bool, eval_elements, eval_int, eval_set,
+    eval_tuple, function_map, in_set_symbolic, is_structural_set_expr, is_symbolic_set_expr,
+    subseq_range,
 };
 use super::infinite_sets::{self, is_infinite, undecided};
 use super::operator_calls::{applied_call, repeated_parameters};
@@ -1040,7 +1040,8 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                     })?;
                     let (params, body) = instance_defs.get(op).ok_or_else(|| {
                         EvalError::domain_error(format!(
-                            "operator {op} not found in instance {}",
+                            "operator {} not found in instance {}",
+                            crate::ast::name_shown(op),
                             crate::ast::instance_display(instance_name)
                         ))
                     })?;
@@ -1048,7 +1049,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                         return Err(EvalError::domain_error(format!(
                             "{}!{} expects {} args, got {}",
                             crate::ast::instance_display(instance_name),
-                            op,
+                            crate::ast::name_shown(op),
                             params.len(),
                             args.len()
                         )));
@@ -1096,7 +1097,8 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                 let scoped = crate::ast::instance_key(instance_name, op);
                 let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
                     EvalError::domain_error(format!(
-                        "operator {op} not found in instance {}",
+                        "operator {} not found in instance {}",
+                        crate::ast::name_shown(op),
                         crate::ast::instance_display(instance_name)
                     ))
                 })?;
@@ -1104,7 +1106,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                     return Err(EvalError::domain_error(format!(
                         "{}(...)!{} expects {} args, got {}",
                         crate::ast::instance_display(instance_name),
-                        op,
+                        crate::ast::name_shown(op),
                         params.len(),
                         args.len()
                     )));
@@ -1697,7 +1699,7 @@ fn exists_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set_within_bound(domain, env, defs)?;
+    let dom = eval_elements(domain, env, defs)?;
     let prev = env.remove(var);
     let mut found = false;
     for val in dom {
@@ -1726,7 +1728,7 @@ fn forall_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set_within_bound(domain, env, defs)?;
+    let dom = eval_elements(domain, env, defs)?;
     let prev = env.remove(var);
     let mut holds = true;
     for val in dom {
@@ -1754,7 +1756,7 @@ fn choose_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let dom = eval_set_within_bound(domain, env, defs)?;
+    let dom = eval_elements(domain, env, defs)?;
     let prev = env.remove(var);
     let mut chosen = None;
     for val in &dom {
@@ -1972,7 +1974,7 @@ fn custom_op_value(
         if params.len() != 2 {
             return Err(EvalError::domain_error(format!(
                 "infix operator {} is defined with {} parameters, expected 2",
-                crate::ast::infix_display(&crate::ast::definition_display(name)),
+                crate::ast::operator_display(name),
                 params.len()
             )));
         }
@@ -1982,10 +1984,9 @@ fn custom_op_value(
         }
         eval_call(body, params, &[left, right], env, defs, defs, false)
     } else {
-        let written = crate::substitution::name_without_forward(name);
         Err(EvalError::domain_error(format!(
             "undefined custom operator: {}",
-            crate::ast::infix_display(written.strip_prefix('\\').unwrap_or(written))
+            crate::ast::operator_display(name)
         )))
     }
 }
@@ -2515,6 +2516,7 @@ fn t_l_c_set_value(
             )));
         }
     };
+    note_register_set();
     TLC_STATE.with(|state| {
         state.borrow_mut().insert(register, val);
     });

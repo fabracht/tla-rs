@@ -5,7 +5,8 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use super::Definitions;
-use crate::ast::{Expr, OLD_VALUE, TlcExtOperator, Value};
+use super::infinite_sets::holds_infinite;
+use crate::ast::{Env, Expr, OLD_VALUE, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 /// How tightly the outermost operator of an expression binds, as far as
@@ -218,12 +219,10 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         }
         Expr::TLCGet(e) => format!("TLCGet({})", format_expr_brief(e)),
         Expr::CustomOp(name, l, r) => {
-            let written = crate::substitution::name_without_forward(name);
-            let symbol = written.strip_prefix('\\').unwrap_or(written);
             format!(
                 "{} {} {}",
                 grouped(l, Binding::Operator),
-                crate::ast::infix_display(&crate::ast::definition_display(symbol)),
+                crate::ast::operator_display(name),
                 grouped(r, Binding::Operator)
             )
         }
@@ -510,7 +509,7 @@ struct Walk {
     substitutes_operators: bool,
     skips_deferred: bool,
     follows_definitions: bool,
-    /// Whether `leaf` answers for the body of a top-level infix operator itself.
+    /// Whether `leaf` answers for the body of an infix operator itself.
     asks_primes: bool,
 }
 
@@ -519,14 +518,11 @@ struct Walk {
 /// operators passed to it, and the definitions it is resolved in, since a `LET`
 /// scope adds its own operators: two `LET` operators named alike are different
 /// keys. A call walked in full without a match is not walked again while the
-/// definitions it was resolved in are in scope. The body of an infix operator bound by a
-/// `LET` (its address in `bound_infix`) is walked once when the question is whether it
-/// primes, as its operands are never operators.
+/// definitions it was resolved in are in scope.
 #[derive(Default)]
 struct Visits {
     path: BTreeSet<Arc<str>>,
     explored: std::collections::BTreeMap<*const Definitions, BTreeSet<Arc<str>>>,
-    bound_infix: BTreeSet<usize>,
 }
 
 impl Visits {
@@ -810,12 +806,12 @@ pub(crate) fn contains_enabled(expr: &Expr) -> bool {
 }
 
 /// Whether `expr`, or a definition it uses, primes a variable. What is found for the
-/// body of a top-level infix operator is remembered ([`infix_primes`]).
+/// body of an infix operator is remembered ([`infix_primes`]).
 pub(crate) fn contains_prime_ref(expr: &Expr, defs: &Definitions) -> bool {
     let mut visited = Visits::default();
     let is_prime = |e: &Expr| match e {
         Expr::Prime(_) | Expr::Unchanged(_) => true,
-        Expr::CustomOp(name, ..) if !is_bound_infix(name) => infix_primes(name, defs),
+        Expr::CustomOp(name, ..) => infix_primes(name, defs),
         _ => false,
     };
     refers_through_defs(
@@ -847,13 +843,7 @@ thread_local! {
     static PRIMING_INFIX: RefCell<PrimingInfix> = RefCell::new(PrimingInfix::default());
 }
 
-/// Whether `name` is that of an infix operator bound by a `LET` or a parameter, whose
-/// body does not last.
-fn is_bound_infix(name: &str) -> bool {
-    name.starts_with('\\')
-}
-
-/// Whether the top-level infix operator `name` primes a variable in its body. Remembered
+/// Whether the infix operator `name` primes a variable in its body. Remembered
 /// per body, as in [`operator_primes_parameter`]. An operator that reaches itself through a recursive one adds
 /// nothing where it is met again, and a negative answer that relied on this for an
 /// operator still being walked is not remembered.
@@ -1834,7 +1824,14 @@ fn instance_reads_unless_seen(
 /// `TLCGetOrDefault`), directly or through the definitions it calls. A call to an
 /// unknown operator counts as a reference.
 pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
-    refers_to_state(expr, vars, defs, true)
+    refers_to_state(expr, defs, &|e| reads_state_itself(e, vars, true))
+}
+
+/// [`references_state`] for a constant that the cfg replaces too, whose definition says so.
+pub(super) fn varies_in_run(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    refers_to_state(expr, defs, &|e| {
+        !matches!(e, Expr::ReplacedConstant(..)) && reads_state_itself(e, vars, true)
+    })
 }
 
 /// Whether `expr` reads one of `vars` (or primes a variable, or uses `ENABLED`),
@@ -1843,7 +1840,7 @@ pub(crate) fn references_state(expr: &Expr, vars: &[Arc<str>], defs: &Definition
 /// those read no variable, and `Trace` evaluated before every variable is
 /// assigned fails as in TLC.
 pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
-    refers_to_state(expr, vars, defs, false)
+    refers_to_state(expr, defs, &|e| reads_state_itself(e, vars, false))
 }
 
 /// [`reads_variables`], where a call to an unknown operator, such as one of an instance
@@ -1916,6 +1913,27 @@ pub(crate) fn references_state_through(
     )
 }
 
+/// Whether TLC gives `expr` a level above that of a constant: it reads one of `vars`, primes,
+/// is temporal, or uses `TLCGet`. The other built-ins whose value depends on the run are
+/// constants to TLC.
+pub(crate) fn is_above_constant_level(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let is_above = |e: &Expr| {
+        matches!(
+            e,
+            Expr::TLCGet(_)
+                | Expr::Always(_)
+                | Expr::Eventually(_)
+                | Expr::LeadsTo(..)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::WeakFairness(..)
+                | Expr::StrongFairness(..)
+        ) || matches!(e, Expr::QualifiedCall(_, name, _) if name.as_ref() == "TLCGet")
+            || reads_state_itself(e, vars, false)
+    };
+    refers_through_defs(expr, defs, &mut Visits::default(), &is_above, KNOWN_CALLS)
+}
+
 /// The names `expr` binds, in quantifiers and the like, `LET`s, `LAMBDA`s and the
 /// parameters of `LET` operators, without the ones the parser makes up.
 pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
@@ -1950,7 +1968,7 @@ pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
 /// included.
 pub(crate) fn names_in(expr: &Expr) -> BTreeSet<Arc<str>> {
     collected_names(expr, &|e, names| match e {
-        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => {
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
             names.insert(name.clone());
         }
         Expr::Unchanged(vars) => names.extend(vars.iter().cloned()),
@@ -2016,15 +2034,16 @@ pub(crate) fn names_let_instance(expr: &Expr) -> bool {
 /// instance a path starts from. A use of a bound variable of that name counts too.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn uses_name(expr: &Expr, name: &Arc<str>) -> bool {
-    let infix = name.strip_prefix('\\');
     refers_through_defs(
         expr,
         &Definitions::new(),
         &mut Visits::default(),
         &|e| match e {
-            Expr::Var(used) | Expr::Prime(used) | Expr::FnCall(used, _) => used == name,
+            Expr::Var(used)
+            | Expr::Prime(used)
+            | Expr::FnCall(used, _)
+            | Expr::CustomOp(used, ..) => used == name,
             Expr::Unchanged(vars) => vars.contains(name),
-            Expr::CustomOp(symbol, ..) => symbol == name || infix == Some(symbol),
             Expr::QualifiedCall(instance, ..) => uses_name(instance, name),
             _ => false,
         },
@@ -2081,19 +2100,13 @@ fn reads_state_itself(e: &Expr, vars: &[Arc<str>], counts_run_dependent: bool) -
     }
 }
 
-fn refers_to_state(
-    expr: &Expr,
-    vars: &[Arc<str>],
-    defs: &Definitions,
-    counts_run_dependent: bool,
-) -> bool {
+fn refers_to_state(expr: &Expr, defs: &Definitions, is_state: &dyn Fn(&Expr) -> bool) -> bool {
     let mut visited = Visits::default();
-    let is_state = |e: &Expr| reads_state_itself(e, vars, counts_run_dependent);
     refers_through_defs(
         expr,
         defs,
         &mut visited,
-        &is_state,
+        is_state,
         Walk {
             substitutes_operators: true,
             lets: LetScope::Resolved,
@@ -2145,12 +2158,32 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
     )
 }
 
-pub(crate) fn needs_effects_in_order(
+/// Whether `expr`, a definition it uses or a parameterized instance of the run names an
+/// infinite set: `Nat`, `Int`, `STRING`, a constant that has one as its value or in it, or
+/// `Seq(S)`. A register can hold one, so reading one counts too. Any other one that appears while `expr` is evaluated comes from the state.
+pub(crate) fn names_infinite_set(expr: &Expr, env: &Env, defs: &Definitions) -> bool {
+    let is_infinite_set = |part: &Expr| match part {
+        Expr::Var(name) => env.get(name).is_some_and(holds_infinite),
+        Expr::Lit(value) => holds_infinite(value),
+        Expr::SeqSet(_) | Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::GetOrDefault, _) => true,
+        _ => false,
+    };
+    super::global_state::any_in_parameterized_instances(&|text| {
+        visit_subexpressions(text, &is_infinite_set)
+    }) || refers_through_definitions(expr, defs, &is_infinite_set)
+}
+
+/// Whether the inference engine leaves `expr` to the walker, having `seen` this while it
+/// looked for candidate values: an effect, or a set that cannot be enumerated. The
+/// candidates come from every conjunct and disjunct, so only the walker, which takes them
+/// in order as TLC does, tells whether the elements of the set are needed.
+pub(crate) fn needs_walk_in_order(
     expr: &Expr,
     defs: &Definitions,
     seen: super::global_state::EffectsSeen,
 ) -> bool {
     seen.effect_run
+        || seen.enumeration_refused
         || (seen.register_read
             && refers_through_defs(
                 expr,
@@ -2967,22 +3000,22 @@ fn refers_through_defs(
         Expr::FnCall(name, args) => {
             refers_through_call(name, args.iter(), defs, visited, leaf, scope)
         }
-        Expr::CustomOp(name, l, r) if scope.asks_primes => {
+        Expr::CustomOp(_, l, r) if scope.asks_primes => {
             refers_through_defs(l, defs, visited, leaf, scope)
                 || refers_through_defs(r, defs, visited, leaf, scope)
-                || is_bound_infix(name)
-                    && defs.get(name).is_none_or(|(_, body)| {
-                        visited.bound_infix.insert(Arc::as_ptr(body) as usize)
-                            && refers_through_defs(body, defs, visited, leaf, scope)
-                    })
         }
         Expr::CustomOp(name, l, r) => {
             let args = [l.as_ref(), r.as_ref()];
             refers_through_call(name, args.into_iter(), defs, visited, leaf, scope)
         }
         Expr::QualifiedCall(instance_expr, op, args) => {
-            if args
+            let instance_args = match instance_expr.as_ref() {
+                Expr::FnCall(_, instance_args) => instance_args.as_slice(),
+                _ => &[],
+            };
+            if instance_args
                 .iter()
+                .chain(args)
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
             {
                 return true;
@@ -3266,8 +3299,7 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
                 || (v != name && refers_to_name(b, name, counts_calls))
         }
         Expr::CustomOp(operator, l, r) => {
-            let is_key = || name.strip_prefix('\\') == Some(&**operator);
-            (counts_calls && (operator == name || is_key()))
+            (counts_calls && operator == name)
                 || refers_to_name(l, name, counts_calls)
                 || refers_to_name(r, name, counts_calls)
         }

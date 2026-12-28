@@ -187,10 +187,6 @@ impl IntegerSet {
         }
     }
 
-    pub fn has_all_large_negatives(&self) -> bool {
-        self.negatives.finite().is_none()
-    }
-
     /// The members of a finite part, and those of an infinite part within `bound`
     /// of 0.
     pub fn members_within(&self, bound: i64) -> BTreeSet<Value> {
