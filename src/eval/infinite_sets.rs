@@ -5,19 +5,17 @@
 //! which holds its parts, and a function over such a set is a [`LazyFunction`].
 //! The functions here answer a question about them from the parts: exactly, or
 //! with an error naming the infinite set when only its elements could tell.
-//! [`elements`] is the one place that lists elements, within the bound of
-//! [`super::bounded_integers`], and only quantifiers, `CHOOSE` and assignments ask
-//! it to ([`Listing::WithinBound`]). An element or a value found within the bound
-//! may also settle a question (`5 \in {n + 1 : n \in Nat}`), as one that is
-//! there or differs is a proof, while its absence proves nothing
-//! ([`Listing::Witnesses`]).
+//! [`elements`] is the one place that lists elements. A quantifier, `CHOOSE` or an
+//! assignment needs all of them ([`Listing::Every`]), which is an error when there are
+//! infinitely many. A question may be settled by some of them
+//! (`5 \in {n + 1 : n \in Nat}`), as one that is there or differs is a proof, while its
+//! absence proves nothing ([`Listing::Witnesses`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{expr_references, names_read};
-use super::bounded_integers::{Listing, integers};
 use super::combinatorics::{AllowedSizes, allowed_sizes, subset_count, subsets_of_sizes};
 use super::compare::{
     MembersKind, every_part_contained, is_untyped_model, misses_are_comparable, not_a_member_kind,
@@ -44,12 +42,39 @@ const MAX_LISTED_FUNCTIONS: usize = 1 << 24;
 /// About how many elements a set lists as witnesses at most.
 const MAX_WITNESSES: usize = 20_000;
 
+/// The integers of an infinite set that are listed as witnesses are those within this
+/// distance of 0.
+const WITNESS_BOUND: i64 = 100;
+
+/// What the elements of a set are listed for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Listing {
+    /// To visit each of them, an error for an infinite set.
+    Every,
+    /// To find an element that settles a question by being there: some may be missing.
+    Witnesses,
+}
+
 /// Whether `value` is a set that is not a list of elements.
 pub(crate) fn is_infinite(value: &Value) -> bool {
     matches!(
         value,
         Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)
     )
+}
+
+/// Whether `value` is or holds, at any depth, a set or function that is not a list of elements.
+pub(crate) fn holds_infinite(value: &Value) -> bool {
+    match value {
+        Value::Set(elements) => elements.iter().any(holds_infinite),
+        Value::Tuple(elements) => elements.iter().any(holds_infinite),
+        Value::Record(fields) => fields.values().any(holds_infinite),
+        Value::Fn(map) => map
+            .iter()
+            .any(|(key, value)| holds_infinite(key) || holds_infinite(value)),
+        Value::LazyFn(_) => true,
+        _ => is_infinite(value),
+    }
 }
 
 fn is_set(value: &Value) -> bool {
@@ -513,14 +538,14 @@ pub(crate) fn listed(set: Value) -> Result<BTreeSet<Value>> {
     }
 }
 
-/// The elements of `set`, those of an infinite set of integers within the bound:
-/// each one listed is an element of `set`, and others may be missing.
+/// The elements of `set` that `listing` asks for.
 pub(crate) fn elements(set: &Value, listing: Listing) -> Result<BTreeSet<Value>> {
     match set {
         Value::Set(elements) => Ok(elements.as_ref().clone()),
-        Value::IntSet(_) | Value::InfiniteSet(_) => {
-            integers(set, listing).ok_or_else(|| not_enumerable(set))
-        }
+        Value::IntSet(_) | Value::InfiniteSet(_) => match (listing, IntegerSet::of(set)) {
+            (Listing::Witnesses, Some(integers)) => Ok(integers.members_within(WITNESS_BOUND)),
+            _ => Err(not_enumerable(set)),
+        },
         Value::LazySet(lazy) => one_level(|| lazy_elements(lazy, set, listing)),
         other => Err(EvalError::type_mismatch("Set", other.clone())),
     }
@@ -671,38 +696,9 @@ fn lazy_elements(lazy: &LazySet, set: &Value, listing: Listing) -> Result<BTreeS
     }
 }
 
-/// Elements of `set` found within the bound, none when it cannot be enumerated.
+/// Elements of `set`, none when no witnesses can be listed.
 fn witnesses(set: &Value) -> BTreeSet<Value> {
     elements(set, Listing::Witnesses).unwrap_or_default()
-}
-
-/// Whether [`elements`] can list the set within the bound.
-pub(crate) fn is_listed_within_bound(set: &Value) -> bool {
-    match set {
-        Value::IntSet(_) | Value::InfiniteSet(_) => {
-            integers(set, Listing::Witnesses).is_some() && !super::global_state::symbolic_integers()
-        }
-        Value::LazySet(lazy) => match lazy.as_ref() {
-            LazySet::Sequences(_) => false,
-            LazySet::Subsets(whole) => !is_infinite_set(whole) && is_listed_within_bound(whole),
-            LazySet::Functions(domain, codomain) => {
-                matches!(domain, Value::Set(_)) && is_listed_within_bound(codomain)
-            }
-            LazySet::Product(sets) => sets.iter().all(is_listed_within_bound),
-            LazySet::Records(fields) => fields.values().all(is_listed_within_bound),
-            LazySet::Filter(whole, _)
-            | LazySet::Image(whole, _)
-            | LazySet::Difference(whole, _)
-            | LazySet::UnionOf(whole) => is_listed_within_bound(whole),
-            LazySet::Union(left, right) => {
-                is_listed_within_bound(left) && is_listed_within_bound(right)
-            }
-            LazySet::Intersection(left, right) => {
-                is_listed_within_bound(left) || is_listed_within_bound(right)
-            }
-        },
-        _ => true,
-    }
 }
 
 /// `value \in set`, decided from the parts of `set`.

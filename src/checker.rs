@@ -88,9 +88,6 @@ pub struct CheckerConfig {
     pub postconditions: Vec<Postcondition>,
     pub allow_unassigned_stutter: bool,
     pub use_inference_engine: bool,
-    /// Treat `Nat` and `Int` as symbolic infinite sets (membership works,
-    /// enumeration errors) instead of the bounded finite approximation.
-    pub symbolic_integers: bool,
     /// Maximum enumerable sizes for the eager set-enumeration operators
     /// (`SUBSET`, `Permutations`, `SubBag`); raising them trades safety against
     /// state/space blowup.
@@ -160,7 +157,6 @@ impl Default for CheckerConfig {
             postconditions: Vec::new(),
             allow_unassigned_stutter: false,
             use_inference_engine: false,
-            symbolic_integers: false,
             max_powerset: 20,
             max_permutations: 10,
             max_subbag_copies: 20,
@@ -274,8 +270,23 @@ pub struct PropertyStats {
     pub satisfied: usize,
     pub violated: usize,
     pub errors: usize,
+    /// Why the definition has no boolean value in the first state counted in `errors`.
+    pub first_error: Option<String>,
     pub depth_satisfied: BTreeMap<usize, usize>,
     pub depth_total: BTreeMap<usize, usize>,
+}
+
+impl PropertyStats {
+    /// The states in which the definition has no boolean value, and why in the first one.
+    pub fn error_summary(&self) -> Option<String> {
+        self.first_error.as_ref().map(|first| {
+            let states = match self.errors {
+                1 => "1 state".to_owned(),
+                errors => format!("{errors} states"),
+            };
+            format!("no value in {states}: {first}")
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,8 +649,7 @@ fn constraints_of(config: &CheckerConfig) -> impl Iterator<Item = ConstantCondit
 
 /// The error TLC reports for a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant
 /// equal to FALSE, which leaves nothing to check. One that is no Boolean, has no
-/// [`value_in_run`], prints or takes a random element, or is FALSE only for `Nat` or `Int`
-/// enumerated up to a bound is kept for the search.
+/// [`value_in_run`], or prints or takes a random element is kept for the search.
 fn refuse_false_constraint(
     constraint: &ConstantCondition<'_>,
     spec: &Spec,
@@ -650,12 +660,9 @@ fn refuse_false_constraint(
         return Ok(());
     }
     let is_false = |constants: &Env| {
-        let enumerations = crate::eval::enumerations_ever();
         let (value, seen) =
             crate::eval::without_effects(|| value_in_run(constraint.expr, constants, defs));
-        value == Some(Value::Bool(false))
-            && !seen.effect_run
-            && crate::eval::enumerations_ever() == enumerations
+        value == Some(Value::Bool(false)) && !seen.effect_run
     };
     if !is_false(domains) {
         return Ok(());
@@ -1424,7 +1431,6 @@ pub fn liveness_property_error(
     if !needs_liveness_check(spec, config) {
         return None;
     }
-    crate::eval::set_symbolic_integers(config.symbolic_integers);
     let (domains, defs) = prepare_spec(
         spec,
         domains,
@@ -1441,7 +1447,6 @@ pub fn liveness_property_error(
 
 pub fn check(spec: &Spec, domains: &Env, config: &CheckerConfig) -> CheckResult {
     crate::eval::reset_tlc_state();
-    crate::eval::reset_bounded_integer_notes();
     crate::eval::reset_user_notes();
     crate::eval::with_state_vars(&spec.vars, || check_with_state_vars(spec, domains, config))
 }
@@ -1451,7 +1456,6 @@ fn check_with_state_vars(spec: &Spec, domains: &Env, config: &CheckerConfig) -> 
         config.use_inference_engine,
         config.allow_unassigned_stutter,
     );
-    crate::eval::set_symbolic_integers(config.symbolic_integers);
     crate::eval::set_enum_caps(crate::eval::EnumCaps {
         powerset: config.max_powerset,
         permutations: config.max_permutations,
@@ -2050,6 +2054,7 @@ fn check_prepared(
             satisfied: 0,
             violated: 0,
             errors: 0,
+            first_error: None,
             depth_satisfied: BTreeMap::new(),
             depth_total: BTreeMap::new(),
         })
@@ -2520,7 +2525,15 @@ fn check_prepared(
                         *entry.depth_satisfied.entry(depth).or_default() += 1;
                     }
                     Ok(Value::Bool(false)) => entry.violated += 1,
-                    _ => entry.errors += 1,
+                    failed => {
+                        entry.errors += 1;
+                        entry.first_error.get_or_insert_with(|| match failed {
+                            Ok(value) => {
+                                format!("the value is not a boolean: {}", format_value(&value))
+                            }
+                            Err(error) => error.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -5136,9 +5149,7 @@ fn quantifier_elements(
 ) -> Result<Vec<Value>, EvalError> {
     match crate::eval::eval_constant_domain(domain, vars, domains, defs)? {
         set @ (Value::Set(_) | Value::IntSet(_) | Value::InfiniteSet(_) | Value::LazySet(_)) => {
-            Ok(crate::eval::elements_within_bound(&set)?
-                .into_iter()
-                .collect())
+            Ok(crate::eval::every_element(&set)?.into_iter().collect())
         }
         other => Err(EvalError::domain_error(format!(
             "quantified fairness/liveness domain must evaluate to a set, got {other:?}"
@@ -5758,8 +5769,7 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
 
 /// Whether an `init` for which no state was found has none, so that every property
 /// holds. It may have some when the inference engine, which can miss states, looked
-/// for them, when `Nat` or `Int` was enumerated up to a bound, or when a variable was
-/// given a value as if it were a constant. An `init` that is a
+/// for them, or when a variable was given a value as if it were a constant. An `init` that is a
 /// constant is refused, as in TLC.
 fn has_no_behavior(
     init: &Expr,
@@ -5770,7 +5780,6 @@ fn has_no_behavior(
 ) -> bool {
     !config.use_inference_engine
         && (reads_variables(init, &spec.vars, defs) || crate::eval::uses_search_data(init, defs))
-        && crate::eval::bounded_integer_warnings().is_empty()
         && !spec.vars.iter().any(|var| domains.contains_key(var))
 }
 

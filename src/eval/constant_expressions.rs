@@ -12,9 +12,7 @@
 //! one, and every definition it uses must be the same. The value `@` stands for in an
 //! `EXCEPT` is read under a name as well. An evaluation that fails is not kept, so it
 //! fails again at each use, nor is one that compared sets held by their parts and could
-//! not decide ([`crate::lazy_value`]). Neither is a value found by enumerating `Nat` or
-//! `Int` within the bound, which may be only a part of the value: what uses it must see
-//! the enumeration each time.
+//! not decide ([`crate::lazy_value`]).
 //! An expression whose names change value between two evaluations is not looked
 //! up any more: it depends on a bound variable or parameter.
 //!
@@ -37,7 +35,6 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{definition, expr_references, visit_subexpressions};
-use super::bounded_integers::enumerations_ever;
 use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
@@ -334,18 +331,6 @@ impl Run {
     }
 }
 
-/// Keeps nothing for `expr` from now on.
-fn never_keep(expr: &Expr) {
-    RUN.with(|run| {
-        if let Some(run) = run.borrow_mut().as_mut()
-            && let Some(Entry::Constant(index)) = run.entries.insert(address(expr), Entry::Varies)
-        {
-            run.constants[index].known = None;
-            run.constants[index].users -= 1;
-        }
-    });
-}
-
 fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
     RUN.with(|run| match run.borrow_mut().as_mut() {
         Some(run) => run.lookup(expr, env, defs),
@@ -381,15 +366,9 @@ pub(super) fn constant_value(
         Lookup::Known(Known::Value(value)) => Ok(value),
         Lookup::Keep if !mismatch_is_false() => {
             let kept_before = kept_so_far();
-            let enumerations = enumerations_ever();
             let value = evaluate(env)?;
-            if is_undecided_noted() {
-                return Ok(value);
-            }
-            if enumerations_ever() == enumerations {
+            if !is_undecided_noted() {
                 keep(expr, Known::Value(value.clone()), kept_before);
-            } else {
-                never_keep(expr);
             }
             Ok(value)
         }
@@ -444,11 +423,8 @@ pub(super) fn in_constant_filter(
         return Ok(answer);
     }
     answers.keep_at_most(KEPT_POINTS);
-    let enumerations = enumerations_ever();
     let answer = holds(env)?;
-    if enumerations_ever() != enumerations {
-        never_keep(filter);
-    } else if !is_undecided_noted() {
+    if !is_undecided_noted() {
         answers.keep_at(element, &Value::Bool(answer));
     }
     Ok(answer)
@@ -477,12 +453,7 @@ pub(super) fn with_constant_function(
         }
         _ => return apply(Rc::default(), env),
     };
-    let enumerations = enumerations_ever();
-    let result = apply(function, env);
-    if enumerations_ever() != enumerations {
-        never_keep(expr);
-    }
-    result
+    apply(function, env)
 }
 
 impl Reads {
@@ -1240,43 +1211,10 @@ mod tests {
     }
 
     #[test]
-    fn a_value_found_by_enumerating_nat_is_not_kept() {
-        let defs = Definitions::from([(name("S"), definition(those_in(var("Nat"))))]);
-        for (expr, evaluations) in [
-            (those_in(up_to(9)), 2),
-            (those_in(var("Nat")), 4),
-            (above(var("S")), 4),
-            (above(var("Nat")), 2),
-        ] {
-            assert_eq!(
-                evaluations_with_nat(&expr, &defs, 4),
-                evaluations,
-                "{expr:?}"
-            );
+    fn a_filter_and_a_function_are_kept() {
+        let defs = Definitions::from([(name("F"), definition(least_above_five(up_to(9))))]);
+        for expr in [those_in(up_to(9)), above(var("Nat")), at_one("F")] {
+            assert_eq!(evaluations_with_nat(&expr, &defs, 4), 2, "{expr:?}");
         }
-    }
-
-    #[test]
-    fn a_function_whose_values_enumerate_nat_is_not_kept() {
-        let defs = Definitions::from([
-            (name("F"), definition(least_above_five(up_to(9)))),
-            (name("G"), definition(least_above_five(var("Nat")))),
-        ]);
-        assert_eq!(evaluations_with_nat(&at_one("F"), &defs, 4), 2);
-        assert_eq!(evaluations_with_nat(&at_one("G"), &defs, 4), 4);
-    }
-
-    #[test]
-    fn reusing_a_value_of_a_function_repeats_its_enumerations() {
-        let defs = Definitions::from([(name("G"), definition(least_above_five(var("Nat"))))]);
-        let mut env = Env::new();
-        crate::stdlib::load_module("Naturals", &mut env);
-        crate::eval::recursive::with_function(&name("G"), &defs, || {
-            for _ in 0..2 {
-                let before = enumerations_ever();
-                crate::eval::core::eval(&at_one("G"), &mut env, &defs).unwrap();
-                assert_ne!(enumerations_ever(), before);
-            }
-        });
     }
 }

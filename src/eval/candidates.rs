@@ -5,7 +5,9 @@ use super::core::eval;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::helpers::eval_set_within_bound;
+use super::global_state::note_enumeration_refused;
+use super::helpers::eval_elements;
+use super::infinite_sets::is_infinite;
 use crate::ast::{Env, Expr, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -658,7 +660,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
 
         Expr::In(elem, set) => {
             if let Some(idx) = target.primed_var(elem, defs) {
-                match eval_set_within_bound(set, env, defs) {
+                match eval_elements(set, env, defs) {
                     Ok(s) => {
                         for val in s {
                             target.insert(idx, val);
@@ -670,6 +672,10 @@ fn collect_candidates_impl<T: CandidateTarget>(
                         target.note_not_enumerable(idx, source);
                     }
                 }
+            } else if extract_indexed_prime(elem, defs, target).is_some()
+                && eval(set, env, defs).is_ok_and(|set| is_infinite(&set))
+            {
+                note_enumeration_refused();
             }
         }
 
@@ -689,7 +695,7 @@ fn collect_candidates_impl<T: CandidateTarget>(
 
         Expr::Exists(bound, domain, body) | Expr::Forall(bound, domain, body) => {
             if contains_prime_ref(body, defs)
-                && let Ok(dom) = eval_set_within_bound(domain, env, defs)
+                && let Ok(dom) = eval_elements(domain, env, defs)
             {
                 let body_reached = reached && matches!(expr, Expr::Exists(..));
                 let prev = env.get(bound).cloned();
