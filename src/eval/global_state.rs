@@ -88,6 +88,7 @@ thread_local! {
 }
 
 thread_local! {
+    static VARYING_INSTANCES: RefCell<BTreeSet<Arc<str>>> = const { RefCell::new(BTreeSet::new()) };
     static EFFECTS_SILENCED: Cell<bool> = const { Cell::new(false) };
     static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
     static REGISTERS_SET: Cell<u64> = const { Cell::new(0) };
@@ -793,6 +794,7 @@ pub fn clear_resolved_instances() {
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
     RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
+    VARYING_INSTANCES.with(|varying| varying.borrow_mut().clear());
 }
 
 pub fn set_parameterized_instances(instances: ParameterizedInstances) {
@@ -808,6 +810,15 @@ pub(crate) fn loaded_instances() -> (ResolvedInstances, ParameterizedInstances) 
         RESOLVED_INSTANCES.with(|instances| instances.borrow().clone()),
         PARAMETERIZED_INSTANCES.with(|instances| instances.borrow().clone()),
     )
+}
+
+/// Sets the instances that define something whose value can change during a search.
+pub fn set_varying_instances(aliases: BTreeSet<Arc<str>>) {
+    VARYING_INSTANCES.with(|varying| *varying.borrow_mut() = aliases);
+}
+
+pub(crate) fn is_varying_instance(alias: &str) -> bool {
+    VARYING_INSTANCES.with(|varying| varying.borrow().contains(alias))
 }
 
 pub fn set_resolved_instance_vars(vars: BTreeMap<Arc<str>, Vec<Arc<str>>>) {

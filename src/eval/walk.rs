@@ -146,7 +146,11 @@ impl<'a> SideEffects<'a> {
         }
     }
 
-    fn of(action: &'a Expr, defs: &'a Definitions) -> Self {
+    /// Whether `action` can run one, which none does in a specification known to have none.
+    fn of_run(action: &'a Expr, defs: &'a Definitions) -> Self {
+        if !constants_are_named() {
+            return Self::known(false);
+        }
         Self {
             action: Some((action, defs)),
             known: Rc::new(Cell::new(None)),
@@ -325,10 +329,7 @@ pub(crate) fn walk_init(
         phase: Phase::Init,
         require_total: true,
         partial_successors: false,
-        side_effects: match constants_are_named() {
-            true => SideEffects::of(init, defs),
-            false => SideEffects::known(false),
-        },
+        side_effects: SideEffects::of_run(init, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -378,7 +379,7 @@ pub(crate) fn walk_action_enabled(
         phase: Phase::Next,
         require_total: false,
         partial_successors: false,
-        side_effects: SideEffects::of(action, defs),
+        side_effects: SideEffects::of_run(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -415,7 +416,7 @@ pub(crate) fn walk_action_successors(
         phase: Phase::Next,
         require_total: true,
         partial_successors: true,
-        side_effects: SideEffects::of(action, defs),
+        side_effects: SideEffects::of_run(action, defs),
     };
     let mut results = Vec::new();
     let mut run = Run {
@@ -824,68 +825,43 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 }
 
 /// The value of `node` if it is the use of a definition that TLC has one for instead of
-/// walking it. The parser leaves such a use as a name when it can tell that the definition is
-/// a constant. A use that it inlined all the same ([`is_inlined`]) is told by the definition's
-/// body, to which it is equal.
+/// walking it. In a specification with a side effect the parser leaves the use of each
+/// definition that can be a constant as a name, so a formula that is equal to the body of one
+/// is not taken for it.
 fn value_of_definition_used(
     node: &Expr,
     env: &mut Env,
     ctx: &WalkCtx<'_>,
     run: &Run<'_>,
 ) -> Result<Option<bool>> {
-    match node {
-        Expr::Var(name) if !run.local_operators.contains(name) => match ctx.defs.get(name) {
-            Some((params, body))
-                if params.is_empty() && !matches!(body.as_ref(), Expr::ReplacedConstant(..)) =>
-            {
-                value_of_constant(body, env, ctx, run)
-            }
-            _ => Ok(None),
-        },
-        Expr::Var(_) => Ok(None),
-        _ => {
-            let defined = ctx.defs.values().find(|(params, body)| {
-                params.is_empty() && body.as_ref() == node && is_inlined(body, ctx.defs)
-            });
-            match defined {
-                Some((_, body)) => value_of_constant(body, env, ctx, run),
-                None => Ok(None),
-            }
-        }
-    }
-}
-
-/// Whether the parser puts `body` in place of the name it defines although it may be a
-/// constant: it does so everywhere if it knows of no side effect, and where it cannot tell,
-/// which is when `body` uses an operator of an instance or operators that call each other,
-/// of which the first calls one that is not defined yet.
-fn is_inlined(body: &Expr, defs: &Definitions) -> bool {
-    let calls_back = |name: &Arc<str>| {
-        defs.get(name).is_some_and(|(_, called)| {
-            refers_through_definitions(called, &Definitions::new(), &|part| {
-                called_name(part).is_some_and(|other| {
-                    other != name
-                        && defs.get(other).is_some_and(|(_, body)| {
-                            refers_through_definitions(body, defs, &|part| {
-                                called_name(part) == Some(name)
-                            })
-                        })
-                })
-            })
-        })
+    let Expr::Var(name) = node else {
+        return Ok(None);
     };
-    !constants_are_named()
-        || refers_through_definitions(body, defs, &|part| {
-            matches!(part, Expr::QualifiedCall(..)) || called_name(part).is_some_and(calls_back)
-        })
+    match ctx.defs.get(name) {
+        Some((params, body))
+            if params.is_empty()
+                && !run.local_operators.contains(name)
+                && !matches!(body.as_ref(), Expr::ReplacedConstant(..)) =>
+        {
+            value_of_constant(body, env, ctx, run)
+        }
+        _ => Ok(None),
+    }
 }
 
-/// The operator that `expr` applies to arguments.
-fn called_name(expr: &Expr) -> Option<&Arc<str>> {
-    match expr {
-        Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => Some(name),
-        _ => None,
-    }
+/// Whether `body` uses an instance that a `LET` declares, of a module that defines something
+/// whose value can change. TLC takes no definition that does for a constant.
+fn uses_let_instance_that_varies(body: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(body, defs, &|part| match part {
+        Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
+            Expr::Var(alias) | Expr::FnCall(alias, _) => {
+                crate::ast::is_let_instance_alias(alias)
+                    && super::global_state::is_varying_instance(alias)
+            }
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 /// The value of a definition without arguments, whose body is `body`, if TLC has one: no state
@@ -900,7 +876,8 @@ fn value_of_constant(
 ) -> Result<Option<bool>> {
     let evaluate = |env: &mut Env| {
         let is_constant = branches_as_action(body, ctx.defs, &mut Vec::new())
-            && !varies_in_run(body, ctx.vars, ctx.defs);
+            && !varies_in_run(body, ctx.vars, ctx.defs)
+            && !uses_let_instance_that_varies(body, ctx.defs);
         if !is_constant {
             return ConstantValue::Varies;
         }
@@ -935,10 +912,17 @@ fn value_of_constant(
 /// exponential walk.
 pub(crate) fn performs_side_effect(node: &Expr, defs: &Definitions) -> bool {
     refers_through_definitions(node, defs, &|expr| match expr {
-        Expr::TLCSet(_, _) | Expr::Print(_, _) | Expr::PrintT(_) | Expr::Assert(_, _) => true,
         Expr::QualifiedCall(instance, _, _) => instance_performs_side_effect(instance),
-        _ => false,
+        _ => runs_effect(expr),
     })
+}
+
+/// Whether `expr` itself is a side effect.
+pub(crate) fn runs_effect(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::TLCSet(_, _) | Expr::Print(_, _) | Expr::PrintT(_) | Expr::Assert(_, _)
+    )
 }
 
 /// Whether a definition of the instance `instance` can run a side effect; an
@@ -950,14 +934,7 @@ fn instance_performs_side_effect(instance: &Expr) -> bool {
     super::global_state::resolved_instance_definitions(alias).is_none_or(|instance_defs| {
         instance_defs.values().any(|(_, body)| {
             refers_through_definitions(body, &instance_defs, &|expr| {
-                matches!(
-                    expr,
-                    Expr::TLCSet(_, _)
-                        | Expr::Print(_, _)
-                        | Expr::PrintT(_)
-                        | Expr::Assert(_, _)
-                        | Expr::QualifiedCall(..)
-                )
+                runs_effect(expr) || matches!(expr, Expr::QualifiedCall(..))
             })
         })
     })
@@ -1051,10 +1028,10 @@ fn walk_named(
     if run.action.is_some() {
         return walk(body, cont, env, ctx, run);
     }
-    run.action = Some(match label.contains('$') {
-        true => crate::ast::written_name(&label).into(),
-        false => label,
-    });
+    let written = crate::ast::written_name(&label);
+    let differs = *written != *label;
+    let written: Option<Arc<str>> = differs.then(|| written.into());
+    run.action = Some(written.unwrap_or(label));
     let result = walk(body, cont, env, ctx, run);
     run.action = None;
     result
@@ -1481,7 +1458,10 @@ fn walk_qualified_call(
     let body = Arc::new(bound_body);
     run.instances += 1;
     let walked = in_call(None, &arguments, env, run, |env, run| {
-        let value = match args.is_empty() && sub_ctx.side_effects.get() {
+        let value = match args.is_empty()
+            && sub_ctx.side_effects.get()
+            && !crate::ast::is_let_instance_alias(alias)
+        {
             true => value_of_constant(&body, env, &sub_ctx, run)?,
             false => None,
         };

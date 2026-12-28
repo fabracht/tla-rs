@@ -10,12 +10,21 @@ use super::lexing::Parser;
 use crate::ast::{Expr, TlcExtOperator};
 use crate::eval::{binder_names, for_each_part, visit_subexpressions};
 
+/// What the parser knows of the value of an expression, the least certain last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    Constant,
+    /// It calls an operator of an instance or one that is not defined yet.
+    Unknown,
+    Varies,
+}
+
 impl Parser {
     /// In a specification with a side effect, records what is known of the definition `name`,
-    /// whose `body` was just parsed: whether it is a constant, and if so whether its uses are
-    /// left as names. A definition that uses
-    /// a name of another module is known to be one when the module is parsed again with that
-    /// name among its `imported_constants`.
+    /// whose `body` was just parsed: whether it is or can be a constant, and whether its uses are left as
+    /// names. They are where it can be a constant, for the walker to find out. A definition that
+    /// uses a name of another module is known to be one when the module is parsed again with
+    /// that name among its `imported_constants`.
     pub(super) fn classify_definition(
         &mut self,
         name: &Arc<str>,
@@ -30,11 +39,14 @@ impl Parser {
             .cloned()
             .chain(binder_names(body))
             .collect();
-        if !self.is_constant(body, &bound) {
-            return;
-        }
-        self.constant_definitions.insert(name.clone());
+        let level = self.level(body, &bound);
+        match level {
+            Level::Constant => self.constant_definitions.insert(name.clone()),
+            Level::Unknown => self.undecided_definitions.insert(name.clone()),
+            Level::Varies => false,
+        };
         if params.is_none()
+            && level != Level::Varies
             && (can_branch(body, &|name| self.is_declared_constant(name))
                 || chooses_at_random(body))
         {
@@ -42,18 +54,32 @@ impl Parser {
         }
     }
 
-    fn is_constant(&self, expr: &Expr, bound: &[Arc<str>]) -> bool {
-        let is_known = |name: &Arc<str>| {
-            name.starts_with('$')
-                || name.ends_with('$')
+    fn level(&self, expr: &Expr, bound: &[Arc<str>]) -> Level {
+        let of_name = |name: &Arc<str>| {
+            let is_constant = name.starts_with('$')
+                || (name.ends_with('$') && crate::ast::infix_symbol(name).is_none())
                 || bound.contains(name)
                 || self.is_declared_constant(name)
                 || self.constant_definitions.contains(name)
                 || super::builtin_arity(name).is_some()
-                || matches!(name.as_ref(), "BOOLEAN" | "STRING")
+                || matches!(name.as_ref(), "BOOLEAN" | "STRING");
+            match is_constant {
+                true => Level::Constant,
+                false
+                    if self.recursive_names.contains(name)
+                        || self.undecided_definitions.contains(name)
+                        || self.imported_candidates.contains(name) =>
+                {
+                    Level::Unknown
+                }
+                false => Level::Varies,
+            }
         };
-        let is_constant_itself = match expr {
-            Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => is_known(name),
+        let mut level = match expr {
+            Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => of_name(name),
+            Expr::QualifiedCall(instance, _, args) => {
+                return self.level_of_call(instance, args, bound);
+            }
             Expr::Prime(_)
             | Expr::Unchanged(_)
             | Expr::EnabledOp(_)
@@ -66,19 +92,28 @@ impl Parser {
             | Expr::LeadsTo(..)
             | Expr::WeakFairness(..)
             | Expr::StrongFairness(..)
-            | Expr::QualifiedCall(..)
             | Expr::Unparsed(_)
             | Expr::TLCGet(_)
             | Expr::TLCExt(TlcExtOperator::Trace | TlcExtOperator::GetOrDefault, _)
             | Expr::JavaTime
-            | Expr::SystemTime => false,
-            _ => true,
+            | Expr::SystemTime => Level::Varies,
+            _ => Level::Constant,
         };
-        let mut is_constant = is_constant_itself;
-        for_each_part(expr, &mut |part| {
-            is_constant = is_constant && self.is_constant(part, bound);
-        });
-        is_constant
+        for_each_part(expr, &mut |part| level = level.max(self.level(part, bound)));
+        level
+    }
+
+    /// The level of a call of an operator of `instance` with `args`.
+    fn level_of_call(&self, instance: &Expr, args: &[Expr], bound: &[Arc<str>]) -> Level {
+        let instance_args = match instance {
+            Expr::Var(_) => &[][..],
+            Expr::FnCall(_, args) => &args[..],
+            _ => return Level::Varies,
+        };
+        let of_args = instance_args.iter().chain(args);
+        of_args.fold(Level::Unknown, |level, arg| {
+            level.max(self.level(arg, bound))
+        })
     }
 
     fn is_declared_constant(&self, name: &Arc<str>) -> bool {
@@ -97,7 +132,11 @@ pub(crate) fn chooses_at_random(expr: &Expr) -> bool {
 pub(crate) fn can_branch(expr: &Expr, is_constant: &dyn Fn(&Arc<str>) -> bool) -> bool {
     let branches = |part: &Expr| can_branch(part, is_constant);
     match expr {
-        Expr::Or(..) | Expr::Exists(..) | Expr::FnCall(..) | Expr::CustomOp(..) => true,
+        Expr::Or(..)
+        | Expr::Exists(..)
+        | Expr::FnCall(..)
+        | Expr::CustomOp(..)
+        | Expr::QualifiedCall(..) => true,
         Expr::Var(name) => is_constant(name),
         Expr::And(left, right) | Expr::Let(_, left, right) => branches(left) || branches(right),
         Expr::If(_, chosen, other) => branches(chosen) || branches(other),

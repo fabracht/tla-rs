@@ -71,8 +71,12 @@ pub struct Parser {
     pub(super) has_side_effect: bool,
     /// The definitions of the module that are known to be constants.
     pub(super) constant_definitions: BTreeSet<Arc<str>>,
+    /// The ones that can be constants, by an instance or a definition not known yet.
+    pub(super) undecided_definitions: BTreeSet<Arc<str>>,
     /// The names of other modules that are known to be constants.
     pub(super) imported_constants: BTreeSet<Arc<str>>,
+    /// The names of other modules that can be constants.
+    pub(super) imported_candidates: BTreeSet<Arc<str>>,
     /// The ones of `constant_definitions` whose uses are left as names, not inlined.
     pub(super) named_definitions: BTreeSet<Arc<str>>,
     pub(super) variables: Vec<Arc<str>>,
@@ -132,15 +136,12 @@ pub struct Parser {
     pub(super) written_names: crate::ast::WrittenNames,
     /// How many instances were declared before the one written at each site.
     pub(super) declared_before: BTreeMap<(usize, usize), usize>,
-    /// Canonical names of infix operators the module defines itself (e.g. `oplus`
-    /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
-    /// definition instead of the built-in, shadowing it within the module.
+    /// The infix operators, by their [`crate::ast::infix_key`], that the module defines,
+    /// declares or imports. A use of such a symbol resolves to that operator instead of
+    /// the built-in one, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
-    pub(super) local_infix_ops: BTreeSet<Arc<str>>,
     pub(super) local_definitions: BTreeSet<Arc<str>>,
-    pub(super) defined_infix_ops: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
-    pub(super) infix_constants: BTreeSet<Arc<str>>,
     /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
     /// arguments each takes.
     pub(super) constant_operators: BTreeMap<Arc<str>, usize>,
@@ -275,7 +276,9 @@ impl Parser {
             recursive_names: BTreeSet::new(),
             function_names: BTreeSet::new(),
             constant_definitions: BTreeSet::new(),
+            undecided_definitions: BTreeSet::new(),
             imported_constants: BTreeSet::new(),
+            imported_candidates: BTreeSet::new(),
             named_definitions: BTreeSet::new(),
             variables: Vec::new(),
             constants: Vec::new(),
@@ -305,11 +308,8 @@ impl Parser {
             written_names: Default::default(),
             declared_before: BTreeMap::new(),
             user_infix_ops: BTreeSet::new(),
-            local_infix_ops: BTreeSet::new(),
             local_definitions: BTreeSet::new(),
-            defined_infix_ops: BTreeSet::new(),
             infix_params: BTreeSet::new(),
-            infix_constants: BTreeSet::new(),
             constant_operators: BTreeMap::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
