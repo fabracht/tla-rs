@@ -1336,9 +1336,14 @@ impl Parser {
         for (var, binding) in bindings.into_iter().rev() {
             let value = !matches!(binding, Expr::FnDef(..))
                 && crate::eval::parameterized_let_op(&binding).is_none();
-            body = if value
-                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
-            {
+            let is_primed =
+                value && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs);
+            body = if is_primed && crate::substitution::uses_let_instance(&body) {
+                let subs = [(var, binding)];
+                let replaced = crate::substitution::substitute_expr(&body, &subs);
+                let [(var, binding)] = subs;
+                Expr::Let(var, Box::new(binding), Box::new(replaced))
+            } else if is_primed {
                 crate::substitution::substitute_expr(&body, &[(var, binding)])
             } else {
                 Expr::Let(var, Box::new(binding), Box::new(body))
@@ -1362,6 +1367,7 @@ impl Parser {
     /// is defined there with the arguments it is declared with.
     fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
         let start = self.pos;
+        let instances_before = self.instances.len();
         let mut bindings = Vec::new();
         let mut defined: Vec<Arc<str>> = Vec::new();
         let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
@@ -1537,9 +1543,35 @@ impl Parser {
             self.bind_around(before..self.instances.len(), &[name]);
         }
         let recursive: Vec<Arc<str>> = declared.into_iter().map(|(name, ..)| name).collect();
-        Ok(crate::substitution::naming_forward_uses(
-            bindings, body, &recursive, start,
-        ))
+        let uses = |expr: &Expr, name: &Arc<str>| self.uses_in_let(expr, name);
+        let (bindings, body, renames) =
+            crate::substitution::naming_forward_uses(bindings, body, &recursive, start, &uses);
+        let renamed: Vec<Arc<str>> = bindings.iter().map(|(name, _)| name.clone()).collect();
+        for instance in &mut self.instances[instances_before..] {
+            for (_, with) in &mut instance.substitutions {
+                *with = crate::substitution::substitute_expr(with, &renames);
+            }
+        }
+        if !renames.is_empty() {
+            self.bind_around(instances_before..self.instances.len(), &renamed);
+        }
+        Ok((bindings, body))
+    }
+
+    /// Whether `expr` uses the `LET` operator `name`, also in what it primes or through the
+    /// `WITH` of an instance.
+    fn uses_in_let(&self, expr: &Expr, name: &Arc<str>) -> bool {
+        crate::substitution::uses_operator(expr, name)
+            || self.let_instances.iter().any(|(_, alias)| {
+                crate::substitution::uses_operator(expr, alias)
+                    && self.instances.iter().any(|instance| {
+                        instance.alias.as_ref() == Some(alias)
+                            && instance
+                                .substitutions
+                                .iter()
+                                .any(|(_, with)| self.uses_in_let(with, name))
+                    })
+            })
     }
 
     /// The argument count of the `LET` definition whose name was just read: the

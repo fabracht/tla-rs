@@ -30,6 +30,7 @@ pub mod modules;
 pub mod parser;
 mod primed_bindings;
 pub mod refinement;
+pub mod register_history;
 pub mod scc;
 pub mod scenario;
 mod scopes;

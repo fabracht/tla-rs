@@ -578,6 +578,7 @@ mod tests {
                     constants: &self.constants,
                     defs: &self.defs,
                     next: None,
+                    registers: None,
                 },
             )
             .unwrap();
@@ -748,6 +749,7 @@ mod tests {
                     constants: &fixture.constants,
                     defs: &fixture.defs,
                     next: None,
+                    registers: None,
                 },
             )
             .unwrap();

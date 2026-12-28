@@ -253,6 +253,15 @@ pub(crate) fn note_register_set() {
     REGISTERS_SET.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
+/// The registers that `TLCSet` has set.
+pub(crate) fn registers() -> BTreeMap<Value, Value> {
+    TLC_STATE.with(|state| state.borrow().clone())
+}
+
+pub(crate) fn set_registers(registers: BTreeMap<Value, Value>) {
+    TLC_STATE.set(registers);
+}
+
 /// The registers of `TLCSet` and the state of `RandomElement`.
 pub(crate) struct EffectState {
     registers: BTreeMap<Value, Value>,
@@ -262,13 +271,13 @@ pub(crate) struct EffectState {
 impl EffectState {
     pub(crate) fn now() -> Self {
         Self {
-            registers: TLC_STATE.with(|state| state.borrow().clone()),
+            registers: registers(),
             rng: RNG.with(|rng| rng.borrow().clone()),
         }
     }
 
     pub(crate) fn restore(&self) {
-        TLC_STATE.with(|state| state.borrow_mut().clone_from(&self.registers));
+        set_registers(self.registers.clone());
         RNG.with(|rng| rng.borrow_mut().clone_from(&self.rng));
     }
 }

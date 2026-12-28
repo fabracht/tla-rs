@@ -520,8 +520,8 @@ struct Walk {
 /// calls it has walked in full without a match. A call is keyed by its name, the
 /// operators passed to it, and the definitions it is resolved in, since a `LET`
 /// scope adds its own operators: two `LET` operators named alike are different
-/// keys. A call walked in full without a match is not walked again while the
-/// definitions it was resolved in are in scope.
+/// keys. A call or a definition walked in full without a match is not walked again
+/// while the definitions it was resolved in are in scope.
 #[derive(Default)]
 struct Visits {
     path: BTreeSet<Arc<str>>,
@@ -1613,7 +1613,9 @@ impl<'a> PrimeSearch<'a> {
         let primes = |e: &Expr| match e {
             Expr::Prime(name) => is_param(name),
             Expr::Unchanged(names) => names.iter().any(is_param),
-            Expr::Let(name, binding, _) if name.as_ref() == "$primed" => mentions(binding),
+            Expr::Let(name, binding, _) if name.as_ref() == "$primed" => params
+                .iter()
+                .any(|param| is_read_in_next_state(binding, param, self.through_instances)),
             Expr::DiamondAction(_, subscript) | Expr::BoxAction(_, subscript) => {
                 mentions(subscript)
             }
@@ -1658,6 +1660,54 @@ impl<'a> PrimeSearch<'a> {
         };
         visit_subexpressions(body, &primes)
     }
+}
+
+/// Whether `operand`, which is evaluated in the next state, reads the `name` around it, also
+/// through an instance a `LET` declares when those of the run are known: not where a `LET`
+/// that `operand` starts with defines the name again.
+fn is_read_in_next_state(operand: &Expr, name: &Arc<str>, through_instances: bool) -> bool {
+    let is_name = |part: &Expr| matches!(part, Expr::Var(n) | Expr::Prime(n) | Expr::FnCall(n, _) if n == name);
+    let reads = |expr: &Expr| {
+        visit_subexpressions(expr, &is_name)
+            || through_instances
+                && crate::substitution::has_let_instance()
+                && let_instance_reads(expr, name)
+    };
+    let mut inside = operand;
+    while let Expr::Let(defined, binding, body) = inside {
+        if defined.as_ref() != "_params" && reads(binding) {
+            return true;
+        }
+        if defined == name {
+            return false;
+        }
+        inside = body;
+    }
+    reads(inside)
+}
+
+/// `binding`, a value a `LET` around `body` binds to `name`, as an operator when an instance a
+/// `LET` declares primes the name in one of its definitions: its value there is that of the
+/// next state.
+pub(crate) fn operator_primed_by_instance(
+    name: &Arc<str>,
+    binding: &Expr,
+    body: &Expr,
+    defs: &Definitions,
+) -> Option<Expr> {
+    if !crate::substitution::has_let_instance()
+        || matches!(binding, Expr::FnDef(..) | Expr::Lambda(..))
+    {
+        return None;
+    }
+    let search = PrimeSearch::new(defs, true);
+    let is_primed = visit_subexpressions(body, &|part| match part {
+        Expr::QualifiedCall(instance, op, _) => {
+            search.let_instance_primes(instance, op, std::slice::from_ref(name), place(body))
+        }
+        _ => false,
+    });
+    is_primed.then(|| crate::substitution::evaluated_where_used(binding.clone()))
 }
 
 /// The operator `op` of the instance `I` or `P(args)`, under the key the
@@ -2825,11 +2875,14 @@ fn refers_through_defs(
         Expr::Var(name) if scope.skips_deferred && is_deferred_definition(name) => false,
         Expr::Var(name) => match definition(defs, name).as_deref() {
             Some((params, body)) if params.is_empty() => {
-                if !visited.insert(name.clone()) {
+                if visited.explored(defs, name) || !visited.insert(name.clone()) {
                     return false;
                 }
                 let result = refers_through_defs(body, defs, visited, leaf, scope);
                 visited.remove(name);
+                if !result {
+                    visited.mark_explored(defs, name.clone());
+                }
                 result
             }
             _ => false,

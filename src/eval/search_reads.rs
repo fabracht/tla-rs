@@ -2,7 +2,7 @@
 //! constants the cfg replaces by a definition that does, which are evaluated at each use.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::Definitions;
@@ -183,6 +183,57 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
                 Expr::RandomElement(_) | Expr::JavaTime | Expr::SystemTime
             )
     })
+}
+
+/// The registers of `TLCSet` that some expressions read.
+pub(crate) enum ReadRegisters {
+    /// Any of them: an expression computes which one it reads.
+    Any,
+    Named(BTreeSet<Value>),
+}
+
+impl ReadRegisters {
+    /// Those that `exprs` read.
+    pub(crate) fn of<'a>(exprs: impl IntoIterator<Item = &'a Expr>, defs: &Definitions) -> Self {
+        let named = RefCell::new(BTreeSet::new());
+        let is_computed = |part: &Expr| {
+            let key = match part {
+                Expr::TLCGet(key) => key.as_ref(),
+                Expr::TLCExt(TlcExtOperator::GetOrDefault, args) => match args.first() {
+                    Some(key) => key,
+                    None => return false,
+                },
+                _ => return false,
+            };
+            match key {
+                Expr::Lit(Value::Str(name)) if !name.starts_with("s:") => false,
+                Expr::Lit(name) => {
+                    named.borrow_mut().insert(name.clone());
+                    false
+                }
+                _ => true,
+            }
+        };
+        match exprs
+            .into_iter()
+            .any(|expr| reaches(expr, defs, &[], &is_computed))
+        {
+            true => Self::Any,
+            false => Self::Named(named.into_inner()),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Named(names) if names.is_empty())
+    }
+
+    /// The registers of `all` that are read.
+    pub(crate) fn among(&self, mut all: BTreeMap<Value, Value>) -> BTreeMap<Value, Value> {
+        if let Self::Named(names) = self {
+            all.retain(|name, _| names.contains(name));
+        }
+        all
+    }
 }
 
 /// Whether `expr` makes a random choice, through what it uses as well, and its value depends on

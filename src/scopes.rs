@@ -23,8 +23,8 @@ use crate::eval::{
     visit_subexpressions,
 };
 use crate::substitution::{
-    SharedDefinitions, declared_instance, is_exchangeable, is_owned, name_without_level,
-    names_given_to_instance, owned_name, owning, separated,
+    SharedDefinitions, declared_instance, defined_in_next_state, is_exchangeable, is_owned,
+    name_without_level, names_given_to_instance, owned_name, owning, separated,
 };
 
 /// Stands for a text, in 128 bits.
@@ -676,6 +676,7 @@ pub(crate) fn own_instance_scopes(
         read: RefCell::default(),
     });
     let (params, body) = owning(params, body, &[], &scopes);
+    let body = defined_in_next_state(&body);
     let mut instances = declared.to_vec();
     for instance in instances.iter_mut().rev() {
         let renames = instance

@@ -92,11 +92,11 @@ pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
     contains_prime_ref, defines_temporal, depends_on_path, evaluation_is_observable, expr_contains,
     expr_references, for_each_part, format_expr_brief, hides_temporal_operator,
-    highest_level_inside, instance_reads, is_above_constant_level, is_seen_to_read_variables,
-    let_definition, let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
-    names_of, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
-    references_state, references_state_through, refers_through_definitions, visit_names,
-    visit_subexpressions,
+    highest_level_inside, holds_prime, instance_reads, is_above_constant_level,
+    is_seen_to_read_variables, let_definition, let_instance_reads, mentions, mentions_enabled,
+    names_in, names_let_instance, names_of, parameterized_let_op, primes_parameter,
+    reaches_temporal, reads_variables, references_state, references_state_through,
+    refers_through_definitions, visit_names, visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::{
     collection_address, is_known_same, keep_constant_expressions, know_expressions, members_with,
@@ -109,7 +109,7 @@ pub(crate) use self::global_state::definitions_of_instances;
 pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
     EffectState, at_level, evaluate_trace_at, loaded_instances, loads_tlcext, noting_search_reads,
-    track_trace, with_state_vars, without_effects,
+    registers, set_registers, track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{
     set_checks_deadlock, set_constants_are_named, spec_mentions_enabled, with_enabled_in_run,
@@ -118,8 +118,8 @@ pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
-    calls_instance, is_changing, is_random_constant, reads_search_data, uses_run_dependent_builtin,
-    uses_search_data, varies_in_search, varies_within_step,
+    ReadRegisters, calls_instance, is_changing, is_random_constant, reads_search_data,
+    uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_within_step,
 };
 pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};

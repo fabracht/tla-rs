@@ -785,6 +785,12 @@ fn walk_inner(
                 if !super::ast_utils::let_reaches_primed(name, binding, body, ctx.defs) {
                     return walk_with_value(name, value, body, cont, env, ctx, run);
                 }
+                if let Some(operator) =
+                    super::ast_utils::operator_primed_by_instance(name, binding, body, ctx.defs)
+                {
+                    let bound = Expr::Let(name.clone(), Box::new(operator), body.clone());
+                    return walk(&bound, cont, env, ctx, run);
+                }
                 let subs = [(name.clone(), (**binding).clone())];
                 let (body, read) = crate::substitution::called(body, &subs, &|_| false);
                 return match read.first() {
@@ -1954,7 +1960,8 @@ impl DefinedVariable<'_> {
     /// operator with parameters or a function): a state variable, a `LET` name
     /// whose value does, a definition without parameters of `scope` or an
     /// instance operator without parameters (`I!Op`, `I!J!Op`, its body read in
-    /// the instance) whose body does, or a `LET` whose body does. A
+    /// the instance, which reads `lets` when a `LET` declares it) whose body
+    /// does, or a `LET` whose body does. A
     /// parameterized instance `P(a)!Op` stands for no variable, as in TLC.
     fn follow(
         &self,
@@ -2011,8 +2018,12 @@ impl DefinedVariable<'_> {
             return None;
         }
         let (body_scope, body) = self.definition(&definition_scope, &name)?;
+        let around = match &definition_scope {
+            Scope::Instance(alias) if crate::ast::is_let_instance_alias(alias) => lets,
+            _ => &[],
+        };
         followed.push((definition_scope, name));
-        self.follow(&body, tense, &body_scope, &[], followed)
+        self.follow(&body, tense, &body_scope, around, followed)
     }
 
     /// The body of the definition `name` without parameters in `scope`, with the
