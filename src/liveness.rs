@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::ast::{Env, Expr, FairnessConstraint, State, Value};
 use crate::eval::{Definitions, EvalError, eval};
 use crate::graph::{LivenessGraph, StateGraph};
+use crate::register_history::{RegisterCursor, StateRegisters};
 
 pub type Result<T> = std::result::Result<T, EvalError>;
 
@@ -44,7 +45,7 @@ pub struct FairnessContext<'a> {
     pub constants: &'a Env,
     pub defs: &'a Definitions,
     pub next: Option<&'a Expr>,
-    pub registers: &'a [Arc<BTreeMap<Value, Value>>],
+    pub registers: Option<StateRegisters<'a>>,
 }
 
 /// Past this many definition unfoldings, [`is_sub_action`] gives up.
@@ -131,7 +132,8 @@ fn disjunct_matches(
 /// both, when `A` itself has a successor that changes `v`: an action `Next` never
 /// takes is enabled wherever it could be taken, as `ENABLED` says. That last check
 /// is skipped for an `A` provably a sub-action of `Next` (`is_sub_action`), whose
-/// every step is an explored edge or a successor outside the `CONSTRAINT`. `taken` is
+/// every step is an explored edge or a successor outside the `CONSTRAINT`, unless `A`
+/// depends on when it is evaluated, as one that reads a register does. `taken` is
 /// exact for every edge inside a full-graph SCC, the only edges a fair cycle can
 /// use; edges that leave the SCC are evaluated only until one proves enabledness.
 pub struct FairnessTable {
@@ -165,11 +167,12 @@ impl FairnessTable {
         let mut constraints = Vec::with_capacity(fairness.len());
         let component_of = component_membership(graph);
         let levels = graph.levels();
-        let evaluate_at = |state_idx: usize| {
+        let mut cursor = registers.map(RegisterCursor::new);
+        let mut evaluate_at = |state_idx: usize| {
             crate::eval::evaluate_trace_at(state_idx);
             crate::eval::set_checker_level(levels[state_idx]);
-            if let Some(left) = registers.get(state_idx) {
-                crate::eval::set_registers(left);
+            if let Some(cursor) = &mut cursor {
+                cursor.set_for(state_idx);
             }
         };
         let after_search = crate::eval::registers();
@@ -262,7 +265,7 @@ impl FairnessTable {
                 taken,
             });
         }
-        crate::eval::set_registers(&after_search);
+        crate::eval::set_registers(after_search);
         Ok(Self { constraints })
     }
 
@@ -920,7 +923,7 @@ mod tests {
                 constants: &constants,
                 defs: &defs,
                 next: None,
-                registers: &[],
+                registers: None,
             },
         )
         .unwrap();
@@ -1083,7 +1086,7 @@ mod tests {
                 constants: &constants,
                 defs: &defs,
                 next: None,
-                registers: &[],
+                registers: None,
             },
         )
         .unwrap();

@@ -185,6 +185,18 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
     })
 }
 
+/// Whether `expr` reads a register of `TLCSet`.
+pub(crate) fn reads_registers(expr: &Expr, defs: &Definitions) -> bool {
+    reaches(expr, defs, &[], &|part| match part {
+        Expr::TLCGet(key) => !matches!(
+            key.as_ref(),
+            Expr::Lit(Value::Str(key)) if !key.starts_with("s:")
+        ),
+        Expr::TLCExt(TlcExtOperator::GetOrDefault, _) => true,
+        _ => false,
+    })
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,

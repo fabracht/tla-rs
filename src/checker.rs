@@ -34,6 +34,7 @@ use crate::modules::{
     InstanceResolution, ModuleError, ModuleRegistry, declared_instances, resolve_instance_list,
     varying_let_instances,
 };
+use crate::register_history::{RegisterHistory, RenamedStates, StateRegisters};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
@@ -2032,8 +2033,8 @@ fn check_prepared(
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
-    let keeps_registers = needs_liveness_check && fairness_is_observable(spec, &defs);
-    let mut registers: Vec<Arc<BTreeMap<Value, Value>>> = Vec::new();
+    let keeps_registers = needs_liveness_check && fairness_reads_registers(spec, &defs);
+    let mut registers = RegisterHistory::default();
     let max_violation_traces: usize = 10;
     let stats_at_error = |mut stats: CheckStats,
                           diameter: usize,
@@ -3150,11 +3151,7 @@ fn check_prepared(
             );
         }
         if keeps_registers {
-            let left = match registers.last() {
-                Some(last) if crate::eval::has_registers(last) => last.clone(),
-                _ => Arc::new(crate::eval::registers()),
-            };
-            registers.resize(current_idx + 1, left);
+            registers.note(current_idx, &crate::eval::registers());
         }
     }
 
@@ -3220,7 +3217,7 @@ fn check_prepared(
             defs: &defs,
             config,
             excluded_successors: &excluded_successors,
-            registers: &registers,
+            registers: keeps_registers.then_some(&registers),
             renamed_successors: &renamed_successors,
             tableau_properties: &tableau_properties,
             symmetry: &symmetry,
@@ -4593,7 +4590,7 @@ struct LivenessContext<'a> {
     defs: &'a Definitions,
     config: &'a CheckerConfig,
     excluded_successors: &'a [Vec<State>],
-    registers: &'a [Arc<BTreeMap<Value, Value>>],
+    registers: Option<&'a RegisterHistory>,
     renamed_successors: &'a HashMap<(usize, usize), State>,
     tableau_properties: &'a [TableauProperty],
     symmetry: &'a SymmetryConfig,
@@ -4609,7 +4606,7 @@ struct ReducedGraph<'a> {
     all_edges: &'a [EdgeList],
     renamed_successors: &'a HashMap<(usize, usize), State>,
     excluded_successors: &'a [Vec<State>],
-    registers: &'a [Arc<BTreeMap<Value, Value>>],
+    registers: Option<&'a RegisterHistory>,
 }
 
 /// Why liveness under `SYMMETRY` cannot run on the expanded graph.
@@ -4634,7 +4631,7 @@ struct SymmetryExpansion {
     parent: Vec<Option<usize>>,
     edges: Vec<EdgeList>,
     excluded: Vec<Vec<State>>,
-    registers: Vec<Arc<BTreeMap<Value, Value>>>,
+    sources: RenamedStates,
 }
 
 /// Liveness under `SYMMETRY` is checked on the states and steps of the specification
@@ -4660,12 +4657,14 @@ fn expand_by_symmetry(
         registers,
     } = *reduced;
     let reduction = symmetry;
+    let held_by_registers = registers.map(RegisterHistory::values).unwrap_or_default();
     let symmetry = &symmetry.restricted_to(
         states
             .iter()
             .copied()
             .chain(excluded_successors.iter().flatten())
-            .chain(renamed_successors.values()),
+            .chain(renamed_successors.values())
+            .chain(&held_by_registers),
     );
     let group = symmetry
         .group(limit / states.len().max(1))
@@ -4722,7 +4721,7 @@ fn expand_by_symmetry(
         parent: Vec::new(),
         edges: Vec::new(),
         excluded: Vec::new(),
-        registers: Vec::new(),
+        sources: RenamedStates::default(),
     };
     let mut origin: Vec<(usize, usize)> = Vec::new();
     let mut queue = VecDeque::new();
@@ -4780,12 +4779,10 @@ fn expand_by_symmetry(
             .map(|state| symmetry.permute(state, &group[rho]))
             .collect();
     }
-    if !registers.is_empty() {
-        expansion.registers = (origin.iter())
-            .map(|(representative, _)| registers.get(*representative).cloned())
-            .collect::<Option<_>>()
-            .ok_or(NotARenaming)?;
-    }
+    expansion.sources = RenamedStates {
+        origins: origin,
+        renamings: group,
+    };
     Ok(expansion)
 }
 
@@ -4905,7 +4902,7 @@ fn check_liveness_properties(
         .iter()
         .flat_map(|expanded| &expanded.states)
         .collect();
-    let (states, parent, all_edges, renamed_successors, excluded_successors, registers) =
+    let (states, parent, all_edges, renamed_successors, excluded_successors, renamed) =
         match &expansion {
             Some(expanded) => (
                 &expanded_states[..],
@@ -4913,7 +4910,7 @@ fn check_liveness_properties(
                 &expanded.edges[..],
                 &no_renaming,
                 &expanded.excluded[..],
-                &expanded.registers[..],
+                Some(&expanded.sources),
             ),
             None => (
                 states,
@@ -4921,7 +4918,7 @@ fn check_liveness_properties(
                 all_edges,
                 renamed_successors,
                 excluded_successors,
-                registers,
+                None,
             ),
         };
 
@@ -4978,7 +4975,7 @@ fn check_liveness_properties(
         constants: domains,
         defs,
         next: spec.next.as_ref(),
-        registers,
+        registers: registers.map(|history| StateRegisters { history, renamed }),
     };
     if config.liveness_engine == LivenessEngine::Tableau {
         let table = liveness::FairnessTable::build(&graph, &fairness, &fairness_context)
@@ -5236,17 +5233,16 @@ fn loaded_instances() -> crate::ast::InstanceDefinitions {
     }
 }
 
-/// Whether a fairness condition of `spec` can have another value when it is evaluated at
-/// another time.
-fn fairness_is_observable(spec: &Spec, defs: &Definitions) -> bool {
-    let conditions = spec.fairness.iter().map(|condition| match condition {
-        crate::ast::FairnessConstraint::Weak(_, action)
-        | crate::ast::FairnessConstraint::Strong(_, action) => action,
+/// Whether a fairness condition of `spec` reads a register of `TLCSet`.
+fn fairness_reads_registers(spec: &Spec, defs: &Definitions) -> bool {
+    let conditions = spec.fairness.iter().flat_map(|condition| match condition {
+        crate::ast::FairnessConstraint::Weak(subscript, action)
+        | crate::ast::FairnessConstraint::Strong(subscript, action) => [subscript, action],
     });
     conditions
         .chain(&spec.temporal_assumptions)
         .chain(spec.quantified_fairness.iter().map(|(_, _, body)| body))
-        .any(|condition| evaluation_is_observable(condition, defs))
+        .any(|condition| crate::eval::reads_registers(condition, defs))
 }
 
 /// The specification's temporal conjuncts once the constants are known: the

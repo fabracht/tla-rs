@@ -147,3 +147,56 @@ Shown == x
         assert_eq!(output.status.code(), Some(expected), "{invariant}: {text}");
     }
 }
+
+/// Checks `body`, a module with `Spec` and `Reaches`, and returns the exit code and the text.
+fn check(name: &str, body: &str, cfg: &str, engine: &str) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("tla_fair_registers_{name}_{engine}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = format!("SPECIFICATION Spec\nPROPERTY Reaches\nCHECK_DEADLOCK FALSE\n{cfg}");
+    let module = format!("---- MODULE Root ----\nEXTENDS Integers, TLC\n{body}\n====\n");
+    std::fs::write(dir.join("Root.tla"), module).unwrap();
+    std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .args(["Root.tla", "--liveness-engine", engine])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = [output.stdout, output.stderr].concat();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+/// The register holds the element that is `w` in the state, also in a state that `SYMMETRY`
+/// leaves out, which has the other one.
+#[test]
+fn a_register_holds_an_element_of_a_symmetric_set() {
+    let spec = r"CONSTANTS S, all
+VARIABLES x, w
+vars == <<x, w>>
+Sym == Permutations(S)
+Init == x = 0 /\ w \in S /\ TLCSet(1, all)
+Start == x = 0 /\ x' = 1 /\ w' = w
+Mark == x = 1 /\ TLCSet(1, w) /\ x' = 1 /\ w' = w
+Last == x = 2 /\ TLCSet(1, all) /\ x' = 3 /\ w' = w
+Spec == Init /\ [][Next]_vars /\ WF_vars(Start) /\ WF_vars(Fin)
+Reaches == <>(x >= 2)";
+    let own = r"Fin == x = 1 /\ TLCGet(1) = w /\ x' = 2 /\ w' = w
+Next == Start \/ Mark \/ Fin";
+    let own_or_all = r"Fin == x = 1 /\ TLCGet(1) \in {w, all} /\ x' = 2 /\ w' = w
+Next == Start \/ Mark \/ Fin \/ Last";
+    for (name, actions) in [("own", own), ("own_or_all", own_or_all)] {
+        for (cfg_name, symmetry) in [("all", ""), ("reduced", "SYMMETRY Sym\n")] {
+            let (definitions, spec) = spec.split_once("Spec ==").unwrap();
+            let body = format!("{definitions}{actions}\nSpec =={spec}");
+            let cfg = format!("CONSTANTS S = {{a, b}}\na = a\nb = b\nall = all\n{symmetry}");
+            for engine in ["tableau", "legacy"] {
+                let name = format!("{name}_{cfg_name}");
+                let (code, text) = check(&name, &body, &cfg, engine);
+                assert_eq!(code, Some(HOLDS), "{name} {engine}: {text}");
+            }
+        }
+    }
+}

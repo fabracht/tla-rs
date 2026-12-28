@@ -235,12 +235,8 @@ pub(crate) fn registers() -> BTreeMap<Value, Value> {
     TLC_STATE.with(|state| state.borrow().clone())
 }
 
-pub(crate) fn has_registers(expected: &BTreeMap<Value, Value>) -> bool {
-    TLC_STATE.with(|state| *state.borrow() == *expected)
-}
-
-pub(crate) fn set_registers(registers: &BTreeMap<Value, Value>) {
-    TLC_STATE.with(|state| state.borrow_mut().clone_from(registers));
+pub(crate) fn set_registers(registers: BTreeMap<Value, Value>) {
+    TLC_STATE.set(registers);
 }
 
 /// The registers of `TLCSet` and the state of `RandomElement`.
@@ -258,7 +254,7 @@ impl EffectState {
     }
 
     pub(crate) fn restore(&self) {
-        set_registers(&self.registers);
+        set_registers(self.registers.clone());
         RNG.with(|rng| rng.borrow_mut().clone_from(&self.rng));
     }
 }
