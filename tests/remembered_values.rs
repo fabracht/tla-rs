@@ -203,7 +203,8 @@ Fails == x < 3 \/ (Cardinality(Upto(x)) = x + 1 /\ Cardinality(Upto(1)) # 2)";
         ("Fails", 12, "(Fails) violated"),
     ] {
         let cfg = format!("{PLAIN}INVARIANT {invariant}");
-        assert_run(invariant, definitions, &cfg, exit_code, expected);
+        let name = format!("recursive_{invariant}");
+        assert_run(&name, definitions, &cfg, exit_code, expected);
     }
 }
 
