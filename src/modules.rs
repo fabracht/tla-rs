@@ -404,6 +404,8 @@ pub struct ModuleRegistry {
     overrides: parser::OperatorOverrides,
     selections: BTreeSet<Selection>,
     has_side_effect: bool,
+    /// The [`crate::ast::selected_operator_key`]s of the root module.
+    selected_operators: BTreeSet<Arc<str>>,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
     trailing_files: RefCell<BTreeMap<PathBuf, Option<Arc<TrailingFile>>>>,
     outlines: BTreeMap<Arc<str>, Arc<Outline>>,
@@ -447,6 +449,7 @@ impl ModuleRegistry {
             overrides,
             selections: BTreeSet::new(),
             has_side_effect: false,
+            selected_operators: BTreeSet::new(),
             written: BTreeMap::new(),
             trailing_files: RefCell::new(BTreeMap::new()),
             outlines: BTreeMap::new(),
@@ -459,6 +462,10 @@ impl ModuleRegistry {
     pub(crate) fn for_spec(spec: &Spec) -> Self {
         Self {
             has_side_effect: spec.has_side_effect(),
+            selected_operators: (spec.infix_symbols.iter())
+                .filter(|key| key.starts_with('!'))
+                .cloned()
+                .collect(),
             ..Self::with_overrides(spec.operator_overrides.clone())
                 .with_selections(spec.selections.keys().cloned().collect())
         }
@@ -609,6 +616,17 @@ impl ModuleRegistry {
     /// Whether one of the modules loaded so far makes a random choice.
     fn has_random_choice(&self) -> bool {
         self.modules.values().any(Spec::chooses_at_random)
+    }
+
+    /// Whether the root module or one loaded so far applies the standard operator `name` through
+    /// an instance.
+    fn selects_operator(&self, name: &str) -> bool {
+        let key = crate::ast::selected_operator_key(name);
+        self.selected_operators.contains(&key)
+            || self
+                .modules
+                .values()
+                .any(|module| module.selects_operator(name))
     }
 
     /// The module `name` of the text `content`, parsed with its uses of the
@@ -4408,16 +4426,18 @@ fn is_standard(name: &str, modules: &BTreeSet<Arc<str>>) -> bool {
 /// The definitions of the operators of the standard `modules` that `definitions` does not hold
 /// under their keys: what `I!+(a, b)` applies when the module of `I` imports Naturals and does
 /// not define `+`, and `I!Len(s)` when it imports Sequences. As in TLC, a replacement of the
-/// operator by the cfg among `overrides` counts for them if it is scoped to a module.
+/// operator by the cfg of `registry` counts for them if it is scoped to a module. The operators
+/// of TLC can have an effect or change from one use to the next, which is asked of all that an
+/// instance holds, so only those that some module applies through an instance are there.
 fn standard_definitions(
     modules: &BTreeSet<Arc<str>>,
     definitions: &DefinitionMap,
-    overrides: &parser::OperatorOverrides,
+    registry: &ModuleRegistry,
     key: impl Fn(Arc<str>) -> Arc<str>,
 ) -> DefinitionMap {
     let params: [Arc<str>; 2] = ["lhs$".into(), "rhs$".into()];
     let replaced = |name: &str, params: &[Arc<str>], body: Expr| {
-        let mut replacements = overrides.get(name).into_iter().flatten();
+        let mut replacements = registry.overrides.get(name).into_iter().flatten();
         let scoped = replacements.find(|r| r.home.is_none() && !r.names_for_root);
         match scoped.map(|replacement| replacement.target.clone()) {
             None => body,
@@ -4428,7 +4448,9 @@ fn standard_definitions(
     let named = parser::standard_names()
         .chain(["Nat", "Int"])
         .filter(|name| {
-            crate::stdlib::defining_module(name).is_some_and(|module| modules.contains(module))
+            crate::stdlib::defining_module(name).is_some_and(|module| {
+                modules.contains(module) && (module != "TLC" || registry.selects_operator(name))
+            })
         })
         .map(|name| (key(name.into()), name))
         .filter(|(key, _)| !definitions.contains_key(key))
@@ -4996,7 +5018,7 @@ pub fn resolve_instance_list(
             let standard = standard_definitions(
                 &interface.standard_modules,
                 &Definitions::new(),
-                &registry.overrides,
+                registry,
                 |name| name,
             );
             resolved.insert(alias, standard);
@@ -5078,7 +5100,7 @@ pub fn resolve_instance_list(
                 let standard = standard_definitions(
                     &interface.standard_modules,
                     &substituted,
-                    &registry.overrides,
+                    registry,
                     |name| name,
                 );
                 substituted.extend(standard);
@@ -5098,7 +5120,7 @@ pub fn resolve_instance_list(
                 let standard = standard_definitions(
                     &interface.standard_modules,
                     &module_defs,
-                    &registry.overrides,
+                    registry,
                     |name| instance_key(&alias, &name),
                 );
                 module_defs.extend(standard);

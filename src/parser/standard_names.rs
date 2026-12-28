@@ -8,17 +8,23 @@ use crate::lexer::{NestedModuleBound, Token, builtin_operator};
 use crate::span::Spanned;
 
 /// Makes the name of a standard operator an identifier where no other reading is possible:
-/// `I!Len`, whatever `I` is an instance of, and `WITH Len <- e`.
-pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) {
+/// `I!Len`, whatever `I` is an instance of, and `WITH Len <- e`. Returns the names used in the
+/// first way.
+pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) -> BTreeSet<Arc<str>> {
+    let mut qualified = BTreeSet::new();
     for at in 0..tokens.len() {
         let is_qualified = at > 0 && tokens[at - 1].value == Token::Bang;
         let is_substituted = tokens
             .get(at + 1)
             .is_some_and(|after| after.value == Token::LeftArrow);
+        if is_qualified && let Some((name, _)) = builtin_operator(&tokens[at].value) {
+            qualified.insert(name.into());
+        }
         if is_qualified || is_substituted {
             name_token(&mut tokens[at].value);
         }
     }
+    qualified
 }
 
 /// Makes the name of a standard operator an identifier in each module of `tokens` that defines,

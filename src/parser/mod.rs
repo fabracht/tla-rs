@@ -234,6 +234,8 @@ fn parse_as_written(
             parser.has_side_effect = true;
         } else if **symbol == *crate::ast::RANDOM_KEY {
             parser.chooses_at_random = true;
+        } else if let Some(name) = symbol.strip_prefix('!') {
+            parser.selected_operators.insert(name.into());
         } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {
             parser.random_constants.insert(name.into());
         } else if let Some(candidate) = symbol.strip_suffix("(?)") {

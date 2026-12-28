@@ -147,6 +147,8 @@ pub struct Parser {
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
     /// The names of standard operators that a module of the text gives another meaning.
     pub(super) own_standard_names: BTreeSet<Arc<str>>,
+    /// The names of standard operators that the text applies through an instance.
+    pub(super) selected_operators: BTreeSet<Arc<str>>,
     pub(super) local_definitions: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
     /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
@@ -289,8 +291,9 @@ impl Parser {
         let chooses_at_random = tokens
             .iter()
             .any(|token| token.value == Token::RandomElement);
-        super::standard_names::name_qualified(&mut tokens);
+        let selected_operators = super::standard_names::name_qualified(&mut tokens);
         Ok(Self {
+            selected_operators,
             own_standard_names: BTreeSet::new(),
             has_side_effect,
             chooses_at_random,
