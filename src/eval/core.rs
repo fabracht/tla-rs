@@ -9,6 +9,7 @@ use super::compare::{
 use super::constant_expressions::{constant_value, is_costly};
 use super::error::{EvalError, Result};
 use super::except::updated_at;
+use super::expansions::with_resolved_instance;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{
@@ -251,6 +252,26 @@ pub(super) struct ArgumentVariables {
 }
 
 impl ArgumentVariables {
+    /// Whether [`ArgumentVariables::of`] can give some in any state.
+    pub(super) fn are_possible(
+        params: &[Arc<str>],
+        body: &Arc<Expr>,
+        args: &[Expr],
+        (defs, body_defs): (&Definitions, &Definitions),
+    ) -> bool {
+        let is_long = |(arg, is_repeated): (&Expr, &bool)| {
+            *is_repeated && !matches!(arg, Expr::Var(_) | Expr::Lit(_))
+        };
+        args.iter()
+            .zip(repeated_parameters(body, params).iter())
+            .any(is_long)
+            && !crate::substitution::has_let_instance()
+            && !super::ast_utils::needs_written_arguments(body, body_defs)
+            && !args
+                .iter()
+                .any(|arg| super::ast_utils::needs_written_arguments(arg, defs))
+    }
+
     /// `None` when no argument of the call of `body` is one, as where the next state is not
     /// known, or where the call [`super::ast_utils::needs_written_arguments`]. `args` are read
     /// with the first definitions and `body` with the second.
@@ -261,16 +282,10 @@ impl ArgumentVariables {
         env: &mut Env,
         (defs, body_defs): (&Definitions, &Definitions),
     ) -> Option<Self> {
-        let repeated = repeated_parameters(body, params);
-        if !repeated.contains(&true)
-            || crate::substitution::has_let_instance()
-            || super::ast_utils::needs_written_arguments(body, body_defs)
-            || args
-                .iter()
-                .any(|arg| super::ast_utils::needs_written_arguments(arg, defs))
-        {
+        if !Self::are_possible(params, body, args, (defs, body_defs)) {
             return None;
         }
+        let repeated = repeated_parameters(body, params);
         let mut variables = Self {
             args: args.to_vec(),
             vars: super::global_state::state_vars_in_scope()?,
@@ -1053,8 +1068,9 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                             args.len()
                         )));
                     }
-                    let merged_defs =
-                        super::with_instance_definitions(defs, instance_name, instance_defs);
+                    let merged_defs = with_resolved_instance(defs, instance_name, || {
+                        super::with_instance_definitions(defs, instance_name, instance_defs)
+                    });
                     Ok((params.clone(), body.clone(), merged_defs))
                 })?;
                 if super::ast_utils::instance_call_passes_operator(args, env, defs)

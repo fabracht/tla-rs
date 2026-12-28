@@ -954,7 +954,13 @@ pub(crate) fn let_reaches_primed(
             Some(vars) => references_state(binding, vars, defs),
             None => true,
         })
-        && reaches_primed(body, std::slice::from_ref(name), defs)
+        && {
+            let search = || reaches_primed(body, std::slice::from_ref(name), defs);
+            match super::expansions::part_of(body, defs) {
+                Some(part) => part.reaches_primed(name, search),
+                None => search(),
+            }
+        }
 }
 
 /// Per operator body (by address): the body, the parameters it was checked for,

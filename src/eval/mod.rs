@@ -11,6 +11,7 @@ mod diagnostics;
 mod enumerate;
 mod error;
 mod except;
+mod expansions;
 mod global_state;
 mod helpers;
 mod infinite_sets;

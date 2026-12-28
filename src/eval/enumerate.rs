@@ -18,6 +18,7 @@ use super::walk::Observer;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
 use crate::shared_values::HashesValues;
 use indexmap::IndexSet;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
@@ -277,20 +278,19 @@ fn walk_next_states(
             effective,
             || super::walk::performs_side_effect(effective, ctx.defs),
         )),
+        keeps_expansions: crate::substitution::is_context_free(),
     };
     let mut results = Vec::new();
     let stop_at = observe.map(Observer::stop_at);
-    let mut error = None;
-    for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {
-        match walk_next(disjunct.as_ref(), env, &wctx, action, &mut results, stop_at) {
-            Ok(false) => {}
-            Ok(true) => break,
-            Err(failed) => {
-                error = Some(failed);
-                break;
+    let part = wctx.part(effective);
+    let error =
+        super::walk::visit_disjuncts(effective, part.as_deref(), ctx.defs, |disjunct, action| {
+            match walk_next(disjunct, env, &wctx, action, &mut results, stop_at)? {
+                true => Ok(ControlFlow::Break(())),
+                false => Ok(ControlFlow::Continue(())),
             }
-        }
-    }
+        })
+        .err();
     Generated {
         found: Successors::distinct(results),
         error,
