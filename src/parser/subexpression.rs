@@ -455,7 +455,12 @@ impl Parser {
                 .map(Expr::TupleLit),
             Operand::Field(field) => Ok(Expr::Lit(Value::Str(field.clone()))),
             Operand::Name(name, span) => {
-                parse(self, vec![Spanned::new(Token::Ident(name.clone()), *span)])
+                let token = match name.as_ref() {
+                    "TRUE" => Token::True,
+                    "FALSE" => Token::False,
+                    _ => Token::Ident(name.clone()),
+                };
+                parse(self, vec![Spanned::new(token, *span)])
             }
             Operand::Arm(..) => Err(ParseError::new("a CASE arm is not an expression")),
         }

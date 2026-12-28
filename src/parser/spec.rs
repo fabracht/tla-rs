@@ -1197,7 +1197,7 @@ impl Parser {
             .map(|(_, token)| token)
     }
 
-    fn parse_operator_params(&mut self) -> Result<Vec<Arc<str>>> {
+    pub(super) fn parse_operator_params(&mut self) -> Result<Vec<Arc<str>>> {
         let mut params = Vec::new();
         loop {
             match self.infix_param() {
@@ -1449,7 +1449,7 @@ impl Parser {
         Ok(vars)
     }
 
-    pub(super) fn parse_param(&mut self) -> Result<Arc<str>> {
+    fn parse_param(&mut self) -> Result<Arc<str>> {
         self.parse_declared_param().map(|(name, _)| name)
     }
 

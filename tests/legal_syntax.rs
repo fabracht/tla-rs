@@ -101,6 +101,57 @@ fn an_underscore_is_no_parameter() {
     }
 }
 
+#[test]
+fn a_let_operator_takes_infix_operators() {
+    for (name, invariant, expected) in [
+        (
+            "infix_first",
+            r"LET F(_ \oplus _, a) == a \oplus a IN F(+, x) = 2 * x",
+            HOLDS,
+        ),
+        (
+            "infix_last",
+            r"LET F(a, _ \prec _) == a \prec 2 IN F(x, <)",
+            INVARIANT_VIOLATED,
+        ),
+    ] {
+        let module = counting(&format!("Inv == {invariant}"));
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+        assert_exit(name, &module, cfg, expected);
+    }
+}
+
+/// The keyword of a built-in operator is a name only as a record field. As a parameter of a
+/// `LAMBDA` it would be the built-in in the body.
+#[test]
+fn a_lambda_parameter_is_no_record_field() {
+    for (name, invariant) in [
+        (
+            "in_call",
+            "Ap(LAMBDA k, EmptyBag : EmptyBag # <<2>>, 1, <<x>>)",
+        ),
+        (
+            "in_brackets",
+            "[f |-> Ap(LAMBDA k, EmptyBag : EmptyBag # <<2>>, 1, <<x>>)].f",
+        ),
+        (
+            "in_index",
+            "[b \\in BOOLEAN |-> b][LAMBDA k, EmptyBag : TRUE]",
+        ),
+    ] {
+        let module = counting(&format!("Ap(f(_, _), a, b) == f(a, b)\nInv == {invariant}"));
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+        assert_exit(name, &module, cfg, DOES_NOT_PARSE);
+    }
+}
+
+#[test]
+fn the_constant_subscript_of_a_fairness_condition_is_selected() {
+    let module = counting("Fair == WF_TRUE(Next)\nInv == Fair!1 = TRUE");
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
+    assert_exit("subscript", &module, cfg, HOLDS);
+}
+
 /// A record field can have the name of an operator of a standard module, whether the module
 /// extends it or not (#358).
 #[test]
