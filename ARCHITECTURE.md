@@ -60,7 +60,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `scc.rs` | Iterative Tarjan SCC over any `LivenessGraph` |
 | `shared_values.rs` | `StoredStates`, the states of a search with each collection stored once however many states hold it; the hasher of states and values, which remembers the hashes of the collections last asked for |
 | `invariants.rs` | `Invariants`: checks the invariants on each state, with the values `conditions.rs` remembers |
-| `conditions.rs` | `Conditions`: splits an invariant or a `CONSTRAINT` into its conjuncts, implications and `\A`s and remembers the value of each part for the values of the entries it reads, such as `pc[i]`; a part that mostly has new values stops remembering; at most 2^18 values together |
+| `conditions.rs` | `Conditions`: splits an invariant or a `CONSTRAINT` into its conjuncts, implications and `\A`s and remembers the value of each part for the values of the entries it reads, such as `pc[i]`; a part that mostly has new values stops remembering; at most 2^18 values for the invariants of a search and as many for its constraints |
 | `found_states.rs` | `FoundStates`, the states of a search by index, and `StateView`, the value of the cfg `VIEW` |
 | `graph.rs` | `StateGraph` (states, edges with optional renamed target, parent pointers) and the `LivenessGraph` trait |
 | `symmetry.rs` | `SymmetryConfig`: canonicalization, the permutation group (`group`), `permute`; the images of the values of the last states are remembered |

@@ -15,12 +15,12 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 use crate::eval::{
     Definitions, calls_itself, depends_on_path, eval, evaluation_is_observable, expr_references,
-    for_each_part, held_value, know_expressions, references_state,
+    for_each_part, held_value, know_expressions, let_instance_reads, references_state,
 };
 use crate::shared_values::{KnownValues, combined_hash};
 use crate::substitution::{is_free_of_let_instances, substitute_expr};
 
-/// How many values are remembered for one part, and for all parts together.
+/// How many values are remembered for one part, and for all the parts of one [`Conditions`].
 const REMEMBERED_BY_PART: usize = 1 << 16;
 const REMEMBERED: usize = 1 << 18;
 
@@ -292,7 +292,7 @@ impl<'a> Conditions<'a> {
             }
         }
         for name in bound.iter().filter(|name| !inner.contains(name)) {
-            if expr_references(expr, name) {
+            if expr_references(expr, name) || let_instance_reads(expr, name) {
                 add(reads, &Expr::Var(name.clone()));
             }
         }

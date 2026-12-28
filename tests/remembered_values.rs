@@ -226,3 +226,29 @@ Inv == Len(Path) = x + y + 1";
     assert_eq!(code, Some(12), "{text}");
     assert!(text.contains(" 10 distinct states found"), "{text}");
 }
+
+/// The value of an instance in a `LET` belongs to the element that its `WITH` reads.
+#[test]
+fn the_with_of_an_instance_in_a_let_is_read() {
+    let header = r"EXTENDS Integers, FiniteSets
+VARIABLES f, z
+---- MODULE Bound ----
+EXTENDS Integers
+CONSTANT n
+VARIABLE f
+Ok == f[n] < 3
+====
+P == 1..3
+Init == f = [i \in P |-> 0] /\ z = 0
+Next == \/ \E i \in P : f[i] < i + 1 /\ f' = [f EXCEPT ![i] = @ + 1] /\ z' = z
+        \/ z < 3 /\ z' = z + 1 /\ f' = f
+";
+    let condition = r"All == \A i \in P : LET I == INSTANCE Bound WITH n <- i IN I!Ok";
+    let cfg = format!("{PLAIN}INVARIANT All");
+    let (code, text) = run_with("let_instance_invariant", header, condition, &cfg);
+    assert_eq!(code, Some(12), "{text}");
+    let cfg = format!("{PLAIN}CONSTRAINT All");
+    let (code, text) = run_with("let_instance_constraint", header, condition, &cfg);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(" 108 distinct states found"), "{text}");
+}
