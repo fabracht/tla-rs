@@ -2032,6 +2032,8 @@ fn check_prepared(
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
+    let keeps_registers = needs_liveness_check && fairness_is_observable(spec, &defs);
+    let mut registers: Vec<Arc<BTreeMap<Value, Value>>> = Vec::new();
     let max_violation_traces: usize = 10;
     let stats_at_error = |mut stats: CheckStats,
                           diameter: usize,
@@ -3147,6 +3149,13 @@ fn check_prepared(
                 ),
             );
         }
+        if keeps_registers {
+            let left = match registers.last() {
+                Some(last) if crate::eval::has_registers(last) => last.clone(),
+                _ => Arc::new(crate::eval::registers()),
+            };
+            registers.resize(current_idx + 1, left);
+        }
     }
 
     stats.elapsed_secs = elapsed_secs();
@@ -3211,6 +3220,7 @@ fn check_prepared(
             defs: &defs,
             config,
             excluded_successors: &excluded_successors,
+            registers: &registers,
             renamed_successors: &renamed_successors,
             tableau_properties: &tableau_properties,
             symmetry: &symmetry,
@@ -4583,6 +4593,7 @@ struct LivenessContext<'a> {
     defs: &'a Definitions,
     config: &'a CheckerConfig,
     excluded_successors: &'a [Vec<State>],
+    registers: &'a [Arc<BTreeMap<Value, Value>>],
     renamed_successors: &'a HashMap<(usize, usize), State>,
     tableau_properties: &'a [TableauProperty],
     symmetry: &'a SymmetryConfig,
@@ -4598,6 +4609,7 @@ struct ReducedGraph<'a> {
     all_edges: &'a [EdgeList],
     renamed_successors: &'a HashMap<(usize, usize), State>,
     excluded_successors: &'a [Vec<State>],
+    registers: &'a [Arc<BTreeMap<Value, Value>>],
 }
 
 /// Why liveness under `SYMMETRY` cannot run on the expanded graph.
@@ -4622,6 +4634,7 @@ struct SymmetryExpansion {
     parent: Vec<Option<usize>>,
     edges: Vec<EdgeList>,
     excluded: Vec<Vec<State>>,
+    registers: Vec<Arc<BTreeMap<Value, Value>>>,
 }
 
 /// Liveness under `SYMMETRY` is checked on the states and steps of the specification
@@ -4644,6 +4657,7 @@ fn expand_by_symmetry(
         all_edges,
         renamed_successors,
         excluded_successors,
+        registers,
     } = *reduced;
     let reduction = symmetry;
     let symmetry = &symmetry.restricted_to(
@@ -4708,6 +4722,7 @@ fn expand_by_symmetry(
         parent: Vec::new(),
         edges: Vec::new(),
         excluded: Vec::new(),
+        registers: Vec::new(),
     };
     let mut origin: Vec<(usize, usize)> = Vec::new();
     let mut queue = VecDeque::new();
@@ -4765,6 +4780,12 @@ fn expand_by_symmetry(
             .map(|state| symmetry.permute(state, &group[rho]))
             .collect();
     }
+    if !registers.is_empty() {
+        expansion.registers = (origin.iter())
+            .map(|(representative, _)| registers.get(*representative).cloned())
+            .collect::<Option<_>>()
+            .ok_or(NotARenaming)?;
+    }
     Ok(expansion)
 }
 
@@ -4818,6 +4839,7 @@ fn check_liveness_properties(
         defs,
         config,
         excluded_successors,
+        registers,
         renamed_successors,
         tableau_properties,
         symmetry,
@@ -4843,6 +4865,7 @@ fn check_liveness_properties(
             all_edges,
             renamed_successors,
             excluded_successors,
+            registers,
         };
         let limit = config.max_states.unwrap_or(SYMMETRY_EXPANSION_STATES);
         match expand_by_symmetry(symmetry, &reduced, limit, &time_exceeded) {
@@ -4882,22 +4905,25 @@ fn check_liveness_properties(
         .iter()
         .flat_map(|expanded| &expanded.states)
         .collect();
-    let (states, parent, all_edges, renamed_successors, excluded_successors) = match &expansion {
-        Some(expanded) => (
-            &expanded_states[..],
-            &expanded.parent[..],
-            &expanded.edges[..],
-            &no_renaming,
-            &expanded.excluded[..],
-        ),
-        None => (
-            states,
-            parent,
-            all_edges,
-            renamed_successors,
-            excluded_successors,
-        ),
-    };
+    let (states, parent, all_edges, renamed_successors, excluded_successors, registers) =
+        match &expansion {
+            Some(expanded) => (
+                &expanded_states[..],
+                &expanded.parent[..],
+                &expanded.edges[..],
+                &no_renaming,
+                &expanded.excluded[..],
+                &expanded.registers[..],
+            ),
+            None => (
+                states,
+                parent,
+                all_edges,
+                renamed_successors,
+                excluded_successors,
+                registers,
+            ),
+        };
 
     let mut graph = StateGraph::new();
 
@@ -4952,6 +4978,7 @@ fn check_liveness_properties(
         constants: domains,
         defs,
         next: spec.next.as_ref(),
+        registers,
     };
     if config.liveness_engine == LivenessEngine::Tableau {
         let table = liveness::FairnessTable::build(&graph, &fairness, &fairness_context)
@@ -5207,6 +5234,19 @@ fn loaded_instances() -> crate::ast::InstanceDefinitions {
         parameterized,
         ..Default::default()
     }
+}
+
+/// Whether a fairness condition of `spec` can have another value when it is evaluated at
+/// another time.
+fn fairness_is_observable(spec: &Spec, defs: &Definitions) -> bool {
+    let conditions = spec.fairness.iter().map(|condition| match condition {
+        crate::ast::FairnessConstraint::Weak(_, action)
+        | crate::ast::FairnessConstraint::Strong(_, action) => action,
+    });
+    conditions
+        .chain(&spec.temporal_assumptions)
+        .chain(spec.quantified_fairness.iter().map(|(_, _, body)| body))
+        .any(|condition| evaluation_is_observable(condition, defs))
 }
 
 /// The specification's temporal conjuncts once the constants are known: the

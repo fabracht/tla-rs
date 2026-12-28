@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::ast::{Env, Expr, FairnessConstraint, State, Value};
@@ -33,7 +33,10 @@ struct ConstraintTable {
 
 /// What [`FairnessTable::build`] evaluates the fairness constraints against: the
 /// successors outside the `CONSTRAINT` of each state, the spec's variables,
-/// constants and definitions, and its next-state relation when there is one.
+/// constants and definitions, its next-state relation when there is one, and the `TLCSet`
+/// registers as each state left them when the search had found its successors, which is when
+/// TLC evaluates the constraints there. There are none for a specification that has no use
+/// for them.
 #[derive(Clone, Copy)]
 pub struct FairnessContext<'a> {
     pub excluded: &'a [Vec<State>],
@@ -41,49 +44,7 @@ pub struct FairnessContext<'a> {
     pub constants: &'a Env,
     pub defs: &'a Definitions,
     pub next: Option<&'a Expr>,
-}
-
-/// The steps of the search that are steps of a fair action by where they come from. An action
-/// that reads a register or the like can be FALSE for a step it took, when it is evaluated
-/// after the search with what the register holds then.
-struct OwnSteps {
-    all: bool,
-    /// The names of the disjuncts of `Next` whose steps all are, `None` for those without one.
-    named: Vec<Option<Arc<str>>>,
-}
-
-impl OwnSteps {
-    /// Those of `action`, none when it has the same value at any time.
-    fn of(action: &Expr, next: Option<&Expr>, constants: &Env, defs: &Definitions) -> Self {
-        let mut own = Self {
-            all: false,
-            named: Vec::new(),
-        };
-        let Some(next) = next.filter(|_| crate::eval::evaluation_is_observable(action, defs))
-        else {
-            return own;
-        };
-        own.all = is_sub_action(next, action, constants, defs);
-        if !own.all {
-            let body = match next {
-                Expr::Var(name) => defs.get(name).map_or(next, |(_, body)| body.as_ref()),
-                _ => next,
-            };
-            let mut others = Vec::new();
-            for (disjunct, name) in crate::eval::collect_disjuncts_with_labels(body, defs) {
-                match is_sub_action(&disjunct, action, constants, defs) {
-                    true => own.named.push(name),
-                    false => others.push(name),
-                }
-            }
-            own.named.retain(|name| !others.contains(name));
-        }
-        own
-    }
-
-    fn include(&self, edge: &crate::graph::Edge) -> bool {
-        self.all || self.named.contains(&edge.action)
-    }
+    pub registers: &'a [Arc<BTreeMap<Value, Value>>],
 }
 
 /// Past this many definition unfoldings, [`is_sub_action`] gives up.
@@ -194,6 +155,7 @@ impl FairnessTable {
             constants,
             defs,
             next,
+            registers,
         } = *context;
         if fairness.is_empty() {
             return Ok(Self {
@@ -206,14 +168,18 @@ impl FairnessTable {
         let evaluate_at = |state_idx: usize| {
             crate::eval::evaluate_trace_at(state_idx);
             crate::eval::set_checker_level(levels[state_idx]);
+            if let Some(left) = registers.get(state_idx) {
+                crate::eval::set_registers(left);
+            }
         };
+        let after_search = crate::eval::registers();
         for constraint in fairness {
             let (label, strong, subscript, action) = match constraint {
                 FairnessConstraint::Weak(subscript, action) => ("WF", false, subscript, action),
                 FairnessConstraint::Strong(subscript, action) => ("SF", true, subscript, action),
             };
-            let sub_action = next.is_some_and(|next| is_sub_action(action, next, constants, defs));
-            let own_steps = OwnSteps::of(action, next, constants, defs);
+            let steps_show_enabled = !crate::eval::evaluation_is_observable(action, defs)
+                && next.is_some_and(|next| is_sub_action(action, next, constants, defs));
             let mut bindings = Bindings::new(vars, constants, defs);
             let mut subscript_values = Vec::with_capacity(graph.state_count());
             for (state_idx, state) in graph.states.iter().enumerate() {
@@ -242,8 +208,8 @@ impl FairnessTable {
                             after != subscript_values[state_idx]
                         }
                     };
-                    if !changes || own_steps.include(edge) {
-                        return Ok(changes);
+                    if !changes {
+                        return Ok(false);
                     }
                     match graph.step_target(state_idx, edge_idx) {
                         Some(next) => {
@@ -277,15 +243,13 @@ impl FairnessTable {
                         let changes = bindings.value(subscript)? != subscript_values[state_idx];
                         bindings.bind(state);
                         bindings.bind_next(next);
-                        if changes
-                            && (own_steps.all || bindings.holds(action, "fairness action")?)
-                        {
+                        if changes && bindings.holds(action, "fairness action")? {
                             any = true;
                             break;
                         }
                     }
                 }
-                if !any && !sub_action {
+                if !any && !steps_show_enabled {
                     any = bindings.angle_action_enabled(action, subscript, state)?;
                 }
                 enabled.push(any);
@@ -298,6 +262,7 @@ impl FairnessTable {
                 taken,
             });
         }
+        crate::eval::set_registers(&after_search);
         Ok(Self { constraints })
     }
 
@@ -955,6 +920,7 @@ mod tests {
                 constants: &constants,
                 defs: &defs,
                 next: None,
+                registers: &[],
             },
         )
         .unwrap();
@@ -1117,6 +1083,7 @@ mod tests {
                 constants: &constants,
                 defs: &defs,
                 next: None,
+                registers: &[],
             },
         )
         .unwrap();
