@@ -826,6 +826,7 @@ pub fn shows_written_definitions(alias: &str) -> bool {
 
 pub fn instance_display(alias: &str) -> String {
     alias
+        .replace(&*infix_key("!!"), "")
         .split('!')
         .map(|part| part.strip_suffix(USED_SUFFIX).unwrap_or(part))
         .map(|part| part.split(['@', '#']).next().unwrap_or(part))

@@ -1940,7 +1940,7 @@ pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
 /// included.
 pub(crate) fn names_in(expr: &Expr) -> BTreeSet<Arc<str>> {
     collected_names(expr, &|e, names| match e {
-        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => {
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
             names.insert(name.clone());
         }
         Expr::Unchanged(vars) => names.extend(vars.iter().cloned()),

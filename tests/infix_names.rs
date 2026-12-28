@@ -612,3 +612,27 @@ fn a_local_infix_action_is_named_by_its_symbol() {
     assert!(output.contains("--[ ++ ]-->"), "{output}");
     assert!(!output.contains("\\++"), "{output}");
 }
+
+/// Two `LET`s of a property define `++`, and the operator of the outer one that is passed to
+/// the inner one reads its own. The property was checked with the inner one's.
+#[test]
+fn a_let_operator_in_a_property_keeps_its_infix_operator() {
+    let property = |name, definitions| {
+        spec(name, definitions, "x")
+            .behaving("VARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nFair == WF_x(Next)")
+            .configured("PROPERTY Prop\n")
+    };
+    let fails = property(
+        "property_fails",
+        "W(f(_), v) == LET a ++ b == a * 0 IN f(v) /\\ (v ++ 1) = 0\n\
+         Prop == LET a ++ b == a + b\n             \
+         F(z) == (z ++ 10) = 0\n         IN []W(F, x)",
+    );
+    let holds = property(
+        "property_holds",
+        "W(f(_), v) == LET a ++ b == a + b IN f(v) /\\ (v ++ 1) > 0\n\
+         Prop == LET a ++ b == a * b\n             \
+         F(z) == (z ++ 0) = 0\n         IN []W(F, x)",
+    );
+    assert_refused(&[(fails, 12, "Prop"), (holds, 0, "No errors found")]);
+}
