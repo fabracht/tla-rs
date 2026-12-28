@@ -3,15 +3,17 @@
 //! Most variables of a state have the value they have in many others. A search keeps every
 //! state it finds, so equal collections are replaced by one before a state is stored.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::Weak;
 
 use indexmap::IndexMap;
 use indexmap::map::RawEntryApiV1;
 use indexmap::map::raw_entry_v1::RawEntryMut;
 
 use crate::ast::{State, Value};
-use crate::eval::{collection_address, is_known_same};
+use crate::eval::{collection_address, weak_collection};
 
 const MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 const OFFSET: u64 = 0xA076_1D64_78BD_642F;
@@ -72,10 +74,11 @@ pub(crate) type HashesValues = BuildHasherDefault<ValueHasher>;
 const REMEMBERED_HASHES: usize = 1 << 10;
 
 thread_local! {
-    /// The hashes of the collections hashed last, each with the collection, so that no other
-    /// one takes its address: a successor has most of the values of the state it comes from,
-    /// and is hashed among the successors, when it is stored and for its invariants.
-    static HASHES: RefCell<Vec<Option<(Value, u64)>>> = const { RefCell::new(Vec::new()) };
+    /// The hashes of the collections hashed last, each with a reference to the collection that
+    /// keeps its address from another one but not its members: a successor has most of the
+    /// values of the state it comes from, and is hashed among the successors, when it is stored
+    /// and for its invariants.
+    static HASHES: RefCell<Vec<Option<(Weak<dyn Any>, u64)>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Drops the collections whose hashes are remembered.
@@ -90,7 +93,7 @@ pub(crate) fn hash_of(value: &Value) -> u64 {
         value.hash(&mut hasher);
         hasher.finish()
     };
-    let Some(address) = collection_address(value) else {
+    let Some((address, collection)) = collection_address(value).zip(weak_collection(value)) else {
         return compute();
     };
     HASHES.with_borrow_mut(|hashes| {
@@ -99,10 +102,10 @@ pub(crate) fn hash_of(value: &Value) -> u64 {
         }
         let place = (address >> 4 ^ address >> 14) & (REMEMBERED_HASHES - 1);
         match &hashes[place] {
-            Some((known, hash)) if is_known_same(known, value) => *hash,
+            Some((known, hash)) if known.as_ptr().cast::<()>() as usize == address => *hash,
             _ => {
                 let hash = compute();
-                hashes[place] = Some((value.clone(), hash));
+                hashes[place] = Some((collection, hash));
                 hash
             }
         }
@@ -268,6 +271,14 @@ mod tests {
             let hash = hash_of(&pair(number, number));
             assert_eq!(hash_of(&pair(number, number)), hash);
         }
+    }
+
+    #[test]
+    fn a_remembered_hash_does_not_keep_the_value() {
+        let members = std::sync::Arc::new(vec![Value::Int(1)]);
+        let collection = std::sync::Arc::downgrade(&members);
+        hash_of(&Value::Tuple(members));
+        assert!(collection.upgrade().is_none());
     }
 
     #[test]

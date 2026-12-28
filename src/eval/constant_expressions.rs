@@ -1047,7 +1047,7 @@ fn held_address(value: &Value) -> Option<usize> {
 }
 
 /// A reference to a collection that does not keep its members, `None` for a scalar.
-fn weak_collection(value: &Value) -> Option<Weak<dyn Any>> {
+pub(crate) fn weak_collection(value: &Value) -> Option<Weak<dyn Any>> {
     fn weak<T: Any>(collection: &Arc<T>) -> Weak<dyn Any> {
         Arc::<T>::downgrade(collection)
     }

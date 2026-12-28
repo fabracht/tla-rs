@@ -492,7 +492,7 @@ enum LetScope {
 /// walk substitutes operator arguments and `LET` definitions into the expressions
 /// using them, so an action passed to `ENABLED` through either is skipped too; the
 /// arguments of a recursive call are walked as they are. A name passed to
-/// built-in operator that applies it, such as `SelectSeq`, counts as one that is called:
+/// a built-in operator that applies it, such as `SelectSeq`, counts as one that is called:
 /// when it is no definition it is an operator parameter, or a name that the walk does not
 /// know. The checks that reject what they match walk the actual argument where the
 /// operator is called, and the prime check, which also reads an operator's body apart
