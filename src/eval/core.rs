@@ -1064,7 +1064,8 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                     })?;
                     let (params, body) = instance_defs.get(op).ok_or_else(|| {
                         EvalError::domain_error(format!(
-                            "operator {op} not found in instance {}",
+                            "operator {} not found in instance {}",
+                            crate::ast::name_shown(op),
                             crate::ast::instance_display(instance_name)
                         ))
                     })?;
@@ -1072,7 +1073,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                         return Err(EvalError::domain_error(format!(
                             "{}!{} expects {} args, got {}",
                             crate::ast::instance_display(instance_name),
-                            op,
+                            crate::ast::name_shown(op),
                             params.len(),
                             args.len()
                         )));
@@ -1121,7 +1122,8 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                 let scoped = crate::ast::instance_key(instance_name, op);
                 let (params, body) = instance_defs.get(&scoped).ok_or_else(|| {
                     EvalError::domain_error(format!(
-                        "operator {op} not found in instance {}",
+                        "operator {} not found in instance {}",
+                        crate::ast::name_shown(op),
                         crate::ast::instance_display(instance_name)
                     ))
                 })?;
@@ -1129,7 +1131,7 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
                     return Err(EvalError::domain_error(format!(
                         "{}(...)!{} expects {} args, got {}",
                         crate::ast::instance_display(instance_name),
-                        op,
+                        crate::ast::name_shown(op),
                         params.len(),
                         args.len()
                     )));
@@ -2005,7 +2007,7 @@ fn custom_op_value(
         if params.len() != 2 {
             return Err(EvalError::domain_error(format!(
                 "infix operator {} is defined with {} parameters, expected 2",
-                crate::ast::infix_display(&crate::ast::definition_display(name)),
+                crate::ast::operator_display(name),
                 params.len()
             )));
         }
@@ -2015,10 +2017,9 @@ fn custom_op_value(
         }
         eval_call(body, params, &[left, right], env, defs, defs, false)
     } else {
-        let written = crate::substitution::name_without_forward(name);
         Err(EvalError::domain_error(format!(
             "undefined custom operator: {}",
-            crate::ast::infix_display(written.strip_prefix('\\').unwrap_or(written))
+            crate::ast::operator_display(name)
         )))
     }
 }

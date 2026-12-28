@@ -139,8 +139,8 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
     ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|", "$"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
-/// `symbols` refer to definitions it extends, or to constants it extends where a symbol
-/// is given as its [`infix_key`](crate::ast::infix_key).
+/// `symbols`, each given as its [`infix_key`](crate::ast::infix_key), refer to definitions
+/// or constants it extends.
 pub fn parse_with_infix_symbols(
     input: &str,
     overrides: &OperatorOverrides,
@@ -196,12 +196,7 @@ fn parse_as_written(
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
-    for symbol in symbols {
-        match symbol.strip_prefix('\\') {
-            Some(constant) => parser.infix_constants.insert(constant.into()),
-            None => parser.user_infix_ops.insert(symbol.clone()),
-        };
-    }
+    parser.user_infix_ops = symbols.clone();
     parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
@@ -1509,7 +1504,7 @@ THEN x' = 1 ELSE x' = 2";
 
     #[test]
     fn an_infix_definition_whose_body_does_not_parse_is_recorded_under_its_symbol() {
-        let (_, bad) = unparsed("VARIABLE x\na \\o b == ]\nInit == x = 0", "o");
+        let (_, bad) = unparsed("VARIABLE x\na \\o b == ]\nInit == x = 0", "\\o");
         assert_eq!(bad.line, 2);
     }
 
