@@ -27,6 +27,7 @@
 
 ### Fixed
 
+- With a cfg `VIEW`, a property could be reported violated when an invariant sets a register that `Next` reads, because the search for the states that the `VIEW` leaves out did not evaluate the invariants (#806).
 - A run could end with a false liveness violation when a fair action reads a register, as in `x' = TLCGet(1) /\ TLCSet(1, 3)`: whether a step is one of the action was found after the search, when the register has another value. A step that the search took through the action now counts as one (#827).
 - An error in an argument that an operator of an `INSTANCE` does not use ended the run when the argument had a primed variable in it, as in `x' = I!Second(4 \div y', 1)` with `y' = 0`. It is now an error only where the operator uses the argument, as for the other operators (#828).
 - With a cfg replacement scoped to a module, `CONSTANT E <- [B] F`, a definition `E` that the root sees through an unnamed `INSTANCE A WITH k <- 2` was the error "undefined variable `A!W#2`" when it uses a function definition of `A` that reads `k`.

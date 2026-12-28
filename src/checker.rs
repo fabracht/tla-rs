@@ -3249,7 +3249,8 @@ fn limits_without_view(config: &CheckerConfig, bytes: usize, states: usize) -> S
 
 /// The liveness verdict over every state of `spec` instead of those its cfg `VIEW`
 /// keeps, which stand for others whose steps can differ; otherwise why there is none.
-/// `effects` is the state of `TLCSet` and `RandomElement` before the first search.
+/// `effects` is the state of `TLCSet` and `RandomElement` before the first search. An
+/// invariant is not checked again, only evaluated when it has an effect of its own.
 fn liveness_without_view(
     spec: &Spec,
     domains: &Env,
@@ -3259,8 +3260,13 @@ fn liveness_without_view(
     effects: crate::eval::EffectState,
     elapsed_secs: f64,
 ) -> Result<CheckResult, String> {
+    let always = || Box::new(Expr::Lit(Value::Bool(true)));
+    let effects_of_invariants = (spec.invariants.iter())
+        .filter(|invariant| evaluation_is_observable(invariant, defs))
+        .map(|invariant| Expr::Or(Box::new(invariant.clone()), always()))
+        .collect();
     let spec = Spec {
-        invariants: Vec::new(),
+        invariants: effects_of_invariants,
         invariant_names: Vec::new(),
         safety_properties: Vec::new(),
         ..spec.clone()

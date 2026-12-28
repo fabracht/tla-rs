@@ -63,3 +63,44 @@ fn a_step_taken_through_a_fair_action_shows_it_enabled() {
         }
     }
 }
+
+/// `Rises` is enabled by the register that the invariant sets, also in the search for the
+/// states that the `VIEW` leaves out (#806).
+#[test]
+fn an_invariant_sets_a_register_under_a_view() {
+    let module = r"---- MODULE Root ----
+EXTENDS Integers, TLC
+VARIABLES x, y
+Init == x = 0 /\ y = 0 /\ TLCSet(1, 0)
+Sets == TLCSet(1, 1)
+SetsAndFails == TLCSet(1, 1) /\ (x = 1 \/ y = 0)
+Rises == x = 0 /\ TLCGet(1) = 1 /\ x' = 1 /\ y' = 1 - y
+Next == Rises \/ (x' = x /\ y' = 1 - y)
+Spec == Init /\ [][Next]_<<x, y>> /\ WF_<<x, y>>(Rises)
+Reaches == <>(x = 1)
+Stays == <>(x = 2)
+Shown == x
+====
+";
+    for (invariant, property, expected) in [
+        ("Sets", "Reaches", HOLDS),
+        ("SetsAndFails", "Reaches", HOLDS),
+        ("Sets", "Stays", PROPERTY_VIOLATED),
+    ] {
+        let dir = std::env::temp_dir().join(format!("tla_view_registers_{invariant}_{property}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = format!(
+            "SPECIFICATION Spec\nINVARIANT {invariant}\nPROPERTY {property}\nVIEW Shown\nCHECK_DEADLOCK FALSE\n"
+        );
+        std::fs::write(dir.join("Root.tla"), module).unwrap();
+        std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Root.tla")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(expected), "{invariant}: {text}");
+    }
+}
