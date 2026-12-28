@@ -306,6 +306,63 @@ fn a_name_from_a_local_instance_is_not_shown() {
     }
 }
 
+/// A standard module takes part in the rule: its operator counts where it is imported first,
+/// and a `LOCAL INSTANCE` of it hides one that comes later. All values are TLC's.
+#[test]
+fn a_standard_module_can_be_the_first() {
+    let one = ("OneJoin", "f \\o g == 1");
+    let two = ("TwoJoin", "f \\o g == 2");
+    let after = (
+        "After",
+        "EXTENDS Sequences\nINSTANCE OneJoin\nUsesAfter == <<3>> \\o <<4>>",
+    );
+    let hiding = (
+        "Hiding",
+        "LOCAL INSTANCE Sequences\nINSTANCE OneJoin\nUsesHiding == <<3>> \\o <<4>>",
+    );
+    let before = (
+        "Before",
+        "INSTANCE OneJoin\nINSTANCE Sequences\nUsesBefore == <<3>> \\o <<4>>",
+    );
+    let modules = [one, two, after, hiding, before];
+    for (name, imports, uses, expected) in [
+        (
+            "after",
+            "INSTANCE After\nINSTANCE TwoJoin",
+            "UsesAfter",
+            "<<<<3, 4>>, <<3, 4>>>>",
+        ),
+        (
+            "hiding",
+            "INSTANCE Hiding\nINSTANCE TwoJoin",
+            "UsesHiding",
+            "<<2, <<3, 4>>>>",
+        ),
+        (
+            "before",
+            "INSTANCE Before\nINSTANCE TwoJoin",
+            "UsesBefore",
+            "<<1, 1>>",
+        ),
+        (
+            "root",
+            "INSTANCE Sequences\nINSTANCE Before",
+            "UsesBefore",
+            "<<<<3, 4>>, 1>>",
+        ),
+    ] {
+        let value = format!("<<<<3>> \\o <<4>>, {uses}>>");
+        let imports = format!("VARIABLE out\n{imports}");
+        assert_value(
+            &format!("standard_{name}"),
+            &modules,
+            &imports,
+            &value,
+            expected,
+        );
+    }
+}
+
 /// The definitions kept for the imported modules are neither counted nor taken for a use of
 /// the predicate that the root sees.
 #[test]

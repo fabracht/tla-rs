@@ -409,6 +409,7 @@ pub struct ModuleRegistry {
     outlines: BTreeMap<Arc<str>, Arc<Outline>>,
     exported: BTreeMap<Arc<str>, Arc<ScopeNames>>,
     declared: BTreeMap<Arc<str>, Arc<DeclaredNames>>,
+    symbols: BTreeMap<Arc<str>, Arc<ShownSymbols>>,
 }
 
 /// The modules a module extends, each by the path it is found at, and the names
@@ -452,6 +453,7 @@ impl ModuleRegistry {
             outlines: BTreeMap::new(),
             exported: BTreeMap::new(),
             declared: BTreeMap::new(),
+            symbols: BTreeMap::new(),
         }
     }
 
@@ -855,9 +857,76 @@ impl ModuleRegistry {
         instanced.forget(&captured.unwrap_or_default());
         instanced.forget(&local);
         names.include_definitions(&instanced);
+        let hidden: BTreeSet<Arc<str>> = redefinable_symbols()
+            .filter(|key| names.definitions.contains(key))
+            .filter(|key| !self.can_show(module, key, base_path))
+            .collect();
+        names.forget(&hidden);
         let names = Arc::new(names);
         self.exported.insert(module.clone(), names.clone());
         names
+    }
+
+    /// The [`redefinable_symbols`] that a module sees through the modules it `extends` and its
+    /// unnamed `instances`, with whether a `LOCAL INSTANCE` brings the first definition in.
+    fn imported_symbols(
+        &mut self,
+        extends: &[Arc<str>],
+        instances: &[InstanceDecl],
+        base_path: &Path,
+    ) -> BTreeMap<Arc<str>, (SymbolSource, bool)> {
+        let mut imported = BTreeMap::new();
+        let extended = extends.iter().map(|module| (module, false));
+        let unnamed = instances.iter().filter(|inst| inst.alias.is_none());
+        for (module, is_local) in
+            extended.chain(unnamed.map(|inst| (&inst.module_name, inst.local)))
+        {
+            for (key, source) in self.shown_symbols(module, base_path).iter() {
+                imported.entry(key.clone()).or_insert((*source, is_local));
+            }
+        }
+        imported
+    }
+
+    /// The [`redefinable_symbols`] that `module` shows to those importing it.
+    fn shown_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> Arc<ShownSymbols> {
+        if let Some(known) = self.symbols.get(module) {
+            return known.clone();
+        }
+        if crate::stdlib::is_stdlib_module(module) {
+            let shown = Arc::new(standard_symbols(module));
+            self.symbols.insert(module.clone(), shown.clone());
+            return shown;
+        }
+        let Ok(loaded) = self.load(module, base_path) else {
+            return Arc::default();
+        };
+        let own: BTreeMap<Arc<str>, bool> = redefinable_symbols()
+            .filter(|key| loaded.definition_sites.contains_key(key))
+            .map(|key| (key.clone(), loaded.defines_local(&key)))
+            .collect();
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        self.symbols.insert(module.clone(), Arc::default());
+        let imported = self.imported_symbols(&extends, &instances, base_path);
+        let passed_on = imported
+            .into_iter()
+            .filter(|(key, (_, is_local))| !is_local && !own.contains_key(key))
+            .map(|(key, (source, _))| (key, source));
+        let written = own.iter().filter(|(_, is_local)| !**is_local);
+        let shown: ShownSymbols = written
+            .map(|(key, _)| (key.clone(), SymbolSource::Specification))
+            .chain(passed_on)
+            .collect();
+        let shown = Arc::new(shown);
+        self.symbols.insert(module.clone(), shown.clone());
+        shown
+    }
+
+    /// Whether `module` can show a definition of `name` that a module of the specification
+    /// writes: not when `name` is a symbol that a standard module gives it first.
+    fn can_show(&mut self, module: &Arc<str>, name: &Arc<str>, base_path: &Path) -> bool {
+        !redefinable_symbols().any(|key| key == *name)
+            || self.shown_symbols(module, base_path).get(name) == Some(&SymbolSource::Specification)
     }
 
     /// The definitions that the unnamed `instances` of a module bring to those importing it.
@@ -2603,19 +2672,6 @@ fn referenced_modules(spec: &Spec) -> Vec<Arc<str>> {
         .collect()
 }
 
-fn imported_modules(extends: &[Arc<str>], instances: &[InstanceDecl]) -> Vec<Arc<str>> {
-    let unnamed = instances
-        .iter()
-        .filter(|inst| inst.alias.is_none())
-        .map(|inst| &inst.module_name);
-    extends
-        .iter()
-        .chain(unnamed)
-        .filter(|module| !crate::stdlib::is_stdlib_module(module))
-        .cloned()
-        .collect()
-}
-
 /// The instances of `module` that the modules importing it see.
 fn public_instances(module: &Spec) -> Vec<InstanceDecl> {
     let is_public = |inst: &&InstanceDecl| !inst.local;
@@ -2919,17 +2975,50 @@ fn imported_constants(
         .collect()
 }
 
-/// The built-in infix symbols, by their [`infix_key`], that a module with these imports does
-/// not use as built in: the ones defined by what it imports, and those that are constants of
-/// what it extends. An `INSTANCE` shows no constants.
+/// The [`infix_key`]s of the symbols that are built in unless a module defines them.
+fn redefinable_symbols() -> impl Iterator<Item = Arc<str>> {
+    let symbols = parser::REDEFINABLE_INFIX_SYMBOLS.iter();
+    symbols.map(|symbol| infix_key(symbol))
+}
+
+/// Where a definition of one of the [`redefinable_symbols`] is written.
+#[derive(Clone, Copy, PartialEq)]
+enum SymbolSource {
+    Standard,
+    Specification,
+}
+
+/// The [`redefinable_symbols`] that a module shows, each with the first definition of it.
+type ShownSymbols = BTreeMap<Arc<str>, SymbolSource>;
+
+/// The [`redefinable_symbols`] that the standard module `module` defines.
+fn standard_symbols(module: &str) -> ShownSymbols {
+    redefinable_symbols()
+        .filter(|key| {
+            let defines = |(writer, symbol, _): &(&str, &str, BinaryOperator)| {
+                *writer == module && infix_key(symbol) == *key
+            };
+            STANDARD_INFIX_OPERATORS.iter().any(defines)
+        })
+        .map(|key| (key, SymbolSource::Standard))
+        .collect()
+}
+
+/// The [`redefinable_symbols`] that a module with these imports does not use as built in: the
+/// ones whose first definition among what it imports is not that of a standard module, and
+/// those that are constants of what it extends. An `INSTANCE` shows no constants.
 fn inherited_infix_symbols(
     extends: &[Arc<str>],
     instances: &[InstanceDecl],
     registry: &mut ModuleRegistry,
     spec_path: &Path,
 ) -> BTreeSet<Arc<str>> {
-    let imported = imported_modules(extends, instances);
-    let mut symbols = extended_infix_symbols(&imported, registry, spec_path, &mut Vec::new());
+    let imported = registry.imported_symbols(extends, instances, spec_path);
+    let mut symbols: BTreeSet<Arc<str>> = imported
+        .into_iter()
+        .filter(|(_, (source, _))| *source == SymbolSource::Specification)
+        .map(|(key, _)| key)
+        .collect();
     let mut pending = extends.to_vec();
     let mut seen = BTreeSet::new();
     while let Some(name) = pending.pop() {
@@ -2939,43 +3028,8 @@ fn inherited_infix_symbols(
         let Ok(module) = registry.load(&name, spec_path) else {
             continue;
         };
-        let constants = parser::REDEFINABLE_INFIX_SYMBOLS
-            .iter()
-            .map(|symbol| infix_key(symbol))
-            .filter(|key| module.constants.contains(key));
-        symbols.extend(constants);
+        symbols.extend(redefinable_symbols().filter(|key| module.constants.contains(key)));
         pending.extend(module.extends.iter().cloned());
-    }
-    symbols
-}
-
-/// The built-in infix symbols that `modules` define, and those defined by what
-/// they extend or instance without a name, except through a `LOCAL INSTANCE`.
-fn extended_infix_symbols(
-    modules: &[Arc<str>],
-    registry: &mut ModuleRegistry,
-    spec_path: &Path,
-    seen: &mut Vec<Arc<str>>,
-) -> BTreeSet<Arc<str>> {
-    let mut symbols = BTreeSet::new();
-    for name in modules {
-        if crate::stdlib::is_stdlib_module(name) || seen.contains(name) {
-            continue;
-        }
-        seen.push(name.clone());
-        let Ok(module) = registry.load(name, spec_path) else {
-            continue;
-        };
-        let inner = imported_modules(&module.extends, &public_instances(module));
-        symbols.extend(
-            parser::REDEFINABLE_INFIX_SYMBOLS
-                .iter()
-                .map(|symbol| infix_key(symbol))
-                .filter(|key| {
-                    module.definition_sites.contains_key(key) && !module.defines_local(key)
-                }),
-        );
-        symbols.extend(extended_infix_symbols(&inner, registry, spec_path, seen));
     }
     symbols
 }
@@ -3332,7 +3386,11 @@ fn collect_declarations(
     let own_links = local_names.definitions.iter().chain(&local_names.instances);
     let shown = own_links.chain(&extended).chain(&kept_links);
     let is_shown = |link: &&Link| !link.local && declarations.conflicts.contains(&link.name);
-    let shown: Vec<Link> = shown.filter(is_shown).cloned().collect();
+    let mut shown: Vec<Link> = shown.filter(is_shown).cloned().collect();
+    shown.retain(|link| {
+        let spec_path = &resolver.spec_path;
+        resolver.registry.can_show(name, &link.name, spec_path)
+    });
     declarations.shown.insert(name.clone(), shown);
     let conflicts = declarations.conflicts.clone();
     let is_plain = |link: &&Link| !link.local && !conflicts.contains(&link.name);
@@ -3671,7 +3729,10 @@ impl InstanceResolver {
         module: &Arc<str>,
         visiting: &mut Vec<Arc<str>>,
     ) -> Option<Arc<str>> {
-        if visiting.contains(module) || crate::stdlib::is_stdlib_module(module) {
+        if visiting.contains(module)
+            || crate::stdlib::is_stdlib_module(module)
+            || !self.registry.can_show(module, name, &self.spec_path)
+        {
             return None;
         }
         let loaded = self.registry.load(module, &self.spec_path).ok()?;
@@ -4491,7 +4552,9 @@ impl InstanceResolver {
             .chain(instance_links)
             .collect();
         let mut links = first_links(&links, |_| false);
-        links.retain(|link| !link.local);
+        links.retain(|link| {
+            !link.local && self.registry.can_show(name, &link.name, &self.spec_path)
+        });
         inner.scopes.insert(name.clone(), renamings);
         Ok(Some(Imports {
             links,
