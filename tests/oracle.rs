@@ -11284,14 +11284,16 @@ fn test_should_error_trailing_module_commented_out() {
 /// where the operator does not use it. `InfixStepRecursiveFunction` primes an operator that
 /// reads a recursive function, which has values in the current state as well. `InfixSameName`
 /// has two `LET` operators of one name, of which one primes its parameter. In
-/// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
-/// inference engine overflows its stack on mutually recursive actions, with named
-/// operators too, so `InfixMutual` runs on the default engine only.
+/// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. A definition
+/// of `InfixForward` uses an operator that the `LET` defines after it. The inference engine
+/// overflows its stack on recursive actions, with named operators too, so `InfixForward` and
+/// `InfixMutual` run on the default engine only.
 #[test]
 fn test_should_pass_infix_operator_steps() {
     for (name, states) in [
         ("InfixAction", 4),
         ("InfixFair", 3),
+        ("InfixForward", 4),
         ("InfixGuardPrimed", 4),
         ("InfixInLet", 3),
         ("InfixInit", 2),
@@ -11328,7 +11330,7 @@ fn test_should_pass_infix_operator_steps() {
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
         for use_inference_engine in [false, true] {
-            if use_inference_engine && name == "InfixMutual" {
+            if use_inference_engine && ["InfixForward", "InfixMutual"].contains(&name) {
                 continue;
             }
             let config = CheckerConfig {
@@ -11388,20 +11390,6 @@ fn test_should_violate_let_action_name() {
                 .collect();
             assert_eq!(actions, expected, "{name} inference={inference}");
         }
-    }
-}
-
-/// A `LET` definition without parameters that uses a later operator as an action fails
-/// (#705), and the error shows the operator as the module writes it.
-#[test]
-fn test_should_error_infix_used_before_its_definition() {
-    let path = Path::new("test_cases/should_error/infix_operator_steps/InfixForward.tla");
-    match check_spec_file(path) {
-        CheckResult::NextError(error, ..) => assert!(
-            error.to_string().ends_with("undefined custom operator: ++"),
-            "got: {error}"
-        ),
-        other => panic!("expected an error, got: {other:?}"),
     }
 }
 
