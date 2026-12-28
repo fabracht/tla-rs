@@ -100,16 +100,26 @@ impl PartialOrd for Value {
     }
 }
 
+/// The order of two shared values: one is equal to itself without comparing its parts.
+fn order_shared<T: Ord + ?Sized>(left: &Arc<T>, right: &Arc<T>) -> std::cmp::Ordering {
+    match Arc::ptr_eq(left, right) {
+        true => std::cmp::Ordering::Equal,
+        false => left.cmp(right),
+    }
+}
+
 impl Ord for Value {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
             (Value::Bool(l), Value::Bool(r)) => l.cmp(r),
             (Value::Int(l), Value::Int(r)) => l.cmp(r),
-            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l.cmp(r),
-            (Value::Set(l), Value::Set(r)) => l.cmp(r),
-            (Value::Fn(l), Value::Fn(r)) => l.cmp(r),
-            (Value::Record(l), Value::Record(r)) => l.cmp(r),
-            (Value::Tuple(l), Value::Tuple(r)) => l.cmp(r),
+            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => {
+                order_shared(l, r)
+            }
+            (Value::Set(l), Value::Set(r)) => order_shared(l, r),
+            (Value::Fn(l), Value::Fn(r)) => order_shared(l, r),
+            (Value::Record(l), Value::Record(r)) => order_shared(l, r),
+            (Value::Tuple(l), Value::Tuple(r)) => order_shared(l, r),
             (Value::IntSet(l), Value::IntSet(r)) => l.cmp(r),
             (Value::InfiniteSet(l), Value::InfiniteSet(r)) => l.cmp(r),
             (Value::LazySet(_) | Value::LazyFn(_), _)
@@ -199,18 +209,18 @@ impl Value {
 
     pub fn as_function(&self) -> AsFunction<'_> {
         match self {
-            Value::Fn(f) => AsFunction::Listed((**f).clone()),
-            Value::Record(r) => AsFunction::Listed(
+            Value::Fn(f) => AsFunction::Listed(Cow::Borrowed(f)),
+            Value::Record(r) => AsFunction::Listed(Cow::Owned(
                 r.iter()
                     .map(|(k, v)| (Value::Str(k.clone()), v.clone()))
                     .collect(),
-            ),
-            Value::Tuple(t) => AsFunction::Listed(
+            )),
+            Value::Tuple(t) => AsFunction::Listed(Cow::Owned(
                 t.iter()
                     .enumerate()
                     .map(|(i, v)| (Value::Int(i as i64 + 1), v.clone()))
                     .collect(),
-            ),
+            )),
             Value::LazyFn(function) => AsFunction::Unlisted(function),
             Value::Bool(_)
             | Value::Int(_)
@@ -226,7 +236,7 @@ impl Value {
     /// The set that is the domain of a function, tuple or record.
     pub fn function_domain(&self) -> Option<Value> {
         match self.as_function() {
-            AsFunction::Listed(map) => Some(Value::set(map.into_keys().collect())),
+            AsFunction::Listed(map) => Some(Value::set(map.keys().cloned().collect())),
             AsFunction::Unlisted(function) => Some(function.domain.clone()),
             AsFunction::NotAFunction => None,
         }
@@ -237,7 +247,7 @@ impl Value {
 #[derive(Debug)]
 pub enum AsFunction<'a> {
     /// A function, tuple or record, as its value at each element of its domain.
-    Listed(BTreeMap<Value, Value>),
+    Listed(Cow<'a, BTreeMap<Value, Value>>),
     /// A function whose domain is not a list of elements.
     Unlisted(&'a crate::lazy_value::LazyFunction),
     NotAFunction,
@@ -374,6 +384,20 @@ pub enum CommunityOperator {
     /// computes a value its TLA+ definition does not (`TRUE`, an unbounded
     /// `CHOOSE`, a placeholder record): evaluating it is an error naming it.
     Unsupported(UnsupportedCommunityOperator),
+}
+
+impl CommunityOperator {
+    /// Whether its first argument is an operator, which it applies.
+    pub(crate) fn applies_first_argument(self) -> bool {
+        matches!(
+            self,
+            Self::FoldSet
+                | Self::FoldFunction
+                | Self::FoldFunctionOnSet
+                | Self::FoldSeq
+                | Self::FoldBag
+        )
+    }
 }
 
 /// A CommunityModules operator tla-rs does not evaluate: its module and name.
@@ -664,20 +688,9 @@ impl Env {
     }
 
     /// Where `key` is bound. The keys are distinct, so the search runs from the
-    /// latest binding, which a bound variable or parameter usually is, and
-    /// compares a name's text only when the pointer differs and the length is
-    /// the same.
+    /// latest binding, which a bound variable or parameter usually is.
     fn position(&self, key: &Arc<str>) -> Option<usize> {
-        let text: &str = key;
-        let mut index = self.entries.len();
-        while index > 0 {
-            index -= 1;
-            let name: &str = &self.entries[index].0;
-            if std::ptr::eq(name, text) || (name.len() == text.len() && name == text) {
-                return Some(index);
-            }
-        }
-        None
+        crate::intern::last_position(&self.entries, |(name, _)| name, key)
     }
 
     pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
@@ -755,9 +768,17 @@ impl FromIterator<(Arc<str>, Value)> for Env {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub values: Vec<Value>,
+}
+
+impl std::hash::Hash for State {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for value in &self.values {
+            state.write_u64(crate::shared_values::hash_of(value));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

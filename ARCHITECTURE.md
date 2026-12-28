@@ -58,9 +58,12 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `tableau.rs` | Manna–Pnueli tableau construction (`tableau::build`) |
 | `ltl_check.rs` | State × tableau product and the search for a fair accepting component (`compile`, `find_behavior`) |
 | `scc.rs` | Iterative Tarjan SCC over any `LivenessGraph` |
+| `shared_values.rs` | `StoredStates`, the states of a search with each collection stored once however many states hold it; the hasher of states and values, which remembers the hashes of the collections last asked for |
+| `invariants.rs` | `Invariants`: checks the invariants on each state, with the values `conditions.rs` remembers |
+| `conditions.rs` | `Conditions`: splits an invariant or a `CONSTRAINT` into its conjuncts, implications and `\A`s and remembers the value of each part for the values of the entries it reads, such as `pc[i]`; a part that mostly has new values stops remembering; the values for the invariants of a search, and those for its constraints, have at most 2^21 members together with what was read |
 | `found_states.rs` | `FoundStates`, the states of a search by index, and `StateView`, the value of the cfg `VIEW` |
 | `graph.rs` | `StateGraph` (states, edges with optional renamed target, parent pointers) and the `LivenessGraph` trait |
-| `symmetry.rs` | `SymmetryConfig`: canonicalization, the permutation group (`group`), `permute` |
+| `symmetry.rs` | `SymmetryConfig`: canonicalization, the permutation group (`group`), `permute`; the images of the values of the last states are remembered |
 | `refinement.rs` | `--check-refinement`: checks `Spec => Alias!Spec` for a non-parameterized `INSTANCE` alias |
 | `scenario.rs` | Scenario parsing (`step:` / `action:` lines) and replay against the spec |
 | `export.rs` | Graphviz DOT export with modes `full`, `trace`, `clean` (default), `choices` |
@@ -93,7 +96,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `enumerate.rs`, `candidates.rs`, `init.rs` | Legacy candidate-inference engine (selected with `TLA_ENGINE=inference`), dispatch to the walker, guard extraction for the interactive mode |
 | `state.rs` | `next_states`, `next_states_with_guards`, `is_action_enabled`, `is_angle_action_enabled`, `angle_action_enabled_in` |
 | `context.rs` | `eval_with_context` (evaluation with state variables in scope) |
-| `constant_expressions.rs` | Values of the costly expressions of a run that read no state, evaluated at most twice while the values of the expressions the walker makes stay within a limit on their members; keyed by the expression's address, the values of the names it reads (a collection by identity, not by its members) and the definitions it uses |
+| `constant_expressions.rs` | Values of costly expressions, kept from one use to the next, across states too: keyed by the expression's address, the values of the names it reads, state variables included (a collection by identity, not by its members), and the definitions it uses. One whose names change is made again and replaces the last; one whose names change more often than it is used is looked for among the last 2^16 such values, unless it is hardly ever found there. The values of the expressions the walker makes have a limit on their members together |
 | `expansions.rs` | What the walker works out about each part of an action once for a run: whether it primes a variable, its disjuncts, an operator's body with the arguments in place, the definitions with those of an instance; keyed by the addresses of the part and of the definitions in scope, for at most 2^20 nodes |
 | `recursive.rs` | Recursive function definitions, memoized through a thread-local stack of active functions; a constant function keeps its values between applications for the whole run at the points whose argument is a scalar, or a tuple or record of at most 8, and whose value holds at most 64 values (`KeptFunction`) |
 | `global_state.rs` | Thread-locals: resolved and parameterized instances, TLCGet/TLCSet state, checker statistics, RNG seed, state variables in scope, enumeration caps, the deferred errors of operator arguments and `LET` definitions that failed (`with_deferred_errors`, raised by `core.rs` where the body reads them) |
@@ -315,7 +318,7 @@ while (idx, depth) = queue.pop_front():
 run liveness checking if enabled and there is fairness or a liveness property
 ```
 
-States live in an `IndexSet<State>` (O(1) dedup, stable indices); parents and the action that first reached each state are parallel vectors used to reconstruct the shortest trace. When `Next`, a constraint, the `VIEW`, an invariant or a property reads or changes something that can differ between two states one step generates (`ast_utils::varies_within_step`, `evaluation_is_observable`), `GeneratedChecks` checks each successor as it is generated, in TLC's order: the constraints, the `VIEW`, the invariants, the properties. The loop above then uses what it found (`Emission`). Edges are collected only when liveness checking or DOT export needs them. Progress goes to stderr at 1, 10 and 100 states and then every 1000.
+States live in `FoundStates` (O(1) dedup, stable indices, equal collections stored once); parents and the action that first reached each state are parallel vectors used to reconstruct the shortest trace. When `Next`, a constraint, the `VIEW`, an invariant or a property reads or changes something that can differ between two states one step generates (`ast_utils::varies_within_step`, `evaluation_is_observable`), `GeneratedChecks` checks each successor as it is generated, in TLC's order: the constraints, the `VIEW`, the invariants, the properties. The loop above then uses what it found (`Emission`). Edges are collected only when liveness checking or DOT export needs them. Progress goes to stderr at 1, 10 and 100 states and then at a multiple of 1000, at most once a second.
 
 ### cfg handling (`config.rs`)
 
