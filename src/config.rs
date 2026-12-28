@@ -792,9 +792,14 @@ pub fn is_value_definition(name: &str) -> bool {
 const TARGET_SUFFIX: &str = "$cfg";
 
 /// The copy of the definition `target` that a cfg substitution by `target` puts in
-/// the modules that see another definition of that name.
+/// the place of another definition ([`separate_targets`]).
 fn target_copy_name(target: &str) -> Arc<str> {
     Arc::from(format!("{target}{TARGET_SUFFIX}"))
+}
+
+/// `text` with each [`target_copy_name`] in it as the name of the definition it copies.
+pub fn with_target_names(text: &str) -> String {
+    text.replace(TARGET_SUFFIX, "")
 }
 
 /// Whether `name` is a [`target_copy_name`].
@@ -1100,8 +1105,10 @@ fn show_replacements(overridden: &mut Spec) {
 
 /// Points each of `overrides` whose uses are in a module that sees another
 /// definition of the target's name at a copy of the target, which is the one the
-/// root sees: the module would take the name for the definition it sees. Returns
-/// the targets to copy.
+/// root sees: the module would take the name for the definition it sees. In a
+/// specification with a side effect every target without parameters is copied: TLC
+/// walks it as it is written where it replaces another, and uses its value elsewhere.
+/// Returns the targets to copy.
 fn separate_targets(
     spec: &Spec,
     view: &mut ModuleView,
@@ -1110,7 +1117,11 @@ fn separate_targets(
     let mut copied = BTreeSet::new();
     for replaced in overrides.values_mut().flatten() {
         let target = replaced.target.clone();
-        if spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target) {
+        let is_walked = spec.has_side_effect()
+            && (spec.definitions.get(&target)).is_some_and(|(params, _)| params.is_empty());
+        if is_walked
+            || spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target)
+        {
             replaced.target = target_copy_name(&target);
             copied.insert(target);
         }
@@ -1165,36 +1176,32 @@ fn restore_named_definitions(
             overridden
                 .definitions
                 .insert(name.clone(), definition.clone());
-            add_used_definitions(&name, &written, overridden);
+            let used = crate::eval::used_names(&definition.1).into_iter().collect();
+            add_used_parts(used, &written, overridden);
         }
     }
     Ok(())
 }
 
-/// Gives `overridden` the definitions that the one of `name` uses, directly or through others,
-/// and that only `written` has: the copies that its own merge made of an instanced module's.
-fn add_used_definitions(name: &Arc<str>, written: &Spec, overridden: &mut Spec) {
-    let mut pending = vec![name.clone()];
-    while let Some(user) = pending.pop() {
-        let Some((_, body)) = written.definitions.get(&user) else {
-            continue;
-        };
-        let used = std::cell::RefCell::new(BTreeSet::new());
-        crate::eval::visit_subexpressions(body, &|part| {
-            used.borrow_mut()
-                .extend(crate::eval::names_of(part).iter().cloned());
-            false
-        });
-        for copied in used.into_inner() {
-            if overridden.definitions.contains_key(&copied) {
-                continue;
-            }
-            if let Some(definition) = written.definitions.get(&copied) {
-                overridden
-                    .definitions
-                    .insert(copied.clone(), definition.clone());
-                pending.push(copied);
-            }
+/// Gives `spec` the definitions and named instances among `names`, and those that they use,
+/// directly or through others, that only `written`, another reading of it, has: the keys of
+/// what a merge copies from an instanced module are of that merge.
+pub(crate) fn add_used_parts(names: Vec<Arc<str>>, written: &Spec, spec: &mut Spec) {
+    let mut pending = names;
+    while let Some(used) = pending.pop() {
+        if let Some(definition) = written.definitions.get(&used)
+            && !spec.definitions.contains_key(&used)
+        {
+            pending.extend(crate::eval::used_names(&definition.1));
+            spec.definitions.insert(used.clone(), definition.clone());
+        }
+        let is_used = |instance: &&crate::ast::InstanceDecl| instance.alias.as_ref() == Some(&used);
+        if let Some(instance) = written.instances.iter().find(is_used)
+            && !spec.instances.iter().any(|instance| is_used(&instance))
+        {
+            let withs = instance.substitutions.iter();
+            pending.extend(withs.flat_map(|(_, with)| crate::eval::used_names(with)));
+            spec.instances.push(instance.clone());
         }
     }
 }

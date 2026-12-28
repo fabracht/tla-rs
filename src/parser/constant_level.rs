@@ -46,7 +46,9 @@ impl Parser {
         };
         if params.is_none()
             && level != Level::Varies
-            && can_branch(body, &|name| self.is_declared_constant(name))
+            && can_branch(body, &|name| {
+                self.is_declared_constant(name) || self.overrides_here(name)
+            })
         {
             self.named_definitions.insert(name.clone());
         }
@@ -123,6 +125,9 @@ impl Parser {
 
     fn level(&self, expr: &Expr, bound: &[Arc<str>]) -> Level {
         let of_name = |name: &Arc<str>| {
+            if !bound.contains(name) && self.overrides_here(name) {
+                return Level::Unknown;
+            }
             let is_constant = name.starts_with('$')
                 || (name.ends_with('$') && crate::ast::infix_symbol(name).is_none())
                 || bound.contains(name)

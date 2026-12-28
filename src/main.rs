@@ -1236,7 +1236,8 @@ fn main() -> ExitCode {
 
         println!("Scenario steps: {}", scenario.steps.len());
         for (i, step) in scenario.steps.iter().enumerate() {
-            println!("  {}. {:?}", i + 1, step);
+            let step = tla_checker::config::with_target_names(&format!("{step:?}"));
+            println!("  {}. {step}", i + 1);
         }
         println!();
 
