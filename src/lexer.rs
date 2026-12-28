@@ -1409,7 +1409,44 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        name_record_fields(&mut tokens);
         Ok(tokens)
+    }
+}
+
+/// Makes a built-in operator's keyword an identifier where it names a record field: after a
+/// dot, and in `[` `]` where a `|->` or `:` follows the name of a field. The names that a
+/// `LAMBDA` binds in there are none.
+fn name_record_fields(tokens: &mut [Spanned<Token>]) {
+    let mut enclosing: Vec<Token> = Vec::new();
+    for at in 0..tokens.len() {
+        let before = at.checked_sub(1).map(|before| &tokens[before].value);
+        let after = tokens.get(at + 1).map(|token| &token.value);
+        let is_field = match before {
+            Some(Token::Dot) => true,
+            Some(Token::LBracket | Token::Comma) => {
+                enclosing.last() == Some(&Token::LBracket)
+                    && matches!(after, Some(Token::MapsTo | Token::Colon))
+            }
+            _ => false,
+        };
+        if is_field && let Some((name, _)) = builtin_operator(&tokens[at].value) {
+            tokens[at].value = Token::Ident(crate::intern::intern(name));
+        }
+        match &tokens[at].value {
+            opening @ (Token::LParen
+            | Token::LBrace
+            | Token::LBracket
+            | Token::LAngle
+            | Token::Lambda) => enclosing.push(opening.clone()),
+            Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
+                enclosing.pop();
+            }
+            Token::Colon if enclosing.last() == Some(&Token::Lambda) => {
+                enclosing.pop();
+            }
+            _ => {}
+        }
     }
 }
 
