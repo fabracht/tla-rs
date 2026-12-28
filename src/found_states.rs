@@ -5,10 +5,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use indexmap::IndexSet;
-
 use crate::ast::{Env, Expr, State, Value};
 use crate::eval::{Definitions, EvalError, bind_state, eval, state_value};
+use crate::shared_values::StoredStates;
 use crate::symmetry::{Permutation, SymmetryConfig};
 
 /// Past this many renamings of the symmetric sets, a `VIEW` is not minimized over them.
@@ -75,7 +74,7 @@ impl<'a> StateView<'a> {
 /// view differs from one evaluation to the next, such as one that reads
 /// `TLCGet("level")`, has several, each explored on its own.
 pub(crate) enum FoundStates<'a> {
-    Distinct(IndexSet<State>),
+    Distinct(StoredStates),
     ByView {
         view: StateView<'a>,
         entries: Vec<State>,
@@ -86,7 +85,7 @@ pub(crate) enum FoundStates<'a> {
 impl<'a> FoundStates<'a> {
     pub(crate) fn new(view: Option<StateView<'a>>) -> Self {
         match view {
-            None => Self::Distinct(IndexSet::new()),
+            None => Self::Distinct(StoredStates::default()),
             Some(view) => Self::ByView {
                 view,
                 entries: Vec::new(),
@@ -104,7 +103,7 @@ impl<'a> FoundStates<'a> {
 
     pub(crate) fn get(&self, index: usize) -> Option<&State> {
         match self {
-            Self::Distinct(states) => states.get_index(index),
+            Self::Distinct(states) => states.get(index),
             Self::ByView { entries, .. } => entries.get(index),
         }
     }
@@ -151,7 +150,7 @@ impl<'a> FoundStates<'a> {
         defs: &Definitions,
     ) -> Result<(usize, bool), EvalError> {
         match self {
-            Self::Distinct(states) => Ok(states.insert_full(state)),
+            Self::Distinct(states) => Ok(states.insert(state)),
             Self::ByView {
                 view,
                 entries,

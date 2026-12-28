@@ -16,6 +16,7 @@ use super::global_state::{
 use super::helpers::{eval_bool, eval_elements};
 use super::walk::Observer;
 use crate::ast::{Env, Expr, GuardEval, State, Transition, Value};
+use crate::shared_values::HashesValues;
 use indexmap::IndexSet;
 use std::sync::Arc;
 #[cfg(feature = "profiling")]
@@ -100,7 +101,8 @@ pub struct Successors {
 impl Successors {
     fn distinct(generated: Vec<Transition>) -> Self {
         let count = generated.len();
-        let mut transitions = indexmap::IndexSet::with_capacity(count);
+        let mut transitions: IndexSet<Transition, HashesValues> =
+            IndexSet::with_capacity_and_hasher(count, HashesValues::default());
         let mut first_generated_at = Vec::with_capacity(count);
         for (position, transition) in generated.into_iter().enumerate() {
             if transitions.insert(transition) {

@@ -100,16 +100,26 @@ impl PartialOrd for Value {
     }
 }
 
+/// The order of two shared values: one is equal to itself without comparing its parts.
+fn order_shared<T: Ord + ?Sized>(left: &Arc<T>, right: &Arc<T>) -> std::cmp::Ordering {
+    match Arc::ptr_eq(left, right) {
+        true => std::cmp::Ordering::Equal,
+        false => left.cmp(right),
+    }
+}
+
 impl Ord for Value {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
             (Value::Bool(l), Value::Bool(r)) => l.cmp(r),
             (Value::Int(l), Value::Int(r)) => l.cmp(r),
-            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l.cmp(r),
-            (Value::Set(l), Value::Set(r)) => l.cmp(r),
-            (Value::Fn(l), Value::Fn(r)) => l.cmp(r),
-            (Value::Record(l), Value::Record(r)) => l.cmp(r),
-            (Value::Tuple(l), Value::Tuple(r)) => l.cmp(r),
+            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => {
+                order_shared(l, r)
+            }
+            (Value::Set(l), Value::Set(r)) => order_shared(l, r),
+            (Value::Fn(l), Value::Fn(r)) => order_shared(l, r),
+            (Value::Record(l), Value::Record(r)) => order_shared(l, r),
+            (Value::Tuple(l), Value::Tuple(r)) => order_shared(l, r),
             (Value::IntSet(l), Value::IntSet(r)) => l.cmp(r),
             (Value::InfiniteSet(l), Value::InfiniteSet(r)) => l.cmp(r),
             (Value::LazySet(_) | Value::LazyFn(_), _)

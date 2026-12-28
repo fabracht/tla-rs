@@ -533,7 +533,7 @@ impl Reads {
 /// scalars that are equal, or two uses of one collection. Comparing collections by their
 /// members would take time in proportion to their size at every use, and those held by
 /// their parts cannot always be compared.
-fn is_known_same(left: &Value, right: &Value) -> bool {
+pub(crate) fn is_known_same(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Set(left), Value::Set(right)) => Arc::ptr_eq(left, right),
         (Value::Fn(left), Value::Fn(right)) => Arc::ptr_eq(left, right),

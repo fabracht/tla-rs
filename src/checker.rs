@@ -28,6 +28,7 @@ use crate::eval::{set_parameterized_instances, set_resolved_instances};
 use crate::export::{DotExport, DotMode, EdgeList, export_dot};
 use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
+use crate::invariants::Invariants;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
@@ -1740,6 +1741,8 @@ fn check_prepared(
         eprintln!("  Computing initial states...");
     }
     let base_env: Env = domains.clone();
+    let invariants = Invariants::new(spec, &base_env, &defs);
+    let parents_hold = !config.continue_on_violation && symmetry.is_empty();
     let view = config
         .view
         .as_ref()
@@ -1827,7 +1830,8 @@ fn check_prepared(
             spec,
             config,
             defs: &defs,
-            base_env: &base_env,
+            invariants: &invariants,
+            held: None,
             symmetry: &symmetry,
             states: &states,
             level: 1,
@@ -2248,8 +2252,7 @@ fn check_prepared(
             duration: elapsed_secs_i64(),
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated =
-            verdict.unwrap_or_else(|| first_violated_invariant(spec, &state, &base_env, &defs));
+        let violated = verdict.unwrap_or_else(|| invariants.first_violated(&state, None));
         let violated = match violated {
             Ok(violated) => violated,
             Err(e) => {
@@ -2611,7 +2614,8 @@ fn check_prepared(
                     spec,
                     config,
                     defs: &defs,
-                    base_env: &base_env,
+                    invariants: &invariants,
+                    held: states.get(current_idx).filter(|_| parents_hold),
                     symmetry: &symmetry,
                     states: &states,
                     level: depth + 1,
@@ -2898,7 +2902,8 @@ fn check_prepared(
                         _ => None,
                     })
                     .unwrap_or_else(|| {
-                        first_violated_invariant(spec, &transition.state, &base_env, &defs)
+                        let held = states.get(current_idx).filter(|_| parents_hold);
+                        invariants.first_violated(&transition.state, held)
                     });
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
@@ -3318,39 +3323,6 @@ fn record_invariant_violation(
     }
 }
 
-/// The first invariant a state violates, in declaration order. TLC checks a state's
-/// invariants when the state is generated: a new state once, a state outside the
-/// `CONSTRAINT` every time, and reports only the first one it violates.
-fn first_violated_invariant(
-    spec: &Spec,
-    state: &State,
-    base_env: &Env,
-    defs: &Definitions,
-) -> Result<Option<usize>, EvalError> {
-    if spec.invariants.is_empty() {
-        return Ok(None);
-    }
-    let mut env = base_env.clone();
-    bind_state(&mut env, &spec.vars, state);
-    let ctx = EvalContext {
-        state_vars: spec.vars.clone(),
-    };
-    for (idx, invariant) in spec.invariants.iter().enumerate() {
-        match eval_with_context(invariant, &mut env, defs, &ctx)? {
-            Value::Bool(true) => {}
-            Value::Bool(false) => return Ok(Some(idx)),
-            other => {
-                return Err(EvalError::type_mismatch_ctx(
-                    "Bool",
-                    other,
-                    "invariant evaluation",
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
 struct ActionPropertyCheck {
     name: Arc<str>,
     action: Expr,
@@ -3551,7 +3523,9 @@ struct GeneratedChecks<'a> {
     spec: &'a Spec,
     config: &'a CheckerConfig,
     defs: &'a Definitions,
-    base_env: &'a Env,
+    invariants: &'a Invariants<'a>,
+    /// A state in which every invariant holds, if one is known.
+    held: Option<&'a State>,
     symmetry: &'a SymmetryConfig,
     states: &'a FoundStates<'a>,
     /// The level of the generated states, 1 for the initial ones.
@@ -3654,7 +3628,7 @@ impl GeneratedChecks<'_> {
         }
         let unqueued = usize::from(within && self.level > 1);
         self.set_stats(position, unqueued);
-        let verdict = first_violated_invariant(self.spec, state, self.base_env, self.defs);
+        let verdict = self.invariants.first_violated(state, self.held);
         self.set_stats(position, 0);
         (within, view_key, Some(Checked::Invariants(verdict)))
     }
