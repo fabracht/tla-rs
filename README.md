@@ -85,7 +85,7 @@ The most common options are below. The [CLI Guide](CLI_GUIDE.md#options) lists e
 | 151 | cfg error: the cfg cannot be read or parsed, names something the spec does not define (other than a `POSTCONDITION`), leaves a constant without a value, has a `PROPERTY` tla-rs cannot check or a `CONSTRAINT` or `ACTION_CONSTRAINT` that is a constant equal to FALSE, or a `VIEW` that is a constant, or there is no initial predicate (no `Init` definition and no cfg `INIT`, a `SPECIFICATION` whose initial-state conjunct is `FALSE`, or, in a spec with variables, missing or `TRUE`) |
 | 255 | Other errors: any evaluation error while checking liveness, including a failed `Assert` (TLC exits 14 for some of those), an invalid `SYMMETRY`, no initial states where the check cannot tell that `Init` has none (see [SYNTAX_STATUS.md](SYNTAX_STATUS.md)), a `POSTCONDITION` that is undefined, takes parameters or is a constant TRUE or FALSE |
 
-Under `--continue`, a run that found violations exits 12 when one of them is an invariant violation and 13 otherwise (TLC `-continue` exits 0, or 10 when a `POSTCONDITION` fails). `--quick` exits 0 when it stops at its state limit without a violation.
+Under `--continue`, a run that found violations exits 12 when one of them is an invariant violation and 13 otherwise (TLC `-continue` exits 0, or 10 when a `POSTCONDITION` fails). When an evaluation error ends such a run, the violations found before it are listed and the exit status is the error's, as in TLC. `--quick` exits 0 when it stops at its state limit without a violation.
 
 ## Documentation
 

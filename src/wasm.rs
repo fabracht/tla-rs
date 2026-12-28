@@ -432,17 +432,17 @@ fn result_to_wasm(
             Some(vec![format_trace(&trace, vars)]),
             warnings,
         ),
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             WasmCheckResult::err("InitError", format_eval_error(&e), warnings)
         }
-        CheckResult::NextError(e, trace, _, dot) => WasmCheckResult::err_with_trace(
+        CheckResult::NextError(e, trace, _, dot, _) => WasmCheckResult::err_with_trace(
             "NextError",
             format_eval_error(&e),
             vec![format_trace(&trace, vars)],
             dot,
             warnings,
         ),
-        CheckResult::SuccessorError(check, e, trace, _, dot) => WasmCheckResult::err_with_trace(
+        CheckResult::SuccessorError(check, e, trace, _, dot, _) => WasmCheckResult::err_with_trace(
             "SuccessorError",
             format!(
                 "while evaluating {} on a successor: {}",
@@ -453,7 +453,7 @@ fn result_to_wasm(
             dot,
             warnings,
         ),
-        CheckResult::InvariantError(e, trace, _, dot, _) => WasmCheckResult::err_with_trace(
+        CheckResult::InvariantError(e, trace, _, dot, ..) => WasmCheckResult::err_with_trace(
             "InvariantError",
             format_eval_error(&e),
             vec![format_trace(&trace, vars)],

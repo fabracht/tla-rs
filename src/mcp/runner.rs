@@ -526,6 +526,7 @@ fn error_phase_for(kind: &super::schema::ErrorKind) -> ErrorPhase {
 }
 
 fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckOutcome {
+    let partial_stats = result.violations_before_error().map(summarize_stats);
     match result {
         CheckResult::Ok(mut stats) => {
             if let Some(cex) = stats.violation_traces.first() {
@@ -630,15 +631,15 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             limit: LimitKind::MaxSeconds,
             stats: summarize_stats(&stats),
         },
-        CheckResult::InitError(err) => CheckOutcome::Error {
+        CheckResult::InitError(err, _) => CheckOutcome::Error {
             phase: ErrorPhase::Init,
             error: StructuredError::from_eval(&err, Some(source)),
-            partial_stats: None,
+            partial_stats,
         },
         CheckResult::NextError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Next,
             error: StructuredError::from_eval(&err, Some(source)),
-            partial_stats: None,
+            partial_stats,
         },
         CheckResult::SuccessorError(check, err, ..) => {
             let mut error = StructuredError::from_eval(&err, Some(source));
@@ -650,13 +651,13 @@ fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckO
             CheckOutcome::Error {
                 phase: ErrorPhase::Next,
                 error,
-                partial_stats: None,
+                partial_stats,
             }
         }
         CheckResult::InvariantError(err, ..) => CheckOutcome::Error {
             phase: ErrorPhase::Invariant,
             error: StructuredError::from_eval(&err, Some(source)),
-            partial_stats: None,
+            partial_stats,
         },
         CheckResult::LivenessError(liveness, stats) => {
             let mut error = StructuredError::from_eval(&liveness.error, Some(source));
