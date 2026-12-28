@@ -1964,7 +1964,8 @@ pub(crate) fn angle_action_step(action: &Expr, subscript: &Expr) -> Expr {
 /// its arguments. A `LET` whose name or parameter is read by a part evaluated
 /// whole in the next state is itself evaluated whole there: its definition is
 /// primed here, so that part would prime it a second time
-/// (`(LET z == x IN I!Eq(z))'` is `I!Eq(x)` in the next state, not `I!Eq(x')`).
+/// (`(LET z == x IN I!Eq(z))'` is `I!Eq(x)` in the next state, not `I!Eq(x')`). So is
+/// a `LET` around a use of an instance that a `LET` declares, whose `WITH` can read it.
 pub(crate) fn prime_distribute(expr: &Expr, constants: &[Arc<str>]) -> Expr {
     PrimeDistribution { constants }.distribute(expr, &mut Vec::new())
 }
@@ -2150,7 +2151,15 @@ impl PrimeDistribution<'_> {
                 }
                 Lambda(params.clone(), body)
             }
-            Let(_, _, body) if crate::eval::contains_enabled(body) => primed_application(expr),
+            Let(_, _, body)
+                if crate::eval::contains_enabled(body)
+                    || crate::eval::visit_subexpressions(
+                        body,
+                        &crate::eval::names_let_instance,
+                    ) =>
+            {
+                primed_application(expr)
+            }
             Let(n, binding, body) => {
                 let outer = bound.len();
                 let mut names = vec![n.clone()];

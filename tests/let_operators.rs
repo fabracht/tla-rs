@@ -19,6 +19,7 @@ const OUTER: &str = "---- MODULE Outer ----
 EXTENDS Integers
 VARIABLE v
 Grows == LET z == v M == INSTANCE Inner WITH w <- z IN M!Value' = z + 1
+Shown == LET N(j) == INSTANCE Inner WITH w <- v + j IN N(0)!Value
 ====
 ";
 
@@ -237,6 +238,29 @@ fn an_instance_reads_the_next_value_through_what_is_primed() {
     let definitions = "Grows(k) == LET M == INSTANCE Inner WITH w <- k IN M!Value' = k + 1
 Next == Step /\\ Grows(x + 1)";
     assert_run("through_parameter", definitions, "NEXT Next", HOLDS, 4);
+}
+
+/// An operator is primed whose `LET` declares an instance that reads the parameter: through an
+/// operator or a function of the `LET`, or in a module that primes something elsewhere.
+#[test]
+fn a_primed_operator_declares_an_instance_that_reads_its_parameter() {
+    for (name, body) in [
+        (
+            "operator",
+            "F(n) == a + n M == INSTANCE Inner WITH w <- F(0) IN M!Value",
+        ),
+        (
+            "function",
+            "f[n \\in 0..1] == a + n M == INSTANCE Inner WITH w <- f[0] IN M!Value",
+        ),
+        ("module", "M == INSTANCE Outer WITH v <- a IN M!Shown"),
+    ] {
+        for (kind, primed) in [("once", "A(x)' = x + 1"), ("twice", "A(A(x))' = x + 1")] {
+            let definitions = format!("A(a) == LET {body}\nNext == Step /\\ {primed}");
+            let name = format!("declares_{name}_{kind}");
+            assert_run(&name, &definitions, "NEXT Next", HOLDS, 4);
+        }
+    }
 }
 
 /// A `LET` value beside a primed instance, or declared `RECURSIVE`, is evaluated once for a
