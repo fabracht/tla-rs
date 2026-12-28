@@ -674,20 +674,9 @@ impl Env {
     }
 
     /// Where `key` is bound. The keys are distinct, so the search runs from the
-    /// latest binding, which a bound variable or parameter usually is, and
-    /// compares a name's text only when the pointer differs and the length is
-    /// the same.
+    /// latest binding, which a bound variable or parameter usually is.
     fn position(&self, key: &Arc<str>) -> Option<usize> {
-        let text: &str = key;
-        let mut index = self.entries.len();
-        while index > 0 {
-            index -= 1;
-            let name: &str = &self.entries[index].0;
-            if std::ptr::eq(name, text) || (name.len() == text.len() && name == text) {
-                return Some(index);
-            }
-        }
-        None
+        crate::intern::last_position(&self.entries, |(name, _)| name, key)
     }
 
     pub fn get(&self, key: &Arc<str>) -> Option<&Value> {

@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod checker;
+mod conditions;
 pub mod config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod demo;

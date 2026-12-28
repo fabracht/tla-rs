@@ -31,6 +31,25 @@ pub fn primed_name(base: &str) -> Arc<str> {
     })
 }
 
+/// The position of the last of `items` whose name is `key`. The names of a specification are
+/// interned, so the texts are compared only when no item has the very name.
+pub(crate) fn last_position<T>(
+    items: &[T],
+    name: impl Fn(&T) -> &Arc<str>,
+    key: &Arc<str>,
+) -> Option<usize> {
+    let first_byte = key.as_bytes().first();
+    items
+        .iter()
+        .rposition(|item| Arc::ptr_eq(name(item), key))
+        .or_else(|| {
+            items.iter().rposition(|item| {
+                let name = name(item);
+                name.len() == key.len() && name.as_bytes().first() == first_byte && name == key
+            })
+        })
+}
+
 pub fn clear() {
     NAMES.with(|m| m.borrow_mut().clear());
     PRIMED.with(|m| m.borrow_mut().clear());

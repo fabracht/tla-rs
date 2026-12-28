@@ -248,7 +248,7 @@ pub(super) fn forget_constant_expressions() {
 
 /// Adds `expressions`, made for the run in progress and kept until it ends, to those whose
 /// values it keeps.
-pub(super) fn know_expressions<'a>(expressions: impl IntoIterator<Item = &'a Expr>) {
+pub(crate) fn know_expressions<'a>(expressions: impl IntoIterator<Item = &'a Expr>) {
     RUN.with(|run| {
         let mut run = run.borrow_mut();
         let Some(run) = run.as_mut() else { return };

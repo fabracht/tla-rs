@@ -75,6 +75,15 @@ pub(crate) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
 /// The value of `expr`. A comparison of two sets or functions that their parts did
 /// not decide, wherever the evaluation made it, is an error here.
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    match expr {
+        Expr::Lit(value) => return Ok(value.clone()),
+        Expr::Var(name) => {
+            if let Some(value) = env.get(name) {
+                return Ok(value.clone());
+            }
+        }
+        _ => {}
+    }
     let value = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs));
     match crate::lazy_value::take_undecided() {
         Some(infinite) => Err(undecided("an equality", &infinite)),
@@ -2503,7 +2512,7 @@ fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
                 "level" => Ok(Value::Int(stats.level)),
                 "diameter" => Ok(Value::Int(stats.diameter)),
                 "queue" => Ok(Value::Int(stats.queue)),
-                "duration" => Ok(Value::Int(stats.duration)),
+                "duration" => Ok(Value::Int(stats.duration.seconds())),
                 "generated" => Ok(Value::Int(stats.generated)),
                 other => Err(EvalError::domain_error(format!(
                     "TLCGet: unknown key \"{}\"",

@@ -59,7 +59,8 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `ltl_check.rs` | State × tableau product and the search for a fair accepting component (`compile`, `find_behavior`) |
 | `scc.rs` | Iterative Tarjan SCC over any `LivenessGraph` |
 | `shared_values.rs` | `StoredStates`, the states of a search with each collection stored once however many states hold it; the hasher of states and values, which remembers the hashes of the collections last asked for |
-| `invariants.rs` | `Invariants`: checks each conjunct of the invariants once for each combination of values of the variables it reads |
+| `invariants.rs` | `Invariants`: checks the invariants on each state, with the values `conditions.rs` remembers |
+| `conditions.rs` | `Conditions`: splits an invariant or a `CONSTRAINT` into its conjuncts, implications and `\A`s and remembers the value of each part for the values of the entries it reads, such as `pc[i]`; a part that mostly has new values stops remembering; at most 2^18 values together |
 | `found_states.rs` | `FoundStates`, the states of a search by index, and `StateView`, the value of the cfg `VIEW` |
 | `graph.rs` | `StateGraph` (states, edges with optional renamed target, parent pointers) and the `LivenessGraph` trait |
 | `symmetry.rs` | `SymmetryConfig`: canonicalization, the permutation group (`group`), `permute` |
@@ -316,7 +317,7 @@ while (idx, depth) = queue.pop_front():
 run liveness checking if enabled and there is fairness or a liveness property
 ```
 
-States live in an `IndexSet<State>` (O(1) dedup, stable indices); parents and the action that first reached each state are parallel vectors used to reconstruct the shortest trace. When `Next`, a constraint, the `VIEW`, an invariant or a property reads or changes something that can differ between two states one step generates (`ast_utils::varies_within_step`, `evaluation_is_observable`), `GeneratedChecks` checks each successor as it is generated, in TLC's order: the constraints, the `VIEW`, the invariants, the properties. The loop above then uses what it found (`Emission`). Edges are collected only when liveness checking or DOT export needs them. Progress goes to stderr at 1, 10 and 100 states and then every 1000.
+States live in an `IndexSet<State>` (O(1) dedup, stable indices); parents and the action that first reached each state are parallel vectors used to reconstruct the shortest trace. When `Next`, a constraint, the `VIEW`, an invariant or a property reads or changes something that can differ between two states one step generates (`ast_utils::varies_within_step`, `evaluation_is_observable`), `GeneratedChecks` checks each successor as it is generated, in TLC's order: the constraints, the `VIEW`, the invariants, the properties. The loop above then uses what it found (`Emission`). Edges are collected only when liveness checking or DOT export needs them. Progress goes to stderr at 1, 10 and 100 states and then at a multiple of 1000, at most once a second.
 
 ### cfg handling (`config.rs`)
 

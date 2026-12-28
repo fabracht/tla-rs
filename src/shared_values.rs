@@ -187,39 +187,43 @@ fn share(values: &mut IndexMap<Value, (), HashesValues>, value: &mut Value, hash
     }
 }
 
-/// Lists of values, each with the hash it is looked up by.
-#[derive(Default)]
-pub(crate) struct SeenValues(IndexMap<Vec<Value>, (), HashesValues>);
+/// The hash of a list of values.
+pub(crate) fn combined_hash(values: &[&Value]) -> u64 {
+    values.iter().fold(0, |hash, value| {
+        (hash.rotate_left(5) ^ hash_of(value)).wrapping_mul(MULTIPLIER)
+    })
+}
 
-impl SeenValues {
+/// A value for each of some lists of values, which are looked up by their [`combined_hash`].
+#[derive(Default)]
+pub(crate) struct KnownValues(IndexMap<Vec<Value>, Value, HashesValues>);
+
+impl KnownValues {
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether `values`, whose hash is `hash`, are among them. Values held by their parts that
-    /// cannot be compared count as different.
-    pub(crate) fn contains<'a>(
-        &self,
-        hash: u64,
-        values: impl Iterator<Item = &'a Value> + Clone,
-    ) -> bool {
+    /// The value for `values`, whose hash is `hash`. Values held by their parts that cannot be
+    /// compared count as different.
+    pub(crate) fn get(&self, hash: u64, values: &[&Value]) -> Option<&Value> {
         let is_equal = |known: &Vec<Value>| {
-            crate::lazy_value::without_noting(|| known.iter().eq(values.clone()))
+            crate::lazy_value::without_noting(|| known.iter().eq(values.iter().copied()))
         };
-        self.0.raw_entry_v1().from_hash(hash, is_equal).is_some()
+        let found = self.0.raw_entry_v1().from_hash(hash, is_equal);
+        found.map(|(_, value)| value)
     }
 
-    /// Adds `values`, which are not among them, with the hash `hash`.
-    pub(crate) fn insert(&mut self, hash: u64, values: Vec<Value>) {
+    /// Adds `value` for `values`, which have none, with the hash `hash`.
+    pub(crate) fn insert(&mut self, hash: u64, values: Vec<Value>, value: Value) {
         if let RawEntryMut::Vacant(place) = self.0.raw_entry_mut_v1().from_hash(hash, |_| false) {
-            place.insert_hashed_nocheck(hash, values, ());
+            place.insert_hashed_nocheck(hash, values, value);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SeenValues, StoredStates, hash_of};
+    use super::{KnownValues, StoredStates, hash_of};
     use crate::ast::{State, Value};
     use crate::eval::is_known_same;
 
@@ -270,10 +274,11 @@ mod tests {
     }
 
     #[test]
-    fn seen_values_with_one_hash_are_compared() {
-        let mut seen = SeenValues::default();
-        seen.insert(7, vec![pair(1, 2)]);
-        assert!(seen.contains(7, [pair(1, 2)].iter()));
-        assert!(!seen.contains(7, [pair(2, 1)].iter()));
+    fn known_values_with_one_hash_are_compared() {
+        let mut known = KnownValues::default();
+        known.insert(7, vec![pair(1, 2)], Value::Bool(true));
+        let found = |value: Value| known.get(7, &[&value]).cloned();
+        assert_eq!(found(pair(1, 2)), Some(Value::Bool(true)));
+        assert_eq!(found(pair(2, 1)), None);
     }
 }

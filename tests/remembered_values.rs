@@ -14,9 +14,13 @@ Next == \/ x < 5 /\ x' = x + 1 /\ UNCHANGED <<y, s>>
 
 /// What a run of `Spec` prints and its exit code, with `definitions` after [`HEADER`].
 fn run(name: &str, definitions: &str, cfg: &str) -> (Option<i32>, String) {
+    run_with(name, HEADER, definitions, cfg)
+}
+
+fn run_with(name: &str, header: &str, definitions: &str, cfg: &str) -> (Option<i32>, String) {
     let dir = std::env::temp_dir().join(format!("tla_remembered_values_{name}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let module = format!("---- MODULE Spec ----\n{HEADER}{definitions}\n====\n");
+    let module = format!("---- MODULE Spec ----\n{header}{definitions}\n====\n");
     std::fs::write(dir.join("Spec.tla"), module).unwrap();
     let cfg = format!("CHECK_DEADLOCK FALSE\n{cfg}\n");
     std::fs::write(dir.join("Spec.cfg"), cfg).unwrap();
@@ -113,4 +117,75 @@ Few == Cardinality(Halves) < 2",
         12,
         "(Few) violated",
     );
+}
+
+const PROCESSES: &str = r#"EXTENDS Integers, TLC
+VARIABLES pc, num, next
+P == 1..3
+Init == pc = [i \in P |-> "idle"] /\ num = [i \in P |-> 0] /\ next = [i \in P |-> i]
+Step(i) == \/ pc[i] = "idle" /\ pc' = [pc EXCEPT ![i] = "wait"] /\ UNCHANGED <<num, next>>
+           \/ pc[i] = "wait" /\ num[i] < 2 /\ num' = [num EXCEPT ![i] = @ + 1] /\ UNCHANGED <<pc, next>>
+           \/ pc[i] = "wait" /\ next[i] = i /\ next' = [next EXCEPT ![i] = (i % 3) + 1] /\ UNCHANGED <<pc, num>>
+Next == \E i \in P : Step(i)
+Behind(i, j) == num[i] <= num[j] \/ pc[j] = "idle"
+"#;
+
+/// Each invariant reads other entries of the functions: that of a bound process, that of the
+/// process another entry names, or those an operator or a `LET` reads.
+#[test]
+fn conditions_are_remembered_by_the_entries_they_read() {
+    let cases = [
+        ("holds", r#"\A i \in P : pc[i] = "idle" => num[i] = 0"#, 0),
+        ("entry", r#"\A i \in P : pc[i] = "wait" => num[i] < 2"#, 12),
+        (
+            "entry_of_entry",
+            r"\A i \in P : next[i] # i => (num[next[i]] < 2 \/ num[i] < 2)",
+            12,
+        ),
+        (
+            "operator",
+            r"\A i \in P : next[i] # i => Behind(i, next[i])",
+            12,
+        ),
+        (
+            "operator_holds",
+            r#"\A i \in P : (num[i] = 2 /\ pc[i] = "idle") => Behind(i, next[i])"#,
+            0,
+        ),
+        (
+            "let",
+            r"\A i \in P : LET j == next[i] IN j # i => num[i] + num[j] < 4",
+            12,
+        ),
+        (
+            "entry_beside_the_whole",
+            r"\A i \in P : num[i] <= num[1 + 0]",
+            12,
+        ),
+        (
+            "nested_entry_beside_the_whole",
+            r"\A i \in P : next = <<1, 2, 3>> \/ num[next[i]] < 2",
+            12,
+        ),
+        (
+            "two_names",
+            r"\A i, j \in P : i # j => (num[i] + num[j] < 4 \/ next[1] = 1)",
+            12,
+        ),
+    ];
+    for (name, invariant, exit_code) in cases {
+        let cfg = format!("{PLAIN}INVARIANT Inv");
+        let (code, text) = run_with(name, PROCESSES, &format!("Inv == {invariant}"), &cfg);
+        assert_eq!(code, Some(exit_code), "{name}: {text}");
+    }
+}
+
+/// The states a `CONSTRAINT` leaves out are those where it is FALSE, by the entries it reads.
+#[test]
+fn a_constraint_is_remembered_by_the_entries_it_reads() {
+    let few = r#"Few == \A i \in P : pc[i] = "wait" => num[i] + num[next[i]] < 3"#;
+    let cfg = format!("{PLAIN}CONSTRAINT Few");
+    let (code, text) = run_with("constraint", PROCESSES, few, &cfg);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(" 161 distinct states found"), "{text}");
 }

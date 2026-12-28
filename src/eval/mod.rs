@@ -63,10 +63,11 @@ pub(crate) use self::enumerate::Generated;
 pub use self::enumerate::Successors;
 pub use self::error::EvalError;
 pub use self::global_state::{
-    CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
-    resolved_instance_def_names, resolved_instance_definitions, resolved_instance_vars,
-    set_checker_level, set_enum_caps, set_initial_states, set_parameterized_instances,
-    set_random_seed, set_resolved_instance_vars, set_resolved_instances, update_checker_stats,
+    CheckerStats, EnumCaps, EvalContext, RunTime, clear_resolved_instances, enum_caps,
+    reset_tlc_state, resolved_instance_def_names, resolved_instance_definitions,
+    resolved_instance_vars, set_checker_level, set_enum_caps, set_initial_states,
+    set_parameterized_instances, set_random_seed, set_resolved_instance_vars,
+    set_resolved_instances, update_checker_stats,
 };
 #[cfg(feature = "profiling")]
 pub use self::global_state::{
@@ -94,7 +95,7 @@ pub(crate) use self::ast_utils::{
     references_state_through, refers_through_definitions, visit_names, visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::{
-    collection_address, is_known_same, keep_constant_expressions,
+    collection_address, is_known_same, keep_constant_expressions, know_expressions,
 };
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, operator_call};
 pub(crate) use self::global_state::copy_let_instance;

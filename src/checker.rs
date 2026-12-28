@@ -16,9 +16,10 @@ use crate::ast::InstanceDecl;
 use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
+use crate::conditions::{Condition, Conditions};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Generated,
-    InitialStates, Observed, Observer, Successors, bind_state, contains_prime_ref, eval,
+    InitialStates, Observed, Observer, RunTime, Successors, bind_state, contains_prime_ref, eval,
     eval_with_context, evaluation_is_observable, expr_contains, expr_references, loads_tlcext,
     make_primed_names, observed_initial_states, observed_next_states, reads_variables,
     set_checker_level, set_initial_states, track_trace, update_checker_stats,
@@ -36,6 +37,9 @@ use crate::shared_values::{HashesValues, forget_hashes};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
+
+/// The least time between two lines on the progress of a search after its first states.
+const SECONDS_BETWEEN_REPORTS: f64 = 1.0;
 
 const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 
@@ -1549,7 +1553,7 @@ fn check_postconditions(
             level: 0,
             diameter: stats.max_depth_reached.max(1) as i64,
             queue: stats.states_left_on_queue as i64,
-            duration: stats.elapsed_secs as i64,
+            duration: RunTime::Seconds(stats.elapsed_secs as i64),
             generated: stats.states_generated as i64,
         });
         first_failing_postcondition(postconditions, constants.clone(), defs)
@@ -1785,6 +1789,10 @@ fn check_prepared(
         .any(|invariant| crate::eval::varies_within_step(invariant, &defs));
     let asks_each_initial = asks_each_copy || init_properties_vary || invariants_vary;
 
+    let conditions = Conditions::new(&spec.vars, &defs);
+    let constraint_parts: Vec<Option<Condition>> = (config.state_constraints.iter())
+        .map(|constraint| conditions.condition(constraint))
+        .collect();
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
             if config.state_constraints.is_empty() {
@@ -1795,8 +1803,12 @@ fn check_prepared(
                     reusable_env.insert(var.clone(), val.clone());
                 }
             }
-            for (index, constraint) in config.state_constraints.iter().enumerate() {
-                match eval(constraint, reusable_env, &defs) {
+            let constraints = config.state_constraints.iter().zip(&constraint_parts);
+            for (index, (constraint, parts)) in constraints.enumerate() {
+                let known = parts
+                    .as_ref()
+                    .and_then(|parts| conditions.value(parts, reusable_env));
+                match known.map_or_else(|| eval(constraint, reusable_env, &defs), Ok) {
                     Ok(Value::Bool(true)) => continue,
                     Ok(Value::Bool(false)) => {
                         unjudged.note_false(index);
@@ -1838,7 +1850,7 @@ fn check_prepared(
             kept_diameter: 1,
             queued: 0,
             generated_before: 0,
-            elapsed_secs: &|| 0,
+            run_time: RunTime::Seconds(0),
             is_within: &is_within,
             violated_properties: init_properties_vary.then_some(&violated_properties),
             found: GeneratedStates::default(),
@@ -1904,9 +1916,9 @@ fn check_prepared(
     #[cfg(target_arch = "wasm32")]
     let elapsed_secs = || 0.0_f64;
     #[cfg(not(target_arch = "wasm32"))]
-    let elapsed_secs_i64 = || start_time.elapsed().as_secs() as i64;
+    let run_time = RunTime::Since(start_time);
     #[cfg(target_arch = "wasm32")]
-    let elapsed_secs_i64 = || 0_i64;
+    let run_time = RunTime::Seconds(0);
 
     let mut parent: Vec<Option<usize>> = Vec::new();
     let mut parent_action: Vec<Option<Arc<str>>> = Vec::new();
@@ -2157,7 +2169,7 @@ fn check_prepared(
             level: 1,
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: initial_generated as i64,
         });
         let (within_constraints, view_key, verdict, violated_properties) =
@@ -2249,7 +2261,7 @@ fn check_prepared(
             level: 1,
             diameter: 1,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: (initial_generated + stats.transitions) as i64,
         });
         let violated = verdict.unwrap_or_else(|| invariants.first_violated(&state));
@@ -2390,6 +2402,7 @@ fn check_prepared(
             .invariants
             .iter()
             .any(|invariant| evaluation_is_observable(invariant, &defs));
+    let mut last_report_secs = 0.0;
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.states_left_on_queue = queue.len();
@@ -2400,13 +2413,15 @@ fn check_prepared(
             level: depth as i64,
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: stats.states_generated as i64,
         });
 
         let should_report = matches!(stats.states_explored, 1 | 10 | 100)
-            || stats.states_explored.is_multiple_of(1000);
+            || (stats.states_explored.is_multiple_of(1000)
+                && elapsed_secs() >= last_report_secs + SECONDS_BETWEEN_REPORTS);
         if !config.quiet && should_report {
+            last_report_secs = elapsed_secs();
             if stats.states_explored == 1 {
                 eprintln!("  Exploring states...");
             } else if stats.states_explored <= 100 {
@@ -2621,7 +2636,7 @@ fn check_prepared(
                     kept_diameter,
                     queued: queue.len(),
                     generated_before: stats.states_generated,
-                    elapsed_secs: &elapsed_secs_i64,
+                    run_time,
                     is_within: &is_within,
                     violated_properties: action_properties.vary.then_some(&violated_properties),
                     found: GeneratedStates::default(),
@@ -2732,7 +2747,7 @@ fn check_prepared(
                 level: depth as i64 + 1,
                 diameter: kept_diameter as i64,
                 queue: queue.len() as i64,
-                duration: elapsed_secs_i64(),
+                duration: run_time,
                 generated: stats.states_generated as i64,
             });
             if config.continue_on_violation {
@@ -2892,7 +2907,7 @@ fn check_prepared(
                     level: depth as i64 + 1,
                     diameter: kept_diameter as i64,
                     queue: queue.len() as i64,
-                    duration: elapsed_secs_i64(),
+                    duration: run_time,
                     generated: stats.states_generated as i64,
                 });
                 let violated = emission
@@ -3527,7 +3542,7 @@ struct GeneratedChecks<'a> {
     kept_diameter: usize,
     queued: usize,
     generated_before: usize,
-    elapsed_secs: &'a dyn Fn() -> i64,
+    run_time: RunTime,
     is_within: &'a dyn Fn(&Transition) -> WithinConstraints,
     /// Given when what a property reads can change from one state to the next.
     violated_properties: Option<&'a dyn Fn(&Transition) -> PropertyVerdict>,
@@ -3644,7 +3659,7 @@ impl GeneratedChecks<'_> {
                 _ => self.kept_diameter.max(self.level),
             } as i64,
             queue: (self.queued + new - unqueued) as i64,
-            duration: (self.elapsed_secs)(),
+            duration: self.run_time,
             generated: generated as i64,
         });
     }

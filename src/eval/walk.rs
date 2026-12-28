@@ -1196,9 +1196,10 @@ fn first_assignment<'a>(
     ctx: &WalkCtx<'_>,
 ) -> Option<(&'a Arc<str>, Arc<str>)> {
     match left {
-        Expr::Prime(name) if ctx.phase == Phase::Next && ctx.vars.contains(name) => {
-            let key = primed_name(name);
-            (!env.contains_key(&key)).then_some((name, key))
+        Expr::Prime(name) if ctx.phase == Phase::Next => {
+            let variable = crate::intern::last_position(ctx.vars, |variable| variable, name)?;
+            let key = &ctx.state_keys[variable];
+            (!env.contains_key(key)).then(|| (name, key.clone()))
         }
         _ => None,
     }
