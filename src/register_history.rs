@@ -105,6 +105,119 @@ fn replaced_part(before: &[Value], after: &[Value]) -> (usize, usize) {
         .map_or((1, 1), |(_, part)| part)
 }
 
+/// The most pairs of elements of two parts that are all compared by [`cheapest_edits`].
+const COMPARED_PAIRS: usize = 16;
+
+/// Where [`size`] stops counting.
+const LARGE: usize = 1 << 12;
+
+/// How many values `value` holds, at most [`LARGE`].
+fn size(value: &Value) -> usize {
+    let add = |total: usize, inner: &Value| match total < LARGE {
+        true => total + size(inner),
+        false => LARGE,
+    };
+    match value {
+        Value::Set(members) => members.iter().fold(1, add),
+        Value::Tuple(elements) => elements.iter().fold(1, add),
+        Value::Record(fields) => fields.values().fold(1, add),
+        Value::Fn(points) => points
+            .iter()
+            .flat_map(|(key, value)| [key, value])
+            .fold(1, add),
+        _ => 1,
+    }
+}
+
+/// How many values keeping `change` takes.
+fn size_of_change(change: &Change) -> usize {
+    fn of_points<K>(points: &Points<K>) -> usize {
+        points
+            .iter()
+            .map(|(_, change)| match change {
+                PointChange::Added(value) | PointChange::Removed(value) => 1 + size(value),
+                PointChange::Changed(change) => 1 + size_of_change(change),
+            })
+            .sum()
+    }
+    let of_values = |values: &[Value]| -> usize { values.iter().map(size).sum() };
+    match change {
+        Change::Whole(before, after) => size(before) + size(after),
+        Change::Members { added, removed } => of_values(added) + of_values(removed),
+        Change::Points(points) => of_points(points),
+        Change::Fields(fields) => of_points(fields),
+        Change::Edits(edits) => (edits.iter())
+            .map(|edit| match &edit.replaced {
+                Replaced::Element(change) => size_of_change(change),
+                Replaced::Part { before, after } => of_values(before) + of_values(after),
+            })
+            .sum(),
+    }
+}
+
+/// The edits that make `after`, which starts at `start` in its sequence, of `before` with the
+/// fewest values to keep. The two are short: every element of one is compared with every one
+/// of the other.
+fn cheapest_edits(before: &[Value], after: &[Value], start: usize) -> Vec<Edit> {
+    let changes: Vec<Vec<(usize, Change)>> = (before.iter())
+        .map(|old| {
+            let with = |new| {
+                let change = change(old, new);
+                (size_of_change(&change), change)
+            };
+            after.iter().map(with).collect()
+        })
+        .collect();
+    let mut costs = vec![vec![0; after.len() + 1]; before.len() + 1];
+    for from in (0..=before.len()).rev() {
+        for to in (0..=after.len()).rev() {
+            let removed = before.get(from).map(|old| size(old) + costs[from + 1][to]);
+            let added = after.get(to).map(|new| size(new) + costs[from][to + 1]);
+            let changed = (changes.get(from).and_then(|row| row.get(to)))
+                .map(|(cost, _)| cost + costs[from + 1][to + 1]);
+            costs[from][to] = [removed, added, changed]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(0);
+        }
+    }
+    let mut edits = Vec::new();
+    let (mut from, mut to) = (0, 0);
+    for row in changes.into_iter().map(Some).chain([None]) {
+        let part = |before: &[Value], after: &[Value]| Replaced::Part {
+            before: before.to_vec(),
+            after: after.to_vec(),
+        };
+        while to < after.len() && costs[from][to] == size(&after[to]) + costs[from][to + 1] {
+            let replaced = part(&[], &after[to..=to]);
+            edits.push(Edit {
+                at: start + to,
+                replaced,
+            });
+            to += 1;
+        }
+        let Some(row) = row else {
+            return edits;
+        };
+        let changed = row.into_iter().nth(to);
+        let replaced = match changed {
+            Some((cost, change)) if costs[from][to] == cost + costs[from + 1][to + 1] => {
+                to += 1;
+                Replaced::Element(change)
+            }
+            _ => part(&before[from..=from], &[]),
+        };
+        let at = match &replaced {
+            Replaced::Element(_) => start + to - 1,
+            Replaced::Part { .. } => start + to,
+        };
+        edits.push(Edit { at, replaced });
+        from += 1;
+    }
+    edits
+}
+
 /// The edits that make `after` of `before`. A sequence that grows at either end or in the
 /// middle, that loses elements at one end and gets others at the other, or some of whose
 /// elements change has few and small ones.
@@ -115,6 +228,19 @@ fn edits(before: &[Value], after: &[Value]) -> Vec<Edit> {
         let common = alike(&before[from..], &after[to..]);
         (from, to) = (from + common, to + common);
         let (old, new) = (&before[from..], &after[to..]);
+        let backwards = old.iter().rev().zip(new.iter().rev());
+        let at_end = match edits.len() {
+            0..ALIGNED_EDITS => backwards.take_while(|(old, new)| old == new).count(),
+            _ => 0,
+        };
+        let (old_part, new_part) = (&old[..old.len() - at_end], &new[..new.len() - at_end]);
+        if old_part.len() * new_part.len() <= COMPARED_PAIRS
+            && !old_part.is_empty()
+            && !new_part.is_empty()
+        {
+            edits.extend(cheapest_edits(old_part, new_part, to));
+            return edits;
+        }
         let (removed, added) = match (old.len(), new.len()) {
             (0, 0) => return edits,
             _ if edits.len() < ALIGNED_EDITS => replaced_part(old, new),
@@ -465,6 +591,10 @@ mod tests {
             let bits = (count..count + 100).map(|number| Value::Int(number * number % 7 % 2));
             let mut log = numbers(count);
             log.insert(0, members.clone());
+            let previous = Value::set(numbers(count - 1).into_iter().collect());
+            let last_two = vec![members.clone(), previous];
+            let mut after_header = numbers(count).into_iter().rev().collect::<Vec<_>>();
+            after_header.insert(0, members.clone());
             let mut middle = numbers(count / 2);
             middle.extend((count / 2..count).rev().map(Value::Int));
             history.note(
@@ -479,6 +609,8 @@ mod tests {
                     (7, Value::tuple(log)),
                     (8, Value::tuple(bits.collect())),
                     (9, Value::tuple(middle)),
+                    (10, Value::tuple(last_two)),
+                    (11, Value::tuple(after_header)),
                 ]),
             );
         }
