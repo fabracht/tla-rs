@@ -484,7 +484,11 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
             Ok(value) => arg_vals.push((param.clone(), value)),
             Err(e) if super::ast_utils::contains_prime_ref(arg_expr, arg_defs) => {
                 if in_instance {
-                    return Err(e);
+                    if is_undefined_in_specification(&e) {
+                        return Err(e);
+                    }
+                    deferred.push((param.clone(), Deferred::Error(e)));
+                    continue;
                 }
                 let owned: Vec<Expr> = args.iter().map(|arg| arg.borrow().clone()).collect();
                 return eval_substituted(body, params, &owned, env, body_defs);
@@ -634,23 +638,18 @@ fn with_deferred_definitions(
 /// `None`, to raise the error now, for an undefined name other than a primed or
 /// state variable (SANY rejects it wherever it is), and for a primed or state
 /// variable without a value that the expression cannot wait for. A failing
-/// primed argument is substituted as before ([`eval_call`]).
+/// argument with a primed variable is substituted instead ([`eval_call`]), or its error is
+/// deferred when the operator is one of an instance, which has other names in scope.
 fn deferred_argument(
     error: &EvalError,
     expr: &Expr,
     env: &Env,
     defs: &Definitions,
 ) -> Option<Deferred> {
-    let state_vars = super::global_state::state_vars_in_scope();
-    let undefined_name = match error {
-        EvalError::UndefinedVar { name, .. } => Some(
-            !name.ends_with('\'') && !state_vars.as_ref().is_some_and(|vars| vars.contains(name)),
-        ),
-        _ => None,
-    };
-    if undefined_name == Some(true) {
+    if is_undefined_in_specification(error) {
         return None;
     }
+    let has_no_value_yet = matches!(error, EvalError::UndefinedVar { .. });
     let closed = closed_over(expr, env);
     let calls_definition = |node: &Expr| match node {
         Expr::Var(name) | Expr::FnCall(name, _) => {
@@ -664,10 +663,24 @@ fn deferred_argument(
     };
     let must_evaluate_here = super::ast_utils::expr_contains(expr, &Expr::OldValue)
         || super::ast_utils::refers_through_definitions(&closed, defs, &calls_definition);
-    match (must_evaluate_here, undefined_name) {
+    match (must_evaluate_here, has_no_value_yet) {
         (false, _) => Some(Deferred::Expression(closed)),
-        (true, None) => Some(Deferred::Error(error.clone())),
-        (true, Some(_)) => None,
+        (true, false) => Some(Deferred::Error(error.clone())),
+        (true, true) => None,
+    }
+}
+
+/// Whether `error` is about a name that is neither a state variable nor primed, which SANY
+/// rejects wherever it is.
+fn is_undefined_in_specification(error: &EvalError) -> bool {
+    match error {
+        EvalError::UndefinedVar { name, .. } => {
+            !name.ends_with('\'')
+                && !super::global_state::with_state_vars_in_scope(|vars| {
+                    vars.is_some_and(|vars| vars.contains(name))
+                })
+        }
+        _ => false,
     }
 }
 

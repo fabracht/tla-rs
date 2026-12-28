@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- With a cfg `VIEW`, a property could be reported violated when an invariant sets a register that `Next` reads, because the search for the states that the `VIEW` leaves out did not evaluate the invariants (#806).
+- A run could end with a false liveness violation when a fair action reads a register, as in `x' = TLCGet(1) /\ TLCSet(1, 3)`: whether the action is enabled in a state was found after the search, with the registers of its end. It is now found with those that the search had when it left that state, as in TLC (#827).
+- An error in an argument that an operator of an `INSTANCE` does not use ended the run when the argument had a primed variable in it, as in `x' = I!Second(4 \div y', 1)` with `y' = 0`. It is now an error only where the operator uses the argument, as for the other operators (#828).
 - A `PROPERTY` that uses a constant computed with `RandomElement` was rejected, and such a constant was computed again at each use, so `D = D` could be FALSE for `D == RandomElement(S)` (#524). A definition without parameters that makes a random choice and reads no state now has one value for the whole run, as in TLC, also in each instance without arguments that is not in a `LET`, where TLC can choose again at each use. A `RandomElement` written in the property itself is still rejected there.
 - An operator that a `LET` defines could not have an operator parameter: `LET Ap(g(_), a) == g(a) IN Ap(Pos, x)` and `LET F(_ \prec _) == 1 \prec 2 IN F(<)` did not parse (#423).
 - The infix parameter of an operator was read as the built-in operator where a part of the operator is selected, as in `F(-, 7)!1` for `F(_ / _, a) == <<a / 2, 0>>`, and in the `WITH` of an instance with such a parameter, `J(_ / _, k) == INSTANCE M WITH K <- k / 2`. A violated invariant could pass.
