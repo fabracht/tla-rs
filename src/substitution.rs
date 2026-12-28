@@ -156,6 +156,14 @@ pub(crate) fn owned_name(name: &str, module: &str, number: usize) -> Arc<str> {
     format!("{name}{OWNED}{}_{number}", module.replace('!', ".")).into()
 }
 
+/// Whether no instance a `LET` declares has a part in replacing `names` in `body` by `values`.
+pub(crate) fn is_free_of_let_instances(names: &[Arc<str>], body: &Expr, values: &[Expr]) -> bool {
+    !has_let_instance()
+        || !names.iter().any(|name| is_owned(name))
+            && !uses_let_instance(body)
+            && !values.iter().any(uses_let_instance)
+}
+
 /// Whether `name` is one [`owned_name`] gives, or one made from it for a call: a name that
 /// means the same binder in every text, also in one that an instance brings from elsewhere.
 pub(crate) fn is_owned(name: &str) -> bool {
@@ -1354,6 +1362,14 @@ fn with_abstraction_in_scope<T>(
     let result = body();
     drop(restore);
     result
+}
+
+/// Whether a substitution made now depends on nothing but the expression and what replaces
+/// the names in it.
+pub(crate) fn is_context_free() -> bool {
+    ABSTRACTION.with(|cell| cell.borrow().is_none())
+        && NAMING.with(|cell| matches!(cell.borrow().binders, Binders::Kept))
+        && !crate::primed_bindings::is_replacing()
 }
 
 fn without_abstraction<T>(body: impl FnOnce() -> T) -> T {

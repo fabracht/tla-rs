@@ -16,27 +16,32 @@
 //! An expression whose names change value between two evaluations is not looked
 //! up any more: it depends on a bound variable or parameter.
 //!
-//! Expressions are identified by address. Only those a run starts with are known:
+//! Expressions are identified by address. Those a run starts with are known:
 //! the run borrows them, or ends when the resolved instances they are in are
-//! replaced, so no other expression can take the address of one. A run keeps at most
-//! one value for each costly expression of its spec, from the second evaluation on, so a
-//! set built once, to enumerate the initial states say, is not kept at all. The number of
-//! values is bounded by the size of the spec; the size of one is not, as with the
-//! constants TLC keeps. A value is dropped when the names it was found for change, so an
-//! expression evaluated for ever new values holds none. A function keeps its values at a
-//! limited number of points of limited size ([`KeptFunction`]).
+//! replaced, so no other expression can take the address of one, and those the walker makes
+//! and keeps for the run ([`super::expansions`]). A run keeps at most one value for each
+//! costly expression, from the second evaluation on, so a set built once, to enumerate the
+//! initial states say, is not kept at all. For the expressions of the spec, the number of
+//! values is bounded by the size of the spec; the size of one is not, as with the constants
+//! TLC keeps. The values of the expressions the walker makes, which can be many, one for each
+//! call of an operator, have a limit together with what these read ([`MADE_MEMBERS`]), unless
+//! the spec has the expression as well and evaluated it first. A value is dropped when the
+//! names it was found for change, so an expression evaluated for ever new values holds none. A
+//! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
+use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::Definitions;
 use super::ast_utils::{definition, expr_references, visit_subexpressions};
 use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
+use super::expansions::{Expansions, forget_expansions};
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::KeptFunction;
 use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, TlcExtOperator, Value};
@@ -45,6 +50,16 @@ use crate::lazy_value::is_undecided_noted;
 /// How many points of a constant function are kept between two applications: a
 /// function over an infinite domain can be applied to a new point in every state.
 const KEPT_POINTS: usize = 4096;
+
+/// How many members the values kept for expressions made for the run can have together, those
+/// of their members included.
+const MADE_MEMBERS: usize = 1 << 20;
+
+/// How many bytes of a string count as one member for that limit.
+const MEMBER_BYTES: usize = 16;
+
+/// How many of the collections that did not fit within that limit are remembered.
+const REFUSED: usize = 4;
 
 #[derive(Clone)]
 enum Known {
@@ -72,11 +87,21 @@ struct Constant {
     read: ReadValues,
     known: Option<Known>,
     users: usize,
+    /// Whether only expressions made for the run share it: what such constants keep has a
+    /// limit, as the run can make many expressions.
+    is_made: bool,
+}
+
+/// A collection that expressions made for the run read or keep: how many times, and what it
+/// counts for their limit, once however many hold it.
+struct Held {
+    times: usize,
+    members: usize,
 }
 
 #[derive(Clone, Copy)]
 enum Entry {
-    Unvisited,
+    Unvisited { is_made: bool },
     Varies,
     Constant(usize),
 }
@@ -84,7 +109,7 @@ enum Entry {
 /// Hashes an address by multiplying it, which spreads its bits enough: every
 /// costly expression looks itself up at each evaluation.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub(super) struct AddressHasher(u64);
 
 impl Hasher for AddressHasher {
     fn finish(&self) -> u64 {
@@ -117,6 +142,13 @@ struct Run {
     constants: Vec<Constant>,
     alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
+    /// What the constants made for the run hold, by address, and its members together.
+    held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
+    made_members: usize,
+    /// The last collections there was no room for, each with the room there was, so that the
+    /// expressions that read one do not count its members again. They are not kept alive, only
+    /// their addresses, which no other collection can have meanwhile.
+    refused: VecDeque<(Weak<dyn Any>, usize)>,
 }
 
 thread_local! {
@@ -127,6 +159,7 @@ thread_local! {
 /// those of an enclosing run.
 pub(crate) struct ConstantExpressions<'a> {
     enclosing: Option<Run>,
+    expansions: Option<Expansions>,
     expressions: PhantomData<&'a Expr>,
 }
 
@@ -134,6 +167,7 @@ impl Drop for ConstantExpressions<'_> {
     fn drop(&mut self) {
         let enclosing = self.enclosing.take();
         RUN.with(|run| *run.borrow_mut() = enclosing);
+        self.expansions = None;
     }
 }
 
@@ -175,7 +209,7 @@ fn fingerprint(expr: &Expr) -> Fingerprint {
     (hashers.0.finish(), hashers.1.finish())
 }
 
-fn address(expr: &Expr) -> usize {
+pub(super) fn address(expr: &Expr) -> usize {
     std::ptr::from_ref(expr) as usize
 }
 
@@ -186,10 +220,13 @@ pub(crate) fn keep_constant_expressions<'a>(
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
     let entries = RefCell::new(HashMap::default());
+    let nodes = RefCell::new(HashMap::default());
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
+            nodes.borrow_mut().insert(address(e), false);
             if is_costly(e) {
-                entries.borrow_mut().insert(address(e), Entry::Unvisited);
+                let unvisited = Entry::Unvisited { is_made: false };
+                entries.borrow_mut().insert(address(e), unvisited);
             }
             false
         });
@@ -207,9 +244,13 @@ pub(crate) fn keep_constant_expressions<'a>(
         constants: Vec::new(),
         alike: HashMap::new(),
         kept: Vec::new(),
+        held: HashMap::default(),
+        made_members: 0,
+        refused: VecDeque::new(),
     };
     ConstantExpressions {
         enclosing: RUN.with(|current| current.borrow_mut().replace(run)),
+        expansions: Some(Expansions::start(nodes.into_inner(), defs)),
         expressions: PhantomData,
     }
 }
@@ -217,6 +258,26 @@ pub(crate) fn keep_constant_expressions<'a>(
 /// Ends the run in progress, whose expressions are no longer known to live.
 pub(super) fn forget_constant_expressions() {
     RUN.with(|run| *run.borrow_mut() = None);
+    forget_expansions();
+}
+
+/// Adds `expressions`, kept for the run in progress until it ends, to those whose values it
+/// keeps, each with whether it was made for the run or is a copy of what the spec has.
+pub(super) fn know_expressions<'a>(expressions: impl IntoIterator<Item = (&'a Expr, bool)>) {
+    RUN.with(|run| {
+        let mut run = run.borrow_mut();
+        let Some(run) = run.as_mut() else { return };
+        let entries = RefCell::new(&mut run.entries);
+        for (expr, is_made) in expressions {
+            visit_subexpressions(expr, &|e| {
+                if is_costly(e) {
+                    let unvisited = Entry::Unvisited { is_made };
+                    entries.borrow_mut().insert(address(e), unvisited);
+                }
+                false
+            });
+        }
+    });
 }
 
 /// Whether evaluating an expression of this kind can cost much more than looking
@@ -261,7 +322,7 @@ impl Run {
         let index = match self.entries.get(&address(expr)) {
             None | Some(Entry::Varies) => return Lookup::Evaluate,
             Some(Entry::Constant(index)) => *index,
-            Some(Entry::Unvisited) => match self.visit(expr, env, defs) {
+            Some(&Entry::Unvisited { is_made }) => match self.visit(expr, is_made, env, defs) {
                 Some(index) => index,
                 None => return Lookup::Evaluate,
             },
@@ -272,12 +333,7 @@ impl Run {
             return Lookup::Evaluate;
         }
         if !constant.reads.are_unchanged(&constant.read, env) {
-            constant.users -= 1;
-            if constant.users == 0 {
-                constant.known = None;
-                constant.read.clear();
-            }
-            self.entries.insert(address(expr), Entry::Varies);
+            self.leave(expr, index);
             return Lookup::Evaluate;
         }
         constant.known.clone().map_or(Lookup::Keep, Lookup::Known)
@@ -285,7 +341,13 @@ impl Run {
 
     /// The constant that `expr`, evaluated for the first time, shares with an
     /// expression evaluated before, or `None` when there is none.
-    fn visit(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Option<usize> {
+    fn visit(
+        &mut self,
+        expr: &Expr,
+        is_made: bool,
+        env: &Env,
+        defs: &Definitions,
+    ) -> Option<usize> {
         let Some(reads) = Reads::of(expr, defs) else {
             self.entries.insert(address(expr), Entry::Varies);
             return None;
@@ -302,17 +364,123 @@ impl Run {
         });
         let index = shared.unwrap_or(self.constants.len());
         if shared.is_none() {
+            let read = reads.values(env);
+            if is_made && !self.hold_within_limit(read.iter().flatten()) {
+                self.entries.insert(address(expr), Entry::Varies);
+                return None;
+            }
             self.constants.push(Constant {
-                read: reads.values(env),
+                read,
                 reads,
                 known: None,
                 users: 0,
+                is_made,
             });
             self.alike.entry(written).or_default().push(index);
         }
         self.entries.insert(address(expr), Entry::Constant(index));
-        self.constants[index].users += 1;
+        let constant = &mut self.constants[index];
+        constant.users += 1;
+        if !is_made && constant.is_made {
+            let (read, known) = (constant.read.clone(), constant.known.clone());
+            self.release(read.iter().flatten());
+            self.release_known(known.as_ref());
+            self.constants[index].is_made = false;
+        }
         shared
+    }
+
+    /// Counts `values` for the limit of the expressions made for the run; when that is more than
+    /// there is room for, they are not counted and the answer is no.
+    fn hold_within_limit<'v>(&mut self, values: impl Iterator<Item = &'v Value> + Clone) -> bool {
+        values.clone().for_each(|value| self.hold(value));
+        let is_within = self.made_members <= MADE_MEMBERS;
+        if !is_within {
+            self.release(values);
+        }
+        is_within
+    }
+
+    fn hold(&mut self, value: &Value) {
+        let Some(address) = held_address(value) else {
+            return;
+        };
+        if let Some(held) = self.held.get_mut(&address) {
+            held.times += 1;
+            return;
+        }
+        let parts = lazy_parts(value);
+        let left = MADE_MEMBERS.saturating_sub(self.made_members);
+        let members = match &parts {
+            Some(parts) => 1 + parts.len(),
+            None => self.members_that_fit(value, left).unwrap_or(left + 1),
+        };
+        self.held.insert(address, Held { times: 1, members });
+        self.made_members += members;
+        crate::lazy_value::one_level(|| {
+            for part in parts.into_iter().flatten() {
+                self.hold(part);
+            }
+        });
+    }
+
+    /// [`members_within`] of the collection `value`, without counting again what was refused.
+    fn members_that_fit(&mut self, value: &Value, left: usize) -> Option<usize> {
+        let address = collection_address(value);
+        let mut refused = self.refused.iter();
+        if refused.any(|(known, room)| left <= *room && address == Some(weak_address(known))) {
+            return None;
+        }
+        let members = members_within(value, left);
+        if members.is_none()
+            && left > 0
+            && let Some(collection) = weak_collection(value)
+        {
+            self.refused.truncate(REFUSED - 1);
+            self.refused.push_front((collection, left));
+        }
+        members
+    }
+
+    fn release<'v>(&mut self, values: impl Iterator<Item = &'v Value>) {
+        for value in values {
+            let Some(address) = held_address(value) else {
+                continue;
+            };
+            let Some(held) = self.held.get_mut(&address) else {
+                continue;
+            };
+            held.times -= 1;
+            if held.times == 0 {
+                self.made_members -= held.members;
+                self.held.remove(&address);
+                crate::lazy_value::one_level(|| {
+                    self.release(lazy_parts(value).into_iter().flatten());
+                });
+            }
+        }
+    }
+
+    fn release_known(&mut self, known: Option<&Known>) {
+        match known {
+            Some(Known::Value(value)) => self.release(std::iter::once(value)),
+            Some(Known::Function(_)) => self.made_members -= KEPT_POINTS,
+            None => {}
+        }
+    }
+
+    /// Ends the part of `expr` in the constant at `index`: it is evaluated each time from now on.
+    fn leave(&mut self, expr: &Expr, index: usize) {
+        self.entries.insert(address(expr), Entry::Varies);
+        let constant = &mut self.constants[index];
+        constant.users -= 1;
+        if constant.users == 0 {
+            let read = std::mem::take(&mut constant.read);
+            if constant.is_made {
+                self.release(read.iter().flatten());
+            }
+            self.forget(index);
+        }
     }
 
     /// Keeps `known` for `expr`. A value takes the place of those its
@@ -324,12 +492,82 @@ impl Run {
         };
         if matches!(known, Known::Value(_)) {
             for inner in self.kept.split_off(kept_before.min(self.kept.len())) {
-                self.constants[inner].known = None;
+                self.forget(inner);
+            }
+        }
+        self.forget(index);
+        if self.constants[index].is_made {
+            let has_room = match &known {
+                Known::Value(value) => self.hold_within_limit(std::iter::once(value)),
+                Known::Function(_) => {
+                    let has_room = self.made_members + KEPT_POINTS <= MADE_MEMBERS;
+                    self.made_members += if has_room { KEPT_POINTS } else { 0 };
+                    has_room
+                }
+            };
+            if !has_room {
+                self.leave(expr, index);
+                return;
             }
         }
         self.constants[index].known = Some(known);
         self.kept.push(index);
     }
+
+    fn forget(&mut self, index: usize) {
+        let constant = &mut self.constants[index];
+        let known = constant.known.take();
+        if constant.is_made {
+            self.release_known(known.as_ref());
+        }
+    }
+}
+
+/// The values that a set or function held by its parts holds.
+fn lazy_parts(value: &Value) -> Option<Vec<&Value>> {
+    match value {
+        Value::LazySet(set) => Some(set.held()),
+        Value::LazyFn(function) => Some(function.held()),
+        _ => None,
+    }
+}
+
+/// How many members `value` has, with those of its members and itself, or `None` when they
+/// are more than `limit`. A string has one for each [`MEMBER_BYTES`] of it.
+fn members_within(value: &Value, limit: usize) -> Option<usize> {
+    let itself = (limit > 0).then_some(1);
+    match value {
+        Value::Bool(_) | Value::Int(_) | Value::Model(_) | Value::IntSet(_) => itself,
+        Value::Str(string) => {
+            Some(1 + string.len() / MEMBER_BYTES).filter(|members| *members <= limit)
+        }
+        Value::InfiniteSet(set) => members_with(1 + set.listed(), set.others().iter(), limit),
+        Value::Set(set) => members_with(1, set.iter(), limit),
+        Value::Tuple(tuple) => members_with(1, tuple.iter(), limit),
+        Value::Record(record) => members_with(1, record.values(), limit),
+        Value::Fn(function) => {
+            let entries = function.iter().flat_map(|(key, value)| [key, value]);
+            members_with(1, entries, limit)
+        }
+        Value::LazySet(_) | Value::LazyFn(_) => {
+            members_with(1, lazy_parts(value).into_iter().flatten(), limit)
+        }
+    }
+}
+
+/// `own` members and those of `values`, as [`members_within`] counts them.
+fn members_with<'v>(
+    own: usize,
+    mut values: impl Iterator<Item = &'v Value>,
+    limit: usize,
+) -> Option<usize> {
+    let left = limit.checked_sub(own)?;
+    let of_values = crate::lazy_value::one_level(|| {
+        values.try_fold(0, |size, value| {
+            Some(size + members_within(value, left - size)?)
+        })
+    })?;
+    Some(own + of_values)
 }
 
 fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
@@ -567,6 +805,38 @@ fn collection_address(value: &Value) -> Option<usize> {
     }
 }
 
+/// The address by which what a value holds counts once, `None` for one that holds nothing to
+/// speak of: a scalar other than a long string.
+fn held_address(value: &Value) -> Option<usize> {
+    match value {
+        Value::Str(string) if string.len() >= MEMBER_BYTES => {
+            Some(Arc::as_ptr(string).cast::<u8>() as usize)
+        }
+        _ => collection_address(value),
+    }
+}
+
+/// A reference to a collection that does not keep its members, `None` for a scalar.
+fn weak_collection(value: &Value) -> Option<Weak<dyn Any>> {
+    fn weak<T: Any>(collection: &Arc<T>) -> Weak<dyn Any> {
+        Arc::<T>::downgrade(collection)
+    }
+    match value {
+        Value::Set(set) => Some(weak(set)),
+        Value::Fn(function) => Some(weak(function)),
+        Value::Record(record) => Some(weak(record)),
+        Value::Tuple(tuple) => Some(weak(tuple)),
+        Value::InfiniteSet(set) => Some(weak(set)),
+        Value::LazySet(set) => Some(weak(set)),
+        Value::LazyFn(function) => Some(weak(function)),
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
+    }
+}
+
+fn weak_address(collection: &Weak<dyn Any>) -> usize {
+    collection.as_ptr().cast::<u8>() as usize
+}
+
 fn is_same_definition(left: Option<&Arc<Expr>>, right: Option<&Arc<Expr>>) -> bool {
     match (left, right) {
         (Some(left), Some(right)) => Arc::ptr_eq(left, right),
@@ -773,7 +1043,7 @@ mod tests {
     use crate::eval::error::EvalError;
     use crate::eval::global_state::with_state_vars;
     use crate::eval::infinite_sets;
-    use crate::lazy_value::take_undecided;
+    use crate::lazy_value::{LazySet, take_undecided};
     use std::cell::Cell;
 
     fn name(text: &str) -> Arc<str> {
@@ -816,6 +1086,207 @@ mod tests {
 
     fn ints(values: &[i64]) -> Vec<Value> {
         values.iter().copied().map(Value::Int).collect()
+    }
+
+    /// Large values are kept for the expressions of the spec, and for those made for the run
+    /// only while they are within [`MADE_MEMBERS`] together.
+    #[test]
+    fn values_of_made_expressions_have_a_limit() {
+        let half = || Value::set((0..MADE_MEMBERS as i64 / 2).map(Value::Int).collect());
+        let expected = half();
+        let made = [powerset(var("A")), powerset(var("B")), powerset(var("C"))];
+        let defs = Definitions::new();
+        let evaluations = |are_made: bool| {
+            let own = if are_made { &[] } else { &made[..] };
+            let _run = keep_constant_expressions(own, &defs);
+            if are_made {
+                know_expressions(made.iter().map(|expr| (expr, true)));
+            }
+            with_state_vars(&[], || {
+                made.each_ref().map(|expr| {
+                    let count = Cell::new(0);
+                    for _ in 0..5 {
+                        let evaluated = constant_value(expr, &mut Env::new(), &defs, |_| {
+                            count.set(count.get() + 1);
+                            Ok(half())
+                        });
+                        assert_eq!(evaluated.unwrap(), expected);
+                    }
+                    count.get()
+                })
+            })
+        };
+        assert_eq!(evaluations(false), [2, 2, 2]);
+        assert_eq!(evaluations(true), [2, 5, 5]);
+    }
+
+    /// How often each of `exprs` is evaluated in five states, for a value of [`MADE_MEMBERS`],
+    /// where `is_made` tells which the run made and `env` binds what they read.
+    fn evaluations_beside_made(exprs: &[(Expr, bool)], env: &mut Env) -> Vec<usize> {
+        let large = Value::set((0..MADE_MEMBERS as i64).map(Value::Int).collect());
+        let defs = Definitions::new();
+        let own = exprs.iter().filter(|(_, is_made)| !is_made);
+        let _run = keep_constant_expressions(own.map(|(expr, _)| expr), &defs);
+        let made = exprs.iter().filter(|(_, is_made)| *is_made);
+        know_expressions(made.map(|(expr, _)| (expr, true)));
+        let mut counts = vec![0; exprs.len()];
+        with_state_vars(&[], || {
+            for _ in 0..5 {
+                for ((expr, _), count) in exprs.iter().zip(&mut counts) {
+                    let evaluated = constant_value(expr, env, &defs, |_| {
+                        *count += 1;
+                        Ok(large.clone())
+                    });
+                    assert_eq!(evaluated.unwrap(), large);
+                }
+            }
+        });
+        counts
+    }
+
+    #[test]
+    fn a_value_the_spec_uses_as_well_has_no_limit() {
+        let both = |first, second| [(powerset(var("A")), first), (powerset(var("A")), second)];
+        assert_eq!(
+            evaluations_beside_made(&both(true, false), &mut Env::new()),
+            [1, 1]
+        );
+        assert_eq!(
+            evaluations_beside_made(&both(true, true), &mut Env::new()),
+            [5, 5]
+        );
+    }
+
+    #[test]
+    fn what_a_made_expression_reads_counts_for_the_limit() {
+        let (mut env, defs) = (Env::new(), Definitions::new());
+        let large = Value::set((0..MADE_MEMBERS as i64).map(Value::Int).collect());
+        env.insert(name("S"), large);
+        let _run = keep_constant_expressions([], &defs);
+        let made = powerset(var("S"));
+        know_expressions([(&made, true)]);
+        let evaluated = constant_value(&made, &mut env, &defs, |_| Ok(Value::Bool(true)));
+        assert_eq!(evaluated.unwrap(), Value::Bool(true));
+        RUN.with_borrow(|run| {
+            let run = run.as_ref().unwrap();
+            assert_eq!((run.constants.len(), run.made_members), (0, 0));
+        });
+    }
+
+    /// What the values that `exprs`, made for the run, evaluate to count for the limit.
+    fn made_members_after(exprs: &[(Expr, Value)], env: &mut Env) -> usize {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        know_expressions(exprs.iter().map(|(expr, _)| (expr, true)));
+        with_state_vars(&[], || {
+            for (expr, value) in exprs {
+                constant_value(expr, env, &defs, |_| Ok(value.clone())).unwrap();
+                constant_value(expr, env, &defs, |_| Ok(value.clone())).unwrap();
+            }
+        });
+        RUN.with_borrow(|run| run.as_ref().unwrap().made_members)
+    }
+
+    #[test]
+    fn what_a_lazy_value_holds_counts_for_the_limit() {
+        let numbers = || Value::set((0..100).map(Value::Int).collect());
+        let made = |set: LazySet| [(powerset(var("A")), set.into_value())];
+        let of = |set| made_members_after(&made(set), &mut Env::new());
+        assert_eq!(of(LazySet::Subsets(numbers())), 103);
+        assert_eq!(of(LazySet::Functions(numbers(), numbers())), 205);
+        let nested = LazySet::Subsets(LazySet::Subsets(numbers()).into_value());
+        assert_eq!(of(nested), 105);
+    }
+
+    #[test]
+    fn members_of_an_infinite_set_and_strings_count_by_their_size() {
+        let numbers = Value::set((0..100).map(Value::Int).collect());
+        let infinite = Value::InfiniteSet(Arc::new(
+            crate::integer_set::IntegerSet::of(&Value::IntSet(crate::ast::IntDomain::Nat))
+                .unwrap()
+                .with_others(BTreeSet::from([numbers])),
+        ));
+        assert_eq!(members_within(&infinite, MADE_MEMBERS), Some(103));
+        let long = Value::tuple(vec![Value::Str("a".repeat(100 * MEMBER_BYTES).into())]);
+        assert_eq!(members_within(&long, MADE_MEMBERS), Some(102));
+        assert_eq!(members_within(&long, 101), None);
+    }
+
+    #[test]
+    fn the_last_collections_that_did_not_fit_are_remembered() {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        let large = || Value::set((0..100).map(Value::Int).collect());
+        RUN.with_borrow_mut(|run| {
+            let run = run.as_mut().unwrap();
+            let first = large();
+            assert_eq!(run.members_that_fit(&first, 50), None);
+            assert_eq!(run.members_that_fit(&first, 40), None);
+            assert_eq!(run.refused.len(), 1);
+            assert_eq!(run.members_that_fit(&first, 101), Some(101));
+            for _ in 0..2 * REFUSED {
+                assert_eq!(run.members_that_fit(&large(), 50), None);
+            }
+            assert_eq!(run.refused.len(), REFUSED);
+        });
+    }
+
+    #[test]
+    fn a_collection_that_did_not_fit_is_not_kept() {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        let members = Arc::new((0..100).map(Value::Int).collect::<BTreeSet<_>>());
+        RUN.with_borrow_mut(|run| {
+            let run = run.as_mut().unwrap();
+            let large = Value::Set(members.clone());
+            assert_eq!(run.members_that_fit(&large, 50), None);
+        });
+        assert_eq!(Arc::strong_count(&members), 1);
+    }
+
+    /// The small collections that an expression reads after one there is no room for do not take
+    /// its place among those that are remembered.
+    #[test]
+    fn a_collection_that_did_not_fit_is_remembered_beside_others() {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        let numbers = |members: usize| Value::set((0..members as i64).map(Value::Int).collect());
+        let mut read = vec![numbers(MADE_MEMBERS)];
+        read.extend((1..=REFUSED).map(numbers));
+        RUN.with_borrow_mut(|run| {
+            let run = run.as_mut().unwrap();
+            assert!(!run.hold_within_limit(read.iter()));
+            assert_eq!((run.held.len(), run.made_members), (0, 0));
+            let (known, _) = &run.refused[0];
+            assert_eq!(collection_address(&read[0]), Some(weak_address(known)));
+            assert_eq!(run.refused.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_long_string_counts_for_the_limit() {
+        let string = |bytes: usize| Value::Str("a".repeat(bytes).into());
+        let of = |value| made_members_after(&[(powerset(var("A")), value)], &mut Env::new());
+        assert_eq!(of(string(100 * MEMBER_BYTES)), 101);
+        assert_eq!(of(string(MEMBER_BYTES - 1)), 0);
+        let mut env = Env::new();
+        env.insert(name("A"), string(100 * MEMBER_BYTES));
+        let read = [(powerset(var("A")), Value::Bool(true))];
+        assert_eq!(made_members_after(&read, &mut env), 101);
+    }
+
+    #[test]
+    fn a_collection_several_made_expressions_read_counts_once() {
+        let mut env = Env::new();
+        env.insert(name("S"), Value::set((0..100).map(Value::Int).collect()));
+        let reading = |made: Expr| {
+            (
+                Expr::Union(Box::new(var("S")), Box::new(made)),
+                Value::Int(1),
+            )
+        };
+        let made = [reading(var("A")), reading(var("B")), reading(var("C"))];
+        assert_eq!(made_members_after(&made, &mut env), 101);
     }
 
     #[test]

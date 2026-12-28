@@ -165,6 +165,14 @@ impl IntegerSet {
         rest.negatives == Part::none() && rest.naturals == Part::none() && rest.others.is_empty()
     }
 
+    /// How many values it lists: members, or those missing from the integers.
+    pub(crate) fn listed(&self) -> usize {
+        let of_part = |part: &Part| match part {
+            Part::Only(listed) | Part::AllExcept(listed) => listed.len(),
+        };
+        of_part(&self.negatives) + of_part(&self.naturals) + self.others.len()
+    }
+
     pub fn contains_integer(&self, n: i64) -> bool {
         if n < 0 {
             self.negatives.contains(n)
