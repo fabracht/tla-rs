@@ -1,7 +1,9 @@
 //! `LET q == x IN Set(q, 1)` with `Set(a, b) == a' = b`: the step primes what `q` stands
 //! for, which the value of `x` has lost. The parser replaces `q` where it sees the prime.
-//! An infix operator, and an operator of a module the spec extends, are calls it cannot
-//! see into, so their arguments are looked at here, where the definitions are known:
+//! It does not see one that an operator given as an argument brings into the `LET`, as in
+//! `Give(LAMBDA p : p' = 1, x)` with `Give(H(_), q) == H(q)`, so such a `LET` is looked at
+//! here. An infix operator, and an operator of a module the spec extends, are calls it cannot
+//! see into, so their arguments are looked at here too, where the definitions are known:
 //! `q` becomes `x` in an argument that the operator primes, `LET q == x IN Set(x, 1)`,
 //! and stays bound to the value everywhere else.
 //!
@@ -288,7 +290,6 @@ impl<'a> Analysis<'a> {
 #[derive(Default)]
 struct Outline {
     binds_value: bool,
-    binds_function: bool,
     binds_operator: bool,
     primes_bound_name: bool,
     /// The operators of the spec with parameters that it names.
@@ -321,7 +322,6 @@ impl Outline {
                     None
                 }
                 Expr::Let(_, binding, _) => {
-                    outline.binds_function |= matches!(**binding, Expr::FnDef(..));
                     match parameterized_let_op(binding) {
                         Some((params, _)) => outline.binds_operator |= !params.is_empty(),
                         None if matches!(**binding, Expr::Lambda(..)) => {
@@ -345,9 +345,7 @@ impl Outline {
 
     fn may_prime_a_value(&self) -> bool {
         self.binds_value
-            && (self.binds_operator
-                || !self.operators.is_empty()
-                || (self.binds_function && self.primes_bound_name))
+            && (self.binds_operator || !self.operators.is_empty() || self.primes_bound_name)
     }
 }
 
