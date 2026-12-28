@@ -140,6 +140,16 @@ fn a_subset_relation_gives_each_subset() {
         ),
         ("condition", "f' = {3} /\\ f' \\subseteq {1, 2}", States(1)),
         (
+            "read_by_another",
+            "(f' = {3} \\/ f' \\subseteq {1, 2}) /\\ (\\E e \\in {f} : e = e /\\ f' = NewF)",
+            States(5),
+        ),
+        (
+            "read_by_itself",
+            "(f' = {3} \\/ (f' \\subseteq {1, 2} /\\ f' = {n \\in f' : n > 0}))",
+            States(5),
+        ),
+        (
             "large_condition",
             "f' = {1} /\\ f' \\subseteq 1..20",
             States(2),
@@ -163,6 +173,8 @@ fn a_subset_relation_gives_each_subset() {
     ] {
         assert_run(name, EMPTY, &format!("b' = b /\\ {next}"), expected);
     }
+    let copied = "(f' = {3} \\/ f' \\subseteq {1, 2}) /\\ b' = f'";
+    assert_run("copied", EMPTY, copied, States(6));
     let stays = "UNCHANGED <<b, f>>";
     assert_run("initial", "f \\subseteq {1, 2}", stays, States(4));
     assert_run(

@@ -48,26 +48,40 @@ impl Given {
     }
 }
 
-/// Adds the variables that a conjunct of `expr` gives a value.
+/// Adds the variables that a conjunct of `expr` gives a value: `x' = e` where `e` has one here,
+/// which it has not when it reads the next value of another variable.
 fn add_given<T: CandidateTarget>(
     expr: &Expr,
+    env: &mut Env,
     defs: &Definitions,
     target: &T,
     given: &mut Vec<usize>,
 ) {
     match expr {
         Expr::And(l, r) => {
-            add_given(l, defs, target, given);
-            add_given(r, defs, target, given);
+            add_given(l, env, defs, target, given);
+            add_given(r, env, defs, target, given);
         }
-        Expr::LabeledAction(_, labeled) => add_given(labeled, defs, target, given),
+        Expr::LabeledAction(_, labeled) => add_given(labeled, env, defs, target, given),
         Expr::Eq(l, r) => {
-            given.extend(target.primed_var(l, defs));
-            given.extend(target.primed_var(r, defs));
+            for (assigned, value) in [(l, r), (r, l)] {
+                let variable = target.primed_var(assigned, defs);
+                given.extend(variable.filter(|_| eval(value, env, defs).is_ok()));
+            }
         }
-        Expr::In(elem, _) => given.extend(target.primed_var(elem, defs)),
+        Expr::In(elem, set) => {
+            let variable = target.primed_var(elem, defs);
+            given.extend(variable.filter(|_| eval_elements(set, env, defs).is_ok()));
+        }
         _ => {}
     }
+}
+
+/// Whether `expr` has a subset relation, also through the definitions it uses.
+fn has_subset_relation(expr: &Expr, defs: &Definitions) -> bool {
+    super::ast_utils::refers_through_definitions(expr, defs, &|part| {
+        matches!(part, Expr::Subset(..))
+    })
 }
 
 struct AllVarsTarget<'a> {
@@ -661,10 +675,10 @@ fn collect_candidates_impl<T: CandidateTarget>(
             collect_candidates_impl(&member, env, defs, target, expanding, reached)?;
         }
 
-        Expr::And(..) if !target.given().is_side(expr) => {
+        Expr::And(..) if !target.given().is_side(expr) && has_subset_relation(expr, defs) => {
             let count = target.given().variables.len();
             let mut variables = Vec::new();
-            add_given(expr, defs, target, &mut variables);
+            add_given(expr, env, defs, target, &mut variables);
             target.given().variables.extend(variables);
             target.given().enter_side(expr);
             let collected = collect_candidates_impl(expr, env, defs, target, expanding, reached);
