@@ -1,0 +1,213 @@
+//! Names that several imported modules define: each module uses the first definition that it
+//! imports, as in TLC, and the root's choice does not change what another module sees.
+
+use std::process::Command;
+
+/// Checks that `value`, in the root module after `imports`, is `expected` on both engines.
+fn assert_value(name: &str, modules: &[(&str, &str)], imports: &str, value: &str, expected: &str) {
+    assert_value_with(name, modules, imports, "", value, expected);
+}
+
+fn assert_value_with(
+    name: &str,
+    modules: &[(&str, &str)],
+    imports: &str,
+    replacement: &str,
+    value: &str,
+    expected: &str,
+) {
+    let root =
+        format!("{imports}\nInit == out = 0\nNext == UNCHANGED out\nInv == {value} = {expected}");
+    for engine in ["walker", "inference"] {
+        let dir = std::env::temp_dir().join(format!("tla_name_conflicts_{name}_{engine}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (module, text) in modules.iter().chain(&[("Spec", root.as_str())]) {
+            let text = format!("---- MODULE {module} ----\n{text}\n====\n");
+            std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+        }
+        let cfg =
+            format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n{replacement}\n");
+        std::fs::write(dir.join("Spec.cfg"), cfg).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Spec.tla")
+            .env("TLA_ENGINE", engine)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{name} {engine}: {text}");
+    }
+}
+
+const ONE: (&str, &str) = ("One", "D == 1\nUsesOne == D");
+const TWO: (&str, &str) = ("Two", "D == 2\nUsesTwo == D");
+
+/// The first import gives the root its definition, whatever brings the others in (#721).
+#[test]
+fn the_first_import_counts() {
+    for (name, imports, value, expected) in [
+        (
+            "instances",
+            "VARIABLE out\nINSTANCE One\nINSTANCE Two",
+            "<<D, UsesOne, UsesTwo>>",
+            "<<1, 1, 2>>",
+        ),
+        (
+            "extended",
+            "EXTENDS Two, One\nVARIABLE out",
+            "<<D, UsesOne, UsesTwo>>",
+            "<<2, 1, 2>>",
+        ),
+        (
+            "extended_before_instance",
+            "EXTENDS Two\nVARIABLE out\nINSTANCE One",
+            "<<D, UsesOne, UsesTwo>>",
+            "<<2, 1, 2>>",
+        ),
+        (
+            "local",
+            "EXTENDS One\nVARIABLE out\nLOCAL INSTANCE Two",
+            "<<D, UsesOne, UsesTwo>>",
+            "<<1, 1, 2>>",
+        ),
+    ] {
+        assert_value(name, &[ONE, TWO], imports, value, expected);
+    }
+}
+
+/// A module between keeps what it sees, also for the modules that import it.
+#[test]
+fn a_module_keeps_what_it_sees() {
+    let both = ("Both", "EXTENDS Two, One\nUsesBoth == D");
+    let instanced = ("Both", "INSTANCE Two\nINSTANCE One\nUsesBoth == D");
+    for (name, middle) in [("extending", both), ("instancing", instanced)] {
+        let modules = [ONE, TWO, middle];
+        let imports = "EXTENDS One, Both\nVARIABLE out";
+        let value = "<<D, UsesOne, UsesTwo, UsesBoth>>";
+        assert_value(name, &modules, imports, value, "<<1, 1, 2, 2>>");
+        let imports = "VARIABLE out\nINSTANCE Both\nINSTANCE One";
+        assert_value(
+            &format!("{name}_copy"),
+            &modules,
+            imports,
+            value,
+            "<<2, 1, 2, 2>>",
+        );
+    }
+    let assumes = ("Assumes", "EXTENDS Two\nASSUME D = 2");
+    let imports = "EXTENDS One, Assumes\nVARIABLE out";
+    assert_value("assume", &[ONE, TWO, assumes], imports, "D", "1");
+}
+
+/// The named instance of one name in two modules is the one of the module that uses it.
+#[test]
+fn a_named_instance_belongs_to_its_module() {
+    let first = ("First", "I == INSTANCE One\nOfFirst == I!D");
+    let second = ("Second", "I == INSTANCE Two\nOfSecond == I!D");
+    let modules = [ONE, TWO, first, second];
+    for (name, imports, expected) in [
+        ("two_modules", "EXTENDS First, Second", "<<1, 1, 2>>"),
+        ("other_order", "EXTENDS Second, First", "<<2, 1, 2>>"),
+        (
+            "own",
+            "EXTENDS First, Second\nI == INSTANCE Two",
+            "<<2, 1, 2>>",
+        ),
+    ] {
+        let imports = format!("{imports}\nVARIABLE out");
+        let name = format!("named_{name}");
+        assert_value(
+            &name,
+            &modules,
+            &imports,
+            "<<I!D, OfFirst, OfSecond>>",
+            expected,
+        );
+    }
+}
+
+/// An instance takes a constant that its `INSTANCE` leaves out, or a name in its `WITH`, from
+/// where it is written.
+#[test]
+fn a_substitution_sees_the_names_of_its_module() {
+    let taking = ("Taking", "CONSTANT D\nTaken == D");
+    let modules = [ONE, TWO, taking];
+    let imports = "EXTENDS One\nVARIABLE out\nINSTANCE Two\nINSTANCE Taking\nJ == INSTANCE Taking";
+    assert_value(
+        "implicit",
+        &modules,
+        imports,
+        "<<D, Taken, J!Taken>>",
+        "<<1, 1, 1>>",
+    );
+    let given = ("Given", "CONSTANT c\nTaken == c");
+    let within = (
+        "Within",
+        "EXTENDS Two\nI == INSTANCE Given WITH c <- D\nOfWithin == I!Taken",
+    );
+    let modules = [ONE, TWO, given, within];
+    let imports = "EXTENDS One, Within\nVARIABLE out\nINSTANCE Given WITH c <- D";
+    assert_value(
+        "explicit",
+        &modules,
+        imports,
+        "<<Taken, OfWithin>>",
+        "<<1, 2>>",
+    );
+}
+
+/// Two instances of one module with other substitutions make two definitions, and so does an
+/// instance inside of an imported module.
+#[test]
+fn instances_with_substitutions_make_definitions_of_their_own() {
+    let given = ("Given", "CONSTANT c\nTaken == c");
+    let of_seven = ("Seven", "INSTANCE Given WITH c <- 7\nOfSeven == Taken");
+    let modules = [given, of_seven];
+    let imports = "VARIABLE out\nINSTANCE Given WITH c <- 3\nINSTANCE Seven";
+    assert_value(
+        "copies",
+        &modules,
+        imports,
+        "<<Taken, OfSeven>>",
+        "<<3, 7>>",
+    );
+    let imports = "EXTENDS Seven\nVARIABLE out\nINSTANCE Given WITH c <- 3";
+    assert_value(
+        "extended_copy",
+        &modules,
+        imports,
+        "<<Taken, OfSeven>>",
+        "<<7, 7>>",
+    );
+}
+
+/// Operators with arguments and infix operators are kept apart as well, and the cfg replaces
+/// the definition that the root sees, for the modules that see it too.
+#[test]
+fn operators_and_replacements_follow_the_same_rule() {
+    let first = (
+        "First",
+        "Op(p) == <<1, p>>\na ++ b == <<1, a, b>>\nOfFirst == <<Op(0), 0 ++ 0>>",
+    );
+    let second = (
+        "Second",
+        "Op(p) == <<2, p>>\na ++ b == <<2, a, b>>\nOfSecond == <<Op(0), 0 ++ 0>>",
+    );
+    let imports = "EXTENDS First, Second\nVARIABLE out";
+    let value = "<<Op(5), 5 ++ 6, OfFirst, OfSecond>>";
+    let expected =
+        "<<<<1, 5>>, <<1, 5, 6>>, <<<<1, 0>>, <<1, 0, 0>>>>, <<<<2, 0>>, <<2, 0, 0>>>>>>";
+    assert_value("operators", &[first, second], imports, value, expected);
+    let imports = "EXTENDS One, Two\nVARIABLE out\nNine == 9";
+    let value = "<<D, UsesOne, UsesTwo>>";
+    let replacement = "CONSTANT D <- Nine";
+    assert_value_with(
+        "replaced",
+        &[ONE, TWO],
+        imports,
+        replacement,
+        value,
+        "<<9, 9, 2>>",
+    );
+}

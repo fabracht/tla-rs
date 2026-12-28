@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- When several imported modules define an operator or a named instance of one name, every module used the last definition, so a value could be wrong and an invariant judged wrongly, without a message. Each module now uses the first one that it imports, as in TLC, whatever the others see: with `INSTANCE F` and `INSTANCE G` that both define `D`, `D` is the one of `F`, and `G` keeps its own (#721). A cfg replacement of `D` replaces the one that the root sees.
 - A definition without parameters of an extended or instanced module that stands for a next value, `Later == c'`, did not give the variable its value: `Later = 1` was the error "undefined variable `c'`", and so was `Now = 0` in `Init` for `Now == c` (#774).
 - A record field with the name of a standard operator did not parse after a selector `!<<` or `!>>` in the same brackets, as in `[f |-> F!<<, Len |-> 3]` (#839).
 - A primed operator of a `LET` instance read the current value of a `LET` name in its `WITH`: `LET y == x IN LET M == INSTANCE N WITH w <- y IN M!Op'` gave a wrong set of states, without an error. When the name was primed too, it was the error "undefined variable `y`" (#792). The same holds where what is primed uses the instance through an operator, a function or another `LET` name, `F(1)'` for `F(n) == M!Op + n`, and where the `WITH` reads a parameter of the operator around the `LET`.

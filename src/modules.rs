@@ -1862,7 +1862,10 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .map(|(inst, omitted)| with_standard_operators(inst, omitted, spec))
         .collect();
     let mut visited = Vec::new();
-    let mut declarations = Declarations::default();
+    let mut declarations = Declarations {
+        conflicts: resolver.conflicts(spec),
+        ..Declarations::default()
+    };
     for module in &spec.extends {
         collect_declarations(module, &mut resolver, &mut visited, &mut declarations)?;
     }
@@ -1871,6 +1874,18 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .iter()
         .chain(&declarations.vars)
         .cloned()
+        .collect();
+    let own_names: BTreeSet<Arc<str>> = (spec.definitions.keys())
+        .chain(spec.vars.iter().chain(&spec.constants))
+        .chain(spec.instances.iter().filter_map(|inst| inst.alias.as_ref()))
+        .cloned()
+        .collect();
+    let is_own = |name: &Arc<str>| own_names.contains(name);
+    let extended = declarations.seen_through(&spec.extends, is_own);
+    let is_definition = |link: &&Link| declarations.definitions.contains_key(&link.key);
+    let own: Vec<(Arc<str>, Expr)> = (extended.iter().filter(is_definition))
+        .map(Link::renaming)
+        .chain(resolver.link_paths(extended.iter(), &declarations.instances, |key| key.clone()))
         .collect();
     let captured = captured_names(spec);
     let root = source_path
@@ -1883,7 +1898,8 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         vars: &scope_vars,
         captured: &captured,
         scopes: &declarations.scopes,
-        own: &[],
+        own: &own,
+        conflicts: &declarations.conflicts,
         merged: true,
     };
     let imports = resolver.imports(&importer, &mut Vec::new())?;
@@ -1908,6 +1924,10 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         return Ok(MergePass::Selected);
     }
     declarations.import(&imports, imports.links.iter());
+    let is_conflict = |link: &&Link| declarations.conflicts.contains(&link.name);
+    let of_instances = imports.links.iter().filter(is_conflict);
+    let seen = first_links(extended.iter().chain(of_instances), is_own);
+    declarations.show(&seen);
 
     let source = resolver.registry.module_source(source_path);
     let constants = match source {
@@ -1958,7 +1978,12 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
     reject_wrong_substitutions(spec, source_path, &mut resolver)?;
 
-    let imported = imported_definitions(&imports, imports.links.iter(), &spec.definitions);
+    let is_seen = |link: &&Link| {
+        let mut same_name = seen.iter().filter(|first| first.name == link.name);
+        same_name.next().is_none_or(|first| first.key == link.key)
+    };
+    let links = imports.links.iter().filter(is_seen);
+    let imported = imported_definitions(&imports, links, &spec.definitions);
     for inst in spec
         .instances
         .iter_mut()
@@ -2265,7 +2290,8 @@ impl SpecModules {
             };
             let is_known = |found: &HeldDefinition| {
                 home.as_ref().is_some_and(|known| {
-                    known.writer == found.writer || crate::stdlib::is_stdlib_module(&found.writer)
+                    !crate::stdlib::is_stdlib_module(&known.writer)
+                        || crate::stdlib::is_stdlib_module(&found.writer)
                 })
             };
             let Some(found) = found.filter(|found| !is_known(found)) else {
@@ -2465,7 +2491,8 @@ impl SpecModules {
                     reached
                 }
             };
-            if !reached.is_empty() && reached.last() != chain.last() {
+            let is_known = !chain.is_empty() && chain.last() != Some(&None);
+            if !is_known && !reached.is_empty() {
                 chain = reached;
             }
         }
@@ -2614,6 +2641,11 @@ struct Declarations {
     assumes: Vec<Expr>,
     assume_sites: Vec<crate::ast::AssumeSite>,
     scopes: Scopes,
+    /// The names that more than one of the modules defines ([`InstanceResolver::conflicts`]).
+    /// Each definition is kept under a key, and every module uses the one that it sees.
+    conflicts: BTreeSet<Arc<str>>,
+    /// What each module shows of the `conflicts` to those importing it.
+    shown: BTreeMap<Arc<str>, Vec<Link>>,
 }
 
 /// For each module, what replaces the names it sees that the module extending
@@ -2632,7 +2664,68 @@ fn scope_around(scopes: &Scopes, module: &str) -> Vec<(Arc<str>, Expr)> {
     around
 }
 
+/// The first link of each name in `links`, but for the names that `is_hidden` holds for. Of a
+/// name that a module gets in several ways, the first counts, as in TLC.
+fn first_links<'a>(
+    links: impl IntoIterator<Item = &'a Link>,
+    is_hidden: impl Fn(&Arc<str>) -> bool,
+) -> Vec<Link> {
+    let mut first: Vec<Link> = Vec::new();
+    for link in links {
+        if !is_hidden(&link.name) && !first.iter().any(|earlier| earlier.name == link.name) {
+            first.push(link.clone());
+        }
+    }
+    first
+}
+
 impl Declarations {
+    /// The definitions of the `conflicts` that a module extending `extends` gets from them.
+    fn seen_through(
+        &self,
+        extends: &[Arc<str>],
+        is_hidden: impl Fn(&Arc<str>) -> bool,
+    ) -> Vec<Link> {
+        let shown = extends
+            .iter()
+            .filter_map(|extended| self.shown.get(extended));
+        first_links(shown.flatten(), is_hidden)
+    }
+
+    /// Gives the names of `links` the definitions and named instances that are kept under
+    /// their keys.
+    fn show(&mut self, links: &[Link]) {
+        for Link {
+            name, key, theorem, ..
+        } in links
+        {
+            if let Some(definition) = self.definitions.get(key).cloned() {
+                self.definitions.insert(name.clone(), definition);
+                match self.operator_arities.get(key).cloned() {
+                    Some(arity) => self.operator_arities.insert(name.clone(), arity),
+                    None => self.operator_arities.remove(name),
+                };
+                match self.written_conjuncts.get(key).cloned() {
+                    Some(names) => self.written_conjuncts.insert(name.clone(), names),
+                    None => self.written_conjuncts.remove(name),
+                };
+                match theorem {
+                    true => self.theorem_names.insert(name.clone()),
+                    false => self.theorem_names.remove(name),
+                };
+            }
+            let is_kept = |inst: &&InstanceDecl| inst.alias.as_ref() == Some(key);
+            if let Some(kept) = self.instances.iter().find(is_kept).cloned() {
+                self.instances
+                    .retain(|inst| inst.alias.as_ref() != Some(name));
+                self.instances.push(InstanceDecl {
+                    alias: Some(name.clone()),
+                    ..kept
+                });
+            }
+        }
+    }
+
     fn add(
         &mut self,
         vars: &[Arc<str>],
@@ -3071,7 +3164,7 @@ fn collect_declarations(
     );
     let assume_sites = module.assume_sites.clone();
     let written = (module.definitions.clone(), module.assumes.clone());
-    let local_names = LocalNames::of(name, module);
+    let local_names = LocalNames::of(name, module, &declarations.conflicts);
     let operator_arities = local_names.keyed(module.operator_arities.clone());
     let written_conjuncts = module.written_conjuncts.clone();
     let constant_operators = module.constant_operators.clone();
@@ -3101,6 +3194,7 @@ fn collect_declarations(
                 captured: &captured,
                 scopes: &declarations.scopes,
                 own: &[],
+                conflicts: &declarations.conflicts,
                 merged: true,
             };
             let mut seen = Declarations {
@@ -3157,6 +3251,18 @@ fn collect_declarations(
         .filter(|(name, _)| !declared.contains(name))
         .chain(resolver.link_paths(local_names.instances.iter(), &instances, |key| key.clone()))
         .collect();
+    let is_own = |name: &Arc<str>| {
+        definitions.contains_key(name)
+            || declared.contains(name)
+            || local_names.instances.iter().any(|link| link.name == *name)
+    };
+    let extended = declarations.seen_through(&extends, is_own);
+    let is_definition = |link: &&Link| declarations.definitions.contains_key(&link.key);
+    let own: Vec<(Arc<str>, Expr)> = own
+        .into_iter()
+        .chain(extended.iter().filter(is_definition).map(Link::renaming))
+        .chain(resolver.link_paths(extended.iter(), &declarations.instances, |key| key.clone()))
+        .collect();
     let importer = Importer {
         name,
         instances: &instances,
@@ -3164,17 +3270,19 @@ fn collect_declarations(
         captured: &captured,
         scopes: &declarations.scopes,
         own: &own,
+        conflicts: &declarations.conflicts,
         merged: true,
     };
     let imports = resolver.imports(&importer, &mut Vec::new())?;
     resolver.reject_early_uses_in(name, &imports.links)?;
-    let local_links = || {
-        imports.links.iter().filter(|link| {
-            link.local
-                && !definitions.contains_key(&link.name)
-                && !declares_instance(&instances, &link.name)
-        })
+    let is_seen = |name: &Arc<str>| {
+        is_own(name)
+            || declares_instance(&instances, name)
+            || extended.iter().any(|link| link.name == *name)
     };
+    let is_kept = |link: &&Link| link.local || declarations.conflicts.contains(&link.name);
+    let kept_links = first_links(imports.links.iter().filter(is_kept), is_seen);
+    let local_links = || kept_links.iter();
     let around: Vec<(Arc<str>, Expr)> = own
         .into_iter()
         .chain(scope_around(&declarations.scopes, name))
@@ -3199,7 +3307,14 @@ fn collect_declarations(
             &declarations.scopes,
         ));
     }
-    declarations.import(&imports, imports.links.iter().filter(|link| !link.local));
+    let own_links = local_names.definitions.iter().chain(&local_names.instances);
+    let shown = own_links.chain(&extended).chain(&kept_links);
+    let is_shown = |link: &&Link| !link.local && declarations.conflicts.contains(&link.name);
+    let shown: Vec<Link> = shown.filter(is_shown).cloned().collect();
+    declarations.shown.insert(name.clone(), shown);
+    let conflicts = declarations.conflicts.clone();
+    let is_plain = |link: &&Link| !link.local && !conflicts.contains(&link.name);
+    declarations.import(&imports, imports.links.iter().filter(is_plain));
     declarations.add(
         &vars,
         &constants,
@@ -3214,7 +3329,10 @@ fn collect_declarations(
             .map(|assume| substitute_expr(assume, &hidden)),
     );
     declarations.assume_sites.extend(assume_sites);
-    declarations.theorem_names.extend(theorem_names);
+    let is_plain = |name: &Arc<str>| !conflicts.contains(name);
+    declarations
+        .theorem_names
+        .extend(theorem_names.into_iter().filter(is_plain));
     declarations.scopes.insert(name.clone(), hidden);
     Ok(())
 }
@@ -3239,8 +3357,8 @@ impl Link {
     }
 }
 
-/// The definitions and named instances that a module declares `LOCAL`, which
-/// [`collect_declarations`] keeps under keys that only that module refers to
+/// The definitions and named instances that a module declares `LOCAL`, or that are among the
+/// [`Declarations::conflicts`], which [`collect_declarations`] keeps under keys
 /// ([`crate::ast::local_key`]).
 struct LocalNames {
     definitions: Vec<Link>,
@@ -3248,26 +3366,27 @@ struct LocalNames {
 }
 
 impl LocalNames {
-    fn of(name: &Arc<str>, module: &Spec) -> Self {
-        let link = |local: &Arc<str>| Link {
+    fn of(name: &Arc<str>, module: &Spec, conflicts: &BTreeSet<Arc<str>>) -> Self {
+        let link = |local: &Arc<str>, is_local: bool| Link {
             name: local.clone(),
             key: crate::ast::local_key(local, name),
-            local: true,
-            theorem: false,
+            local: is_local,
+            theorem: module.theorem_names.contains(local),
             origin: (name.clone(), (0, 0)),
         };
         let definitions = module
             .definitions
             .keys()
-            .filter(|op| module.defines_local(op))
-            .map(link)
+            .map(|op| (op, module.defines_local(op)))
+            .filter(|(op, is_local)| *is_local || conflicts.contains(*op))
+            .map(|(op, is_local)| link(op, is_local))
             .collect();
         let instances = module
             .instances
             .iter()
-            .filter(|inst| inst.local)
-            .filter_map(|inst| inst.alias.as_ref())
-            .map(link)
+            .filter_map(|inst| Some((inst.alias.as_ref()?, inst.local)))
+            .filter(|(alias, is_local)| *is_local || conflicts.contains(*alias))
+            .map(|(alias, is_local)| link(alias, is_local))
             .collect();
         Self {
             definitions,
@@ -3414,6 +3533,9 @@ struct Importer<'a> {
     /// What replaces its own names that the modules it instances see, nested in it or
     /// by an implicit substitution, and the root does not see under the same name.
     own: &'a [(Arc<str>, Expr)],
+    /// The [`Declarations::conflicts`]: such a name is replaced by the key of what the module
+    /// sees, also when the root sees another.
+    conflicts: &'a BTreeSet<Arc<str>>,
     /// Whether its definitions are merged into those of the root, under their
     /// names, and not copied under keys.
     merged: bool,
@@ -3453,6 +3575,116 @@ impl InstanceResolver {
         }
     }
 
+    /// The names that `root` and the modules it extends, directly or through others, get from
+    /// more than one module: by a definition or named instance that an extended module writes,
+    /// or by an unnamed `INSTANCE`. Leaves out a definition that a module extends and writes
+    /// too, which SANY refuses: here its own takes the place of the other. A named instance is
+    /// no such definition, so each of two of one name stays the one of its module.
+    ///
+    /// An `INSTANCE` of a module with constants or variables makes definitions of its own.
+    fn conflicts(&mut self, root: &Spec) -> BTreeSet<Arc<str>> {
+        let mut providers: BTreeMap<Arc<str>, BTreeSet<Arc<str>>> = BTreeMap::new();
+        let mut redefined = BTreeSet::new();
+        let mut visited: Vec<Arc<str>> = Vec::new();
+        let mut pending: Vec<Option<Arc<str>>> = vec![None];
+        while let Some(module) = pending.pop() {
+            let loaded = match &module {
+                None => root,
+                Some(name) if visited.contains(name) || crate::stdlib::is_stdlib_module(name) => {
+                    continue;
+                }
+                Some(name) => match self.registry.load(name, &self.spec_path) {
+                    Ok(loaded) => loaded,
+                    Err(_) => continue,
+                },
+            };
+            let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+            let own: Vec<Arc<str>> = (loaded.definitions.keys())
+                .filter(|name| !loaded.defines_local(name))
+                .cloned()
+                .collect();
+            let aliases = (loaded.instances.iter())
+                .filter(|inst| !inst.local)
+                .filter_map(|inst| inst.alias.clone());
+            let provider = module.clone().unwrap_or_default();
+            for alias in aliases {
+                providers.entry(alias).or_default().insert(provider.clone());
+            }
+            if let Some(name) = &module {
+                let extended = self.registry.imported_names(&extends, &[], &self.spec_path);
+                redefined.extend(own.iter().filter(|own| extended.contains(own)).cloned());
+                for own in own {
+                    providers.entry(own).or_default().insert(name.clone());
+                }
+                visited.push(name.clone());
+            }
+            for inst in instances.iter().filter(|inst| inst.alias.is_none()) {
+                let shown = self
+                    .registry
+                    .exported_names(&inst.module_name, &self.spec_path);
+                let aliases = shown
+                    .instances
+                    .iter()
+                    .filter_map(|inst| inst.alias.as_ref());
+                for name in shown.definitions.iter().chain(aliases) {
+                    let found = self.provided_by_instance(name, inst, &provider, &mut Vec::new());
+                    providers.entry(name.clone()).or_default().extend(found);
+                }
+            }
+            pending.extend(extends.into_iter().map(Some));
+        }
+        let conflicts = providers.into_iter().filter(|(_, found)| found.len() > 1);
+        conflicts
+            .map(|(name, _)| name)
+            .filter(|name| !redefined.contains(name))
+            .collect()
+    }
+
+    /// What tells the definition or named instance `name` that `module` shows from others of
+    /// that name: the module that writes it, and each `INSTANCE` on the way that makes
+    /// definitions of its own.
+    fn provider(
+        &mut self,
+        name: &Arc<str>,
+        module: &Arc<str>,
+        visiting: &mut Vec<Arc<str>>,
+    ) -> Option<Arc<str>> {
+        if visiting.contains(module) || crate::stdlib::is_stdlib_module(module) {
+            return None;
+        }
+        let loaded = self.registry.load(module, &self.spec_path).ok()?;
+        if loaded.definitions.contains_key(name) || declares_instance(&loaded.instances, name) {
+            return Some(module.clone());
+        }
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        visiting.push(module.clone());
+        let extended = (extends.iter()).find_map(|used| self.provider(name, used, visiting));
+        let found = extended.or_else(|| {
+            let mut unnamed = instances.iter().filter(|inst| inst.alias.is_none());
+            unnamed.find_map(|inst| self.provided_by_instance(name, inst, module, visiting))
+        });
+        visiting.pop();
+        found
+    }
+
+    /// [`Self::provider`] for what the unnamed instance `inst` in `module` brings in.
+    fn provided_by_instance(
+        &mut self,
+        name: &Arc<str>,
+        inst: &InstanceDecl,
+        module: &Arc<str>,
+        visiting: &mut Vec<Arc<str>>,
+    ) -> Option<Arc<str>> {
+        let provider = self.provider(name, &inst.module_name, visiting)?;
+        let declared = self
+            .registry
+            .declared_names(&inst.module_name, &self.spec_path);
+        match declared.constants.is_empty() && declared.variables.is_empty() {
+            true => Some(provider),
+            false => Some(format!("{provider} {:?} {module}", inst.site).into()),
+        }
+    }
+
     /// What the unnamed instances of `importer` bring in.
     fn imports(
         &mut self,
@@ -3477,7 +3709,10 @@ impl InstanceResolver {
                     imports
                         .links
                         .iter()
-                        .filter(|link| importer.merged && link.local)
+                        .filter(|link| {
+                            importer.merged
+                                && (link.local || importer.conflicts.contains(&link.name))
+                        })
                         .filter(|link| imports.scoped.contains_key(&link.key))
                         .map(Link::renaming),
                 )
@@ -4001,6 +4236,7 @@ impl InstanceResolver {
             captured: &captured,
             scopes: &inner.scopes,
             own: &[],
+            conflicts: &BTreeSet::new(),
             merged: false,
         };
         let imports = self.imports(&importer, loading)?;
@@ -4219,12 +4455,13 @@ impl InstanceResolver {
                 origin: (name.clone(), (0, 0)),
             })
         });
-        let links = in_scope
+        let links: Vec<Link> = in_scope
             .into_iter()
             .cloned()
             .chain(instance_links)
             .filter(|link| !link.local)
             .collect();
+        let links = first_links(&links, |_| false);
         inner.scopes.insert(name.clone(), renamings);
         Ok(Some(Imports {
             links,
