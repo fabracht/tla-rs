@@ -964,19 +964,31 @@ impl Parser {
             }
             None => self.expect_ident()?,
         };
+        let args = match self.peek() {
+            Token::LParen => self.parse_call_arguments()?,
+            _ => Vec::new(),
+        };
+        Ok(Self::qualified_call(expr, op_name, args))
+    }
+
+    /// The arguments of a call in their parentheses.
+    pub(super) fn parse_call_arguments(&mut self) -> Result<Vec<Expr>> {
         let mut args = Vec::new();
-        if *self.peek() == Token::LParen {
-            self.advance();
-            if *self.peek() != Token::RParen {
+        self.expect(Token::LParen)?;
+        if *self.peek() != Token::RParen {
+            args.push(self.parse_argument()?);
+            while *self.peek() == Token::Comma {
+                self.advance();
                 args.push(self.parse_argument()?);
-                while *self.peek() == Token::Comma {
-                    self.advance();
-                    args.push(self.parse_argument()?);
-                }
             }
-            self.expect(Token::RParen)?;
         }
-        let instance = match expr {
+        self.expect(Token::RParen)?;
+        Ok(args)
+    }
+
+    /// `prefix!operator(args)`, where `prefix` names an instance, or one in an instance.
+    pub(super) fn qualified_call(prefix: Expr, operator: Arc<str>, args: Vec<Expr>) -> Expr {
+        let instance = match prefix {
             Expr::QualifiedCall(outer, nested, nested_args) => match *outer {
                 Expr::Var(outer) if nested_args.is_empty() => {
                     Expr::Var(format!("{outer}!{nested}").into())
@@ -990,7 +1002,7 @@ impl Parser {
             },
             other => other,
         };
-        Ok(Expr::QualifiedCall(Box::new(instance), op_name, args))
+        Expr::QualifiedCall(Box::new(instance), operator, args)
     }
 }
 
@@ -1071,7 +1083,8 @@ impl Parser {
         if self.definitions.contains_key(name) {
             return Ok(Some(0));
         }
-        if let Some(arity) = super::builtin_arity(name) {
+        if let Some(arity) = super::builtin_arity(name).filter(|_| self.is_standard_operator(name))
+        {
             return Ok(Some(arity));
         }
         let declared = self.variables.contains(name) || self.constants.contains(name);

@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{Env, Expr, State, Value};
+use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::checker::prepare_spec;
 use crate::config::parse_constant_value;
 use crate::eval::Definitions;
 use crate::load::prepare_from_path;
-use crate::parser::parse_expr;
+use crate::parser::parse_expr_about;
 use crate::scenario::{ScenarioStep, compute_changes, execute_scenario_with, parse_scenario_for};
 use crate::trace_io::json_to_state;
 
@@ -126,7 +126,13 @@ fn run_variant(manifest_dir: &Path, beat: &Beat, name: &str, variant: &Variant) 
     };
 
     let states: Vec<&State> = trace.iter().map(|s| &s.state).collect();
-    let assertions = run_assertions(beat.expectations_for(name), &states, &vars, &env, &defs);
+    let assertions = run_assertions(
+        beat.expectations_for(name),
+        &states,
+        &prepared.spec,
+        &env,
+        &defs,
+    );
 
     VariantRun {
         variant: name.to_string(),
@@ -246,24 +252,24 @@ struct Assertion {
     expr: Expr,
 }
 
-fn parse_assertion(raw: &str) -> Result<Assertion, String> {
+fn parse_assertion(raw: &str, spec: &Spec) -> Result<Assertion, String> {
     let trimmed = raw.trim();
     if let Some(rest) = strip_keyword(trimmed, "final") {
         return Ok(Assertion {
             scope: Scope::Final,
-            expr: parse_pred(rest)?,
+            expr: parse_pred(rest, spec)?,
         });
     }
     if let Some(rest) = strip_keyword(trimmed, "all") {
         return Ok(Assertion {
             scope: Scope::All,
-            expr: parse_pred(rest)?,
+            expr: parse_pred(rest, spec)?,
         });
     }
     if let Some(rest) = strip_keyword(trimmed, "never") {
         return Ok(Assertion {
             scope: Scope::Never,
-            expr: parse_pred(rest)?,
+            expr: parse_pred(rest, spec)?,
         });
     }
     if let Some(rest) = trimmed.strip_prefix("step ") {
@@ -276,12 +282,12 @@ fn parse_assertion(raw: &str) -> Result<Assertion, String> {
             .map_err(|_| format!("invalid step index in {:?}", raw))?;
         return Ok(Assertion {
             scope: Scope::Step(n),
-            expr: parse_pred(expr_text)?,
+            expr: parse_pred(expr_text, spec)?,
         });
     }
     Ok(Assertion {
         scope: Scope::Final,
-        expr: parse_pred(trimmed)?,
+        expr: parse_pred(trimmed, spec)?,
     })
 }
 
@@ -291,25 +297,26 @@ fn strip_keyword<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
         .map(|r| r.trim())
 }
 
-fn parse_pred(text: &str) -> Result<Expr, String> {
-    parse_expr(text.trim()).map_err(|e| format!("failed to parse '{}': {}", text.trim(), e.message))
+fn parse_pred(text: &str, spec: &Spec) -> Result<Expr, String> {
+    parse_expr_about(text.trim(), spec)
+        .map_err(|e| format!("failed to parse '{}': {}", text.trim(), e.message))
 }
 
 fn run_assertions(
     raws: &[String],
     states: &[&State],
-    vars: &[Arc<str>],
+    spec: &Spec,
     env: &Env,
     defs: &Definitions,
 ) -> Vec<AssertionResult> {
     raws.iter()
-        .map(|raw| match parse_assertion(raw) {
+        .map(|raw| match parse_assertion(raw, spec) {
             Err(e) => AssertionResult {
                 raw: raw.clone(),
                 passed: false,
                 detail: Some(e),
             },
-            Ok(assertion) => evaluate_assertion(raw, &assertion, states, vars, env, defs),
+            Ok(assertion) => evaluate_assertion(raw, &assertion, states, &spec.vars, env, defs),
         })
         .collect()
 }

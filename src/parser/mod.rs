@@ -5,6 +5,7 @@ pub(crate) mod lexing;
 mod precedence;
 mod primary;
 mod spec;
+mod standard_names;
 mod subexpression;
 
 pub(crate) use self::constant_level::can_branch;
@@ -15,7 +16,7 @@ pub(crate) use self::spec::sany_argument_count;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{Expr, Spec};
+use crate::ast::{Expr, IntDomain, Spec, Value};
 use crate::span::Spanned;
 
 pub(crate) type Result<T> = std::result::Result<T, ParseError>;
@@ -106,6 +107,33 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     }
 }
 
+/// The operator `name` of a standard module, one that [`builtin_arity`] knows, as a definition.
+pub(crate) fn builtin_definition(name: &str) -> Option<(Vec<Arc<str>>, Expr)> {
+    let written: Vec<Arc<str>> = (1..=builtin_arity(name)?)
+        .map(|argument| format!("argument{argument}").into())
+        .collect();
+    let body = match (name, written.as_slice()) {
+        ("Nat", _) => Expr::Lit(Value::IntSet(IntDomain::Nat)),
+        ("Int", _) => Expr::Lit(Value::IntSet(IntDomain::Int)),
+        (_, []) => parse_expr(name).ok()?,
+        _ => parse_expr(&format!("{name}({})", written.join(", "))).ok()?,
+    };
+    let params: Vec<Arc<str>> = written
+        .iter()
+        .map(|param| format!("{param}$").into())
+        .collect();
+    let renames: Vec<(Arc<str>, Expr)> = (written.into_iter())
+        .zip(params.iter().cloned().map(Expr::Var))
+        .collect();
+    let body = crate::substitution::substitute_expr(&body, &renames);
+    Some((params, body))
+}
+
+/// The names of the standard modules' operators that the lexer reads as keywords.
+pub(crate) fn standard_names() -> impl Iterator<Item = &'static str> {
+    crate::lexer::builtin_operators().map(|(name, _)| name)
+}
+
 pub fn parse(input: &str) -> Result<Spec> {
     parse_with_warnings(input).map(|(spec, _)| spec)
 }
@@ -141,8 +169,9 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
     ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|", "$"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
-/// `symbols`, each given as its [`infix_key`](crate::ast::infix_key), refer to definitions
-/// or constants it extends. They can hold the
+/// `symbols`, each given as its [`infix_key`](crate::ast::infix_key), and of the
+/// [`standard_names`] among them refer to definitions or declarations it imports. They can
+/// hold the
 /// [`imported_constant_key`](crate::ast::imported_constant_key) or the
 /// [`imported_candidate_key`](crate::ast::imported_candidate_key) of other names too.
 pub fn parse_with_infix_symbols(
@@ -215,6 +244,7 @@ fn parse_as_written(
             parser.user_infix_ops.insert(symbol.clone());
         }
     }
+    parser.name_own_operators();
     parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
@@ -225,17 +255,34 @@ fn parse_as_written(
 }
 
 pub fn parse_expr(input: &str) -> Result<Expr> {
-    parse_expr_with_overrides(input, &OperatorOverrides::new())
+    parse_expr_with(input, &OperatorOverrides::new(), BTreeSet::new())
 }
 
-/// [`parse_expr`] for an expression about a spec: an operator that the cfg replaces in the
-/// root module refers to its replacement among `overrides`.
-pub(crate) fn parse_expr_with_overrides(
+/// [`parse_expr`] for an expression about `spec`: an operator that the cfg replaces in the
+/// root module refers to its replacement, and a name that is built in elsewhere to what `spec`
+/// defines or declares under it.
+pub(crate) fn parse_expr_about(input: &str, spec: &Spec) -> Result<Expr> {
+    let is_own = |name: &&str| {
+        spec.definitions.contains_key(*name)
+            || spec
+                .vars
+                .iter()
+                .chain(&spec.constants)
+                .any(|own| **own == **name)
+    };
+    let own: BTreeSet<Arc<str>> = standard_names().filter(is_own).map(Arc::from).collect();
+    parse_expr_with(input, &spec.operator_overrides, own)
+}
+
+fn parse_expr_with(
     input: &str,
     overrides: &OperatorOverrides,
+    own: BTreeSet<Arc<str>>,
 ) -> Result<Expr> {
     let module: Arc<str> = "expression".into();
     let mut parser = Parser::new(input)?;
+    parser.user_infix_ops = own;
+    parser.name_own_operators();
     parser.operator_overrides = overrides
         .iter()
         .filter_map(|(name, replacements)| {

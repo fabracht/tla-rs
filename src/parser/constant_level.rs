@@ -71,7 +71,7 @@ impl Parser {
             used.starts_with('$') || bound.contains(used) || (applies_itself && used == name)
         };
         let is_built_in = |used: &Arc<str>| {
-            super::builtin_arity(used).is_some() || matches!(used.as_ref(), "BOOLEAN" | "STRING")
+            self.is_standard_operator(used) || matches!(used.as_ref(), "BOOLEAN" | "STRING")
         };
         let is_random_constant = self.random_constants.contains(name)
             || (visit_subexpressions(&body, &|part| matches!(part, Expr::RandomElement(_)))
@@ -128,7 +128,7 @@ impl Parser {
                 || bound.contains(name)
                 || self.is_declared_constant(name)
                 || self.constant_definitions.contains(name)
-                || super::builtin_arity(name).is_some()
+                || self.is_standard_operator(name)
                 || matches!(name.as_ref(), "BOOLEAN" | "STRING");
             match is_constant {
                 true => Level::Constant,

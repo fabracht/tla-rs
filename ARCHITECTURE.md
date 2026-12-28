@@ -232,7 +232,7 @@ Other types in `ast.rs`: `Transition { state, action }`, `FairnessConstraint::{W
 
 ## Lexer
 
-`lexer.rs` turns source into tokens with spans. It handles decimal, `\b` binary, `\o` octal and `\h` hexadecimal integers, string escapes, line (`\*`) and block (`(* *)`) comments, separator lines (`----`, `====`), ASCII operators and their word-form aliases (`\land`, `\lor`, `\lnot`, …), and the TLA+ keywords.
+`lexer.rs` turns source into tokens with spans. It handles decimal, `\b` binary, `\o` octal and `\h` hexadecimal integers, string escapes, line (`\*`) and block (`(* *)`) comments, separator lines (`----`, `====`), ASCII operators and their word-form aliases (`\land`, `\lor`, `\lnot`, …), and the TLA+ keywords. The operators of the standard modules (`Len`, `Cardinality`, `TLCGet`, …) are keywords for it too; `parser/standard_names.rs` makes them identifiers after `!`, in each module that defines, declares or binds the name, and in one that imports a definition of it (`modules::redefinable_names`). SANY refuses such a module when the standard operator is visible there as well.
 
 ## Parser
 
