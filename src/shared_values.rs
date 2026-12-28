@@ -70,6 +70,9 @@ impl Hasher for ValueHasher {
 
 pub(crate) type HashesValues = BuildHasherDefault<ValueHasher>;
 
+/// The hash of a collection, with a reference that does not keep its members.
+type RememberedHash = (Weak<dyn Any>, u64);
+
 /// How many hashes are remembered, a power of two.
 const REMEMBERED_HASHES: usize = 1 << 10;
 
@@ -78,7 +81,7 @@ thread_local! {
     /// keeps its address from another one but not its members: a successor has most of the
     /// values of the state it comes from, and is hashed among the successors, when it is stored
     /// and for its invariants.
-    static HASHES: RefCell<Vec<Option<(Weak<dyn Any>, u64)>>> = const { RefCell::new(Vec::new()) };
+    static HASHES: RefCell<Vec<Option<RememberedHash>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Drops the collections whose hashes are remembered.
