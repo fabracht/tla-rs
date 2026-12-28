@@ -1296,7 +1296,7 @@ fn test_walker_init_indexed_without_base_is_loud() {
     let result =
         check_spec_file_allow_deadlock(Path::new("test_cases/walker/init_indexed_no_base.tla"));
     assert!(
-        matches!(result, CheckResult::InitError(_)),
+        matches!(result, CheckResult::InitError(..)),
         "an indexed Init assignment with no base must be reported, got: {result:?}"
     );
 }
@@ -1684,7 +1684,7 @@ fn test_init_from_non_enumerable_set_is_an_error() {
     let path = Path::new("test_cases/should_error/init_not_enumerable.tla");
     let result = check_spec_file_allow_deadlock(path);
     assert!(
-        matches!(result, CheckResult::InitError(_)),
+        matches!(result, CheckResult::InitError(..)),
         "a non-enumerable Init source must name itself, not surface as the misleading \
          `no initial states found`, got: {:?}",
         result
@@ -2458,7 +2458,7 @@ fn test_should_error_unbounded_choose() {
         CheckResult::InvariantError(e, ..) | CheckResult::NextError(e, ..) => {
             assert!(e.to_string().contains("unbounded CHOOSE"), "got: {e}")
         }
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             assert!(e.to_string().contains("unbounded CHOOSE"), "got: {e}")
         }
         other => panic!("unbounded_choose.tla must fail, got: {other:?}"),
@@ -2523,7 +2523,7 @@ fn test_should_error_unbounded_quantifier_evaluated() {
         "test_cases/should_error/unbounded_quantifier_init.tla",
     ));
     match &init {
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             assert!(e.to_string().contains("unbounded \\A a"), "got: {e}")
         }
         other => panic!("Init must fail to evaluate, got: {other:?}"),
@@ -2660,7 +2660,7 @@ fn test_should_error_init_error() {
     let path = Path::new("test_cases/should_error/init_error.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(result, CheckResult::InitError(_)),
+        matches!(result, CheckResult::InitError(..)),
         "init_error.tla should produce InitError, got: {:?}",
         result
     );
@@ -2682,7 +2682,7 @@ fn test_should_error_init_evaluation_error_on_both_engines() {
                 ..Default::default()
             };
             match check_loaded(Path::new(&path), config) {
-                CheckResult::InitError(error) => assert!(
+                CheckResult::InitError(error, _) => assert!(
                     error.to_string().contains("division by zero"),
                     "{name}.tla (inference: {use_inference_engine}): {error}"
                 ),
@@ -2789,7 +2789,7 @@ fn test_should_error_tlcget_unset_after_tlcset_on_both_engines() {
             ..Default::default()
         };
         match check_loaded(path, config) {
-            CheckResult::InitError(error) => assert!(
+            CheckResult::InitError(error, _) => assert!(
                 error.to_string().contains("TLCGet(2)"),
                 "inference_init_tlcget_unset_after_tlcset.tla (inference: {use_inference_engine}): {error}"
             ),
@@ -4239,71 +4239,42 @@ fn test_should_violate_init_instance_parameter_on_both_engines() {
     }
 }
 
-/// A recursion in `Init` whose conditions read a variable the inference engine
-/// has not assigned yet is an error on that engine, not candidates cut short
-/// or a search that does not end; the default engine finds TLC's states.
+/// A recursion in `Init` whose conditions read a variable the inference engine has not
+/// assigned yet does not settle there, so that engine leaves `Init` to the walker: both find
+/// TLC's states, or its error, and no search runs without end.
 #[test]
-fn test_inference_init_unsettled_recursion_is_an_error() {
-    for name in ["init_recursion_unsettled", "init_recursion_branching"] {
-        let path = format!("test_cases/walker/{name}.tla");
-        let inference = check_loaded(
-            Path::new(&path),
-            CheckerConfig {
-                use_inference_engine: true,
-                ..Default::default()
-            },
-        );
+fn test_init_recursion_that_inference_cannot_settle_is_walked() {
+    for use_inference_engine in [false, true] {
+        let check = |name: &str| {
+            check_loaded(
+                Path::new(&format!("test_cases/walker/{name}.tla")),
+                CheckerConfig {
+                    use_inference_engine,
+                    ..Default::default()
+                },
+            )
+        };
+        for violated in [
+            "init_recursion_unsettled",
+            "init_unassigned_equality_beside_recursion",
+        ] {
+            let result = check(violated);
+            assert!(
+                matches!(result, CheckResult::InvariantViolation(_, _)),
+                "{violated}.tla, inference engine {use_inference_engine}: {result:?}"
+            );
+        }
+        let branching = check("init_recursion_branching");
         assert!(
-            matches!(&inference, CheckResult::InitError(e) if e.to_string().contains("does not settle")),
-            "{name}.tla on the inference engine: expected the recursion limit error, got: {inference:?}"
+            matches!(&branching, CheckResult::Ok(stats) if stats.states_explored == 21),
+            "inference engine {use_inference_engine}: expected 21 states, got: {branching:?}"
+        );
+        let growing = check("init_recursion_growing_argument");
+        assert!(
+            matches!(&growing, CheckResult::InitError(e, _) if e.to_string().contains("undefined variable")),
+            "inference engine {use_inference_engine}: expected an undefined variable, got: {growing:?}"
         );
     }
-    let unsettled = check_loaded(
-        Path::new("test_cases/walker/init_recursion_unsettled.tla"),
-        CheckerConfig::default(),
-    );
-    assert!(
-        matches!(unsettled, CheckResult::InvariantViolation(_, _)),
-        "init_recursion_unsettled.tla: expected the violation at y = 70, got: {unsettled:?}"
-    );
-    let branching = check_loaded(
-        Path::new("test_cases/walker/init_recursion_branching.tla"),
-        CheckerConfig::default(),
-    );
-    assert!(
-        matches!(&branching, CheckResult::Ok(stats) if stats.states_explored == 21),
-        "init_recursion_branching.tla: expected 21 states, got: {branching:?}"
-    );
-    let growing = check_loaded(
-        Path::new("test_cases/walker/init_recursion_growing_argument.tla"),
-        CheckerConfig {
-            use_inference_engine: true,
-            ..Default::default()
-        },
-    );
-    assert!(
-        matches!(&growing, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
-        "init_recursion_growing_argument.tla on the inference engine: expected the growing argument error, got: {growing:?}"
-    );
-    let unassigned = check_loaded(
-        Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla"),
-        CheckerConfig {
-            use_inference_engine: true,
-            ..Default::default()
-        },
-    );
-    assert!(
-        matches!(&unassigned, CheckResult::InitError(e) if e.to_string().contains("is not a name")),
-        "init_unassigned_equality_beside_recursion.tla on the inference engine: expected the growing argument error, got: {unassigned:?}"
-    );
-    let unassigned_default = check_loaded(
-        Path::new("test_cases/walker/init_unassigned_equality_beside_recursion.tla"),
-        CheckerConfig::default(),
-    );
-    assert!(
-        matches!(unassigned_default, CheckResult::InvariantViolation(_, _)),
-        "init_unassigned_equality_beside_recursion.tla: expected the violation at x = 2, got: {unassigned_default:?}"
-    );
 }
 
 /// A cfg substitution of `Init` (`Init <- MCInit`) is followed by the inference
@@ -4369,7 +4340,7 @@ fn test_should_error_instance_definition_parse_error() {
         ..Default::default()
     };
     match check_loaded(path, config) {
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             let msg = e.to_string();
             assert!(msg.contains("`Bad` is defined"), "{msg}");
             assert!(msg.contains("Helpers.tla:4:13"), "{msg}");
@@ -4387,7 +4358,7 @@ fn test_should_error_instance_definition_is_not_blamed_for_a_root_name() {
         ..Default::default()
     };
     match check_loaded(path, config) {
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             let msg = e.to_string();
             assert!(msg.contains("undefined variable 'Bad'"), "{msg}");
             assert!(!msg.contains("Helpers.tla"), "{msg}");
@@ -4406,7 +4377,7 @@ fn test_should_error_instance_definition_used_inside_its_module() {
         ..Default::default()
     };
     match check_loaded(path, config) {
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             let msg = e.to_string();
             assert!(msg.contains("`Bad` is defined"), "{msg}");
             assert!(msg.contains("Helpers.tla:4:13"), "{msg}");
@@ -4517,7 +4488,7 @@ fn test_should_error_instance_that_did_not_parse() {
         parse("VARIABLE x\nM == INSTANCE Foo WITH p <- [a |-> ]\nInit == x = M!Op\nNext == x' = x")
             .expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             let msg = e.to_string();
             assert!(
                 msg.contains("`M` is defined, but its definition did not parse: line 2"),
@@ -4532,7 +4503,7 @@ fn test_should_error_instance_that_did_not_parse() {
 fn test_should_error_prefixed_init_that_did_not_parse() {
     let spec = parse("VARIABLE x\nTPInit == x = ]\nTPNext == x' = x").expect("spec parses");
     match check(&spec, &Env::new(), &CheckerConfig::default()) {
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             let msg = e.to_string();
             assert!(
                 msg.contains("`TPInit` is defined, but its definition did not parse: line 2"),
@@ -5003,7 +4974,7 @@ fn test_should_error_truncated_set_in_variable() {
         let path = format!("test_cases/should_error/truncated_set_in_variable/{name}.tla");
         for (inference, result) in check_on_both_engines(&path) {
             let error = match &result {
-                CheckResult::InitError(error) | CheckResult::NextError(error, ..) => {
+                CheckResult::InitError(error, _) | CheckResult::NextError(error, ..) => {
                     error.to_string()
                 }
                 other => panic!("{name} inference={inference}: expected an error, got: {other:?}"),
@@ -5720,7 +5691,7 @@ fn test_community_module_shadowed_by_nested_module() {
     let extended = "test_cases/should_error/community_modules/nested_in_extended/community_nested_extended.tla";
     for (inference, result) in check_on_both_engines(extended) {
         match result {
-            CheckResult::InitError(e) => assert!(
+            CheckResult::InitError(e, _) => assert!(
                 e.to_string().contains("Front"),
                 "inference={inference}, got: {e}"
             ),
@@ -6064,7 +6035,7 @@ fn test_community_module_unsupported_operator() {
     let path = "test_cases/should_error/community_modules/community_unsupported.tla";
     for (inference, result) in check_on_both_engines(path) {
         match result {
-            CheckResult::InitError(e) => assert!(
+            CheckResult::InitError(e, _) => assert!(
                 e.to_string()
                     .contains("CSV!CSVRecords is not supported by tla-rs"),
                 "inference={inference}, got: {e}"
@@ -6121,7 +6092,7 @@ fn test_tlcext_trace() {
 #[test]
 fn test_tlcext_trace_in_init_before_assignment() {
     match check_spec_file(Path::new("test_cases/should_error/tlcext/tlcext_trace.tla")) {
-        CheckResult::InitError(e) => assert!(
+        CheckResult::InitError(e, _) => assert!(
             e.to_string()
                 .contains("the state is not completely specified yet (variable h undefined)"),
             "got: {e}"
@@ -6253,7 +6224,7 @@ fn test_tlcext_trace_in_init_disjunct() {
     ] {
         for (inference, result) in check_on_both_engines(path) {
             match result {
-                CheckResult::InitError(e) => assert!(
+                CheckResult::InitError(e, _) => assert!(
                     e.to_string().contains(
                         "the state is not completely specified yet (variable h undefined)"
                     ),
@@ -6273,7 +6244,7 @@ fn test_tlcext_get_or_default_negative_register() {
     let path = "test_cases/should_error/tlcext/tlcext_get_or_default_negative.tla";
     for (inference, result) in check_on_both_engines(path) {
         match result {
-            CheckResult::InitError(e) => assert!(
+            CheckResult::InitError(e, _) => assert!(
                 e.to_string().contains("Index -1 out of bounds"),
                 "inference={inference}, got: {e}"
             ),
@@ -7247,7 +7218,7 @@ fn test_should_error_tlcset_string_index() {
     let path = Path::new("test_cases/should_error/tlcset_string_index.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(&result, CheckResult::InitError(error) if error.to_string().contains("should be a nonnegative integer")),
+        matches!(&result, CheckResult::InitError(error, _) if error.to_string().contains("should be a nonnegative integer")),
         "got: {result:?}"
     );
 }
@@ -7258,7 +7229,7 @@ fn test_should_error_tlcset_negative_index() {
     let path = Path::new("test_cases/should_error/tlcset_negative_index.tla");
     let result = check_spec_file(path);
     assert!(
-        matches!(&result, CheckResult::InitError(error) if error.to_string().contains("should be a nonnegative integer, but instead it is: -1")),
+        matches!(&result, CheckResult::InitError(error, _) if error.to_string().contains("should be a nonnegative integer, but instead it is: -1")),
         "got: {result:?}"
     );
 }
@@ -8362,7 +8333,7 @@ fn test_successor_error_names_the_check() {
             ..Default::default()
         };
         match check_spec_file_with_config(Path::new(&path), config) {
-            CheckResult::SuccessorError(check, _, trace, _, _) => {
+            CheckResult::SuccessorError(check, _, trace, ..) => {
                 assert_eq!(check, expected, "{name}");
                 assert_eq!(
                     trace.last().map(|state| state.values[0].clone()),
@@ -8770,7 +8741,7 @@ fn test_state_outside_constraint_rechecked_at_its_level() {
 fn test_constraint_evaluated_before_action_property() {
     let path = generation_case("constraint_before_action_property");
     match check_spec_file(Path::new(&path)) {
-        CheckResult::SuccessorError(check, _, trace, _, _) => {
+        CheckResult::SuccessorError(check, _, trace, ..) => {
             assert_eq!(check, tla_checker::checker::SuccessorCheck::Constraint);
             assert_eq!(last_x(&trace), Value::Int(4));
         }
@@ -9300,7 +9271,7 @@ fn incomparable_message(result: &CheckResult) -> Option<String> {
             error @ tla_checker::eval::EvalError::Incomparable { .. },
             ..,
         )
-        | CheckResult::InitError(error @ tla_checker::eval::EvalError::Incomparable { .. })
+        | CheckResult::InitError(error @ tla_checker::eval::EvalError::Incomparable { .. }, _)
         | CheckResult::NextError(error @ tla_checker::eval::EvalError::Incomparable { .. }, ..) => {
             Some(error.to_string())
         }
@@ -10502,7 +10473,7 @@ fn test_should_error_constraint_or_view_error_while_generating() {
     for (name, expected) in cases {
         let path = format!("test_cases/should_error/{name}.tla");
         match check_spec_file(Path::new(&path)) {
-            CheckResult::SuccessorError(check, _, _, _, _) => assert_eq!(check, expected, "{name}"),
+            CheckResult::SuccessorError(check, ..) => assert_eq!(check, expected, "{name}"),
             other => panic!("{name}: TLC reports the division by zero, got: {other:?}"),
         }
     }

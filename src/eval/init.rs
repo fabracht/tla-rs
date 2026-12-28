@@ -8,6 +8,7 @@ use super::ast_utils::infix_call;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
+use super::enumerate::Generated;
 use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
@@ -40,18 +41,20 @@ pub fn generate_initial_states(
     domains: &Env,
     defs: &Definitions,
 ) -> Result<InitialStates> {
-    observed_initial_states(init, vars, domains, defs, None)
+    observed_initial_states(init, vars, domains, defs, None).into_result()
 }
 
 /// The initial states in the order TLC generates them, asking `observe` about each as it
-/// is produced, which the walker then does in either engine.
+/// is produced, which the walker then does in either engine. The inference engine looks for
+/// the values of a variable in all of `Init` before it produces a state, so an `Init` with
+/// an error is left to the walker, which gives the states before it.
 pub(crate) fn observed_initial_states(
     init: &Expr,
     vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
     observe: Option<&StopAt<'_>>,
-) -> Result<InitialStates> {
+) -> Generated<InitialStates> {
     #[cfg(feature = "profiling")]
     let _start = Instant::now();
 
@@ -64,10 +67,9 @@ pub(crate) fn observed_initial_states(
     let (enumerated, seen) = without_effects(|| {
         enumerate_init(init, &mut initial_env, vars, 0, domains, defs, &mut results)
     });
-    if super::ast_utils::needs_effects_in_order(init, defs, seen) {
+    if super::ast_utils::needs_effects_in_order(init, defs, seen) || enumerated.is_err() {
         return super::walk::walk_init(init, &mut domains.clone(), vars, defs, None);
     }
-    enumerated?;
 
     #[cfg(feature = "profiling")]
     PROFILING_STATS.with(|s| {
@@ -76,11 +78,14 @@ pub(crate) fn observed_initial_states(
         stats.init_states_calls += 1;
     });
 
-    Ok(InitialStates {
-        generated: results.len(),
-        first_generated_at: (0..results.len()).collect(),
-        states: results,
-    })
+    Generated {
+        found: InitialStates {
+            generated: results.len(),
+            first_generated_at: (0..results.len()).collect(),
+            states: results,
+        },
+        error: None,
+    }
 }
 
 fn enumerate_init(
@@ -165,7 +170,7 @@ fn infer_init_candidates(
 ///
 /// A subexpression is *reached* when TLC evaluates it while generating the
 /// initial states with the variables assigned so far: every conjunct before it
-/// on its path holds and every `IF`/`CASE` guard above it selects its branch.
+/// on its path holds, or may hold, and every `IF`/`CASE` guard above it selects its branch.
 /// An evaluation error in a reached expression that reads no unassigned
 /// variable is the spec's own error and is returned; anywhere else an error
 /// only means the expression does not give a candidate. A conjunct is taken to
@@ -284,12 +289,12 @@ impl Collector<'_> {
         (holds, truth)
     }
 
-    /// Whether TLC goes past the conjunct `guard` with the variables assigned so
-    /// far: it reads no unassigned variable, evaluating it once more could not be
-    /// observed, and it holds. Its error is returned.
+    /// Whether TLC may go past the conjunct `guard`: it holds, or it is not known to,
+    /// because it reads an unassigned variable or evaluating it once more could be
+    /// observed, and the walker then judges the error behind it. Its error is returned.
     fn passes_conjunct(&self, guard: &Expr, env: &mut Env, defs: &Definitions) -> Result<bool> {
         if !self.settled(guard, defs) || super::ast_utils::evaluation_is_observable(guard, defs) {
-            return Ok(false);
+            return Ok(true);
         }
         eval_bool(guard, env, defs)
     }
