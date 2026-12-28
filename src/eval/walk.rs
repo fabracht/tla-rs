@@ -211,7 +211,7 @@ impl WalkCtx<'_> {
     ) -> Option<(Arc<str>, Vec<Expr>)> {
         match self.phase {
             Phase::Next => prime_target(expr, self.vars, self.defs, journal),
-            Phase::Init => init_target(expr, self.vars),
+            Phase::Init => init_target(expr, self.vars, self.defs, journal),
         }
     }
 }
@@ -1776,11 +1776,22 @@ fn lexically_bound(journal: &[(Arc<str>, Option<Value>)], name: &Arc<str>) -> bo
         .any(|(bound, _)| bound == name)
 }
 
-/// If `expr` is a bare state variable, or an indexed access rooted at one,
-/// return its base name and key path — the `Init`-phase assignment target.
-fn init_target(expr: &Expr, vars: &[Arc<str>]) -> Option<(Arc<str>, Vec<Expr>)> {
+/// If `expr` is a state variable, a definition without parameters that stands for
+/// one, or an indexed access rooted at either, return the variable and the key
+/// path, which is what an equality assigns in `Init`.
+fn init_target(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+    journal: &[(Arc<str>, Option<Value>)],
+) -> Option<(Arc<str>, Vec<Expr>)> {
+    let resolver = DefinedVariable { vars, defs };
     key_path_target(expr, &|e| match e {
         Expr::Var(name) if vars.contains(name) => Some(name.clone()),
+        Expr::Var(name) if lexically_bound(journal, name) => None,
+        Expr::Var(_) | Expr::QualifiedCall(..) => {
+            resolver.follow(e, Tense::Now, &Scope::Root, &[], &mut Vec::new())
+        }
         _ => None,
     })
 }
@@ -1816,7 +1827,8 @@ fn key_path_target(
 /// variable name and the key path (outermost first). A primed definition
 /// without parameters (`Op'`, as an unnamed `INSTANCE` leaves it, or an instance
 /// operator `I!Op'`) is the prime of the state variable it stands for, as TLC's
-/// `getPrimedVar` follows it. A name a quantifier binds in the lexical scope
+/// `getPrimedVar` follows it, and so is a definition whose body is a primed
+/// variable. A name a quantifier binds in the lexical scope
 /// ([`lexically_bound`]) is never a definition: `y' = 2` under `\E y \in S` is
 /// no assignment.
 fn prime_target(
@@ -1826,14 +1838,19 @@ fn prime_target(
     journal: &[(Arc<str>, Option<Value>)],
 ) -> Option<(Arc<str>, Vec<Expr>)> {
     key_path_target(expr, &|e| match e {
-        Expr::Prime(name) if !vars.contains(name) && lexically_bound(journal, name) => None,
+        Expr::Prime(name) | Expr::Var(name)
+            if !vars.contains(name) && lexically_bound(journal, name) =>
+        {
+            None
+        }
         _ => primed_variable(e, vars, defs),
     })
 }
 
-/// The state variable `expr` assigns when it is primed: `x'` for a state
-/// variable `x`, or a primed definition without parameters (`Op'`, `I!Op'`,
-/// `I!K!Op'`) whose body stands for one ([`DefinedVariable::follow`]).
+/// The state variable whose next value `expr` is: `x'` for a state variable `x`,
+/// a primed definition without parameters (`Op'`, `I!Op'`, `I!K!Op'`) whose body
+/// stands for `x`, or such a definition whose body stands for `x'`
+/// ([`DefinedVariable::follow`]).
 pub(crate) fn primed_variable(
     expr: &Expr,
     vars: &[Arc<str>],
@@ -1842,11 +1859,8 @@ pub(crate) fn primed_variable(
     let resolver = DefinedVariable { vars, defs };
     match expr {
         Expr::Prime(name) if vars.contains(name) => Some(name.clone()),
-        Expr::Prime(name) => {
-            resolver.follow(&Expr::Var(name.clone()), &Scope::Root, &[], &mut Vec::new())
-        }
-        other => crate::substitution::primed_call(other)
-            .and_then(|call| resolver.follow(call, &Scope::Root, &[], &mut Vec::new())),
+        Expr::Var(name) if vars.contains(name) || !defs.contains_key(name) => None,
+        _ => resolver.follow(expr, Tense::Next, &Scope::Root, &[], &mut Vec::new()),
     }
 }
 
@@ -1858,6 +1872,13 @@ enum Scope {
     Instance(Arc<str>),
 }
 
+/// Which value of a state variable [`DefinedVariable::follow`] looks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Tense {
+    Now,
+    Next,
+}
+
 /// Follows a definition without parameters to the state variable its body
 /// stands for, resolving every name in the scope it is read in.
 struct DefinedVariable<'a> {
@@ -1866,7 +1887,8 @@ struct DefinedVariable<'a> {
 }
 
 impl DefinedVariable<'_> {
-    /// The state variable `expr` stands for, read in `scope` under the `LET`
+    /// The state variable whose value `expr` is, that in the next state for
+    /// [`Tense::Next`], read in `scope` under the `LET`
     /// names `lets` (innermost last, with the value each binds, none for an
     /// operator with parameters or a function): a state variable, a `LET` name
     /// whose value does, a definition without parameters of `scope` or an
@@ -1876,18 +1898,28 @@ impl DefinedVariable<'_> {
     fn follow(
         &self,
         expr: &Expr,
+        tense: Tense,
         scope: &Scope,
-        lets: &[(Arc<str>, Option<Expr>)],
+        lets: &[(Arc<str>, Option<&Expr>)],
         followed: &mut Vec<(Scope, Arc<str>)>,
     ) -> Option<Arc<str>> {
+        if tense == Tense::Next {
+            if let Expr::Prime(name) = expr {
+                let name = Expr::Var(name.clone());
+                return self.follow(&name, Tense::Now, scope, lets, followed);
+            }
+            if let Some(call) = crate::substitution::primed_call(expr) {
+                return self.follow(call, Tense::Now, scope, lets, followed);
+            }
+        }
         let (definition_scope, name) = match expr {
             Expr::Var(name) => {
                 if let Some(index) = lets.iter().rposition(|(bound, _)| bound == name) {
-                    let value = lets[index].1.as_ref()?;
-                    return self.follow(value, scope, &lets[..index], followed);
+                    let value = lets[index].1?;
+                    return self.follow(value, tense, scope, &lets[..index], followed);
                 }
                 if self.vars.contains(name) {
-                    return Some(name.clone());
+                    return (tense == Tense::Now).then(|| name.clone());
                 }
                 (scope.clone(), name.clone())
             }
@@ -1900,14 +1932,14 @@ impl DefinedVariable<'_> {
                     Some((params, value))
                         if params.is_empty() && !matches!(value, Expr::FnDef(..)) =>
                     {
-                        Some(value.clone())
+                        Some(value)
                     }
                     Some(_) => None,
-                    None => Some(binding.as_ref().clone()),
+                    None => Some(binding.as_ref()),
                 };
                 let mut inner = lets.to_vec();
                 inner.push((bound.clone(), value));
-                return self.follow(body, scope, &inner, followed);
+                return self.follow(body, tense, scope, &inner, followed);
             }
             _ => return None,
         };
@@ -1919,7 +1951,7 @@ impl DefinedVariable<'_> {
         }
         let (body_scope, body) = self.definition(&definition_scope, &name)?;
         followed.push((definition_scope, name));
-        self.follow(&body, &body_scope, &[], followed)
+        self.follow(&body, tense, &body_scope, &[], followed)
     }
 
     /// The body of the definition `name` without parameters in `scope`, with the

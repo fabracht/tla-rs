@@ -394,7 +394,7 @@ impl CandidateSources<'_> {
             }
             Expr::Let(..) => !self.held_next_values(base).is_empty(),
             _ => crate::substitution::primed_call(base).is_some(),
-        };
+        } || self.next_value(base).is_some();
         if can_be_primed {
             self.add(source);
             indices.into_iter().for_each(|index| self.add(index));
@@ -403,10 +403,8 @@ impl CandidateSources<'_> {
 
     /// The variable whose next value `expr` is.
     fn next_value(&self, expr: &Expr) -> Option<usize> {
-        let Expr::Prime(name) = expr else {
-            return None;
-        };
-        self.vars.iter().position(|var| var == name)
+        let name = super::walk::primed_variable(expr, self.vars, self.defs)?;
+        self.vars.iter().position(|var| *var == name)
     }
 
     /// Adds the variables whose next values `source` reads.
