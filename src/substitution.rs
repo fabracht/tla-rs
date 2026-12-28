@@ -18,13 +18,15 @@ pub(crate) fn fresh_name(base: &Arc<str>, clashes: impl Fn(&Arc<str>) -> bool) -
     }
 }
 
-/// Whether `expr` names `operator`, directly or through the definitions of `scope`.
+/// Whether `expr` names `operator`, directly, in what it primes or through the definitions of
+/// `scope`.
 fn reaches_operator(expr: &Expr, operator: &Arc<str>, scope: &Definitions) -> bool {
-    crate::eval::refers_through_definitions(
-        expr,
-        scope,
-        &|e| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator),
-    )
+    let names = |e: &Expr| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator);
+    let through = |e: &Expr| crate::eval::refers_through_definitions(e, scope, &names);
+    let primes = |e: &Expr| matches!(e, Expr::Prime(name) if name == operator || through(&Expr::Var(name.clone())));
+    mentions(expr, operator)
+        || through(expr)
+        || crate::eval::refers_through_definitions(expr, scope, &primes)
 }
 
 /// Whether a `LET` operator's `name` is an identifier, which [`reaches_operator`] finds,
@@ -242,6 +244,15 @@ pub(crate) fn has_let_instance() -> bool {
 /// Whether `expr` uses an instance a `LET` declares, also in the body of a `LET` operator.
 pub(crate) fn uses_let_instance(expr: &Expr) -> bool {
     has_let_instance() && crate::eval::visit_subexpressions(expr, &crate::eval::names_let_instance)
+}
+
+/// Whether `expr` primes a use of an instance a `LET` declares, `(M!Op)'`.
+pub(crate) fn primes_let_instance(expr: &Expr) -> bool {
+    has_let_instance()
+        && crate::eval::visit_subexpressions(expr, &|part| {
+            matches!(part, Expr::Let(name, operand, _) if name.as_ref() == PRIMED
+                && uses_let_instance(operand))
+        })
 }
 
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
@@ -920,14 +931,37 @@ pub(crate) fn are_defined_together(name: &str, other: &str) -> bool {
     id(name).is_some_and(|own| id(other) == Some(own))
 }
 
-/// The definitions of a `LET` with a new name for each operator of `recursive` when one is
-/// used before it is defined; `id` tells the `LET`s of a module apart.
+/// `binding`, of a `LET` name, as an operator: it is evaluated where the name is used, with the
+/// names that are defined there and in the state that is read there.
+pub(crate) fn evaluated_where_used(binding: Expr) -> Expr {
+    let is_defined =
+        matches!(binding, Expr::FnDef(..)) || crate::eval::parameterized_let_op(&binding).is_some();
+    match is_defined {
+        true => binding,
+        false => Expr::Let(
+            "_params".into(),
+            Box::new(Expr::TupleLit(Vec::new())),
+            Box::new(binding),
+        ),
+    }
+}
+
+/// The definitions and body of a `LET` with a new name for each operator of `recursive` when
+/// one is used before it is defined, and what replaces the names; `id` tells the `LET`s of a
+/// module apart.
 pub(crate) fn naming_forward_uses(
     bindings: Vec<(Arc<str>, Expr)>,
     body: Expr,
     recursive: &[Arc<str>],
     id: usize,
-) -> (Vec<(Arc<str>, Expr)>, Expr) {
+) -> (Vec<(Arc<str>, Expr)>, Expr, Vec<(Arc<str>, Expr)>) {
+    let bindings: Vec<(Arc<str>, Expr)> = bindings
+        .into_iter()
+        .map(|(name, binding)| match recursive.contains(&name) {
+            true => (name, evaluated_where_used(binding)),
+            false => (name, binding),
+        })
+        .collect();
     let is_operator = |binding: &Expr| crate::eval::parameterized_let_op(binding).is_some();
     let forward = bindings.iter().enumerate().any(|(index, (_, earlier))| {
         bindings[index + 1..].iter().any(|(name, later)| {
@@ -935,7 +969,7 @@ pub(crate) fn naming_forward_uses(
         })
     });
     if !forward {
-        return (bindings, body);
+        return (bindings, body, Vec::new());
     }
     let named = |name: &Arc<str>| -> Arc<str> { format!("{name}{FORWARD}{id}").into() };
     let renames: Vec<(Arc<str>, Expr)> = bindings
@@ -952,7 +986,7 @@ pub(crate) fn naming_forward_uses(
             (if renamed { named(&name) } else { name }, binding)
         })
         .collect();
-    (bindings, body)
+    (bindings, body, renames)
 }
 
 /// The operators of the `LET`s `expr` starts with that the definition of the first, `name`,

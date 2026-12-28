@@ -1335,9 +1335,18 @@ impl Parser {
         for (var, binding) in bindings.into_iter().rev() {
             let value = !matches!(binding, Expr::FnDef(..))
                 && crate::eval::parameterized_let_op(&binding).is_none();
+            let is_primed =
+                value && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs);
             body = if value
-                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
+                && (is_primed && crate::substitution::uses_let_instance(&body)
+                    || crate::substitution::primes_let_instance(&body))
             {
+                let subs = [(var, binding)];
+                let replaced = crate::substitution::substitute_expr(&body, &subs);
+                let [(var, binding)] = subs;
+                let operator = crate::substitution::evaluated_where_used(binding);
+                Expr::Let(var, Box::new(operator), Box::new(replaced))
+            } else if is_primed {
                 crate::substitution::substitute_expr(&body, &[(var, binding)])
             } else {
                 Expr::Let(var, Box::new(binding), Box::new(body))
@@ -1361,6 +1370,7 @@ impl Parser {
     /// is defined there with the arguments it is declared with.
     fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
         let start = self.pos;
+        let instances_before = self.instances.len();
         let mut bindings = Vec::new();
         let mut defined: Vec<Arc<str>> = Vec::new();
         let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
@@ -1536,9 +1546,18 @@ impl Parser {
             self.bind_around(before..self.instances.len(), &[name]);
         }
         let recursive: Vec<Arc<str>> = declared.into_iter().map(|(name, ..)| name).collect();
-        Ok(crate::substitution::naming_forward_uses(
-            bindings, body, &recursive, start,
-        ))
+        let (bindings, body, renames) =
+            crate::substitution::naming_forward_uses(bindings, body, &recursive, start);
+        let renamed: Vec<Arc<str>> = bindings.iter().map(|(name, _)| name.clone()).collect();
+        for instance in &mut self.instances[instances_before..] {
+            for (_, with) in &mut instance.substitutions {
+                *with = crate::substitution::substitute_expr(with, &renames);
+            }
+        }
+        if !renames.is_empty() {
+            self.bind_around(instances_before..self.instances.len(), &renamed);
+        }
+        Ok((bindings, body))
     }
 
     /// The argument count of the `LET` definition whose name was just read: the
