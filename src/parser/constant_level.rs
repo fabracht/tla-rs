@@ -20,7 +20,7 @@ enum Level {
 
 impl Parser {
     /// In a specification with a side effect, records what is known of the definition `name`,
-    /// whose `body` was just parsed: whether it is a constant, and whether its uses are left as
+    /// whose `body` was just parsed: whether it is or can be a constant, and whether its uses are left as
     /// names. They are where it can be a constant, for the walker to find out. A definition that
     /// uses a name of another module is known to be one when the module is parsed again with
     /// that name among its `imported_constants`.
@@ -39,9 +39,11 @@ impl Parser {
             .chain(binder_names(body))
             .collect();
         let level = self.level(body, &bound);
-        if level == Level::Constant {
-            self.constant_definitions.insert(name.clone());
-        }
+        match level {
+            Level::Constant => self.constant_definitions.insert(name.clone()),
+            Level::Unknown => self.undecided_definitions.insert(name.clone()),
+            Level::Varies => false,
+        };
         if params.is_none()
             && level != Level::Varies
             && can_branch(body, &|name| self.is_declared_constant(name))
@@ -63,7 +65,7 @@ impl Parser {
                 true => Level::Constant,
                 false
                     if self.recursive_names.contains(name)
-                        || self.named_definitions.contains(name)
+                        || self.undecided_definitions.contains(name)
                         || self.imported_candidates.contains(name) =>
                 {
                     Level::Unknown

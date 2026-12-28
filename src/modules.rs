@@ -2911,6 +2911,73 @@ pub fn instance_interfaces(
     interfaces
 }
 
+/// The standard modules with a definition that TLC does not take for a constant.
+const VARYING_STANDARD_MODULES: [&str; 4] = ["TLC", "FiniteSets", "Bags", "Toolbox"];
+
+/// The instances that the `LET`s of `spec` declare whose module shows a definition that TLC does
+/// not take for a constant, itself, through what it imports or through its named instances.
+/// `resolved` has the definitions of each with its substitutions applied.
+pub(crate) fn varying_let_instances(
+    spec: &Spec,
+    resolved: &BTreeMap<Arc<str>, Definitions>,
+    spec_path: &Path,
+) -> BTreeSet<Arc<str>> {
+    let declared: Vec<(&Arc<str>, &Arc<str>)> = spec
+        .instances
+        .iter()
+        .filter_map(|inst| Some((inst.alias.as_ref()?, &inst.module_name)))
+        .filter(|(alias, _)| crate::ast::is_let_instance_alias(alias))
+        .collect();
+    if declared.is_empty() || !spec.infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
+        return BTreeSet::new();
+    }
+    let mut resolver = InstanceResolver::new(spec_path, ModuleRegistry::for_spec(spec));
+    declared
+        .into_iter()
+        .filter(|(alias, module)| {
+            shows_varying_definition(alias, module, (spec, resolved), &mut resolver)
+        })
+        .map(|(alias, _)| alias.clone())
+        .collect()
+}
+
+fn shows_varying_definition(
+    alias: &Arc<str>,
+    module: &Arc<str>,
+    (spec, resolved): (&Spec, &BTreeMap<Arc<str>, Definitions>),
+    resolver: &mut InstanceResolver,
+) -> bool {
+    let imported =
+        exported_standard_modules(std::slice::from_ref(module), resolver, &mut Vec::new());
+    if VARYING_STANDARD_MODULES
+        .iter()
+        .any(|name| imported.contains(*name))
+    {
+        return true;
+    }
+    let shown = resolver
+        .registry
+        .exported_names(module, &resolver.spec_path.clone());
+    let theorems = resolver
+        .registry
+        .get(module)
+        .map_or_else(BTreeSet::new, |module| module.theorem_names.clone());
+    let varies = resolved.get(alias).is_some_and(|definitions| {
+        shown.definitions.difference(&theorems).any(|name| {
+            definitions.get(name).is_some_and(|(_, body)| {
+                crate::eval::is_above_constant_level(body, &spec.vars, definitions)
+            })
+        })
+    });
+    varies
+        || shown.instances.iter().any(|inst| {
+            inst.alias.as_ref().is_some_and(|inner| {
+                let nested = nested_alias(alias, inner);
+                shows_varying_definition(&nested, &inst.module_name, (spec, resolved), resolver)
+            })
+        })
+}
+
 fn collect_declarations(
     name: &Arc<str>,
     resolver: &mut InstanceResolver,

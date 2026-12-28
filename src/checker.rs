@@ -1272,8 +1272,10 @@ pub(crate) fn load_instances(
             if total > 0 && !quiet {
                 eprintln!("  Resolved {} instance(s)", total);
             }
+            let varying = crate::modules::varying_let_instances(spec, &static_instances, spec_path);
             set_resolved_instances(static_instances);
             set_parameterized_instances(param_instances);
+            crate::eval::set_varying_instances(varying);
             crate::eval::set_resolved_instance_vars(instance_vars);
             crate::scopes::load_renamed_instances(spec, defs);
             let written = defs.values().map(|(_, body)| body.as_ref());

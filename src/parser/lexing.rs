@@ -71,6 +71,8 @@ pub struct Parser {
     pub(super) has_side_effect: bool,
     /// The definitions of the module that are known to be constants.
     pub(super) constant_definitions: BTreeSet<Arc<str>>,
+    /// The ones that can be constants, by an instance or a definition not known yet.
+    pub(super) undecided_definitions: BTreeSet<Arc<str>>,
     /// The names of other modules that are known to be constants.
     pub(super) imported_constants: BTreeSet<Arc<str>>,
     /// The names of other modules that can be constants.
@@ -277,6 +279,7 @@ impl Parser {
             recursive_names: BTreeSet::new(),
             function_names: BTreeSet::new(),
             constant_definitions: BTreeSet::new(),
+            undecided_definitions: BTreeSet::new(),
             imported_constants: BTreeSet::new(),
             imported_candidates: BTreeSet::new(),
             named_definitions: BTreeSet::new(),

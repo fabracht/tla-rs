@@ -849,13 +849,14 @@ fn value_of_definition_used(
     }
 }
 
-/// Whether `body` uses an instance that a `LET` declares, of a module that can run a side
-/// effect. TLC takes no definition that does for a constant.
-fn uses_let_instance_with_effects(body: &Expr, defs: &Definitions) -> bool {
+/// Whether `body` uses an instance that a `LET` declares, of a module that defines something
+/// whose value can change. TLC takes no definition that does for a constant.
+fn uses_let_instance_that_varies(body: &Expr, defs: &Definitions) -> bool {
     refers_through_definitions(body, defs, &|part| match part {
         Expr::QualifiedCall(instance, ..) => match instance.as_ref() {
             Expr::Var(alias) | Expr::FnCall(alias, _) => {
-                crate::ast::is_let_instance_alias(alias) && instance_performs_side_effect(instance)
+                crate::ast::is_let_instance_alias(alias)
+                    && super::global_state::is_varying_instance(alias)
             }
             _ => false,
         },
@@ -876,7 +877,7 @@ fn value_of_constant(
     let evaluate = |env: &mut Env| {
         let is_constant = branches_as_action(body, ctx.defs, &mut Vec::new())
             && !varies_in_run(body, ctx.vars, ctx.defs)
-            && !uses_let_instance_with_effects(body, ctx.defs);
+            && !uses_let_instance_that_varies(body, ctx.defs);
         if !is_constant {
             return ConstantValue::Varies;
         }

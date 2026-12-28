@@ -1924,6 +1924,27 @@ pub(crate) fn references_state_through(
     )
 }
 
+/// Whether TLC gives `expr` a level above that of a constant: it reads one of `vars`, primes,
+/// is temporal, or uses `TLCGet`. The other built-ins whose value depends on the run are
+/// constants to TLC.
+pub(crate) fn is_above_constant_level(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let is_above = |e: &Expr| {
+        matches!(
+            e,
+            Expr::TLCGet(_)
+                | Expr::Always(_)
+                | Expr::Eventually(_)
+                | Expr::LeadsTo(..)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::WeakFairness(..)
+                | Expr::StrongFairness(..)
+        ) || matches!(e, Expr::QualifiedCall(_, name, _) if name.as_ref() == "TLCGet")
+            || reads_state_itself(e, vars, false)
+    };
+    refers_through_defs(expr, defs, &mut Visits::default(), &is_above, KNOWN_CALLS)
+}
+
 /// The names `expr` binds, in quantifiers and the like, `LET`s, `LAMBDA`s and the
 /// parameters of `LET` operators, without the ones the parser makes up.
 pub(crate) fn binder_names(expr: &Expr) -> BTreeSet<Arc<str>> {
