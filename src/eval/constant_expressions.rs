@@ -370,8 +370,10 @@ pub(super) fn keeps_its_value(expr: &Expr) -> bool {
 enum Lookup {
     /// The value the expression evaluates to here.
     Known(Known),
-    /// The expression kept no value yet, and evaluates to one to keep.
-    Keep,
+    /// The expression kept no value yet, and evaluates to one to keep. Its names have had
+    /// other values `changes` times: when a recursive operator evaluates it for more of them
+    /// meanwhile, its value is no longer that of the ones it is found for.
+    Keep { changes: u64 },
     /// The value the constant at `index` evaluates to belongs at `place` among the recent ones.
     KeepRecent { index: usize, place: usize },
     /// The expression is evaluated without keeping its value.
@@ -396,8 +398,9 @@ impl Run {
         }
         if !constant.reads.are_unchanged(&constant.read, env) {
             self.constants[index].changes += 1;
+            let changes = self.constants[index].changes;
             if self.constants[index].is_worth_keeping() && self.read_again(index, env) {
-                return Lookup::Keep;
+                return Lookup::Keep { changes };
             }
             self.leave(expr, index);
             let constant = &self.constants[index];
@@ -408,7 +411,9 @@ impl Run {
             return Lookup::Evaluate;
         }
         constant.uses += u64::from(constant.known.is_some());
-        constant.known.clone().map_or(Lookup::Keep, Lookup::Known)
+        let changes = constant.changes;
+        let known = constant.known.clone();
+        known.map_or(Lookup::Keep { changes }, Lookup::Known)
     }
 
     /// The constant with values among the recent ones for the expressions that are `written`
@@ -647,13 +652,16 @@ impl Run {
         }
     }
 
-    /// Keeps `known` for `expr`. A value takes the place of those its
-    /// subexpressions kept while it was evaluated, all but the first
+    /// Keeps `known` for `expr`, looked up after `changes` ([`Lookup::Keep`]). A value takes
+    /// the place of those its subexpressions kept while it was evaluated, all but the first
     /// `kept_before`: it is not evaluated again, so they are not needed.
-    fn keep(&mut self, expr: &Expr, known: Known, kept_before: usize) {
+    fn keep(&mut self, expr: &Expr, known: Known, changes: u64, kept_before: usize) {
         let Some(&Entry::Constant(index)) = self.entries.get(&address(expr)) else {
             return;
         };
+        if self.constants[index].changes != changes {
+            return;
+        }
         if matches!(known, Known::Value(_)) {
             for inner in self.kept.split_off(kept_before.min(self.kept.len())) {
                 self.forget(inner);
@@ -743,14 +751,28 @@ fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
     })
 }
 
+/// How many times the names of the constant that `expr` stands for have had other values.
+fn changes_of(expr: &Expr) -> u64 {
+    RUN.with(|run| {
+        let run = run.borrow();
+        let changes = run
+            .as_ref()
+            .and_then(|run| match run.entries.get(&address(expr)) {
+                Some(&Entry::Constant(index)) => Some(run.constants[index].changes),
+                _ => None,
+            });
+        changes.unwrap_or_default()
+    })
+}
+
 fn kept_so_far() -> usize {
     RUN.with(|run| run.borrow().as_ref().map_or(0, |run| run.kept.len()))
 }
 
-fn keep(expr: &Expr, value: Known, kept_before: usize) {
+fn keep(expr: &Expr, value: Known, changes: u64, kept_before: usize) {
     RUN.with(|run| {
         if let Some(run) = run.borrow_mut().as_mut() {
-            run.keep(expr, value, kept_before);
+            run.keep(expr, value, changes, kept_before);
         }
     });
 }
@@ -764,16 +786,18 @@ pub(super) fn constant_value(
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
     let found = match lookup(expr, env, defs) {
-        Lookup::Known(Known::Function(_)) if matches!(expr, Expr::SetFilter(..)) => Lookup::Keep,
+        Lookup::Known(Known::Function(_)) if matches!(expr, Expr::SetFilter(..)) => Lookup::Keep {
+            changes: changes_of(expr),
+        },
         found => found,
     };
     match found {
         Lookup::Known(Known::Value(value)) => Ok(value),
-        Lookup::Keep if !mismatch_is_false() => {
+        Lookup::Keep { changes } if !mismatch_is_false() => {
             let kept_before = kept_so_far();
             let value = evaluate(env)?;
             if !is_undecided_noted() {
-                keep(expr, Known::Value(value.clone()), kept_before);
+                keep(expr, Known::Value(value.clone()), changes, kept_before);
             }
             Ok(value)
         }
@@ -828,9 +852,14 @@ pub(super) fn in_constant_filter(
     let answers = match lookup(filter, env, defs) {
         Lookup::Known(Known::Value(set)) => return value_contains(&set, element),
         Lookup::Known(Known::Function(answers)) => answers,
-        Lookup::Keep => {
+        Lookup::Keep { changes } => {
             let answers = Rc::<KeptFunction>::default();
-            keep(filter, Known::Function(answers.clone()), kept_so_far());
+            keep(
+                filter,
+                Known::Function(answers.clone()),
+                changes,
+                kept_so_far(),
+            );
             answers
         }
         Lookup::KeepRecent { .. } | Lookup::Evaluate => return holds(env),
@@ -862,9 +891,14 @@ pub(super) fn with_constant_function(
             function.keep_at_most(KEPT_POINTS);
             function
         }
-        Lookup::Keep => {
+        Lookup::Keep { changes } => {
             let function = Rc::<KeptFunction>::default();
-            keep(expr, Known::Function(function.clone()), kept_so_far());
+            keep(
+                expr,
+                Known::Function(function.clone()),
+                changes,
+                kept_so_far(),
+            );
             function
         }
         _ => return apply(Rc::default(), env),
@@ -873,8 +907,8 @@ pub(super) fn with_constant_function(
 }
 
 impl Reads {
-    /// What evaluating `expr` in `defs` reads, or `None` when it reads the state
-    /// or anything else that is no name, or has an effect.
+    /// What evaluating `expr` in `defs` reads, the state variables among them, or `None` when
+    /// it reads anything that is no name, such as a primed variable, or has an effect.
     fn of(expr: &Expr, defs: &Definitions) -> Option<Self> {
         let mut names = names_read(expr, &[])?;
         let mut pending: Vec<Arc<str>> = names.iter().cloned().collect();
@@ -1042,7 +1076,7 @@ fn is_same_definition(left: Option<&Arc<Expr>>, right: Option<&Arc<Expr>>) -> bo
 }
 
 /// The names free in `body`, `params` apart, and those of the operators it calls;
-/// `None` when it reads a state variable or anything else that is no name, or has
+/// `None` when it reads anything that is no name, such as a primed variable, or has
 /// an effect. A name `body` binds may be that of a state variable, as in an
 /// extended module that does not know the variable.
 fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {

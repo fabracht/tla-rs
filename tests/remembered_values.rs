@@ -189,3 +189,39 @@ fn a_constraint_is_remembered_by_the_entries_it_reads() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(" 161 distinct states found"), "{text}");
 }
+
+/// The union of `Upto(n)` is evaluated for `n - 1` while it is for `n`: the value it is kept
+/// with is that of the argument it was found for.
+#[test]
+fn a_recursive_operator_keeps_the_value_of_each_argument() {
+    let definitions = r"RECURSIVE Upto(_)
+Upto(n) == IF n = 0 THEN {0} ELSE {n} \cup UNION {Upto(m) : m \in {n - 1}}
+Holds == Cardinality(Upto(3)) = 4 /\ Cardinality(Upto(x)) = x + 1
+Fails == x < 3 \/ (Cardinality(Upto(x)) = x + 1 /\ Cardinality(Upto(1)) # 2)";
+    for (invariant, exit_code, expected) in [
+        ("Holds", 0, "No errors found"),
+        ("Fails", 12, "(Fails) violated"),
+    ] {
+        let cfg = format!("{PLAIN}INVARIANT {invariant}");
+        assert_run(invariant, definitions, &cfg, exit_code, expected);
+    }
+}
+
+/// `Trace` differs between two paths to one state, so a condition with it is evaluated again.
+#[test]
+fn a_condition_over_the_path_is_not_remembered_by_the_state() {
+    let header = r"EXTENDS Integers, Sequences, TLC, TLCExt
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Next == \/ x < 6 /\ x' = x + 1 /\ y' = y
+        \/ y < 6 /\ y' = y + 1 /\ x' = x
+        \/ x' = 0 /\ y' = 0
+";
+    let definitions = r"Path == Trace
+Short == Len(Path) < 5
+Inv == Len(Path) = x + y + 1";
+    let cfg = format!("{PLAIN}INVARIANT Inv\nCONSTRAINT Short");
+    let (code, text) = run_with("path", header, definitions, &cfg);
+    assert_eq!(code, Some(12), "{text}");
+    assert!(text.contains(" 10 distinct states found"), "{text}");
+}

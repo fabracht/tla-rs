@@ -2164,6 +2164,14 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
     )
 }
 
+/// Whether `expr`, or a definition it uses, reads `Trace`, the path the search reached the
+/// state by.
+pub(crate) fn depends_on_path(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &|part| {
+        matches!(part, Expr::TLCExt(TlcExtOperator::Trace, _))
+    })
+}
+
 /// Whether `expr`, a definition it uses or a parameterized instance of the run names an
 /// infinite set: `Nat`, `Int`, `STRING`, a constant that has one as its value or in it, or
 /// `Seq(S)`. A register can hold one, so reading one counts too. Any other one that appears while `expr` is evaluated comes from the state.

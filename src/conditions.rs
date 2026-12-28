@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Value};
 use crate::eval::{
-    Definitions, calls_itself, eval, evaluation_is_observable, expr_references, for_each_part,
-    held_value, know_expressions, references_state,
+    Definitions, calls_itself, depends_on_path, eval, evaluation_is_observable, expr_references,
+    for_each_part, held_value, know_expressions, references_state,
 };
 use crate::shared_values::{KnownValues, combined_hash};
 use crate::substitution::{is_free_of_let_instances, substitute_expr};
@@ -98,7 +98,7 @@ impl<'a> Conditions<'a> {
     /// The condition `expr`, or `None` when its evaluation can be observed or depends on more
     /// than the state.
     pub(crate) fn condition(&self, expr: &Expr) -> Option<Condition> {
-        (!evaluation_is_observable(expr, self.defs))
+        (!evaluation_is_observable(expr, self.defs) && !depends_on_path(expr, self.defs))
             .then(|| self.split(expr, &mut Vec::new(), &mut { PARTS }))
     }
 
