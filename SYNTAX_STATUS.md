@@ -137,7 +137,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 |-------|-------------|
 | `IF P THEN e1 ELSE e2` | Conditional |
 | `CASE p1 -> e1 [] p2 -> e2` | Case expression |
-| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`) or an infix operator (`a \succ b == e`, `a ** b == e`). A definition, or an operator argument, that fails to evaluate is an error only where the body reaches it, as in TLC, wherever the expression is evaluated: an action in the search or under `WF`/`SF`, `ENABLED`, an invariant or a property |
+| `LET x == e IN body` | Local definition, also of an operator with parameters (`f(a) == e`), which can be operators (`Ap(g(_), a) == g(a)`, `F(_ \prec _) == 1 \prec 2`), or of an infix operator (`a \succ b == e`, `a ** b == e`). A definition, or an operator argument, that fails to evaluate is an error only where the body reaches it, as in TLC, wherever the expression is evaluated: an action in the search or under `WF`/`SF`, `ENABLED`, an invariant or a property |
 
 ### State Operators
 | ASCII | Description |
