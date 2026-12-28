@@ -84,7 +84,7 @@ thread_local! {
     static HASHES: RefCell<Vec<Option<RememberedHash>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Drops the collections whose hashes are remembered.
+/// Forgets the remembered hashes.
 pub(crate) fn forget_hashes() {
     HASHES.with_borrow_mut(Vec::clear);
 }

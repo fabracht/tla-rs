@@ -2899,7 +2899,7 @@ fn is_function(name: &Arc<str>, defs: &Definitions) -> bool {
 fn apply_random(constant: &Expr, key: Value, env: &mut Env, defs: &Definitions) -> Result<Value> {
     match super::random_constants::applied(constant, key.clone(), env, defs) {
         Some(value) => value,
-        None => apply_fn_value(eval(constant, env, defs)?, key),
+        None => apply_fn_value(&eval(constant, env, defs)?, key),
     }
 }
 
@@ -2970,7 +2970,7 @@ fn apply_function_definition_at(
                     apply_function(Some(&scoped), &definition, key, env, &instance_defs)
                 }
                 None => eval(&Expr::Var(scoped), env, &instance_defs)
-                    .and_then(|function| apply_fn_value(function, key)),
+                    .and_then(|function| apply_fn_value(&function, key)),
             }
         }
     })

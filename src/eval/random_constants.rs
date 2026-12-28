@@ -193,7 +193,7 @@ pub(super) fn applied(
     let evaluated = ((name.clone(), (**instance).clone()), (**body).clone());
     let whole = VALUES.with_borrow(|values| values.get(&evaluated).cloned());
     if let Some(whole) = whole.filter(|whole| !matches!(whole, Value::LazyFn(_))) {
-        return Some(apply_fn_value(whole, key));
+        return Some(apply_fn_value(&whole, key));
     }
     let state = state_read(body, env, defs);
     let (known, kept) = POINTS.with_borrow(|points| {
