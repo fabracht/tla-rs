@@ -317,3 +317,55 @@ Val == D + 1",
         16,
     );
 }
+
+/// Operators of an instance with `LET` values and operators, called with constants and with a
+/// bound variable.
+#[test]
+fn operators_of_an_instance() {
+    assert_states(
+        "operators_of_an_instance",
+        r"EXTENDS Integers
+VARIABLE x
+Init == x = [i \in 1..4 |-> 0]
+I == INSTANCE M WITH v <- x
+Next == I!Nxt \/ \E p \in 1..2 : I!Two(p, p + 1)",
+        &[(
+            "M",
+            r"EXTENDS Integers
+VARIABLE v
+Stp(p, d) == LET n == (v[p] + d) % 4 IN LET G(a) == (a + d) % 4 IN
+    /\ v[p] < 3 /\ G(n) # 11 /\ v' = [v EXCEPT ![p] = n]
+Two(p, q) == Stp(p, 1) \/ (p # q /\ Stp(q, 2)) \/ Stp(p, 3)
+Nxt == Two(1, 2) \/ Two(2, 3) \/ Two(3, 4) \/ Two(4, 1)",
+        )],
+        3457,
+        256,
+    );
+}
+
+/// One call of an instance's operator whose argument is another `LET` operator, and one whose
+/// argument is an operator, in two scopes.
+#[test]
+fn instance_called_with_operators_of_two_scopes() {
+    assert_states(
+        "instance_called_with_operators_of_two_scopes",
+        r"EXTENDS Integers
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+I == INSTANCE M WITH v <- x
+Via(F(_)) == I!Step(F) /\ y' = F(y) % 3
+Next == \/ LET G(a) == a + 1 IN Via(G)
+        \/ LET G(a) == a + 2 IN Via(G)
+        \/ LET G(a) == a + 1 IN I!Put(G(x)) /\ y' = 0
+        \/ LET G(a) == a + 3 IN I!Put(G(x)) /\ y' = 1",
+        &[(
+            "M",
+            r"EXTENDS Integers
+VARIABLE v
+Step(F(_)) == v < 7 /\ v' = F(v)
+Put(e) == e < 9 /\ v' = e",
+        )],
+        73,
+        24,
+    );
+}

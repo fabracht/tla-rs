@@ -592,7 +592,7 @@ fn walk_inner(
         }
 
         Expr::QualifiedCall(instance_expr, op, args) => {
-            walk_qualified_call(instance_expr, op, args, cont, env, ctx, run)
+            walk_qualified_call((instance_expr, op, args), part, cont, env, ctx, run)
         }
 
         Expr::Exists(var, domain, body) => {
@@ -777,9 +777,20 @@ fn kept_call(part: &Part, node: &Expr, ctx: &WalkCtx<'_>, run: &Run<'_>) -> Opti
     if args.iter().any(|arg| uses_local_operator(arg, run)) {
         return None;
     }
+    let (params, body) = ctx.defs.get(name)?;
+    kept_body(part, (params, body), args, (ctx.defs, ctx.defs))
+}
+
+/// The body of an operator with `args`, the arguments of the call `part`, in place of its
+/// parameters, if it can be the same in every state. `defs` are the definitions the arguments
+/// are evaluated in and those of the body.
+fn kept_body(
+    part: &Part,
+    (params, body): (&[Arc<str>], &Arc<Expr>),
+    args: &[Expr],
+    defs: (&Definitions, &Definitions),
+) -> Option<Rc<Expr>> {
     let expand = || {
-        let (params, body) = ctx.defs.get(name)?;
-        let defs = (ctx.defs, ctx.defs);
         if !is_free_of_let_instances(params, body, args)
             || ArgumentVariables::are_possible(params, body, args, defs)
         {
@@ -1361,9 +1372,8 @@ type InstanceOperator = (Rc<Definitions>, Vec<Arc<str>>, Arc<Expr>);
 /// Resolve an instance operator to `(merged defs, params, body)`, then
 /// substitute the call arguments and walk the body as an action.
 fn walk_qualified_call(
-    instance_expr: &Expr,
-    op: &Arc<str>,
-    args: &[Expr],
+    (instance_expr, op, args): (&Expr, &Arc<str>, &[Expr]),
+    part: Option<&Part>,
     cont: &Cont<'_>,
     env: &mut Env,
     ctx: &WalkCtx<'_>,
@@ -1416,11 +1426,32 @@ fn walk_qualified_call(
 
     let merged = merged.as_ref();
     let defs = (ctx.defs, merged);
+    let sub_ctx = WalkCtx {
+        vars: ctx.vars,
+        state_keys: ctx.state_keys,
+        defs: merged,
+        phase: ctx.phase,
+        require_total: ctx.require_total,
+        partial_successors: ctx.partial_successors,
+        side_effects: ctx.side_effects.clone(),
+        keeps_expansions: ctx.keeps_expansions,
+    };
+    let is_kept_apart = |arg: &Expr| {
+        super::ast_utils::is_operator_reference(arg, env, ctx.defs) || uses_local_operator(arg, run)
+    };
+    let kept = part
+        .filter(|_| matches!(instance_expr, Expr::Var(_)) && !args.iter().any(is_kept_apart))
+        .and_then(|part| kept_body(part, (&params, &body), args, defs));
+    if let Some(bound) = kept {
+        return in_call(None, args, part, env, run, |env, run| {
+            walk(&bound, cont, env, &sub_ctx, run)
+        });
+    }
     let args = arguments_of_call(&params, &body, args, env, defs);
     if let Some(variables) = ArgumentVariables::of(&params, &body, &args, env, defs) {
         let args = variables.args.clone();
         return variables.inside(env, |env| {
-            walk_qualified_call(instance_expr, op, &args, cont, env, ctx, run)
+            walk_qualified_call((instance_expr, op, &args), None, cont, env, ctx, run)
         });
     }
     let args = args.as_ref();
@@ -1436,17 +1467,6 @@ fn walk_qualified_call(
     let bound_body = match carries_names || is_read {
         true => applied(&body, &subs),
         false => substitute_expr(&body, &subs),
-    };
-
-    let sub_ctx = WalkCtx {
-        vars: ctx.vars,
-        state_keys: ctx.state_keys,
-        defs: merged,
-        phase: ctx.phase,
-        require_total: ctx.require_total,
-        partial_successors: ctx.partial_successors,
-        side_effects: ctx.side_effects.clone(),
-        keeps_expansions: ctx.keeps_expansions,
     };
     let arguments: Vec<Expr> = match instance_expr {
         Expr::FnCall(_, instance_args) => instance_args.iter().chain(args).cloned().collect(),
