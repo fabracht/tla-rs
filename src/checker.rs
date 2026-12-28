@@ -16,9 +16,10 @@ use crate::ast::InstanceDecl;
 use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
+use crate::conditions::{Condition, Conditions};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Generated,
-    InitialStates, Observed, Observer, Successors, bind_state, contains_prime_ref, eval,
+    InitialStates, Observed, Observer, RunTime, Successors, bind_state, contains_prime_ref, eval,
     eval_with_context, evaluation_is_observable, expr_contains, expr_references, loads_tlcext,
     make_primed_names, observed_initial_states, observed_next_states, reads_variables,
     set_checker_level, set_initial_states, track_trace, update_checker_stats,
@@ -28,15 +29,20 @@ use crate::eval::{set_parameterized_instances, set_resolved_instances};
 use crate::export::{DotExport, DotMode, EdgeList, export_dot};
 use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
+use crate::invariants::Invariants;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{
     InstanceResolution, ModuleError, ModuleRegistry, declared_instances, resolve_instance_list,
     varying_let_instances,
 };
+use crate::shared_values::{HashesValues, forget_hashes};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
+
+/// The least time between two lines on the progress of a search after its first states.
+const SECONDS_BETWEEN_REPORTS: f64 = 1.0;
 
 const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 
@@ -1569,7 +1575,7 @@ fn check_postconditions(
             level: 0,
             diameter: stats.max_depth_reached.max(1) as i64,
             queue: stats.states_left_on_queue as i64,
-            duration: stats.elapsed_secs as i64,
+            duration: RunTime::Seconds(stats.elapsed_secs as i64),
             generated: stats.states_generated as i64,
         });
         first_failing_postcondition(postconditions, constants.clone(), defs)
@@ -1762,6 +1768,7 @@ fn check_prepared(
         eprintln!("  Computing initial states...");
     }
     let base_env: Env = domains.clone();
+    let invariants = Invariants::new(spec, &base_env, &defs);
     let view = config
         .view
         .as_ref()
@@ -1774,6 +1781,7 @@ fn check_prepared(
              separately, and the search may find more states than TLC"
         );
     }
+    forget_hashes();
     let mut states = FoundStates::new(view);
     let asks_each_copy = config
         .view
@@ -1803,6 +1811,14 @@ fn check_prepared(
         .any(|invariant| crate::eval::varies_within_step(invariant, &defs));
     let asks_each_initial = asks_each_copy || init_properties_vary || invariants_vary;
 
+    let conditions = Conditions::new(&spec.vars, &defs);
+    let constraint_parts: Vec<Option<Condition>> = (config.state_constraints.iter())
+        .map(|constraint| conditions.condition(constraint))
+        .collect();
+    let stored_states_pass = !config.state_constraints.is_empty()
+        && config.action_constraints.is_empty()
+        && constraint_parts.iter().all(Option::is_some)
+        && symmetry.is_empty();
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
             if config.state_constraints.is_empty() {
@@ -1813,8 +1829,12 @@ fn check_prepared(
                     reusable_env.insert(var.clone(), val.clone());
                 }
             }
-            for (index, constraint) in config.state_constraints.iter().enumerate() {
-                match eval(constraint, reusable_env, &defs) {
+            let constraints = config.state_constraints.iter().zip(&constraint_parts);
+            for (index, (constraint, parts)) in constraints.enumerate() {
+                let known = parts
+                    .as_ref()
+                    .and_then(|parts| conditions.value(parts, reusable_env));
+                match known.map_or_else(|| eval(constraint, reusable_env, &defs), Ok) {
                     Ok(Value::Bool(true)) => continue,
                     Ok(Value::Bool(false)) => {
                         unjudged.note_false(index);
@@ -1849,14 +1869,14 @@ fn check_prepared(
             spec,
             config,
             defs: &defs,
-            base_env: &base_env,
+            invariants: &invariants,
             symmetry: &symmetry,
             states: &states,
             level: 1,
             kept_diameter: 1,
             queued: 0,
             generated_before: 0,
-            elapsed_secs: &|| 0,
+            run_time: RunTime::Seconds(0),
             is_within: &is_within,
             violated_properties: init_properties_vary.then_some(&violated_properties),
             found: GeneratedStates::default(),
@@ -1922,9 +1942,9 @@ fn check_prepared(
     #[cfg(target_arch = "wasm32")]
     let elapsed_secs = || 0.0_f64;
     #[cfg(not(target_arch = "wasm32"))]
-    let elapsed_secs_i64 = || start_time.elapsed().as_secs() as i64;
+    let run_time = RunTime::Since(start_time);
     #[cfg(target_arch = "wasm32")]
-    let elapsed_secs_i64 = || 0_i64;
+    let run_time = RunTime::Seconds(0);
 
     let mut parent: Vec<Option<usize>> = Vec::new();
     let mut parent_action: Vec<Option<Arc<str>>> = Vec::new();
@@ -2175,7 +2195,7 @@ fn check_prepared(
             level: 1,
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: initial_generated as i64,
         });
         let (within_constraints, view_key, verdict, violated_properties) =
@@ -2267,11 +2287,10 @@ fn check_prepared(
             level: 1,
             diameter: 1,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated =
-            verdict.unwrap_or_else(|| first_violated_invariant(spec, &state, &base_env, &defs));
+        let violated = verdict.unwrap_or_else(|| invariants.first_violated(&state));
         let violated = match violated {
             Ok(violated) => violated,
             Err(e) => {
@@ -2409,6 +2428,7 @@ fn check_prepared(
             .invariants
             .iter()
             .any(|invariant| evaluation_is_observable(invariant, &defs));
+    let mut last_report_secs = 0.0;
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.states_left_on_queue = queue.len();
@@ -2419,13 +2439,15 @@ fn check_prepared(
             level: depth as i64,
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: stats.states_generated as i64,
         });
 
         let should_report = matches!(stats.states_explored, 1 | 10 | 100)
-            || stats.states_explored.is_multiple_of(1000);
+            || (stats.states_explored.is_multiple_of(1000)
+                && elapsed_secs() >= last_report_secs + SECONDS_BETWEEN_REPORTS);
         if !config.quiet && should_report {
+            last_report_secs = elapsed_secs();
             if stats.states_explored == 1 {
                 eprintln!("  Exploring states...");
             } else if stats.states_explored <= 100 {
@@ -2633,14 +2655,14 @@ fn check_prepared(
                     spec,
                     config,
                     defs: &defs,
-                    base_env: &base_env,
+                    invariants: &invariants,
                     symmetry: &symmetry,
                     states: &states,
                     level: depth + 1,
                     kept_diameter,
                     queued: queue.len(),
                     generated_before: stats.states_generated,
-                    elapsed_secs: &elapsed_secs_i64,
+                    run_time,
                     is_within: &is_within,
                     violated_properties: action_properties.vary.then_some(&violated_properties),
                     found: GeneratedStates::default(),
@@ -2751,7 +2773,7 @@ fn check_prepared(
                 level: depth as i64 + 1,
                 diameter: kept_diameter as i64,
                 queue: queue.len() as i64,
-                duration: elapsed_secs_i64(),
+                duration: run_time,
                 generated: stats.states_generated as i64,
             });
             if config.continue_on_violation {
@@ -2811,8 +2833,13 @@ fn check_prepared(
             let violated_as_generated = emission
                 .as_mut()
                 .and_then(|emission| emission.violated_properties.take());
+            let stored_at = match emission {
+                None if stored_states_pass => states.position(&transition.state),
+                _ => None,
+            };
             let within_constraints = match &emission {
                 Some(emission) => Ok(emission.within),
+                None if stored_at.is_some() => Ok(true),
                 None => passes_constraints(&transition, &mut constraint_env, &mut env),
             };
             set_checker_level(depth as i64);
@@ -2839,7 +2866,9 @@ fn check_prepared(
             if let Err(error) = unjudged.judge(spec, &domains, &defs) {
                 return CheckResult::PrepareError(error);
             }
-            let inserted = if within_constraints {
+            let inserted = if let Some(index) = stored_at {
+                Some((index, false))
+            } else if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
                 set_checker_level(depth as i64 + 1);
@@ -2911,16 +2940,19 @@ fn check_prepared(
                     level: depth as i64 + 1,
                     diameter: kept_diameter as i64,
                     queue: queue.len() as i64,
-                    duration: elapsed_secs_i64(),
+                    duration: run_time,
                     generated: stats.states_generated as i64,
                 });
+                let stored = inserted
+                    .filter(|_| symmetry.is_empty())
+                    .and_then(|(index, _)| states.get(index));
                 let violated = emission
                     .and_then(|emission| match emission.outcome {
                         Some(Checked::Invariants(verdict)) => Some(verdict),
                         _ => None,
                     })
                     .unwrap_or_else(|| {
-                        first_violated_invariant(spec, &transition.state, &base_env, &defs)
+                        invariants.first_violated(stored.unwrap_or(&transition.state))
                     });
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
@@ -3340,39 +3372,6 @@ fn record_invariant_violation(
     }
 }
 
-/// The first invariant a state violates, in declaration order. TLC checks a state's
-/// invariants when the state is generated: a new state once, a state outside the
-/// `CONSTRAINT` every time, and reports only the first one it violates.
-fn first_violated_invariant(
-    spec: &Spec,
-    state: &State,
-    base_env: &Env,
-    defs: &Definitions,
-) -> Result<Option<usize>, EvalError> {
-    if spec.invariants.is_empty() {
-        return Ok(None);
-    }
-    let mut env = base_env.clone();
-    bind_state(&mut env, &spec.vars, state);
-    let ctx = EvalContext {
-        state_vars: spec.vars.clone(),
-    };
-    for (idx, invariant) in spec.invariants.iter().enumerate() {
-        match eval_with_context(invariant, &mut env, defs, &ctx)? {
-            Value::Bool(true) => {}
-            Value::Bool(false) => return Ok(Some(idx)),
-            other => {
-                return Err(EvalError::type_mismatch_ctx(
-                    "Bool",
-                    other,
-                    "invariant evaluation",
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
 struct ActionPropertyCheck {
     name: Arc<str>,
     action: Expr,
@@ -3530,12 +3529,12 @@ struct Emission {
 struct GeneratedStates {
     count: Cell<usize>,
     /// The new states, told apart by their `VIEW` value or, without a `VIEW`, themselves.
-    new_views: RefCell<HashSet<Value>>,
-    new_states: RefCell<HashSet<State>>,
+    new_views: RefCell<HashSet<Value, HashesValues>>,
+    new_states: RefCell<HashSet<State, HashesValues>>,
     /// By the position each was generated at.
     emissions: RefCell<BTreeMap<usize, Emission>>,
     /// The ones [`GeneratedStates::is_first_within`] found within the constraints.
-    within: RefCell<HashSet<Transition>>,
+    within: RefCell<HashSet<Transition, HashesValues>>,
 }
 
 impl GeneratedStates {
@@ -3573,7 +3572,7 @@ struct GeneratedChecks<'a> {
     spec: &'a Spec,
     config: &'a CheckerConfig,
     defs: &'a Definitions,
-    base_env: &'a Env,
+    invariants: &'a Invariants<'a>,
     symmetry: &'a SymmetryConfig,
     states: &'a FoundStates<'a>,
     /// The level of the generated states, 1 for the initial ones.
@@ -3581,7 +3580,7 @@ struct GeneratedChecks<'a> {
     kept_diameter: usize,
     queued: usize,
     generated_before: usize,
-    elapsed_secs: &'a dyn Fn() -> i64,
+    run_time: RunTime,
     is_within: &'a dyn Fn(&Transition) -> WithinConstraints,
     /// Given when what a property reads can change from one state to the next.
     violated_properties: Option<&'a dyn Fn(&Transition) -> PropertyVerdict>,
@@ -3676,7 +3675,7 @@ impl GeneratedChecks<'_> {
         }
         let unqueued = usize::from(within && self.level > 1);
         self.set_stats(position, unqueued);
-        let verdict = first_violated_invariant(self.spec, state, self.base_env, self.defs);
+        let verdict = self.invariants.first_violated(state);
         self.set_stats(position, 0);
         (within, view_key, Some(Checked::Invariants(verdict)))
     }
@@ -3698,7 +3697,7 @@ impl GeneratedChecks<'_> {
                 _ => self.kept_diameter.max(self.level),
             } as i64,
             queue: (self.queued + new - unqueued) as i64,
-            duration: (self.elapsed_secs)(),
+            duration: self.run_time,
             generated: generated as i64,
         });
     }

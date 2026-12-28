@@ -516,6 +516,11 @@ fn walk_inner(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
+    if let Expr::Eq(left, right) = node
+        && let Some((name, _)) = first_assignment(left, env, ctx)
+    {
+        return assign_or_constrain(name, &[], right, cont, env, ctx, run);
+    }
     let part = match node {
         Expr::And(_, _) => None,
         _ => ctx.part(node),
@@ -692,7 +697,14 @@ fn walk_inner(
                 _ => equations(),
             };
             let mark = run.journal.len();
-            advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
+            let assigned = assign_unchanged(&items, env, ctx, run);
+            let walked = advance(&Cont::Slice(&items[assigned..], mark, cont), env, ctx, run);
+            for _ in 0..assigned {
+                if let Some(key) = run.fully_assigned.pop() {
+                    env.remove(&key);
+                }
+            }
+            walked
         }
 
         Expr::If(c, t, e) => {
@@ -1327,6 +1339,47 @@ fn walk_bool(
     } else {
         Ok(())
     }
+}
+
+/// The variable that `x' = e` assigns, whose left side is `left`, and its primed name, if the
+/// step gives it no value before.
+fn first_assignment<'a>(
+    left: &'a Expr,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+) -> Option<(&'a Arc<str>, Arc<str>)> {
+    match left {
+        Expr::Prime(name) if ctx.phase == Phase::Next => {
+            let variable = crate::intern::last_position(ctx.vars, |variable| variable, name)?;
+            let key = &ctx.state_keys[variable];
+            (!env.contains_key(key)).then(|| (name, key.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Gives the variables of the first of `equations`, those of an `UNCHANGED`, their values, up
+/// to one that is no `x' = x` or whose variable has a value already: how many.
+fn assign_unchanged(
+    equations: &[Expr],
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> usize {
+    let assigned = equations.iter().map_while(|equation| match equation {
+        Expr::Eq(left, right) => {
+            let (name, key) = first_assignment(left, env, ctx)?;
+            let value = match right.as_ref() {
+                Expr::Var(read) if read == name => env.get(name).cloned()?,
+                _ => return None,
+            };
+            env.insert(key.clone(), value);
+            run.fully_assigned.push(key);
+            Some(())
+        }
+        _ => None,
+    });
+    assigned.count()
 }
 
 fn walk_eq(

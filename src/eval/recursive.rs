@@ -435,6 +435,18 @@ pub(crate) fn apply_function_anew(
     })
 }
 
+/// The function `definition`, which has no name, applied to `key` with what `kept` holds of it.
+pub(super) fn apply_function_keeping(
+    kept: Rc<KeptFunction>,
+    definition: &FunctionDefinition,
+    key: Value,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let function = RecursiveFunction::new(None, definition, kept);
+    apply_memoized(definition, key, env, defs, &function)
+}
+
 fn apply_memoized(
     definition: &FunctionDefinition,
     key: Value,

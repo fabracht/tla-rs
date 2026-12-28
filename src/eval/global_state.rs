@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
 use crate::ast::{Env, Expr, State, TlcExtOperator, Value};
@@ -44,13 +45,35 @@ impl ProfilingStats {
     }
 }
 
+/// How long a search has run. The clock is read when a spec asks for it, not in every state.
+#[derive(Debug, Clone, Copy)]
+pub enum RunTime {
+    Seconds(i64),
+    Since(Instant),
+}
+
+impl RunTime {
+    pub(super) fn seconds(self) -> i64 {
+        match self {
+            RunTime::Seconds(seconds) => seconds,
+            RunTime::Since(start) => start.elapsed().as_secs() as i64,
+        }
+    }
+}
+
+impl Default for RunTime {
+    fn default() -> Self {
+        RunTime::Seconds(0)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CheckerStats {
     pub distinct: i64,
     pub level: i64,
     pub diameter: i64,
     pub queue: i64,
-    pub duration: i64,
+    pub duration: RunTime,
     pub generated: i64,
 }
 
@@ -61,7 +84,7 @@ impl CheckerStats {
             level: 0,
             diameter: 1,
             queue: 0,
-            duration: 0,
+            duration: RunTime::Seconds(0),
             generated: 0,
         }
     }
@@ -515,7 +538,7 @@ pub(super) fn tlc_stats_record(stats: &CheckerStats) -> Value {
     let fields = [
         ("diameter", stats.diameter),
         ("distinct", stats.distinct),
-        ("duration", stats.duration),
+        ("duration", stats.duration.seconds()),
         ("generated", stats.generated),
         ("initial", INITIAL_STATES.with(|c| c.get())),
         ("queue", stats.queue),
@@ -583,12 +606,14 @@ pub fn enum_caps() -> EnumCaps {
 
 pub fn set_random_seed(seed: u64) {
     RNG.with(|rng| *rng.borrow_mut() = fastrand::Rng::with_seed(seed));
+    super::random_constants::set_seed(seed);
 }
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
     update_checker_stats(CheckerStats::new());
     set_initial_states(0);
+    super::random_constants::forget();
     crate::lazy_value::take_undecided();
 }
 

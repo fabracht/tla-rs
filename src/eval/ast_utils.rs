@@ -202,6 +202,7 @@ pub(crate) fn format_expr_brief(expr: &Expr) -> String {
         }
         Expr::LabeledAction(name, _) => name.to_string(),
         Expr::ReplacedConstant(name, _) => crate::ast::written_name(name).into_owned(),
+        Expr::RandomConstant(_, _, body) => format_expr_brief(body),
         Expr::If(c, t, e) => format!(
             "IF {} THEN {} ELSE {}",
             format_expr_brief(c),
@@ -270,6 +271,7 @@ fn format_operand(expr: &Expr) -> String {
         | Expr::StrongFairness(..)
         | Expr::LabeledAction(..)
         | Expr::ReplacedConstant(..)
+        | Expr::RandomConstant(..)
         | Expr::SetEnum(_)
         | Expr::TupleLit(_)
         | Expr::SeqSet(_)
@@ -492,10 +494,11 @@ enum LetScope {
 /// walk substitutes operator arguments and `LET` definitions into the expressions
 /// using them, so an action passed to `ENABLED` through either is skipped too; the
 /// arguments of a recursive call are walked as they are. A name passed to
-/// `SelectSeq` or `SortSeq` that is not a definition (an operator parameter) counts
-/// as a match only for the prime check, which also reads an operator's body apart
-/// from its calls; the other checks walk the actual argument where the operator is
-/// called. With `skips_deferred`, a deferred argument's definition
+/// a built-in operator that applies it, such as `SelectSeq`, counts as one that is called:
+/// when it is no definition it is an operator parameter, or a name that the walk does not
+/// know. The checks that reject what they match walk the actual argument where the
+/// operator is called, and the prime check, which also reads an operator's body apart
+/// from its calls, counts each such name. With `skips_deferred`, a deferred argument's definition
 /// ([`is_deferred_definition`]) is not entered: it was walked when it was made, and
 /// holds no prime and no call of a definition other than an earlier deferred one, so
 /// walking it again only repeats work. Without `follows_definitions`, `expr` is
@@ -528,6 +531,14 @@ struct Visits {
 impl Visits {
     fn insert(&mut self, name: Arc<str>) -> bool {
         self.path.insert(name)
+    }
+
+    /// The visits of a walk that starts here and matches less.
+    fn with_other_leaf(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            explored: std::collections::BTreeMap::new(),
+        }
     }
 
     fn remove(&mut self, name: &Arc<str>) -> bool {
@@ -938,17 +949,17 @@ pub(crate) fn let_reaches_primed(
     body: &Expr,
     defs: &Definitions,
 ) -> bool {
-    super::global_state::instances_loaded()
-        && super::global_state::with_state_vars_in_scope(|vars| match vars {
+    let reads_state = || {
+        super::global_state::with_state_vars_in_scope(|vars| match vars {
             Some(vars) => references_state(binding, vars, defs),
             None => true,
         })
-        && {
-            let search = || reaches_primed(body, std::slice::from_ref(name), defs);
-            match super::expansions::part_of(body, defs) {
-                Some(part) => part.reaches_primed(name, search),
-                None => search(),
-            }
+    };
+    let search = || reaches_primed(body, std::slice::from_ref(name), defs);
+    super::global_state::instances_loaded()
+        && match super::expansions::part_of(body, defs) {
+            Some(part) => part.reaches_primed(name, search) && reads_state(),
+            None => reads_state() && search(),
         }
 }
 
@@ -2214,6 +2225,14 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
     )
 }
 
+/// Whether `expr`, or a definition it uses, reads `Trace`, the path the search reached the
+/// state by.
+pub(crate) fn depends_on_path(expr: &Expr, defs: &Definitions) -> bool {
+    refers_through_definitions(expr, defs, &|part| {
+        matches!(part, Expr::TLCExt(TlcExtOperator::Trace, _))
+    })
+}
+
 /// Whether `expr`, a definition it uses or a parameterized instance of the run names an
 /// infinite set: `Nat`, `Int`, `STRING`, a constant that has one as its value or in it, or
 /// `Seq(S)`. A register can hold one, so reading one counts too. Any other one that appears while `expr` is evaluated comes from the state.
@@ -2704,6 +2723,10 @@ pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr))
                 visit(value);
             }
         }
+        Expr::RandomConstant(_, instance, body) => {
+            visit(instance);
+            visit(body);
+        }
         Expr::InstanceEnabled(bindings, action) => {
             bindings.iter().for_each(|(_, value)| visit(value));
             visit(action);
@@ -2774,7 +2797,7 @@ pub(super) fn is_operator_argument(arg: &Expr, defs: &Definitions) -> bool {
     match arg {
         Expr::Lambda(..) => true,
         Expr::QualifiedCall(_, _, args) => args.is_empty(),
-        Expr::Var(name) => defs.get(name).is_some_and(|(params, _)| !params.is_empty()),
+        Expr::Var(name) => definition(defs, name).is_some_and(|found| !found.0.is_empty()),
         _ => false,
     }
 }
@@ -2790,7 +2813,7 @@ fn refers_through_operator(
     scope: Walk,
 ) -> bool {
     match operator {
-        Expr::Var(name) => match defs.get(name) {
+        Expr::Var(name) => match definition(defs, name).as_deref() {
             Some((_, body)) if visited.insert(name.clone()) => {
                 let result = refers_through_defs(body, defs, visited, leaf, scope);
                 visited.remove(name);
@@ -2832,7 +2855,9 @@ pub(super) fn definition<'a>(
 /// parameterized definitions (each name with the same operator arguments at most
 /// once per path), and with
 /// [`LetScope::Resolved`] the operators of enclosing `LET`s where they are called. A
-/// call to an unknown operator counts as satisfying `leaf`.
+/// call to an unknown operator counts as satisfying `leaf`. The choices inside an
+/// [`Expr::RandomConstant`] are not offered to `leaf`, since they are the same for the
+/// whole run.
 fn refers_through_defs(
     expr: &Expr,
     defs: &Definitions,
@@ -2864,21 +2889,7 @@ fn refers_through_defs(
         },
         Expr::SortSeq(sequence, operator) | Expr::SelectSeq(sequence, operator) => {
             refers_through_defs(sequence, defs, visited, leaf, scope)
-                || match operator.as_ref() {
-                    Expr::Var(name) => match defs.get(name) {
-                        Some((params, body)) if !params.is_empty() => {
-                            if !visited.insert(name.clone()) {
-                                return false;
-                            }
-                            let result = refers_through_defs(body, defs, visited, leaf, scope);
-                            visited.remove(name);
-                            result
-                        }
-                        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
-                        None => scope.operator_parameters_match,
-                    },
-                    _ => refers_through_defs(operator, defs, visited, leaf, scope),
-                }
+                || refers_through_applied(operator, defs, visited, leaf, scope)
         }
         Expr::Lit(_)
         | Expr::OldValue
@@ -3082,6 +3093,12 @@ fn refers_through_defs(
             if !scope.follows_definitions {
                 return false;
             }
+            if args.iter().any(|a| {
+                is_operator_argument(a, defs)
+                    && refers_through_operator(a, defs, visited, leaf, scope)
+            }) {
+                return true;
+            }
             match instance_expr.as_ref() {
                 Expr::Var(instance_name) => {
                     let Some((_, (_, body))) = instance_operator(instance_expr, op) else {
@@ -3098,6 +3115,15 @@ fn refers_through_defs(
                 _ => scope.unknown_calls_match,
             }
         }
+        Expr::Community(operator, args) if operator.applies_first_argument() => {
+            let (applied, rest) = args.split_at(args.len().min(1));
+            applied
+                .iter()
+                .any(|a| refers_through_applied(a, defs, visited, leaf, scope))
+                || rest
+                    .iter()
+                    .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
+        }
         Expr::TLCExt(_, args) | Expr::Community(_, args) => args
             .iter()
             .any(|a| refers_through_defs(a, defs, visited, leaf, scope)),
@@ -3106,6 +3132,17 @@ fn refers_through_defs(
             Some((params, op_body)) if scope.lets == LetScope::Resolved => {
                 let mut with_local = defs.clone();
                 with_local.insert(name.clone(), (params, Arc::new(op_body.clone())));
+                let result = refers_through_defs(body, &with_local, visited, leaf, scope);
+                visited.leave_scope(&with_local);
+                result
+            }
+            None if scope.lets == LetScope::Resolved
+                && let Expr::Var(operator) = binding.as_ref()
+                && let Some(operator) =
+                    definition(defs, operator).filter(|found| !found.0.is_empty()) =>
+            {
+                let mut with_local = defs.clone();
+                with_local.insert(name.clone(), operator.into_owned());
                 let result = refers_through_defs(body, &with_local, visited, leaf, scope);
                 visited.leave_scope(&with_local);
                 result
@@ -3129,12 +3166,45 @@ fn refers_through_defs(
         Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
             refers_through_defs(a, defs, visited, leaf, scope)
         }
+        Expr::RandomConstant(_, _, body) => {
+            let leaf = |part: &Expr| !matches!(part, Expr::RandomElement(_)) && leaf(part);
+            refers_through_defs(body, defs, &mut visited.with_other_leaf(), &leaf, scope)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
         | Expr::DiamondAction(a, b) => {
             refers_through_defs(a, defs, visited, leaf, scope)
                 || refers_through_defs(b, defs, visited, leaf, scope)
+        }
+    }
+}
+
+/// [`refers_through_defs`] for `operator`, a `LAMBDA` or the name of an operator that a
+/// built-in one applies.
+fn refers_through_applied(
+    operator: &Expr,
+    defs: &Definitions,
+    visited: &mut Visits,
+    leaf: &dyn Fn(&Expr) -> bool,
+    scope: Walk,
+) -> bool {
+    let Expr::Var(name) = operator else {
+        return refers_through_defs(operator, defs, visited, leaf, scope);
+    };
+    match definition(defs, name).as_deref() {
+        Some((params, body)) if !params.is_empty() => {
+            if !visited.insert(name.clone()) {
+                return false;
+            }
+            let result = refers_through_defs(body, defs, visited, leaf, scope);
+            visited.remove(name);
+            result
+        }
+        Some(_) => refers_through_defs(operator, defs, visited, leaf, scope),
+        None => {
+            scope.operator_parameters_match
+                || (scope.unknown_calls_match && crate::parser::builtin_arity(name).is_none())
         }
     }
 }
@@ -3408,6 +3478,9 @@ fn refers_to_name(expr: &Expr, name: &Arc<str>, counts_calls: bool) -> bool {
         Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => {
             refers_to_name(a, name, counts_calls)
         }
+        Expr::RandomConstant(_, instance, body) => {
+            refers_to_name(instance, name, counts_calls) || refers_to_name(body, name, counts_calls)
+        }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
@@ -3548,7 +3621,9 @@ pub(crate) fn expr_contains(haystack: &Expr, needle: &Expr) -> bool {
         Expr::Case(branches) => branches
             .iter()
             .any(|(c, r)| expr_contains(c, needle) || expr_contains(r, needle)),
-        Expr::LabeledAction(_, a) | Expr::ReplacedConstant(_, a) => expr_contains(a, needle),
+        Expr::LabeledAction(_, a)
+        | Expr::ReplacedConstant(_, a)
+        | Expr::RandomConstant(_, _, a) => expr_contains(a, needle),
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)
         | Expr::BoxAction(a, b)
