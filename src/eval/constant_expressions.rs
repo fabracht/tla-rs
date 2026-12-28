@@ -19,13 +19,14 @@
 //! Expressions are identified by address. Those a run starts with are known:
 //! the run borrows them, or ends when the resolved instances they are in are
 //! replaced, so no other expression can take the address of one, and those the walker makes
-//! and keeps for the run ([`super::expansions`]). A run keeps at most
-//! one value for each costly expression of its spec, from the second evaluation on, so a
-//! set built once, to enumerate the initial states say, is not kept at all. The number of
-//! values is bounded by the size of the spec; the size of one is not, as with the
-//! constants TLC keeps. A value is dropped when the names it was found for change, so an
-//! expression evaluated for ever new values holds none. A function keeps its values at a
-//! limited number of points of limited size ([`KeptFunction`]).
+//! and keeps for the run ([`super::expansions`]). A run keeps at most one value for each
+//! costly expression, from the second evaluation on, so a set built once, to enumerate the
+//! initial states say, is not kept at all. For the expressions of the spec, the number of
+//! values is bounded by the size of the spec; the size of one is not, as with the constants
+//! TLC keeps. The values of the expressions the walker makes, which can be many, one for each
+//! call of an operator, have a limit together ([`MADE_MEMBERS`]). A value is dropped when the
+//! names it was found for change, so an expression evaluated for ever new values holds none. A
+//! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -47,6 +48,10 @@ use crate::lazy_value::is_undecided_noted;
 /// How many points of a constant function are kept between two applications: a
 /// function over an infinite domain can be applied to a new point in every state.
 const KEPT_POINTS: usize = 4096;
+
+/// How many members the values kept for expressions made for the run can have together, those
+/// of their members included.
+const MADE_MEMBERS: usize = 1 << 20;
 
 #[derive(Clone)]
 enum Known {
@@ -74,11 +79,16 @@ struct Constant {
     read: ReadValues,
     known: Option<Known>,
     users: usize,
+    /// Whether an expression made for the run is the first it was found for: what such
+    /// constants keep has a limit, as the run can make many expressions.
+    is_made: bool,
+    /// The members of `known` that count for that limit.
+    size: usize,
 }
 
 #[derive(Clone, Copy)]
 enum Entry {
-    Unvisited,
+    Unvisited { is_made: bool },
     Varies,
     Constant(usize),
 }
@@ -119,6 +129,8 @@ struct Run {
     constants: Vec<Constant>,
     alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
+    /// The sizes of the constants together.
+    made_members: usize,
 }
 
 thread_local! {
@@ -195,7 +207,8 @@ pub(crate) fn keep_constant_expressions<'a>(
         visit_subexpressions(expr, &|e| {
             nodes.borrow_mut().insert(address(e));
             if is_costly(e) {
-                entries.borrow_mut().insert(address(e), Entry::Unvisited);
+                let unvisited = Entry::Unvisited { is_made: false };
+                entries.borrow_mut().insert(address(e), unvisited);
             }
             false
         });
@@ -213,6 +226,7 @@ pub(crate) fn keep_constant_expressions<'a>(
         constants: Vec::new(),
         alike: HashMap::new(),
         kept: Vec::new(),
+        made_members: 0,
     };
     ConstantExpressions {
         enclosing: RUN.with(|current| current.borrow_mut().replace(run)),
@@ -237,7 +251,8 @@ pub(super) fn know_expressions<'a>(expressions: impl IntoIterator<Item = &'a Exp
         for expr in expressions {
             visit_subexpressions(expr, &|e| {
                 if is_costly(e) {
-                    entries.borrow_mut().insert(address(e), Entry::Unvisited);
+                    let unvisited = Entry::Unvisited { is_made: true };
+                    entries.borrow_mut().insert(address(e), unvisited);
                 }
                 false
             });
@@ -286,7 +301,7 @@ impl Run {
         let index = match self.entries.get(&address(expr)) {
             None | Some(Entry::Varies) => return Lookup::Evaluate,
             Some(Entry::Constant(index)) => *index,
-            Some(Entry::Unvisited) => match self.visit(expr, env, defs) {
+            Some(&Entry::Unvisited { is_made }) => match self.visit(expr, is_made, env, defs) {
                 Some(index) => index,
                 None => return Lookup::Evaluate,
             },
@@ -299,8 +314,8 @@ impl Run {
         if !constant.reads.are_unchanged(&constant.read, env) {
             constant.users -= 1;
             if constant.users == 0 {
-                constant.known = None;
                 constant.read.clear();
+                self.forget(index);
             }
             self.entries.insert(address(expr), Entry::Varies);
             return Lookup::Evaluate;
@@ -310,7 +325,13 @@ impl Run {
 
     /// The constant that `expr`, evaluated for the first time, shares with an
     /// expression evaluated before, or `None` when there is none.
-    fn visit(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Option<usize> {
+    fn visit(
+        &mut self,
+        expr: &Expr,
+        is_made: bool,
+        env: &Env,
+        defs: &Definitions,
+    ) -> Option<usize> {
         let Some(reads) = Reads::of(expr, defs) else {
             self.entries.insert(address(expr), Entry::Varies);
             return None;
@@ -332,6 +353,8 @@ impl Run {
                 reads,
                 known: None,
                 users: 0,
+                is_made,
+                size: 0,
             });
             self.alike.entry(written).or_default().push(index);
         }
@@ -349,12 +372,49 @@ impl Run {
         };
         if matches!(known, Known::Value(_)) {
             for inner in self.kept.split_off(kept_before.min(self.kept.len())) {
-                self.constants[inner].known = None;
+                self.forget(inner);
             }
+        }
+        self.forget(index);
+        if self.constants[index].is_made {
+            let left = MADE_MEMBERS - self.made_members;
+            let size = match &known {
+                Known::Value(value) => members_within(value, left),
+                Known::Function(_) => (KEPT_POINTS < left).then_some(KEPT_POINTS),
+            };
+            let Some(size) = size else {
+                self.entries.insert(address(expr), Entry::Varies);
+                return;
+            };
+            self.constants[index].size = size;
+            self.made_members += size;
         }
         self.constants[index].known = Some(known);
         self.kept.push(index);
     }
+
+    fn forget(&mut self, index: usize) {
+        let constant = &mut self.constants[index];
+        constant.known = None;
+        self.made_members -= std::mem::take(&mut constant.size);
+    }
+}
+
+/// How many members `value` has, with those of its members and itself, or `None` when they
+/// are more than `limit`.
+fn members_within(value: &Value, limit: usize) -> Option<usize> {
+    let mut members: Box<dyn Iterator<Item = &Value>> = match value {
+        Value::Set(set) => Box::new(set.iter()),
+        Value::Tuple(tuple) => Box::new(tuple.iter()),
+        Value::Record(record) => Box::new(record.values()),
+        Value::Fn(function) => Box::new(function.iter().flat_map(|(key, value)| [key, value])),
+        _ => Box::new(std::iter::empty()),
+    };
+    members
+        .try_fold(1, |size, member| {
+            Some(size + members_within(member, limit.checked_sub(size)?)?)
+        })
+        .filter(|&size| size <= limit)
 }
 
 fn lookup(expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
@@ -840,6 +900,37 @@ mod tests {
 
     fn ints(values: &[i64]) -> Vec<Value> {
         values.iter().copied().map(Value::Int).collect()
+    }
+
+    /// Large values are kept for the expressions of the spec, and for those made for the run
+    /// only while they are within [`MADE_MEMBERS`] together.
+    #[test]
+    fn values_of_made_expressions_have_a_limit() {
+        let half = Value::set((0..MADE_MEMBERS as i64 / 2).map(Value::Int).collect());
+        let made = [powerset(var("A")), powerset(var("B")), powerset(var("C"))];
+        let defs = Definitions::new();
+        let evaluations = |are_made: bool| {
+            let own = if are_made { &[] } else { &made[..] };
+            let _run = keep_constant_expressions(own, &defs);
+            if are_made {
+                know_expressions(&made);
+            }
+            with_state_vars(&[], || {
+                made.each_ref().map(|expr| {
+                    let count = Cell::new(0);
+                    for _ in 0..5 {
+                        let evaluated = constant_value(expr, &mut Env::new(), &defs, |_| {
+                            count.set(count.get() + 1);
+                            Ok(half.clone())
+                        });
+                        assert_eq!(evaluated.unwrap(), half);
+                    }
+                    count.get()
+                })
+            })
+        };
+        assert_eq!(evaluations(false), [2, 2, 2]);
+        assert_eq!(evaluations(true), [2, 5, 5]);
     }
 
     #[test]
