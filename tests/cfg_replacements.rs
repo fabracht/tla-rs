@@ -249,3 +249,56 @@ Inv == TRUE";
     let shown = " 4 distinct states found";
     assert_run("primed_instance", &files, "E <- D", HOLDS, shown);
 }
+
+/// So is a definition that uses the replaced one, whatever the replaced one is written as.
+#[test]
+fn a_definition_that_uses_a_replacement_can_be_primed() {
+    let shown = " 4 distinct states found";
+    for (name, replaced, target, uses) in [
+        ("constant", "E == 5", "D == x", "G == E"),
+        ("variable", "E == x + 1 - 1", "D == x", "G == E"),
+        ("nested", "E == 5", "D == x", "H == E\nG == H"),
+        ("arguments", "E(q) == 5", "D(q) == x + q", "G == E(0)"),
+    ] {
+        let next = "Next == x < 3 /\\ x' \\in 0..3 /\\ G' = x + 1";
+        let in_root = format!(
+            "EXTENDS Integers, TLC
+VARIABLE x
+{replaced}
+{target}
+{uses}
+Mark == TLCSet(1, 2)
+Init == x = 0
+{next}
+Inv == G = x"
+        );
+        let files = [("Spec", in_root.as_str())];
+        assert_run(&format!("uses_{name}"), &files, "E <- D", HOLDS, shown);
+        let other = format!("EXTENDS Integers\nVARIABLE x\n{replaced}\n{uses}\n{next}");
+        let root = format!(
+            "EXTENDS Other, TLC
+{target}
+Mark == TLCSet(1, 2)
+Init == x = 0
+Inv == G = x"
+        );
+        let files = [("Spec", root.as_str()), ("Other", other.as_str())];
+        assert_run(
+            &format!("uses_{name}_other"),
+            &files,
+            "E <- D",
+            HOLDS,
+            shown,
+        );
+    }
+    let root = "EXTENDS Integers, TLC, Other
+VARIABLE x
+D == x + 10
+Again == Uses
+Mark == TLCSet(1, 2)
+Init == x = 0
+Next == x < 3 /\\ x' = x + 1 /\\ Again' = x + 11
+Inv == TRUE";
+    let files = [("Spec", root), ("Other", "E == 5\nUses == E")];
+    assert_run("uses_imported", &files, "E <- D", HOLDS, shown);
+}

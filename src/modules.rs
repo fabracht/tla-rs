@@ -2762,11 +2762,21 @@ fn imported_constants(
     if !is_named {
         return BTreeSet::new();
     }
+    let uses_replacement = |body: &Expr| {
+        crate::eval::refers_through_definitions(body, &all, &|part| {
+            let mut used = crate::eval::names_of(part).iter();
+            used.any(|name| crate::config::is_target_copy(name))
+        })
+    };
     candidates
         .into_iter()
         .flat_map(|(_, _, imported)| imported)
         .map(|name| match declarations.definitions.get(&name) {
-            Some((_, body)) if crate::eval::references_state(body, &all_vars, &all) => {
+            _ if overrides.contains_key(&name) => crate::ast::imported_candidate_key(&name),
+            Some((_, body))
+                if uses_replacement(body)
+                    || crate::eval::references_state(body, &all_vars, &all) =>
+            {
                 crate::ast::imported_candidate_key(&name)
             }
             _ => crate::ast::imported_constant_key(&name),

@@ -797,6 +797,11 @@ fn target_copy_name(target: &str) -> Arc<str> {
     Arc::from(format!("{target}{TARGET_SUFFIX}"))
 }
 
+/// `text` with each [`target_copy_name`] in it as the name of the definition it copies.
+pub fn with_target_names(text: &str) -> String {
+    text.replace(TARGET_SUFFIX, "")
+}
+
 /// Whether `name` is a [`target_copy_name`].
 pub(crate) fn is_target_copy(name: &str) -> bool {
     name.ends_with(TARGET_SUFFIX)
