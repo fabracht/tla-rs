@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- `f'[1] = 1`, `f'.a = 1` or `f'[1] \in S` without a conjunct that gives `f'` its value was read as "and the rest of `f` stays the same", which TLA+ does not say. It is now an error, as in TLC, that suggests `f' = [f EXCEPT ![1] = 1]` (#356). The same holds for an action of an instance `WITH y <- f[i]` that assigns `y`. Beside a conjunct for the whole variable a part is still a condition, in any order. The old reading could give a successor that does not satisfy `Next` (#814), lose states in `f'[1] = 2 /\ f' \in S`, and pass with `TLA_ENGINE=inference` where the default engine reported a violation.
+- `x' \subseteq S` gives `x` each subset of `S`, and so does `x \subseteq S` in the initial predicate, as in TLC. It was the error "undefined variable `x'`" (#847).
 - A definition without parameters of an extended or instanced module that stands for a next value, `Later == c'`, did not give the variable its value: `Later = 1` was the error "undefined variable `c'`", and so was `Now = 0` in `Init` for `Now == c` (#774).
 - A record field with the name of a standard operator did not parse after a selector `!<<` or `!>>` in the same brackets, as in `[f |-> F!<<, Len |-> 3]` (#839).
 - A primed operator of a `LET` instance read the current value of a `LET` name in its `WITH`: `LET y == x IN LET M == INSTANCE N WITH w <- y IN M!Op'` gave a wrong set of states, without an error. When the name was primed too, it was the error "undefined variable `y`" (#792). The same holds where what is primed uses the instance through an operator, a function or another `LET` name, `F(1)'` for `F(n) == M!Op + n`, and where the `WITH` reads a parameter of the operator around the `LET`.

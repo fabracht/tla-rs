@@ -426,6 +426,10 @@ impl Collector<'_> {
                 self.candidates.extend(elements);
                 Coverage::Complete
             }
+            Expr::Subset(part, whole) if self.is_variable(part) => {
+                let subsets = Box::new(Expr::Powerset(whole.clone()));
+                self.collect(&Expr::In(part.clone(), subsets), env, defs, reached)
+            }
             Expr::And(l, r) => {
                 let left = self.collect(l, env, defs, reached);
                 let already_fails = std::mem::take(&mut self.fails);
@@ -703,7 +707,7 @@ fn may_assign(
         };
     match expr {
         Expr::Eq(l, r) => is_target(l) || is_target(r),
-        Expr::In(elem, _) => is_target(elem),
+        Expr::In(elem, _) | Expr::Subset(elem, _) => is_target(elem),
         Expr::And(l, r) | Expr::Or(l, r) => recurse(l, visiting) || recurse(r, visiting),
         Expr::LabeledAction(_, labeled) => recurse(labeled, visiting),
         Expr::If(_, then_branch, else_branch) => {

@@ -96,88 +96,6 @@ fn extract_indexed_prime<T: CandidateTarget>(
     }
 }
 
-fn try_indexed_prime_candidate<T: CandidateTarget>(
-    prime_side: &Expr,
-    value_side: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-    target: &mut T,
-) {
-    if let Some((idx, path)) = extract_indexed_prime(prime_side, defs, target)
-        && !path.is_empty()
-    {
-        let key_vals: Option<Vec<Value>> = path.iter().map(|p| eval(p, env, defs).ok()).collect();
-        if let Some(keys) = key_vals
-            && let Ok(new_val) = eval(value_side, env, defs)
-            && let Some(current) = env.get(target.var_at(idx))
-            && let Some(updated) = apply_update(current, &keys, new_val)
-        {
-            target.insert(idx, updated);
-        }
-    }
-}
-
-fn apply_update(base: &Value, keys: &[Value], new_val: Value) -> Option<Value> {
-    if keys.is_empty() {
-        return Some(new_val);
-    }
-    match base {
-        Value::Fn(f) => {
-            let key = &keys[0];
-            if keys.len() == 1 {
-                let mut new_f = f.as_ref().clone();
-                new_f.insert(key.clone(), new_val);
-                Some(Value::func(new_f))
-            } else {
-                let inner = f.get(key)?;
-                let updated_inner = apply_update(inner, &keys[1..], new_val)?;
-                let mut new_f = f.as_ref().clone();
-                new_f.insert(key.clone(), updated_inner);
-                Some(Value::func(new_f))
-            }
-        }
-        Value::Record(rec) => {
-            if let Value::Str(field) = &keys[0] {
-                if keys.len() == 1 {
-                    let mut new_rec = rec.as_ref().clone();
-                    new_rec.insert(field.clone(), new_val);
-                    Some(Value::record(new_rec))
-                } else {
-                    let inner = rec.get(field)?;
-                    let updated_inner = apply_update(inner, &keys[1..], new_val)?;
-                    let mut new_rec = rec.as_ref().clone();
-                    new_rec.insert(field.clone(), updated_inner);
-                    Some(Value::record(new_rec))
-                }
-            } else {
-                None
-            }
-        }
-        Value::Tuple(tup) => {
-            if let Value::Int(idx) = &keys[0] {
-                if *idx <= 0 || *idx as usize > tup.len() {
-                    return None;
-                }
-                let idx = *idx as usize;
-                if keys.len() == 1 {
-                    let mut new_tup = tup.as_ref().clone();
-                    new_tup[idx - 1] = new_val;
-                    Some(Value::tuple(new_tup))
-                } else {
-                    let inner = tup.get(idx - 1)?;
-                    let updated_inner = apply_update(inner, &keys[1..], new_val)?;
-                    let mut new_tup = tup.as_ref().clone();
-                    new_tup[idx - 1] = updated_inner;
-                    Some(Value::tuple(new_tup))
-                }
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
 /// The candidates of every primed variable in `next`, none for one it does not
 /// assign. With `strict`, an evaluation error that TLC would raise while
 /// generating the successors of the current state is returned (see [`collect_candidates_impl`]); without it,
@@ -293,7 +211,7 @@ impl CandidateSources<'_> {
                 self.visit_assignment(l, r);
                 self.visit_assignment(r, l);
             }
-            Expr::In(elem, set) => self.visit_assignment(elem, set),
+            Expr::In(elem, set) | Expr::Subset(elem, set) => self.visit_assignment(elem, set),
             Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
                 self.visit(l);
                 self.visit(r);
@@ -663,8 +581,6 @@ fn collect_candidates_impl<T: CandidateTarget>(
             {
                 target.insert(idx, val);
             }
-            try_indexed_prime_candidate(l, r, env, defs, target);
-            try_indexed_prime_candidate(r, l, env, defs, target);
         }
 
         Expr::In(elem, set) => {
@@ -686,6 +602,11 @@ fn collect_candidates_impl<T: CandidateTarget>(
             {
                 note_enumeration_refused();
             }
+        }
+
+        Expr::Subset(part, whole) if target.primed_var(part, defs).is_some() => {
+            let member = Expr::In(part.clone(), Box::new(Expr::Powerset(whole.clone())));
+            collect_candidates_impl(&member, env, defs, target, expanding, reached)?;
         }
 
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
