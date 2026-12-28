@@ -859,23 +859,18 @@ impl Parser {
         if *self.peek() == Token::Instance {
             self.advance();
             let declared = self.instances.len();
-            let inst = self.parse_instance(Some(name.clone()), params.unwrap_or_default())?;
+            let params = params.unwrap_or_default();
+            let inst = self.with_infix_params(&params.clone(), false, |parser| {
+                parser.parse_instance(Some(name.clone()), params)
+            })?;
             self.bind_around(declared..self.instances.len(), &inst.params);
             return Ok(Definition::Instance(inst));
         }
-        let infix_params = params
-            .iter()
-            .flatten()
-            .filter(|param| infix_symbol(param).is_some())
-            .cloned()
-            .collect();
-        let enclosing = std::mem::replace(&mut self.infix_params, infix_params);
+        let names = params.as_deref().unwrap_or_default();
         let start = self.pos;
         let declared = self.instances.len();
-        let body = self.parse_definition_body(column);
-        self.infix_params = enclosing;
-        let body = body?;
-        let names = params.as_deref().unwrap_or_default();
+        let body =
+            self.with_infix_params(names, false, |parser| parser.parse_definition_body(column))?;
         self.bind_around(declared..self.instances.len(), names);
         for instance in &self.instances[declared..] {
             let within = self.written_names.within.entry(instance.site);
@@ -1211,7 +1206,7 @@ impl Parser {
             .map(|(_, token)| token)
     }
 
-    fn parse_operator_params(&mut self) -> Result<Vec<Arc<str>>> {
+    pub(super) fn parse_operator_params(&mut self) -> Result<Vec<Arc<str>>> {
         let mut params = Vec::new();
         loop {
             match self.infix_param() {
@@ -1490,13 +1485,9 @@ impl Parser {
                 }
                 Ok((name, arity))
             }
-            Token::Underscore => {
-                self.advance();
-                Ok(("_".into(), 0))
-            }
             other => Err(ParseError::new(format!("unexpected {other}"))
                 .with_span(span)
-                .with_context("identifier or `_`", format!("{other}"))),
+                .with_context("identifier", format!("{other}"))),
         }
     }
 }

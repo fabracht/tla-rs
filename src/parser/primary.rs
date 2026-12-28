@@ -268,10 +268,11 @@ impl Parser {
                 let weak = name.starts_with("WF_");
                 let named: Arc<str> = name[3..].into();
                 self.advance();
-                let subscript = if named.is_empty() {
-                    self.parse_subscript()?
-                } else {
-                    self.qualified_subscript(named)?
+                let subscript = match named.as_ref() {
+                    "" => self.parse_subscript()?,
+                    "TRUE" => Expr::Lit(Value::Bool(true)),
+                    "FALSE" => Expr::Lit(Value::Bool(false)),
+                    _ => self.qualified_subscript(named)?,
                 };
                 self.expect(Token::LParen)?;
                 let action = self.parse_expr()?;
@@ -1454,19 +1455,19 @@ impl Parser {
                 bindings.push((var, fn_def));
             } else if *self.peek() == Token::LParen {
                 self.advance();
-                let mut params = vec![self.expect_ident()?];
-                while *self.peek() == Token::Comma {
-                    self.advance();
-                    params.push(self.expect_ident()?);
-                }
+                let params = self.parse_operator_params()?;
                 self.expect(Token::RParen)?;
                 self.expect(Token::EqEq)?;
                 if *self.peek() == Token::Instance {
-                    self.parse_let_instance(var, params)?;
+                    self.with_infix_params(&params.clone(), true, |parser| {
+                        parser.parse_let_instance(var, params)
+                    })?;
                 } else {
                     let start = self.pos;
                     let before = self.instances.len();
-                    let body = self.within_definition(Self::parse_expr)?;
+                    let body = self.with_infix_params(&params, true, |parser| {
+                        parser.within_definition(Self::parse_expr)
+                    })?;
                     self.bind_around(before..self.instances.len(), &params);
                     self.let_bodies.push((
                         var.clone(),
