@@ -1554,6 +1554,88 @@ fn a_definition_that_uses_an_instance_is_told_from_an_equal_formula() {
     }
 }
 
+/// An instance that a `LET` declares inside an instanced module is told by its module as one of
+/// the root is, also through another instance and for one with parameters.
+#[test]
+fn a_let_instance_of_an_instanced_module_is_told_by_its_module() {
+    let of = |module: &str| {
+        format!(
+            "---- MODULE Uses ----\nLOCAL INSTANCE TLC\n\
+             D == (LET K == INSTANCE {module} IN K!Holds) \\/ TLCSet(1, 2)\n====\n"
+        )
+    };
+    let next = "x < 3 /\\ I!D /\\ x' = TLCGet(1)";
+    let init = "TLCSet(1, 0) /\\ I!D /\\ x = TLCGet(1)";
+    let set = "x = 0 /\\ TLCSet(1, 0)";
+    let walked = (INVARIANT_VIOLATED, Some((3, 2)));
+    for (name, module, init, next, (exit_code, counts)) in [
+        ("setting", "Setting", set, next, (HOLDS, Some((2, 1)))),
+        ("getting", "Getting", set, next, walked),
+        ("nested", "Nested", set, next, walked),
+        (
+            "init",
+            "Getting",
+            init,
+            "x < 0 /\\ x' = x",
+            (INVARIANT_VIOLATED, None),
+        ),
+    ] {
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\nI == INSTANCE Uses\n\
+             Init == {init}\nNext == {next}\nInv == x < 2\n====\n"
+        );
+        let uses = of(module);
+        let modules = [
+            ("Root", root.as_str()),
+            ("Uses", uses.as_str()),
+            (
+                "Setting",
+                "---- MODULE Setting ----\nLOCAL INSTANCE TLC\nSet == TLCSet(1, 2)\nHolds == TRUE\n\
+                 ====\n",
+            ),
+            (
+                "Getting",
+                "---- MODULE Getting ----\nLOCAL INSTANCE TLC\nGot == TLCGet(1)\nHolds == TRUE\n\
+                 ====\n",
+            ),
+            (
+                "Nested",
+                "---- MODULE Nested ----\nK2(q) == INSTANCE Getting\nHolds == TRUE\n====\n",
+            ),
+        ];
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        assert_outcome(&format!("of_uses_{name}"), &modules, cfg, exit_code, counts);
+    }
+}
+
+/// A definition of an extended module that uses one of a module it instances without a name has
+/// one value, as one that uses a definition of its own has.
+#[test]
+fn a_definition_over_an_unnamed_instance_of_an_extended_module_has_one_value() {
+    for instance in ["INSTANCE Setter", "LOCAL INSTANCE Setter"] {
+        let extended = format!(
+            "---- MODULE Extended ----\nEXTENDS Integers, TLC\nVARIABLE x\n{instance}\n\
+             Some == TRUE \\/ Set\nBoth == Some /\\ x < 9\n====\n"
+        );
+        let modules = [
+            (
+                "Root",
+                "---- MODULE Root ----\nEXTENDS Integers, TLC, Extended\n\
+                 Init == x = 0 /\\ TLCSet(1, 0)\nNext == x < 3 /\\ Both /\\ x' = TLCGet(1)\n\
+                 Inv == x < 2\n====\n",
+            ),
+            ("Extended", extended.as_str()),
+            (
+                "Setter",
+                "---- MODULE Setter ----\nLOCAL INSTANCE TLC\nSet == TLCSet(1, 2)\n====\n",
+            ),
+        ];
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        let name = format!("over_{}", instance.replace(' ', "_"));
+        assert_outcome(&name, &modules, cfg, HOLDS, Some((2, 1)));
+    }
+}
+
 /// A definition that reaches an operator of an instance, or one defined later, through a
 /// function, an infix operator or an argument has one value.
 #[test]

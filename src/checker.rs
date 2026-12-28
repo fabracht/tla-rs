@@ -30,7 +30,10 @@ use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::modules::{ModuleError, ModuleRegistry, declared_instances, resolve_instance_list};
+use crate::modules::{
+    InstanceResolution, ModuleError, ModuleRegistry, declared_instances, resolve_instance_list,
+    varying_let_instances,
+};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
@@ -1188,7 +1191,17 @@ pub fn resolve_spec_instances(
     spec: &Spec,
     spec_path: &std::path::Path,
     quiet: bool,
-) -> Result<Result<crate::modules::InstanceResolution, ModuleError>, PrepareSpecError> {
+) -> Result<Result<InstanceResolution, ModuleError>, PrepareSpecError> {
+    resolve_run_instances(spec, spec_path, quiet).map(|(_, resolution)| resolution)
+}
+
+/// What [`resolve_spec_instances`] gives, with the instances it is of.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_run_instances(
+    spec: &Spec,
+    spec_path: &std::path::Path,
+    quiet: bool,
+) -> Result<(Vec<InstanceDecl>, Result<InstanceResolution, ModuleError>), PrepareSpecError> {
     let mut registry = ModuleRegistry::for_spec(spec);
     let mut loaded: BTreeSet<Arc<str>> = BTreeSet::new();
     let mut pending: VecDeque<(InstanceDecl, Vec<Arc<str>>)> = spec
@@ -1232,12 +1245,8 @@ pub fn resolve_spec_instances(
     }
     let interfaces =
         crate::modules::instance_interfaces(&instances, spec_path, &spec.operator_overrides);
-    Ok(resolve_instance_list(
-        &instances,
-        &spec.vars,
-        &registry,
-        &interfaces,
-    ))
+    let resolution = resolve_instance_list(&instances, &spec.vars, &registry, &interfaces);
+    Ok((instances, resolution))
 }
 
 /// Makes the instances of `spec`, whose definitions are `defs`, those of the run.
@@ -1251,14 +1260,11 @@ pub(crate) fn load_instances(
     if spec.instances.is_empty() {
         return Ok(());
     }
-    match resolve_spec_instances(spec, spec_path, quiet)? {
-        Ok((mut static_instances, mut param_instances, instance_vars)) => {
-            crate::scopes::separate_instances(
-                spec,
-                defs,
-                &mut static_instances,
-                &mut param_instances,
-            );
+    let (instances, resolution) = resolve_run_instances(spec, spec_path, quiet)?;
+    match resolution {
+        Ok(mut resolution) => {
+            let (static_instances, param_instances, _) = &mut resolution;
+            crate::scopes::separate_instances(spec, defs, static_instances, param_instances);
             let total = static_instances
                 .keys()
                 .chain(param_instances.keys())
@@ -1272,7 +1278,8 @@ pub(crate) fn load_instances(
             if total > 0 && !quiet {
                 eprintln!("  Resolved {} instance(s)", total);
             }
-            let varying = crate::modules::varying_let_instances(spec, &static_instances, spec_path);
+            let varying = varying_let_instances(&instances, &resolution, spec, spec_path);
+            let (static_instances, param_instances, instance_vars) = resolution;
             set_resolved_instances(static_instances);
             set_parameterized_instances(param_instances);
             crate::eval::set_varying_instances(varying);
