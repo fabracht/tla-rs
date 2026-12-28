@@ -10,8 +10,9 @@ use crate::ast::{Expr, TlcExtOperator};
 use crate::eval::{binder_names, for_each_part};
 
 impl Parser {
-    /// In a specification with a side effect, records what is known of the definition `name`, whose `body` was just parsed: whether
-    /// it is a constant, and if so whether its uses are left as names. A definition that uses
+    /// In a specification with a side effect, records what is known of the definition `name`,
+    /// whose `body` was just parsed: whether it is a constant, and if so whether its uses are
+    /// left as names. A definition that uses
     /// a name of another module is known to be one when the module is parsed again with that
     /// name among its `imported_constants`.
     pub(super) fn classify_definition(
@@ -45,6 +46,7 @@ impl Parser {
                 || self.is_declared_constant(name)
                 || self.constant_definitions.contains(name)
                 || super::builtin_arity(name).is_some()
+                || matches!(name.as_ref(), "BOOLEAN" | "STRING")
         };
         let is_constant_itself = match expr {
             Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => is_known(name),

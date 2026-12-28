@@ -200,6 +200,12 @@ UnsetOver == TRUE \\/ Either
 UnsetWitness == 1 < 2 /\\ \\E i \\in {1, 2} : i = 1 \\/ TLCSet(1, i)
 UnsetGuarded == (1 > 2 /\\ TLCSet(1, 2)) \\/ TRUE
 UnsetByName == Named!Unset
+UnsetOverBoolean == \\A b \\in BOOLEAN : TRUE \\/ TLCSet(1, 2)
+UnsetIfNamed == IF Named!Itself = 1 THEN TRUE \\/ TLCSet(1, 2) ELSE FALSE
+RECURSIVE Even(_), Odd(_)
+Even(k) == IF k = 0 THEN TRUE ELSE Odd(k - 1)
+Odd(k) == IF k = 0 THEN FALSE ELSE Even(k - 1)
+UnsetOverRecursion == \\A i \\in {2} : Even(i) \\/ TLCSet(1, 2)
 UnsetOverExtended == 1 < 2 /\\ (TRUE \\/ Extended)
 BesideUnset == TLCSet(1, 1) \\/ Unset
 UnsetBesideExtended == 1 < 2 /\\ (TRUE \\/ (Extended /\\ 2 < 1) \\/ TLCSet(1, 2))
@@ -891,6 +897,9 @@ fn a_definition_that_does_not_reach_a_register_has_one_value() {
         "UnsetWitness",
         "UnsetGuarded",
         "UnsetByName",
+        "UnsetOverBoolean",
+        "UnsetIfNamed",
+        "UnsetOverRecursion",
         "UnsetOverExtended",
     ] {
         let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
@@ -1432,4 +1441,35 @@ fn a_replacement_scoped_to_a_module_keeps_the_definitions_a_copy_uses() {
             assert!(text.contains(" 3 distinct"), "{name} {engine}: {text}");
         }
     }
+}
+
+/// A definition beside the operator of a parameterized instance, which is taken to have a side
+/// effect, has one value: its witnesses lead to no successors of their own.
+#[test]
+fn a_definition_beside_a_parameterized_instance_has_one_value() {
+    let modules = [
+        (
+            "Beside",
+            "---- MODULE Beside ----
+EXTENDS Integers
+VARIABLE x
+I(k) == INSTANCE Whether
+D == \\A i \\in {1, 2, 3} : \\E b \\in {1, 2} : b > 0
+Init == x = 0
+Next == D /\\ I(1)!Op /\\ x < 2 /\\ x' = x + 1
+====
+",
+        ),
+        (
+            "Whether",
+            "---- MODULE Whether ----
+EXTENDS Integers
+CONSTANT k
+Op == k = 1
+====
+",
+        ),
+    ];
+    let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+    assert_outcome("beside_parameterized", &modules, cfg, 0, Some((3, 3)));
 }

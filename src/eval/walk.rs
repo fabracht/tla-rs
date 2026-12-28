@@ -835,9 +835,8 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 
 /// The value of `node` if it is the use of a definition that TLC has one for instead of
 /// walking it. The parser leaves such a use as a name when it can tell that the definition is
-/// a constant. It cannot for one that calls an operator of an instance, which it inlines, as it
-/// does every one where it knows of no side effect, so a disjunction or `\E` is then taken for
-/// the definition it is equal to.
+/// a constant. A use that it inlined all the same ([`is_inlined`]) is told by the definition's
+/// body, to which it is equal.
 fn value_of_definition_used(
     node: &Expr,
     env: &mut Env,
@@ -853,19 +852,49 @@ fn value_of_definition_used(
             }
             _ => Ok(None),
         },
-        Expr::Or(..) | Expr::Exists(..) if ctx.phase == Phase::Next => {
-            let is_inlined = !constants_are_named()
-                || super::ast_utils::visit_subexpressions(node, &|part| {
-                    matches!(part, Expr::QualifiedCall(..))
-                });
-            let defined =
-                is_inlined.then(|| ctx.defs.values().find(|(_, body)| body.as_ref() == node));
-            match defined.flatten() {
-                Some((params, body)) if params.is_empty() => value_of_constant(body, env, ctx, run),
-                _ => Ok(None),
+        Expr::Var(_) => Ok(None),
+        _ => {
+            let defined = ctx.defs.values().find(|(params, body)| {
+                params.is_empty() && body.as_ref() == node && is_inlined(body, ctx.defs)
+            });
+            match defined {
+                Some((_, body)) => value_of_constant(body, env, ctx, run),
+                None => Ok(None),
             }
         }
-        _ => Ok(None),
+    }
+}
+
+/// Whether the parser puts `body` in place of the name it defines although it may be a
+/// constant: it does so everywhere if it knows of no side effect, and where it cannot tell,
+/// which is when `body` uses an operator of an instance or operators that call each other,
+/// of which the first calls one that is not defined yet.
+fn is_inlined(body: &Expr, defs: &Definitions) -> bool {
+    let calls_back = |name: &Arc<str>| {
+        defs.get(name).is_some_and(|(_, called)| {
+            refers_through_definitions(called, &Definitions::new(), &|part| {
+                called_name(part).is_some_and(|other| {
+                    other != name
+                        && defs.get(other).is_some_and(|(_, body)| {
+                            refers_through_definitions(body, defs, &|part| {
+                                called_name(part) == Some(name)
+                            })
+                        })
+                })
+            })
+        })
+    };
+    !constants_are_named()
+        || refers_through_definitions(body, defs, &|part| {
+            matches!(part, Expr::QualifiedCall(..)) || called_name(part).is_some_and(calls_back)
+        })
+}
+
+/// The operator that `expr` applies to arguments.
+fn called_name(expr: &Expr) -> Option<&Arc<str>> {
+    match expr {
+        Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => Some(name),
+        _ => None,
     }
 }
 
