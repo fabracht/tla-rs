@@ -32,7 +32,7 @@ use super::core::{
 };
 use super::enumerate::Generated;
 use super::error::{EvalError, Result};
-use super::expansions::{Expansion, Part, part_of, with_resolved_instance};
+use super::expansions::{Expansion, NamedDisjunct, Part, part_of, with_resolved_instance};
 use super::helpers::{eval_bool, eval_elements, get_nested, update_nested_value};
 use super::search_reads::{after_replacement, within_replacement};
 use super::state::env_to_next_state;
@@ -746,14 +746,19 @@ pub(super) fn visit_disjuncts(
     mut visit: impl FnMut(&Expr, Option<Arc<str>>) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     let expand = || {
-        let named = collect_disjuncts_with_labels(node, defs)
-            .into_iter()
-            .map(|(disjunct, label)| (disjunct.into_owned(), label));
+        let named =
+            collect_disjuncts_with_labels(node, defs)
+                .into_iter()
+                .map(|(disjunct, label)| NamedDisjunct {
+                    is_as_written: matches!(disjunct, Cow::Borrowed(_)),
+                    disjunct: disjunct.into_owned(),
+                    label,
+                });
         Some(Expansion::Disjuncts(named.collect()))
     };
     if let Some(Expansion::Disjuncts(named)) = part.and_then(|part| part.expansion(expand)) {
-        for (disjunct, label) in named.iter() {
-            if visit(disjunct, label.clone())?.is_break() {
+        for named in named.iter() {
+            if visit(&named.disjunct, named.label.clone())?.is_break() {
                 break;
             }
         }

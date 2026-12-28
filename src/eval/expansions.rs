@@ -27,7 +27,12 @@ use crate::ast::Expr;
 const KEPT_NODES: usize = 1 << 20;
 
 /// A disjunct and the action its successors are attributed to.
-pub(super) type NamedDisjunct = (Expr, Option<Arc<str>>);
+pub(super) struct NamedDisjunct {
+    pub(super) disjunct: Expr,
+    pub(super) label: Option<Arc<str>>,
+    /// Whether it is a part as it is written, with no parameter replaced in it.
+    pub(super) is_as_written: bool,
+}
 
 /// What stands for a part of an action where it is walked.
 #[derive(Clone)]
@@ -41,6 +46,8 @@ pub(super) enum Expansion {
 /// What is known of a part of an action in the scope of some definitions.
 #[derive(Default)]
 pub(super) struct Part {
+    /// Whether the part was made for the run and is not written so in the spec.
+    is_made: bool,
     primes: Cell<Option<bool>>,
     reaches_primed: RefCell<Vec<(Arc<str>, bool)>>,
     expansion: OnceCell<Option<Expansion>>,
@@ -74,6 +81,7 @@ impl Part {
         &self,
         expand: impl FnOnce() -> Option<Expansion>,
     ) -> Option<Expansion> {
+        let keep = |expansion: &Expansion| keep(expansion, self.is_made);
         self.expansion.get_or_init(|| expand().filter(keep)).clone()
     }
 }
@@ -97,8 +105,11 @@ fn answer_for(
 
 type Addresses = HashSet<usize, BuildHasherDefault<AddressHasher>>;
 
+/// Whether each node of the run was made for it, by address.
+pub(super) type Nodes = HashMap<usize, bool, BuildHasherDefault<AddressHasher>>;
+
 struct Kept {
-    nodes: Addresses,
+    nodes: Nodes,
     definitions: Addresses,
     parts: HashMap<(usize, usize), Rc<Part>, BuildHasherDefault<AddressHasher>>,
     made: Vec<Expansion>,
@@ -119,7 +130,7 @@ pub(super) struct Expansions {
 
 impl Expansions {
     /// Starts a run in which the expressions at `nodes` and `definitions` live.
-    pub(super) fn start(nodes: Addresses, definitions: &Definitions) -> Self {
+    pub(super) fn start(nodes: Nodes, definitions: &Definitions) -> Self {
         let kept = Kept {
             nodes,
             definitions: std::iter::once(std::ptr::from_ref(definitions) as usize).collect(),
@@ -154,10 +165,16 @@ pub(super) fn part_of(node: &Expr, defs: &Definitions) -> Option<Rc<Part>> {
         if let Some(part) = kept.parts.get(&key) {
             return Some(part.clone());
         }
-        if !kept.nodes.contains(&key.0) || !kept.definitions.contains(&key.1) {
+        let is_made = *kept.nodes.get(&key.0)?;
+        if !kept.definitions.contains(&key.1) {
             return None;
         }
-        Some(kept.parts.entry(key).or_default().clone())
+        let part = Rc::new(Part {
+            is_made,
+            ..Part::default()
+        });
+        kept.parts.insert(key, part.clone());
+        Some(part)
     })
 }
 
@@ -186,23 +203,26 @@ pub(super) fn with_resolved_instance(
     })
 }
 
-/// Keeps `expansion` until the run ends and makes its expressions known; whether there was
-/// room for it.
-fn keep(expansion: &Expansion) -> bool {
+/// Keeps `expansion`, of a part that `is_made` or is written in the spec, until the run ends
+/// and makes its expressions known; whether there was room for it.
+fn keep(expansion: &Expansion, is_made: bool) -> bool {
     let nodes = RefCell::new(Vec::new());
-    let note = |expr: &Expr| {
+    let note = |&(expr, is_made): &(&Expr, bool)| {
         visit_subexpressions(expr, &|part| {
-            nodes.borrow_mut().push(address(part));
+            nodes.borrow_mut().push((address(part), is_made));
             nodes.borrow().len() > KEPT_NODES
         });
     };
-    let expressions: Vec<&Expr> = match expansion {
-        Expansion::Body(body) => vec![body],
-        Expansion::Conjuncts(conjuncts) => conjuncts.iter().collect(),
-        Expansion::Disjuncts(disjuncts) => disjuncts.iter().map(|(part, _)| part).collect(),
+    let expressions: Vec<(&Expr, bool)> = match expansion {
+        Expansion::Body(body) => vec![(body, true)],
+        Expansion::Conjuncts(conjuncts) => conjuncts.iter().map(|part| (part, true)).collect(),
+        Expansion::Disjuncts(disjuncts) => disjuncts
+            .iter()
+            .map(|named| (&named.disjunct, is_made || !named.is_as_written))
+            .collect(),
         Expansion::Scope(_) => Vec::new(),
     };
-    expressions.iter().copied().for_each(note);
+    expressions.iter().for_each(note);
     let nodes = nodes.into_inner();
     let size = match expansion {
         Expansion::Scope(definitions) => definitions.len(),
@@ -257,6 +277,32 @@ mod tests {
             panic!("{first:?}");
         };
         assert!(part_of(inner, &defs).is_some());
+    }
+
+    #[test]
+    fn a_disjunct_is_made_only_where_it_is_not_as_the_spec_has_it() {
+        let (next, defs) = (Expr::Var("Next".into()), Definitions::new());
+        let _run = keep_constant_expressions([&next], &defs);
+        let disjuncts = |part: &Part| {
+            let named = |is_as_written| NamedDisjunct {
+                disjunct: Expr::Var("x".into()),
+                label: None,
+                is_as_written,
+            };
+            let expand = || Some(Expansion::Disjuncts([named(true), named(false)].into()));
+            match part.expansion(expand) {
+                Some(Expansion::Disjuncts(disjuncts)) => disjuncts,
+                _ => panic!("no room"),
+            }
+        };
+        let part = |expr: &Expr| part_of(expr, &defs).unwrap();
+        let of_spec = disjuncts(&part(&next));
+        let made = |disjuncts: &[NamedDisjunct]| {
+            let parts = disjuncts.iter().map(|named| part(&named.disjunct).is_made);
+            parts.collect::<Vec<_>>()
+        };
+        assert_eq!(made(&of_spec), [false, true]);
+        assert_eq!(made(&disjuncts(&part(&of_spec[1].disjunct))), [true, true]);
     }
 
     #[test]
