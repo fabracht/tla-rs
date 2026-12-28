@@ -6,7 +6,7 @@ use super::ast_utils::{
 use super::candidates::{CandidateDependencies, candidate_dependencies, infer_all_candidates};
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::{STACK_GROWTH, STACK_RED_ZONE};
-use super::error::Result;
+use super::error::{EvalError, Result};
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
 use super::global_state::{remember_walked_for_effects, walked_for_effects, without_effects};
@@ -65,6 +65,29 @@ fn extract_guards_from_expr(
     Ok(guards)
 }
 
+/// What an engine generated and the error that kept it from generating the rest. TLC checks
+/// each state when it is generated, so what was `found` counts before the `error`.
+pub(crate) struct Generated<T> {
+    pub found: T,
+    pub error: Option<EvalError>,
+}
+
+impl<T> Generated<T> {
+    pub(super) fn into_result(self) -> Result<T> {
+        match self.error {
+            None => Ok(self.found),
+            Some(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn map<U>(self, convert: impl FnOnce(T) -> U) -> Generated<U> {
+        Generated {
+            found: convert(self.found),
+            error: self.error,
+        }
+    }
+}
+
 pub struct Successors {
     pub transitions: Vec<Transition>,
     pub first_generated_at: Vec<usize>,
@@ -104,17 +127,19 @@ pub(crate) fn next_states_impl(
     primed_vars: &[Arc<str>],
     defs: &Definitions,
     observe: Option<Observer<'_>>,
-) -> Result<Successors> {
-    let successors = next_states_dispatch(next, base_env, vars, primed_vars, defs, observe)?;
+) -> Generated<Successors> {
+    let successors = next_states_dispatch(next, base_env, vars, primed_vars, defs, observe);
     #[cfg(debug_assertions)]
-    debug_assert_successors_satisfy_next(
-        next,
-        base_env,
-        primed_vars,
-        defs,
-        &successors.transitions,
-    );
-    Ok(successors)
+    if successors.error.is_none() {
+        debug_assert_successors_satisfy_next(
+            next,
+            base_env,
+            primed_vars,
+            defs,
+            &successors.found.transitions,
+        );
+    }
+    successors
 }
 
 /// In debug builds, every emitted successor must actually satisfy the next-state
@@ -160,7 +185,7 @@ fn next_states_dispatch(
     primed_vars: &[Arc<str>],
     defs: &Definitions,
     observe: Option<Observer<'_>>,
-) -> Result<Successors> {
+) -> Generated<Successors> {
     let ctx = EnumCtx {
         vars,
         primed_vars,
@@ -176,16 +201,17 @@ fn next_states_dispatch(
         return walk_next_states(effective, base_env, &ctx, observe);
     }
     let (inferred, seen) = without_effects(|| infer_next_states(effective, base_env, &ctx));
-    if super::ast_utils::needs_effects_in_order(effective, defs, seen)
-        || (observe.is_some() && (seen.register_read || seen.stats_read))
+    if !super::ast_utils::needs_effects_in_order(effective, defs, seen)
+        && !(observe.is_some() && (seen.register_read || seen.stats_read))
+        && let Ok(found) = inferred
     {
-        for primed in primed_vars {
-            base_env.remove(primed);
-        }
-        remember_walked_for_effects(effective);
-        return walk_next_states(effective, base_env, &ctx, observe);
+        return Generated { found, error: None };
     }
-    inferred
+    for primed in primed_vars {
+        base_env.remove(primed);
+    }
+    remember_walked_for_effects(effective);
+    walk_next_states(effective, base_env, &ctx, observe)
 }
 
 fn infer_next_states(
@@ -232,7 +258,7 @@ fn walk_next_states(
     env: &mut Env,
     ctx: &EnumCtx<'_>,
     observe: Option<Observer<'_>>,
-) -> Result<Successors> {
+) -> Generated<Successors> {
     use super::walk::{Phase, SideEffects, WalkCtx, walk_next};
     let wctx = WalkCtx {
         vars: ctx.vars,
@@ -248,12 +274,21 @@ fn walk_next_states(
     };
     let mut results = Vec::new();
     let stop_at = observe.map(Observer::stop_at);
+    let mut error = None;
     for (disjunct, action) in collect_disjuncts_with_labels(effective, ctx.defs) {
-        if walk_next(disjunct.as_ref(), env, &wctx, action, &mut results, stop_at)? {
-            break;
+        match walk_next(disjunct.as_ref(), env, &wctx, action, &mut results, stop_at) {
+            Ok(false) => {}
+            Ok(true) => break,
+            Err(failed) => {
+                error = Some(failed);
+                break;
+            }
         }
     }
-    Ok(Successors::distinct(results))
+    Generated {
+        found: Successors::distinct(results),
+        error,
+    }
 }
 
 fn resolve_next<'a>(expr: &'a Expr, defs: &'a Definitions) -> &'a Expr {

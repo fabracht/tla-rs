@@ -518,16 +518,17 @@ fn assigned_value<T: CandidateTarget>(
     }
 }
 
-/// Whether TLC takes a branch behind `guards`: evaluated in order, each guard
+/// Whether TLC may take a branch behind `guards`: evaluated in order, each guard
 /// gives the truth paired with it. A guard that primes a variable, or whose
-/// evaluation could be observed, is not evaluated and the branch counts as not
-/// taken; the error of a guard evaluated is returned.
+/// evaluation could be observed, is not evaluated and counts as taking the
+/// branch, so that the walker judges the error behind it; the error of a guard
+/// evaluated is returned.
 fn branch_taken(guards: &[(&Expr, bool)], env: &mut Env, defs: &Definitions) -> Result<bool> {
     for &(guard, taken_when) in guards {
         if contains_prime_ref(guard, defs)
             || super::ast_utils::evaluation_is_observable(guard, defs)
         {
-            return Ok(false);
+            continue;
         }
         if super::helpers::eval_bool(guard, env, defs)? != taken_when {
             return Ok(false);
@@ -620,9 +621,9 @@ fn collect_in_call<T: CandidateTarget>(
 /// without end.
 ///
 /// `expr` is *reached* when TLC evaluates it while generating the successors of
-/// the current state: every conjunct before it on its path is unprimed and
-/// holds, every `IF`/`CASE` guard and `=>` antecedent above it is unprimed and
-/// selects it, and every operator parameter it may read is bound. A `LET` whose
+/// the current state: every conjunct before it on its path holds, every `IF`/`CASE`
+/// guard and `=>` antecedent above it selects it (one that is primed is taken to), and
+/// every operator parameter it may read is bound. A `LET` whose
 /// value fails is lazy, as in TLC: a body that does not read the name is
 /// collected, one that does gives no candidate. An evaluation error in the
 /// unprimed value of a reached `x' = value` is the spec's own error and is kept

@@ -448,6 +448,55 @@ fn check_spec_reports_an_evaluation_error_in_the_liveness_phase_as_such() {
 }
 
 #[test]
+fn check_spec_gives_the_violations_counted_before_an_error_of_next() {
+    let dir = std::env::temp_dir().join("tla_mcp_error_after_violation");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec_path = dir.join("Order.tla");
+    std::fs::write(
+        &spec_path,
+        "---- MODULE Order ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\n\
+         Next == x' = 1 \\/ x' = 1 \\div 0\nInvZero == x = 0\n====\n",
+    )
+    .unwrap();
+    let check = |continue_on_violation| {
+        runner::check_spec(&CheckSpecInput {
+            spec_path: spec_path.to_string_lossy().into_owned(),
+            max_states: 100,
+            max_depth: 10,
+            max_seconds: 30,
+            constants: BTreeMap::new(),
+            symmetry: None,
+            allow_deadlock: Some(true),
+            check_liveness: None,
+            symbolic_integers: None,
+            count_satisfying: vec![],
+            continue_on_violation,
+            state_constraint: None,
+            liveness_engine: None,
+            config_path: None,
+        })
+        .outcome
+    };
+    let first = check(false);
+    assert!(
+        matches!(first, CheckOutcome::InvariantViolation { .. }),
+        "{first:?}"
+    );
+    let CheckOutcome::Error {
+        phase,
+        partial_stats,
+        ..
+    } = check(true)
+    else {
+        panic!("the search ends in an error");
+    };
+    assert!(matches!(phase, ErrorPhase::Next), "{phase:?}");
+    let stats = partial_stats.expect("a violation was counted");
+    assert_eq!(stats.violation_count, Some(1));
+    assert_eq!(stats.violations[0].name.as_deref(), Some("InvZero"));
+}
+
+#[test]
 fn check_spec_honors_cfg_check_deadlock_false_when_input_unset() {
     let dir = std::env::temp_dir().join("tla_mcp_cfg_deadlock");
     std::fs::create_dir_all(&dir).unwrap();

@@ -82,11 +82,12 @@ impl CheckResult {
                 EvalError::AssertionFailed { .. },
                 ..,
                 InvariantState::Excluded,
+                _,
             ) => ExitStatus::ViolationAssert,
-            CheckResult::InvariantError(error, .., InvariantState::Explored) => {
+            CheckResult::InvariantError(error, .., InvariantState::Explored, _) => {
                 ExitStatus::of_eval_error(error, ExitStatus::FailureSafetyEval)
             }
-            CheckResult::InitError(error)
+            CheckResult::InitError(error, _)
             | CheckResult::NextError(error, ..)
             | CheckResult::SuccessorError(_, error, ..)
             | CheckResult::InvariantError(error, ..) => {

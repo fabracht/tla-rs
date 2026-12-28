@@ -195,7 +195,7 @@ Infinite stuttering is always considered, as in TLC, so an action that may stall
 
 These flags are for understanding *how* a protocol fails, not just *whether* it fails.
 
-Without `--continue`, the checker stops at the first violation. With it, all violations are collected and counted per-invariant across the full state space:
+Without `--continue`, the checker stops at the first violation. With it, all violations are collected and counted per-invariant across the full state space. When an evaluation error ends the search, the violations found before it are listed, then the error, and the exit status is the error's, as in TLC:
 
 ```bash
 tla spec.tla --allow-deadlock --continue

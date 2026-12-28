@@ -207,7 +207,7 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
             format_eval_error(&error.error)
         )),
         CheckResult::PostconditionFailure(failure, _) => Some(failure.describe()),
-        CheckResult::InitError(error)
+        CheckResult::InitError(error, _)
         | CheckResult::NextError(error, ..)
         | CheckResult::SuccessorError(_, error, ..)
         | CheckResult::InvariantError(error, ..) => {
@@ -220,7 +220,7 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
         | CheckResult::MaxDepthExceeded { .. }
         | CheckResult::MaxTimeExceeded(_) => None,
     };
-    let stats = extract_stats(result);
+    let stats = extract_stats(result).or(result.violations_before_error());
     let counted = stats.into_iter().flat_map(|stats| {
         let invariants = stats.violations_by_invariant.iter().map(|(name, count)| {
             let name = name.as_deref().unwrap_or("(unnamed)");
@@ -1369,10 +1369,10 @@ fn main() -> ExitCode {
             CheckResult::PropertyViolation(violation, _) => {
                 Some((violation.trace.as_slice(), violation.actions.as_slice()))
             }
-            CheckResult::NextError(_, trace, actions, _) => {
+            CheckResult::NextError(_, trace, actions, ..) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
-            CheckResult::SuccessorError(_, _, trace, actions, _) => {
+            CheckResult::SuccessorError(_, _, trace, actions, ..) => {
                 Some((trace.as_slice(), actions.as_slice()))
             }
             CheckResult::InvariantError(_, trace, actions, ..) => {
@@ -1423,6 +1423,11 @@ fn main() -> ExitCode {
         .and_then(|stats| stats.postcondition_failure.as_ref())
         .map(|failure| rendered_postcondition_failure(failure, &source, &colors));
 
+    if let Some(stats) = result.violations_before_error() {
+        print_violations_before_end(stats);
+        print_first_violation_traces(stats, &spec);
+    }
+
     match result {
         CheckResult::PostconditionFailure(failure, stats) => {
             println!(
@@ -1444,38 +1449,7 @@ fn main() -> ExitCode {
                 );
                 println!();
                 print_violation_breakdown(&stats);
-                if let Some(first) = stats.property_violation_traces.first() {
-                    println!(
-                        "  First property violation trace ({}, {} states):",
-                        first.property,
-                        first.trace.len()
-                    );
-                    println!();
-                    print!(
-                        "{}",
-                        format_trace_with_actions(&first.trace, &first.actions, &spec.vars)
-                    );
-                    println!();
-                }
-                if let Some(first) = stats.violation_traces.first() {
-                    let inv_name = spec
-                        .invariant_names
-                        .get(first.violated_invariant)
-                        .and_then(|n| n.as_ref())
-                        .map(|n| n.as_ref())
-                        .unwrap_or("(unnamed)");
-                    println!(
-                        "  First violation trace ({}, {} states):",
-                        inv_name,
-                        first.trace.len()
-                    );
-                    println!();
-                    print!(
-                        "{}",
-                        format_trace_with_actions(&first.trace, &first.actions, &spec.vars)
-                    );
-                    println!();
-                }
+                print_first_violation_traces(&stats, &spec);
             } else {
                 println!("Model checking complete. No errors found.");
             }
@@ -1669,12 +1643,12 @@ fn main() -> ExitCode {
             }
             println!("Use --allow-deadlock to suppress this error.");
         }
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating Init");
             eprintln!("{}", diag.render_colored(&source, &colors));
         }
-        CheckResult::SuccessorError(check, e, trace, actions, _) => {
+        CheckResult::SuccessorError(check, e, trace, actions, ..) => {
             let diag = eval_error_to_diagnostic(&e).with_note(format!(
                 "error occurred while evaluating {} on a successor of Next",
                 check.description()
@@ -1686,7 +1660,7 @@ fn main() -> ExitCode {
                 format_trace_with_actions(&trace, &actions, &spec.vars)
             );
         }
-        CheckResult::NextError(e, trace, actions, _) => {
+        CheckResult::NextError(e, trace, actions, ..) => {
             let diag =
                 eval_error_to_diagnostic(&e).with_note("error occurred while evaluating Next");
             eprintln!("{}", diag.render_colored(&source, &colors));
@@ -1855,6 +1829,41 @@ fn print_violation_breakdown(stats: &CheckStats) {
         for (name, count) in &stats.violations_by_property {
             println!("    {}: {} violation(s)", name, count);
         }
+        println!();
+    }
+}
+
+fn print_first_violation_traces(stats: &CheckStats, spec: &Spec) {
+    if let Some(first) = stats.property_violation_traces.first() {
+        println!(
+            "  First property violation trace ({}, {} states):",
+            first.property,
+            first.trace.len()
+        );
+        println!();
+        print!(
+            "{}",
+            format_trace_with_actions(&first.trace, &first.actions, &spec.vars)
+        );
+        println!();
+    }
+    if let Some(first) = stats.violation_traces.first() {
+        let inv_name = spec
+            .invariant_names
+            .get(first.violated_invariant)
+            .and_then(|n| n.as_ref())
+            .map(|n| n.as_ref())
+            .unwrap_or("(unnamed)");
+        println!(
+            "  First violation trace ({}, {} states):",
+            inv_name,
+            first.trace.len()
+        );
+        println!();
+        print!(
+            "{}",
+            format_trace_with_actions(&first.trace, &first.actions, &spec.vars)
+        );
         println!();
     }
 }
