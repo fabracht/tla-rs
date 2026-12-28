@@ -17,6 +17,7 @@ mod helpers;
 mod infinite_sets;
 mod init;
 mod operator_calls;
+mod random_constants;
 mod recursive;
 mod search_reads;
 mod set_facts;
@@ -63,11 +64,11 @@ pub(crate) use self::enumerate::Generated;
 pub use self::enumerate::Successors;
 pub use self::error::EvalError;
 pub use self::global_state::{
-    CheckerStats, EnumCaps, EvalContext, clear_resolved_instances, enum_caps, reset_tlc_state,
-    resolved_instance_def_names, resolved_instance_definitions, resolved_instance_vars,
-    set_checker_level, set_enum_caps, set_initial_states, set_parameterized_instances,
-    set_random_seed, set_resolved_instance_vars, set_resolved_instances, set_varying_instances,
-    update_checker_stats,
+    CheckerStats, EnumCaps, EvalContext, RunTime, clear_resolved_instances, enum_caps,
+    reset_tlc_state, resolved_instance_def_names, resolved_instance_definitions,
+    resolved_instance_vars, set_checker_level, set_enum_caps, set_initial_states,
+    set_parameterized_instances, set_random_seed, set_resolved_instance_vars,
+    set_resolved_instances, set_varying_instances, update_checker_stats,
 };
 #[cfg(feature = "profiling")]
 pub use self::global_state::{
@@ -89,15 +90,19 @@ pub(crate) use self::ast_utils::rejected_argument_of_run;
 pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
-    contains_prime_ref, defines_temporal, evaluation_is_observable, expr_contains, expr_references,
-    for_each_part, format_expr_brief, hides_temporal_operator, highest_level_inside,
-    instance_reads, is_above_constant_level, is_seen_to_read_variables, let_definition,
-    let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance, names_of,
-    parameterized_let_op, primes_parameter, reaches_temporal, reads_variables, references_state,
-    references_state_through, refers_through_definitions, visit_names, visit_subexpressions,
+    contains_prime_ref, defines_temporal, depends_on_path, evaluation_is_observable, expr_contains,
+    expr_references, for_each_part, format_expr_brief, hides_temporal_operator,
+    highest_level_inside, instance_reads, is_above_constant_level, is_seen_to_read_variables,
+    let_definition, let_instance_reads, mentions, mentions_enabled, names_in, names_let_instance,
+    names_of, parameterized_let_op, primes_parameter, reaches_temporal, reads_variables,
+    references_state, references_state_through, refers_through_definitions, visit_names,
+    visit_subexpressions,
 };
-pub(crate) use self::constant_expressions::keep_constant_expressions;
-pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, operator_call};
+pub(crate) use self::constant_expressions::{
+    collection_address, is_known_same, keep_constant_expressions, know_expressions, members_with,
+    weak_collection,
+};
+pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, held_value, operator_call};
 pub(crate) use self::global_state::copy_let_instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::global_state::definitions_of_instances;
@@ -113,8 +118,8 @@ pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
-    calls_instance, reads_search_data, uses_run_dependent_builtin, uses_search_data,
-    varies_in_search, varies_within_step,
+    calls_instance, is_changing, is_random_constant, reads_search_data, uses_run_dependent_builtin,
+    uses_search_data, varies_in_search, varies_within_step,
 };
 pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};

@@ -100,16 +100,26 @@ impl PartialOrd for Value {
     }
 }
 
+/// The order of two shared values: one is equal to itself without comparing its parts.
+fn order_shared<T: Ord + ?Sized>(left: &Arc<T>, right: &Arc<T>) -> std::cmp::Ordering {
+    match Arc::ptr_eq(left, right) {
+        true => std::cmp::Ordering::Equal,
+        false => left.cmp(right),
+    }
+}
+
 impl Ord for Value {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
             (Value::Bool(l), Value::Bool(r)) => l.cmp(r),
             (Value::Int(l), Value::Int(r)) => l.cmp(r),
-            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l.cmp(r),
-            (Value::Set(l), Value::Set(r)) => l.cmp(r),
-            (Value::Fn(l), Value::Fn(r)) => l.cmp(r),
-            (Value::Record(l), Value::Record(r)) => l.cmp(r),
-            (Value::Tuple(l), Value::Tuple(r)) => l.cmp(r),
+            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => {
+                order_shared(l, r)
+            }
+            (Value::Set(l), Value::Set(r)) => order_shared(l, r),
+            (Value::Fn(l), Value::Fn(r)) => order_shared(l, r),
+            (Value::Record(l), Value::Record(r)) => order_shared(l, r),
+            (Value::Tuple(l), Value::Tuple(r)) => order_shared(l, r),
             (Value::IntSet(l), Value::IntSet(r)) => l.cmp(r),
             (Value::InfiniteSet(l), Value::InfiniteSet(r)) => l.cmp(r),
             (Value::LazySet(_) | Value::LazyFn(_), _)
@@ -199,18 +209,18 @@ impl Value {
 
     pub fn as_function(&self) -> AsFunction<'_> {
         match self {
-            Value::Fn(f) => AsFunction::Listed((**f).clone()),
-            Value::Record(r) => AsFunction::Listed(
+            Value::Fn(f) => AsFunction::Listed(Cow::Borrowed(f)),
+            Value::Record(r) => AsFunction::Listed(Cow::Owned(
                 r.iter()
                     .map(|(k, v)| (Value::Str(k.clone()), v.clone()))
                     .collect(),
-            ),
-            Value::Tuple(t) => AsFunction::Listed(
+            )),
+            Value::Tuple(t) => AsFunction::Listed(Cow::Owned(
                 t.iter()
                     .enumerate()
                     .map(|(i, v)| (Value::Int(i as i64 + 1), v.clone()))
                     .collect(),
-            ),
+            )),
             Value::LazyFn(function) => AsFunction::Unlisted(function),
             Value::Bool(_)
             | Value::Int(_)
@@ -226,7 +236,7 @@ impl Value {
     /// The set that is the domain of a function, tuple or record.
     pub fn function_domain(&self) -> Option<Value> {
         match self.as_function() {
-            AsFunction::Listed(map) => Some(Value::set(map.into_keys().collect())),
+            AsFunction::Listed(map) => Some(Value::set(map.keys().cloned().collect())),
             AsFunction::Unlisted(function) => Some(function.domain.clone()),
             AsFunction::NotAFunction => None,
         }
@@ -237,7 +247,7 @@ impl Value {
 #[derive(Debug)]
 pub enum AsFunction<'a> {
     /// A function, tuple or record, as its value at each element of its domain.
-    Listed(BTreeMap<Value, Value>),
+    Listed(Cow<'a, BTreeMap<Value, Value>>),
     /// A function whose domain is not a list of elements.
     Unlisted(&'a crate::lazy_value::LazyFunction),
     NotAFunction,
@@ -374,6 +384,20 @@ pub enum CommunityOperator {
     /// computes a value its TLA+ definition does not (`TRUE`, an unbounded
     /// `CHOOSE`, a placeholder record): evaluating it is an error naming it.
     Unsupported(UnsupportedCommunityOperator),
+}
+
+impl CommunityOperator {
+    /// Whether its first argument is an operator, which it applies.
+    pub(crate) fn applies_first_argument(self) -> bool {
+        matches!(
+            self,
+            Self::FoldSet
+                | Self::FoldFunction
+                | Self::FoldFunctionOnSet
+                | Self::FoldSeq
+                | Self::FoldBag
+        )
+    }
 }
 
 /// A CommunityModules operator tla-rs does not evaluate: its module and name.
@@ -637,6 +661,12 @@ pub enum Expr {
     /// What a constant stands for that the cfg replaces by a definition whose value changes
     /// during the search: its name, and the definition, evaluated at each use.
     ReplacedConstant(Arc<str>, Box<Expr>),
+
+    /// The body of a definition without parameters that is a constant and makes a random
+    /// choice: it has one value for the whole run. The first part tells the definition from
+    /// others. The second, [`INSTANCE_NAME`] or what stands for it, tells the copies of the
+    /// definition in the instances of the module from one another.
+    RandomConstant(Arc<str>, Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -664,20 +694,9 @@ impl Env {
     }
 
     /// Where `key` is bound. The keys are distinct, so the search runs from the
-    /// latest binding, which a bound variable or parameter usually is, and
-    /// compares a name's text only when the pointer differs and the length is
-    /// the same.
+    /// latest binding, which a bound variable or parameter usually is.
     fn position(&self, key: &Arc<str>) -> Option<usize> {
-        let text: &str = key;
-        let mut index = self.entries.len();
-        while index > 0 {
-            index -= 1;
-            let name: &str = &self.entries[index].0;
-            if std::ptr::eq(name, text) || (name.len() == text.len() && name == text) {
-                return Some(index);
-            }
-        }
-        None
+        crate::intern::last_position(&self.entries, |(name, _)| name, key)
     }
 
     pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
@@ -755,9 +774,17 @@ impl FromIterator<(Arc<str>, Value)> for Env {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub values: Vec<Value>,
+}
+
+impl std::hash::Hash for State {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for value in &self.values {
+            state.write_u64(crate::shared_values::hash_of(value));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -925,6 +952,33 @@ pub(crate) fn imported_candidate_key(name: &str) -> Arc<str> {
     format!("{name}(?)").into()
 }
 
+/// The key in [`Spec::infix_symbols`] that tells that a module makes a random choice.
+pub(crate) const RANDOM_KEY: &str = "(random)";
+
+/// The key in [`Spec::infix_symbols`] of the definition `name`, which makes a random choice
+/// through what other definitions choose and is a constant.
+pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
+    format!("{name}{RANDOM_KEY}").into()
+}
+
+/// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
+/// two named instances of a module choose apart from one another, as in TLC.
+pub(crate) const INSTANCE_NAME: &str = "$instance";
+
+/// What [`INSTANCE_NAME`] stands for in an instance whose constants can differ from one use of
+/// it to the next, one with arguments or in a `LET`. A definition has no single value there,
+/// and the choice is made at each use.
+pub(crate) const EACH_USE: Expr = Expr::Lit(Value::Bool(false));
+
+/// Whether `instance`, what stands for [`INSTANCE_NAME`], is or is inside an instance of
+/// [`EACH_USE`].
+pub(crate) fn chooses_at_each_use(instance: &Expr) -> bool {
+    match instance {
+        Expr::TupleLit(places) => places.iter().any(chooses_at_each_use),
+        instance => *instance == EACH_USE,
+    }
+}
+
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
 /// can write it: a string has no escape for its first character.
 const ITEM_CHECK: &str = "\0item";
@@ -1076,8 +1130,9 @@ pub struct Spec {
     /// defining, declaring or importing, so that a use of a built-in symbol among them
     /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
     /// modules around it import too. The constants of other modules that it was parsed as using
-    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`], and
-    /// [`SIDE_EFFECT_KEY`].
+    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
+    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`] and the definitions of the module named by a
+    /// [`random_constant_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1234,6 +1289,11 @@ impl Spec {
     /// Whether a module of the specification is known to have a side effect.
     pub(crate) fn has_side_effect(&self) -> bool {
         self.infix_symbols.contains(SIDE_EFFECT_KEY)
+    }
+
+    /// Whether the module is known to make a random choice.
+    pub(crate) fn chooses_at_random(&self) -> bool {
+        self.infix_symbols.contains(RANDOM_KEY)
     }
 
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name

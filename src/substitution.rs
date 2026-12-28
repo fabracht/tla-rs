@@ -2032,6 +2032,9 @@ impl PrimeDistribution<'_> {
             ),
             LabeledAction(n, a) => LabeledAction(n.clone(), un(a, bound)),
             ReplacedConstant(n, e) => ReplacedConstant(n.clone(), un(e, bound)),
+            RandomConstant(n, instance, e) => {
+                RandomConstant(n.clone(), instance.clone(), un(e, bound))
+            }
             WeakFairness(v, e) => WeakFairness(un(v, bound), un(e, bound)),
             StrongFairness(v, e) => StrongFairness(un(v, bound), un(e, bound)),
             BoxAction(e, v) => BoxAction(un(e, bound), un(v, bound)),
@@ -2661,6 +2664,14 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         }
         Expr::ReplacedConstant(name, definition) => {
             Expr::ReplacedConstant(name.clone(), Box::new(substitute_expr(definition, subs)))
+        }
+        Expr::RandomConstant(name, instance, body) => {
+            let instance = substitute_expr(instance, subs);
+            let body = substitute_expr(body, subs);
+            match crate::ast::chooses_at_each_use(&instance) {
+                true => body,
+                false => Expr::RandomConstant(name.clone(), Box::new(instance), Box::new(body)),
+            }
         }
 
         Expr::Print(a, b) => Expr::Print(

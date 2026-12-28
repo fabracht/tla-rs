@@ -202,7 +202,11 @@ mod tests {
     }
 
     fn held(values: impl Fn(i64) -> Vec<Value>) -> HeldStates {
-        let states = FoundStates::Distinct((0..10).map(|n| State { values: values(n) }).collect());
+        let mut stored = crate::shared_values::StoredStates::default();
+        for n in 0..10 {
+            stored.insert(State { values: values(n) });
+        }
+        let states = FoundStates::Distinct(stored);
         let mut held = HeldStates::default();
         held.measure(&states);
         held.measure(&states);
@@ -210,10 +214,9 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_value_is_counted_once() {
-        let shared = Value::tuple(vec![Value::Bool(true); 1000]);
-        let one = held(|n| vec![Value::Int(n), shared.clone()]);
-        let ten = held(|n| vec![Value::Int(n), Value::tuple(vec![Value::Bool(true); 1000])]);
+    fn an_equal_value_is_counted_once() {
+        let one = held(|n| vec![Value::Int(n), Value::tuple(vec![Value::Bool(true); 1000])]);
+        let ten = held(|n| vec![Value::Int(n), Value::tuple(vec![Value::Int(n); 1000])]);
         let sequence = 1000 * size_of::<Value>();
         assert!(
             (sequence..2 * sequence).contains(&one.bytes),
