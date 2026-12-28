@@ -941,13 +941,22 @@ pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
 }
 
 /// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
-/// two instances of a module with constants choose apart from one another.
+/// two named instances of a module choose apart from one another, as in TLC.
 pub(crate) const INSTANCE_NAME: &str = "$instance";
 
 /// What [`INSTANCE_NAME`] stands for in an instance whose constants can differ from one use of
 /// it to the next, one with arguments or in a `LET`. A definition has no single value there,
 /// and the choice is made at each use.
 pub(crate) const EACH_USE: Expr = Expr::Lit(Value::Bool(false));
+
+/// Whether `instance`, what stands for [`INSTANCE_NAME`], is or is inside an instance of
+/// [`EACH_USE`].
+pub(crate) fn chooses_at_each_use(instance: &Expr) -> bool {
+    match instance {
+        Expr::TupleLit(places) => places.iter().any(chooses_at_each_use),
+        instance => *instance == EACH_USE,
+    }
+}
 
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
 /// can write it: a string has no escape for its first character.

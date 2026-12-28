@@ -532,6 +532,14 @@ impl Visits {
         self.path.insert(name)
     }
 
+    /// The visits of a walk that starts here and matches less.
+    fn with_other_leaf(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            explored: std::collections::BTreeMap::new(),
+        }
+    }
+
     fn remove(&mut self, name: &Arc<str>) -> bool {
         self.path.remove(name)
     }
@@ -3086,7 +3094,7 @@ fn refers_through_defs(
         }
         Expr::RandomConstant(_, _, body) => {
             let leaf = |part: &Expr| !matches!(part, Expr::RandomElement(_)) && leaf(part);
-            refers_through_defs(body, defs, &mut Visits::default(), &leaf, scope)
+            refers_through_defs(body, defs, &mut visited.with_other_leaf(), &leaf, scope)
         }
         Expr::WeakFairness(a, b)
         | Expr::StrongFairness(a, b)

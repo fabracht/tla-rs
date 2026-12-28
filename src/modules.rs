@@ -5039,7 +5039,7 @@ pub fn resolve_instance_list(
                 );
                 let own_choices = match () {
                     () if crate::ast::is_let_instance_alias(&alias) => Some(crate::ast::EACH_USE),
-                    () if substitutions.is_empty() => None,
+                    () if !registry.has_random_choice() => None,
                     () => Some(Expr::Lit(crate::ast::Value::Str(alias.clone()))),
                 };
                 substitutions

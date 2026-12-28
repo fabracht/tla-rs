@@ -36,6 +36,16 @@ Take(k) == RandomElement({n + k})
 ====
 ";
 
+/// Its unnamed instance has the constant of the instance that it is in.
+const AROUND: &str = "---- MODULE Around ----
+EXTENDS Integers
+CONSTANT m
+INSTANCE Picks WITH n <- 100000 + m
+INSTANCE Base WITH n <- m, S <- {}
+Own == Take(0)
+====
+";
+
 const USERS: &str = "---- MODULE Users ----
 EXTENDS Shared
 Again == Far
@@ -69,6 +79,7 @@ fn outputs(name: &str, definitions: &str, constants: &str) -> [String; 2] {
             ("Shared.tla", SHARED),
             ("Users.tla", USERS),
             ("Base.tla", BASE),
+            ("Around.tla", AROUND),
             ("Through.tla", THROUGH),
         ] {
             std::fs::write(dir.join(file), text).unwrap();
@@ -149,8 +160,16 @@ fn a_random_constant_of_an_instance_has_one_value() {
              D == I!Pick\nAlso == D # J!Pick",
         ),
         (
+            "of_each_instance_with_a_constant_of_the_root",
+            "n == 100000\nI == INSTANCE Picks\nJ == INSTANCE Picks\nD == I!Pick\nAlso == D # J!Pick",
+        ),
+        (
+            "of_each_instance_without_a_constant",
+            "I == INSTANCE Shared\nJ == INSTANCE Shared\nD == I!Far\nAlso == D # J!Far /\\ D # Far",
+        ),
+        (
             "of_a_module_extended_twice",
-            "I == INSTANCE Users\nD == Far\nAlso == D = I!Again",
+            "I == INSTANCE Users\nD == I!Again\nAlso == D = I!Far",
         ),
         (
             "of_the_state",
@@ -193,6 +212,14 @@ fn a_random_choice_follows_the_arguments_of_the_instance() {
              Also == I(100000)!Pick # J(100000)!Pick",
         ),
         (
+            "in_a_let_through_an_unnamed_instance",
+            "D == 1\nAlso == \\A k \\in 1..3 : LET I == INSTANCE Around WITH m <- k IN I!Own = k",
+        ),
+        (
+            "apart_through_an_unnamed_instance",
+            "I(m) == INSTANCE Around\nJ(m) == INSTANCE Around\nD == 1\nAlso == I(1)!Pick # J(1)!Pick",
+        ),
+        (
             "of_a_large_set",
             "I == INSTANCE Through WITH n <- 1, S <- [1..14 -> 1..3]\nD == 1\nAlso == I!In",
         ),
@@ -214,6 +241,29 @@ fn a_replaced_constant_has_the_value_of_the_definition() {
         "CONSTANT c\nF == RandomElement(1..100000)\nD == c\nAlso == c = F",
         "CONSTANT c <- F",
     );
+}
+
+/// A constant that the cfg replaces by the level is none, nor is what is chosen with it.
+#[test]
+fn a_choice_follows_a_replaced_constant_that_changes() {
+    for (name, declaration, chosen, replacement) in [
+        ("level", "CONSTANT c", "c", "c <- Level"),
+        ("operator", "CONSTANT Op(_)", "Op(0)", "Op <- LevelAnd"),
+    ] {
+        let definitions = format!(
+            "{declaration}\nLevel == TLCGet(\"level\")\nLevelAnd(k) == Level + k\n\
+             Pick == RandomElement({{{chosen}}})\nD == 1\nAlso == Pick = x + 1"
+        );
+        outputs(name, &definitions, &format!("CONSTANT {replacement}"));
+    }
+}
+
+/// A `RECURSIVE` operator without parameters chooses again when it uses itself.
+#[test]
+fn a_recursive_operator_chooses_until_it_ends() {
+    let definitions = "RECURSIVE Until\nUntil == IF RandomElement(1..3) = 1 THEN 1 ELSE Until\n\
+                       D == Until\nAlso == TRUE";
+    outputs("recursive", definitions, "");
 }
 
 /// What a random constant prints is printed once.

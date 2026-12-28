@@ -55,14 +55,16 @@ impl Parser {
     /// `body`, that of the definition `name` without parameters, as an [`Expr::RandomConstant`]
     /// when it is a constant that makes a random choice. The parser tells one that uses nothing
     /// but built-in operators and the constants of its module. The modules together tell the
-    /// others, which are among the `random_constants` when the module is parsed again.
+    /// others, which are among the `random_constants` when the module is parsed again. A
+    /// `RECURSIVE` operator chooses again when it uses itself, or it would never end.
     pub(super) fn with_one_choice(&self, name: &Arc<str>, body: Expr) -> Expr {
-        if !self.chooses_at_random {
+        let is_function = matches!(body, Expr::FnDef(..));
+        if !self.chooses_at_random || (self.recursive_names.contains(name) && !is_function) {
             return body;
         }
         let used = names_in(&body);
         let bound = binder_names(&body);
-        let applies_itself = matches!(body, Expr::FnDef(..)) && used.contains(name);
+        let applies_itself = is_function && used.contains(name);
         let is_bound = |used: &Arc<str>| {
             used.starts_with('$') || bound.contains(used) || (applies_itself && used == name)
         };

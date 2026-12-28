@@ -2668,7 +2668,7 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         Expr::RandomConstant(name, instance, body) => {
             let instance = substitute_expr(instance, subs);
             let body = substitute_expr(body, subs);
-            match instance == crate::ast::EACH_USE {
+            match crate::ast::chooses_at_each_use(&instance) {
                 true => body,
                 false => Expr::RandomConstant(name.clone(), Box::new(instance), Box::new(body)),
             }

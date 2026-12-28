@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::error::Result;
 use super::global_state::{effects_silenced, with_state_vars_in_scope};
-use super::{Definitions, Env, eval, reads_variables};
+use super::{Definitions, Env, eval, reads_variables, uses_search_data};
 use crate::ast::{Expr, Value};
 
 /// A definition, by its name and the instance it is in, and its body there.
@@ -49,7 +49,8 @@ impl Drop for RestoreChoices {
 
 /// The value of the definition `name` in `instance`, whose body is `body`. In an instance that
 /// puts an expression of the state for a constant, the value belongs to the state, and is not
-/// kept.
+/// kept. Where the cfg replaces a constant that it reads by a definition that changes in the
+/// search, it is no constant, and the choice is made at each use.
 #[inline(never)]
 pub(super) fn value(
     (name, instance): (&Arc<str>, &Expr),
@@ -57,20 +58,19 @@ pub(super) fn value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
+    let evaluated = ((name.clone(), instance.clone()), body.clone());
+    if let Some(value) = VALUES.with_borrow(|values| values.get(&evaluated).cloned()) {
+        return Ok(value);
+    }
+    if uses_search_data(body, defs) {
+        return eval(body, env, defs);
+    }
     let state: Option<Vec<Option<Value>>> = with_state_vars_in_scope(|vars| {
         vars.filter(|vars| reads_variables(body, vars, defs))
             .map(|vars| vars.iter().map(|var| env.get(var).cloned()).collect())
     });
     let mut hasher = DefaultHasher::new();
     (SEED.with(Cell::get), name, instance, &state).hash(&mut hasher);
-    let evaluated = ((name.clone(), instance.clone()), body.clone());
-    let kept = match state {
-        Some(_) => None,
-        None => VALUES.with_borrow(|values| values.get(&evaluated).cloned()),
-    };
-    if let Some(value) = kept {
-        return Ok(value);
-    }
     let numbers = fastrand::Rng::with_seed(hasher.finish());
     let outside = RestoreChoices(CHOICES.replace(Some(numbers)));
     let value = eval(body, env, defs);
