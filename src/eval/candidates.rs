@@ -25,6 +25,49 @@ trait CandidateTarget {
     /// The first error raised where TLC may reach it, kept until the guards
     /// above it decide whether TLC does (see [`collect_behind_guards`]).
     fn pending_error(&mut self) -> &mut Option<EvalError>;
+    fn given(&mut self) -> &mut Given;
+}
+
+/// What the conjunctions around an expression give a value, `x' = e` or `x' \in S`: a subset
+/// relation of such a variable is only a condition, and its subsets are not listed.
+#[derive(Default)]
+struct Given {
+    variables: Vec<usize>,
+    /// The address of the side of a conjunction entered last. What its conjuncts give is
+    /// among the `variables` when it is a conjunction in turn.
+    side: Option<usize>,
+}
+
+impl Given {
+    fn enter_side(&mut self, side: &Expr) {
+        self.side = Some(std::ptr::from_ref(side).addr());
+    }
+
+    fn is_side(&self, expr: &Expr) -> bool {
+        self.side == Some(std::ptr::from_ref(expr).addr())
+    }
+}
+
+/// Adds the variables that a conjunct of `expr` gives a value.
+fn add_given<T: CandidateTarget>(
+    expr: &Expr,
+    defs: &Definitions,
+    target: &T,
+    given: &mut Vec<usize>,
+) {
+    match expr {
+        Expr::And(l, r) => {
+            add_given(l, defs, target, given);
+            add_given(r, defs, target, given);
+        }
+        Expr::LabeledAction(_, labeled) => add_given(labeled, defs, target, given),
+        Expr::Eq(l, r) => {
+            given.extend(target.primed_var(l, defs));
+            given.extend(target.primed_var(r, defs));
+        }
+        Expr::In(elem, _) => given.extend(target.primed_var(elem, defs)),
+        _ => {}
+    }
 }
 
 struct AllVarsTarget<'a> {
@@ -32,6 +75,7 @@ struct AllVarsTarget<'a> {
     all_candidates: &'a mut [BTreeSet<Value>],
     not_enumerable: &'a mut [Option<String>],
     pending_error: Option<EvalError>,
+    given: Given,
 }
 
 impl CandidateTarget for AllVarsTarget<'_> {
@@ -57,6 +101,10 @@ impl CandidateTarget for AllVarsTarget<'_> {
 
     fn pending_error(&mut self) -> &mut Option<EvalError> {
         &mut self.pending_error
+    }
+
+    fn given(&mut self) -> &mut Given {
+        &mut self.given
     }
 }
 
@@ -117,6 +165,7 @@ pub(crate) fn infer_all_candidates(
         all_candidates: &mut all_candidates,
         not_enumerable: &mut not_enumerable,
         pending_error: None,
+        given: Given::default(),
     };
     collect_candidates_impl(next, env, defs, &mut target, &mut Vec::new(), strict)?;
     if let Some(error) = target.pending_error.take() {
@@ -604,17 +653,38 @@ fn collect_candidates_impl<T: CandidateTarget>(
             }
         }
 
-        Expr::Subset(part, whole) if target.primed_var(part, defs).is_some() => {
+        Expr::Subset(part, whole)
+            if let Some(idx) = target.primed_var(part, defs)
+                && !target.given().variables.contains(&idx) =>
+        {
             let member = Expr::In(part.clone(), Box::new(Expr::Powerset(whole.clone())));
             collect_candidates_impl(&member, env, defs, target, expanding, reached)?;
         }
 
+        Expr::And(..) if !target.given().is_side(expr) => {
+            let count = target.given().variables.len();
+            let mut variables = Vec::new();
+            add_given(expr, defs, target, &mut variables);
+            target.given().variables.extend(variables);
+            target.given().enter_side(expr);
+            let collected = collect_candidates_impl(expr, env, defs, target, expanding, reached);
+            target.given().variables.truncate(count);
+            collected?;
+        }
+
         Expr::And(l, r) | Expr::Or(l, r) | Expr::Implies(l, r) | Expr::Equiv(l, r) => {
             let sides_reached = reached && !matches!(expr, Expr::Equiv(..));
+            let is_conjunction = matches!(expr, Expr::And(..));
             if contains_prime_ref(l, defs) {
+                if is_conjunction {
+                    target.given().enter_side(l);
+                }
                 collect_candidates_impl(l, env, defs, target, expanding, sides_reached)?;
             }
             if contains_prime_ref(r, defs) {
+                if is_conjunction {
+                    target.given().enter_side(r);
+                }
                 let guards: &[(&Expr, bool)] = match expr {
                     Expr::Or(..) => &[],
                     _ => &[(l, true)],

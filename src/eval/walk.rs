@@ -822,13 +822,18 @@ fn walk_inner(
 
         Expr::In(elem, set) => walk_in(node, elem, set, cont, env, ctx, run),
 
-        Expr::Subset(part, whole)
-            if let Some((name, keys)) = ctx.assign_target(part, &run.journal)
+        Expr::Subset(subset, whole)
+            if let Some((name, keys)) = ctx.assign_target(subset, &run.journal)
                 && keys.is_empty()
                 && env.get(&ctx.key_for(&name)).is_none() =>
         {
-            let subsets = Expr::Powerset(whole.clone());
-            walk_in(node, part, &subsets, cont, env, ctx, run)
+            let is_member = || Expr::In(subset.clone(), Box::new(Expr::Powerset(whole.clone())));
+            let expand = || Some(Expansion::Body(Rc::new(is_member())));
+            let member = match part.and_then(|part| part.expansion(expand)) {
+                Some(Expansion::Body(member)) => member,
+                _ => Rc::new(is_member()),
+            };
+            walk(&member, cont, env, ctx, run)
         }
 
         _ => walk_bool(node, cont, env, ctx, run),
@@ -1234,7 +1239,7 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
 /// `UNCHANGED` — only possible in `Next`, where the current value exists.
 fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
     if let Some(part) = (run.required_parts.iter()).find(|part| env.get(&part.key).is_none()) {
-        return Err(only_part_assigned(part, run));
+        return Err(only_part_assigned(part, env, ctx, run));
     }
     if !ctx.require_total {
         run.results.push(Transition {
@@ -1281,33 +1286,42 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let names = missing
-        .iter()
-        .map(|&i| ctx.vars[i].to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let action = run
-        .action
-        .as_ref()
-        .map(|a| format!(" in action {a}"))
-        .unwrap_or_default();
     Err(EvalError::domain_error(format!(
-        "variable(s) not assigned{action}: {names} \
-         (pass --allow-unassigned-stutter to treat as UNCHANGED)"
+        "{} (pass --allow-unassigned-stutter to treat as UNCHANGED)",
+        not_assigned(&missing, ctx, run)
     )))
 }
 
-/// Why a step whose next value of a variable is only known in `part` is no step.
-fn only_part_assigned(part: &RequiredPart, run: &Run<'_>) -> EvalError {
-    let name = part.key.trim_end_matches('\'');
+/// Which variables, by their positions `missing`, the action in progress leaves unassigned.
+fn not_assigned(missing: &[usize], ctx: &WalkCtx<'_>, run: &Run<'_>) -> String {
+    let names: Vec<&str> = missing.iter().map(|&i| ctx.vars[i].as_ref()).collect();
+    let names = names.join(", ");
     let action = (run.action.as_ref())
         .map(|action| format!(" in action {action}"))
         .unwrap_or_default();
+    format!("variable(s) not assigned{action}: {names}")
+}
+
+/// Why a step whose next value of a variable is only known in `part` is no step.
+fn only_part_assigned(
+    part: &RequiredPart,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> EvalError {
+    let missing: Vec<usize> = (0..ctx.state_keys.len())
+        .filter(|&i| match ctx.require_total && !ctx.partial_successors {
+            true => env.get(&ctx.state_keys[i]).is_none(),
+            false => ctx.state_keys[i] == part.key,
+        })
+        .collect();
+    let unassigned = not_assigned(&missing, ctx, run);
+    let name = part.key.trim_end_matches('\'');
     let path: String = (part.path.iter())
         .map(|key| format!("[{}]", crate::checker::format_value_capped(key)))
         .collect();
     EvalError::domain_error(format!(
-        "variable(s) not assigned{action}: {name} \
+        "{unassigned} \
          ({name}'{path} = ... gives only a part of {name}' its value; \
          write {name}' = [{name} EXCEPT !{path} = ...] to keep the others)"
     ))

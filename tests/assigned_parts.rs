@@ -84,6 +84,8 @@ fn a_part_does_not_give_the_variable_a_value() {
     ] {
         assert_run(name, init, &format!("b' = b /\\ {parts}"), Error(message));
     }
+    let neither = Error("not assigned in action Next: b, f (f'[1] = ...");
+    assert_run("neither", PAIR, "f'[1] = 1", neither);
 }
 
 /// With a value for the whole variable in another conjunct, a part is a condition on it,
@@ -138,6 +140,16 @@ fn a_subset_relation_gives_each_subset() {
         ),
         ("condition", "f' = {3} /\\ f' \\subseteq {1, 2}", States(1)),
         (
+            "large_condition",
+            "f' = {1} /\\ f' \\subseteq 1..20",
+            States(2),
+        ),
+        (
+            "large_condition_first",
+            "\\E e \\in {{1}} : f' \\in {e} /\\ (b = 0 /\\ f' \\subseteq 1..20)",
+            States(2),
+        ),
+        (
             "enabled_subset",
             "f' = f /\\ ENABLED (b' = b /\\ f' \\subseteq {1})",
             States(1),
@@ -153,4 +165,10 @@ fn a_subset_relation_gives_each_subset() {
     }
     let stays = "UNCHANGED <<b, f>>";
     assert_run("initial", "f \\subseteq {1, 2}", stays, States(4));
+    assert_run(
+        "initial_condition",
+        "f = {} /\\ f \\subseteq 1..20",
+        stays,
+        States(1),
+    );
 }
