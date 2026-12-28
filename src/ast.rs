@@ -914,6 +914,24 @@ pub(crate) fn infix_symbol(name: &str) -> Option<&str> {
     name.strip_prefix('\\')
 }
 
+/// The key in [`Spec::infix_symbols`] that tells that a module of the specification has a side
+/// effect (`TLCSet`, `Print`, `PrintT` or `Assert`). Only then does it matter whether an action
+/// uses a definition that is a constant or the formula it is defined as, and the parser leaves
+/// such a use as a name.
+pub(crate) const SIDE_EFFECT_KEY: &str = "()";
+
+/// The key in [`Spec::infix_symbols`] of `name`, which another module defines or declares and
+/// which is a constant.
+pub(crate) fn imported_constant_key(name: &str) -> Arc<str> {
+    format!("{name}()").into()
+}
+
+/// [`imported_constant_key`] of a name that can be a constant, as the definition of an operator
+/// that calls one of an instance.
+pub(crate) fn imported_candidate_key(name: &str) -> Arc<str> {
+    format!("{name}(?)").into()
+}
+
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
 /// can write it: a string has no escape for its first character.
 const ITEM_CHECK: &str = "\0item";
@@ -1064,7 +1082,9 @@ pub struct Spec {
     /// The infix operators, by their [`infix_key`], that the module was parsed as
     /// defining, declaring or importing, so that a use of a built-in symbol among them
     /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
-    /// modules around it import too.
+    /// modules around it import too. The constants of other modules that it was parsed as using
+    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`], and
+    /// [`SIDE_EFFECT_KEY`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1218,6 +1238,11 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// Whether a module of the specification is known to have a side effect.
+    pub(crate) fn has_side_effect(&self) -> bool {
+        self.infix_symbols.contains(SIDE_EFFECT_KEY)
+    }
+
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
     /// (`Op!1`) of such a definition: the modules importing it do not see it.
     pub(crate) fn defines_local(&self, name: &str) -> bool {

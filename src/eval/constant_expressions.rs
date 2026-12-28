@@ -33,12 +33,13 @@
 //! names it was found for change, so an expression evaluated for ever new values holds none. A
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::Definitions;
 use super::ast_utils::{definition, expr_references, visit_subexpressions};
@@ -194,8 +195,9 @@ struct Run {
     held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
     made_members: usize,
     /// The last collections there was no room for, each with the room there was, so that the
-    /// expressions that read one do not count its members again.
-    refused: VecDeque<(Value, usize)>,
+    /// expressions that read one do not count its members again. They are not kept alive, only
+    /// their addresses, which no other collection can have meanwhile.
+    refused: VecDeque<(Weak<dyn Any>, usize)>,
 }
 
 thread_local! {
@@ -564,7 +566,7 @@ impl Run {
     }
 
     fn hold(&mut self, value: &Value) {
-        let Some(address) = collection_address(value) else {
+        let Some(address) = held_address(value) else {
             return;
         };
         if let Some(held) = self.held.get_mut(&address) {
@@ -588,21 +590,25 @@ impl Run {
 
     /// [`members_within`] of the collection `value`, without counting again what was refused.
     fn members_that_fit(&mut self, value: &Value, left: usize) -> Option<usize> {
+        let address = collection_address(value);
         let mut refused = self.refused.iter();
-        if refused.any(|(known, room)| left <= *room && is_known_same(known, value)) {
+        if refused.any(|(known, room)| left <= *room && address == Some(weak_address(known))) {
             return None;
         }
         let members = members_within(value, left);
-        if members.is_none() {
+        if members.is_none()
+            && left > 0
+            && let Some(collection) = weak_collection(value)
+        {
             self.refused.truncate(REFUSED - 1);
-            self.refused.push_front((value.clone(), left));
+            self.refused.push_front((collection, left));
         }
         members
     }
 
     fn release<'v>(&mut self, values: impl Iterator<Item = &'v Value>) {
         for value in values {
-            let Some(address) = collection_address(value) else {
+            let Some(address) = held_address(value) else {
                 continue;
             };
             let Some(held) = self.held.get_mut(&address) else {
@@ -993,6 +999,38 @@ pub(crate) fn collection_address(value: &Value) -> Option<usize> {
         Value::LazyFn(function) => Some(Arc::as_ptr(function) as usize),
         Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
     }
+}
+
+/// The address by which what a value holds counts once, `None` for one that holds nothing to
+/// speak of: a scalar other than a long string.
+fn held_address(value: &Value) -> Option<usize> {
+    match value {
+        Value::Str(string) if string.len() >= MEMBER_BYTES => {
+            Some(Arc::as_ptr(string).cast::<u8>() as usize)
+        }
+        _ => collection_address(value),
+    }
+}
+
+/// A reference to a collection that does not keep its members, `None` for a scalar.
+fn weak_collection(value: &Value) -> Option<Weak<dyn Any>> {
+    fn weak<T: Any>(collection: &Arc<T>) -> Weak<dyn Any> {
+        Arc::<T>::downgrade(collection)
+    }
+    match value {
+        Value::Set(set) => Some(weak(set)),
+        Value::Fn(function) => Some(weak(function)),
+        Value::Record(record) => Some(weak(record)),
+        Value::Tuple(tuple) => Some(weak(tuple)),
+        Value::InfiniteSet(set) => Some(weak(set)),
+        Value::LazySet(set) => Some(weak(set)),
+        Value::LazyFn(function) => Some(weak(function)),
+        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_) | Value::IntSet(_) => None,
+    }
+}
+
+fn weak_address(collection: &Weak<dyn Any>) -> usize {
+    collection.as_ptr().cast::<u8>() as usize
 }
 
 fn is_same_definition(left: Option<&Arc<Expr>>, right: Option<&Arc<Expr>>) -> bool {
@@ -1386,6 +1424,50 @@ mod tests {
             }
             assert_eq!(run.refused.len(), REFUSED);
         });
+    }
+
+    #[test]
+    fn a_collection_that_did_not_fit_is_not_kept() {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        let members = Arc::new((0..100).map(Value::Int).collect::<BTreeSet<_>>());
+        RUN.with_borrow_mut(|run| {
+            let run = run.as_mut().unwrap();
+            let large = Value::Set(members.clone());
+            assert_eq!(run.members_that_fit(&large, 50), None);
+        });
+        assert_eq!(Arc::strong_count(&members), 1);
+    }
+
+    /// The small collections that an expression reads after one there is no room for do not take
+    /// its place among those that are remembered.
+    #[test]
+    fn a_collection_that_did_not_fit_is_remembered_beside_others() {
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([], &defs);
+        let numbers = |members: usize| Value::set((0..members as i64).map(Value::Int).collect());
+        let mut read = vec![numbers(MADE_MEMBERS)];
+        read.extend((1..=REFUSED).map(numbers));
+        RUN.with_borrow_mut(|run| {
+            let run = run.as_mut().unwrap();
+            assert!(!run.hold_within_limit(read.iter()));
+            assert_eq!((run.held.len(), run.made_members), (0, 0));
+            let (known, _) = &run.refused[0];
+            assert_eq!(collection_address(&read[0]), Some(weak_address(known)));
+            assert_eq!(run.refused.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_long_string_counts_for_the_limit() {
+        let string = |bytes: usize| Value::Str("a".repeat(bytes).into());
+        let of = |value| made_members_after(&[(powerset(var("A")), value)], &mut Env::new());
+        assert_eq!(of(string(100 * MEMBER_BYTES)), 101);
+        assert_eq!(of(string(MEMBER_BYTES - 1)), 0);
+        let mut env = Env::new();
+        env.insert(name("A"), string(100 * MEMBER_BYTES));
+        let read = [(powerset(var("A")), Value::Bool(true))];
+        assert_eq!(made_members_after(&read, &mut env), 101);
     }
 
     #[test]

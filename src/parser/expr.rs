@@ -865,7 +865,16 @@ impl Parser {
             match self.peek_operator() {
                 Token::Prime => {
                     self.advance_operator(Fixity::Postfix)?;
-                    expr = crate::substitution::prime_distribute(&expr, &self.constants);
+                    let constants: Vec<Arc<str>> = self
+                        .constants
+                        .iter()
+                        .chain(
+                            self.named_definitions
+                                .intersection(&self.constant_definitions),
+                        )
+                        .cloned()
+                        .collect();
+                    expr = crate::substitution::prime_distribute(&expr, &constants);
                 }
                 Token::LBracket => {
                     self.advance();

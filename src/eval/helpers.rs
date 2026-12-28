@@ -860,7 +860,7 @@ pub(crate) fn in_set_symbolic(
         })
         .unwrap_or_else(|| in_evaluated_set(val, set_expr, env, defs)),
         Expr::Var(name) if !env.contains_key(name) => match defs.get(name) {
-            Some((params, body)) if params.is_empty() && is_symbolic_set_expr(body, env, defs) => {
+            Some((params, body)) if params.is_empty() && is_tested_in_parts(body, env, defs) => {
                 in_set_symbolic(val, body, env, defs)
             }
             _ => in_evaluated_set(val, set_expr, env, defs),
@@ -896,6 +896,23 @@ pub(crate) fn in_set_symbolic(
         },
         _ => in_evaluated_set(val, set_expr, env, defs),
     }
+}
+
+/// Whether [`in_set_symbolic`] decides membership in the set `body` of a definition without
+/// building the set. Any other set is built once and kept.
+fn is_tested_in_parts(body: &Expr, env: &Env, defs: &Definitions) -> bool {
+    let in_parts = match body {
+        Expr::SetRange(..) => true,
+        Expr::Let(_, _, inner) => is_tested_in_parts(inner, env, defs),
+        Expr::If(_, then, otherwise) => {
+            is_tested_in_parts(then, env, defs) && is_tested_in_parts(otherwise, env, defs)
+        }
+        Expr::FnCall(name, _) => defs
+            .get(name)
+            .is_some_and(|(_, called)| is_structural_set_expr(called)),
+        _ => false,
+    };
+    in_parts || is_symbolic_set_expr(body, env, defs)
 }
 
 /// `val \in LET var == binding IN body` with `var` bound to the binding's value,
@@ -1295,5 +1312,34 @@ pub(crate) fn update_nested_value(base: &Value, keys: &[Value], val: Value) -> R
             context: Some("nested EXCEPT update"),
             span: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_tested(set: &str) -> bool {
+        let source = format!(
+            "---- MODULE M ----\nEXTENDS Integers\nCONSTANT N\n\
+             Pairs(m) == [a : 0..m, b : 0..m]\nD == {set}\n====\n"
+        );
+        let spec = crate::parser::parse(&source).unwrap();
+        let (_, body) = &spec.definitions["D"];
+        is_tested_in_parts(body, &Env::new(), &spec.definitions)
+    }
+
+    #[test]
+    fn a_defined_set_with_a_large_part_is_not_built_for_a_membership() {
+        for set in [
+            "0..N",
+            "LET q == N IN 0..q",
+            "Pairs(N)",
+            "LET q == N IN [1..12 -> 0..q] \\cup [1..11 -> 0..q]",
+            "IF N > 1 THEN 0..N ELSE SUBSET (1..N)",
+        ] {
+            assert!(is_tested(set), "{set}");
+        }
+        assert!(!is_tested("{q + 1 : q \\in 0..N}"));
     }
 }

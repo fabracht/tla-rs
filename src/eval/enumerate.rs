@@ -276,7 +276,10 @@ fn walk_next_states(
         partial_successors: false,
         side_effects: SideEffects::known(super::global_state::action_side_effects(
             effective,
-            || super::walk::performs_side_effect(effective, ctx.defs),
+            || {
+                super::global_state::constants_are_named()
+                    && super::walk::performs_side_effect(effective, ctx.defs)
+            },
         )),
         keeps_expansions: crate::substitution::is_context_free(),
     };

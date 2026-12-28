@@ -452,6 +452,7 @@ impl Parser {
                             body,
                         } => {
                             self.user_infix_ops.insert(symbol.clone());
+                            self.classify_definition(&symbol, Some(&params), &body);
                             self.fn_definitions.insert(symbol, (params, body));
                         }
                         Definition::Instance(inst) => self.instances.push(InstanceDecl {
@@ -461,6 +462,7 @@ impl Parser {
                         Definition::Function(body) => {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
                             self.function_names.insert(name.clone());
+                            self.classify_definition(&name, None, &body);
                             self.definitions.insert(name, body);
                         }
                         Definition::Operator { params, body } => {
@@ -474,6 +476,7 @@ impl Parser {
                                 },
                                 None => self.native_body(&name, params.as_deref(), body),
                             };
+                            self.classify_definition(&name, params.as_deref(), &body);
                             let is_zero_arg = params.is_none();
                             if is_zero_arg && name.ends_with("Spec") {
                                 self.specification_names.push((name.clone(), name_span));
@@ -603,7 +606,25 @@ impl Parser {
             constant_operators: self.constant_operators.clone(),
             operator_overrides: Default::default(),
             theorem_names: self.theorem_names.clone(),
-            infix_symbols: self.user_infix_ops.clone(),
+            infix_symbols: self
+                .user_infix_ops
+                .iter()
+                .cloned()
+                .chain(
+                    self.imported_constants
+                        .iter()
+                        .map(|name| crate::ast::imported_constant_key(name)),
+                )
+                .chain(
+                    self.imported_candidates
+                        .iter()
+                        .map(|name| crate::ast::imported_candidate_key(name)),
+                )
+                .chain(
+                    self.has_side_effect
+                        .then(|| crate::ast::SIDE_EFFECT_KEY.into()),
+                )
+                .collect(),
             local_definitions: self.local_definitions.clone(),
             operator_arities: self.operator_arities.clone(),
             written_conjuncts: self.written_conjuncts.clone(),
