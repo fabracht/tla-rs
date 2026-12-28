@@ -2734,6 +2734,39 @@ pub(crate) fn for_each_part<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr))
     }
 }
 
+/// The names of the definitions and instances that `expr` may use. For an instance reached
+/// through others, `I!J`, they are `I` and `I!J`.
+pub(crate) fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
+    let names = RefCell::new(BTreeSet::new());
+    visit_subexpressions(expr, &|part| {
+        match part {
+            Expr::Var(name)
+            | Expr::Prime(name)
+            | Expr::FnCall(name, _)
+            | Expr::CustomOp(name, ..) => {
+                names.borrow_mut().insert(name.clone());
+            }
+            Expr::Unchanged(used) => names.borrow_mut().extend(used.iter().cloned()),
+            Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
+                if let Expr::Var(name) = operator.as_ref() {
+                    names.borrow_mut().insert(name.clone());
+                }
+            }
+            Expr::QualifiedCall(instance, ..) => {
+                let used = used_names(instance);
+                let outer = used
+                    .iter()
+                    .flat_map(|name| name.match_indices('!').map(|(end, _)| name[..end].into()));
+                let outer: Vec<Arc<str>> = outer.collect();
+                names.borrow_mut().extend(used.into_iter().chain(outer));
+            }
+            _ => {}
+        }
+        false
+    });
+    names.into_inner()
+}
+
 /// The names `expr` itself refers to, as a value or as the operator of a call, without
 /// those in the expressions it is made of.
 pub(crate) fn names_of(expr: &Expr) -> &[Arc<str>] {

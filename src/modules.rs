@@ -235,39 +235,6 @@ struct DeclaredNames {
     constants: BTreeSet<Arc<str>>,
 }
 
-/// The names of the definitions and instances that `expr` may use. For an instance reached
-/// through others, `I!J`, they are `I` and `I!J`.
-fn used_names(expr: &Expr) -> BTreeSet<Arc<str>> {
-    let names = RefCell::new(BTreeSet::new());
-    crate::eval::visit_subexpressions(expr, &|part| {
-        match part {
-            Expr::Var(name)
-            | Expr::Prime(name)
-            | Expr::FnCall(name, _)
-            | Expr::CustomOp(name, ..) => {
-                names.borrow_mut().insert(name.clone());
-            }
-            Expr::Unchanged(used) => names.borrow_mut().extend(used.iter().cloned()),
-            Expr::SelectSeq(_, operator) | Expr::SortSeq(_, operator) => {
-                if let Expr::Var(name) = operator.as_ref() {
-                    names.borrow_mut().insert(name.clone());
-                }
-            }
-            Expr::QualifiedCall(instance, ..) => {
-                let used = used_names(instance);
-                let outer = used
-                    .iter()
-                    .flat_map(|name| name.match_indices('!').map(|(end, _)| name[..end].into()));
-                let outer: Vec<Arc<str>> = outer.collect();
-                names.borrow_mut().extend(used.into_iter().chain(outer));
-            }
-            _ => {}
-        }
-        false
-    });
-    names.into_inner()
-}
-
 /// Whether one of `instances` is named `name`.
 fn declares_instance(instances: &[InstanceDecl], name: &Arc<str>) -> bool {
     instances
@@ -1112,27 +1079,10 @@ impl ModuleRegistry {
             .let_instance
             .values()
             .chain(definitions.named_instance.values());
-        let mut pending: Vec<Arc<str>> = seen.flat_map(|(_, body)| used_names(body)).collect();
-        while let Some(used) = pending.pop() {
-            if let Some((params, body)) = written.definitions.get(&used)
-                && !module.definitions.contains_key(&used)
-            {
-                pending.extend(used_names(body));
-                module
-                    .definitions
-                    .insert(used.clone(), (params.clone(), body.clone()));
-            }
-            if !declares_instance(&module.instances, &used)
-                && let Some(instance) = written
-                    .instances
-                    .iter()
-                    .find(|instance| instance.alias.as_ref() == Some(&used))
-            {
-                let withs = instance.substitutions.iter();
-                pending.extend(withs.flat_map(|(_, with)| used_names(with)));
-                module.instances.push(instance.clone());
-            }
-        }
+        let pending = seen
+            .flat_map(|(_, body)| crate::eval::used_names(body))
+            .collect();
+        crate::config::add_used_parts(pending, written, module);
     }
 
     /// The definitions of the module `name`, completed by
@@ -1890,12 +1840,11 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .chain(resolver.link_paths(extended.iter(), &declarations.instances, |key| key.clone()))
         .collect();
     let captured = captured_names(spec);
-    let root = source_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default();
+    let path = spec.nested.as_ref().map(|scope| scope.path.clone());
+    let file = || source_path.file_stem()?.to_str().map(Arc::from);
+    let root: Arc<str> = path.or_else(file).unwrap_or_default();
     let importer = Importer {
-        name: root,
+        name: &root,
         instances: &spec.instances,
         vars: &scope_vars,
         captured: &captured,
@@ -1933,9 +1882,12 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
 
     let source = resolver.registry.module_source(source_path);
     let constants = match source {
-        Ok(_) if spec.has_side_effect() => {
-            imported_constants(&spec.definitions, &spec.vars, &declarations)
-        }
+        Ok(_) if spec.has_side_effect() => imported_constants(
+            &spec.definitions,
+            &spec.vars,
+            &declarations,
+            &spec.operator_overrides,
+        ),
         Ok(_)
             if resolver
                 .registry
@@ -1991,7 +1943,7 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         .iter_mut()
         .filter(|inst| inst.alias.is_some())
     {
-        *inst = resolver.in_scope(root, inst, &imported, &[], &declarations.scopes);
+        *inst = resolver.in_scope(&root, inst, &imported, &[], &declarations.scopes);
     }
     declarations.add(
         &spec.vars,
@@ -2832,7 +2784,7 @@ fn random_constants(
 }
 
 /// The names of `declarations` that the definitions of a module with the variables `vars` use
-/// that can be constants, by their [`imported_constant_key`](crate::ast::imported_constant_key)
+/// that can be constants, also those that the cfg replaces by one of `overrides`, by their [`imported_constant_key`](crate::ast::imported_constant_key)
 /// or, if they cannot be told to be constants, [`imported_candidate_key`].
 ///
 /// [`imported_candidate_key`]: crate::ast::imported_candidate_key
@@ -2844,19 +2796,34 @@ fn imported_constants(
     definitions: &DefinitionMap,
     vars: &[Arc<str>],
     declarations: &Declarations,
+    overrides: &parser::OperatorOverrides,
 ) -> BTreeSet<Arc<str>> {
     let is_imported = |name: &Arc<str>| {
         !definitions.contains_key(name)
             && (declarations.definitions.contains_key(name)
                 || declarations.constants.contains(name))
     };
+    let replaced_by = |target: &Arc<str>| {
+        let is_replaced = |replacements: &[parser::Override]| {
+            crate::config::is_target_copy(target)
+                && replacements
+                    .iter()
+                    .any(|replaced| replaced.target == *target)
+        };
+        let replaced = overrides
+            .iter()
+            .filter(move |(_, found)| is_replaced(found));
+        replaced.map(|(name, _)| name.clone()).collect::<Vec<_>>()
+    };
     let imported_by = |body: &Expr| {
         let found = RefCell::new(BTreeSet::new());
         crate::eval::visit_subexpressions(body, &|part| {
             let used = crate::eval::names_of(part).iter();
-            found
-                .borrow_mut()
-                .extend(used.filter(|name| is_imported(name)).cloned());
+            let names = used.flat_map(|name| match is_imported(name) {
+                true => vec![name.clone()],
+                false => replaced_by(name),
+            });
+            found.borrow_mut().extend(names);
             false
         });
         found.into_inner()
@@ -2882,17 +2849,29 @@ fn imported_constants(
             !crate::eval::references_state_through(body, &all_vars, &all, &|_| false)
         })
         .collect();
-    let is_named = candidates
-        .iter()
-        .any(|(is_plain, body, _)| *is_plain && parser::can_branch(body, &is_imported));
+    let is_named = candidates.iter().any(|(is_plain, body, _)| {
+        let is_branching =
+            |name: &Arc<str>| is_imported(name) || crate::config::is_target_copy(name);
+        *is_plain && parser::can_branch(body, &is_branching)
+    });
     if !is_named {
         return BTreeSet::new();
     }
+    let uses_replacement = |body: &Expr| {
+        crate::eval::refers_through_definitions(body, &all, &|part| {
+            let mut used = crate::eval::names_of(part).iter();
+            used.any(|name| crate::config::is_target_copy(name))
+        })
+    };
     candidates
         .into_iter()
         .flat_map(|(_, _, imported)| imported)
         .map(|name| match declarations.definitions.get(&name) {
-            Some((_, body)) if crate::eval::references_state(body, &all_vars, &all) => {
+            _ if overrides.contains_key(&name) => crate::ast::imported_candidate_key(&name),
+            Some((_, body))
+                if uses_replacement(body)
+                    || crate::eval::references_state(body, &all_vars, &all) =>
+            {
                 crate::ast::imported_candidate_key(&name)
             }
             _ => crate::ast::imported_constant_key(&name),
@@ -3210,7 +3189,8 @@ fn collect_declarations(
             }
             let mut keys = random_constants(&written.0, &vars, &seen, chooses_at_random);
             if has_side_effect {
-                keys.extend(imported_constants(&written.0, &vars, &seen));
+                let overrides = &resolver.registry.overrides;
+                keys.extend(imported_constants(&written.0, &vars, &seen, overrides));
             }
             keys
         }

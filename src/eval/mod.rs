@@ -96,7 +96,7 @@ pub(crate) use self::ast_utils::{
     is_seen_to_read_variables, let_definition, let_instance_reads, mentions, mentions_enabled,
     names_in, names_let_instance, names_of, parameterized_let_op, primes_parameter,
     reaches_temporal, reads_variables, references_state, references_state_through,
-    refers_through_definitions, visit_names, visit_subexpressions,
+    refers_through_definitions, used_names, visit_names, visit_subexpressions,
 };
 pub(crate) use self::constant_expressions::{
     collection_address, is_known_same, keep_constant_expressions, know_expressions, members_with,
