@@ -200,6 +200,7 @@ UnsetOver == TRUE \\/ Either
 UnsetWitness == 1 < 2 /\\ \\E i \\in {1, 2} : i = 1 \\/ TLCSet(1, i)
 UnsetGuarded == (1 > 2 /\\ TLCSet(1, 2)) \\/ TRUE
 UnsetByName == Named!Unset
+UnsetOverInstance == 1 < 2 /\\ (TRUE \\/ Named!Set)
 UnsetOverBoolean == \\A b \\in BOOLEAN : TRUE \\/ TLCSet(1, 2)
 UnsetIfNamed == IF Named!Itself = 1 THEN TRUE \\/ TLCSet(1, 2) ELSE FALSE
 RECURSIVE Even(_), Odd(_)
@@ -897,6 +898,7 @@ fn a_definition_that_does_not_reach_a_register_has_one_value() {
         "UnsetWitness",
         "UnsetGuarded",
         "UnsetByName",
+        "UnsetOverInstance",
         "UnsetOverBoolean",
         "UnsetIfNamed",
         "UnsetOverRecursion",
