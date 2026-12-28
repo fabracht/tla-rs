@@ -129,13 +129,10 @@ impl StoredStates {
         self.states.keys()
     }
 
-    pub(crate) fn contains(&self, state: &State) -> bool {
+    /// The index of `state`, if it was added.
+    pub(crate) fn position(&self, state: &State) -> Option<usize> {
         let (hash, _) = Self::hashes(state);
-        let found = self
-            .states
-            .raw_entry_v1()
-            .from_hash(hash, |known| known == state);
-        found.is_some()
+        (self.states.raw_entry_v1()).index_from_hash(hash, |known| known == state)
     }
 
     /// Adds `state`: its index and whether it is new.
@@ -250,8 +247,8 @@ mod tests {
             states.insert(state(&[pair(1, 2), Value::Int(0)])),
             (0, false)
         );
-        assert!(states.contains(&second));
-        assert!(!states.contains(&state(&[pair(2, 1), Value::Int(0)])));
+        assert_eq!(states.position(&second), Some(1));
+        assert_eq!(states.position(&state(&[pair(2, 1), Value::Int(0)])), None);
         assert_eq!(states.iter().collect::<Vec<_>>(), [&first, &second]);
     }
 

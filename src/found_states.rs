@@ -132,10 +132,18 @@ impl<'a> FoundStates<'a> {
     /// Whether `state`, whose [`FoundStates::view_value`] is `view_value`, was found.
     pub(crate) fn contains(&self, state: &State, view_value: Option<&Value>) -> bool {
         match self {
-            Self::Distinct(states) => states.contains(state),
+            Self::Distinct(states) => states.position(state).is_some(),
             Self::ByView { entry_of, .. } => {
                 view_value.is_some_and(|value| entry_of.contains_key(value))
             }
+        }
+    }
+
+    /// The index of `state`, or `None` when it was not found or a `VIEW` tells the states apart.
+    pub(crate) fn position(&self, state: &State) -> Option<usize> {
+        match self {
+            Self::Distinct(states) => states.position(state),
+            Self::ByView { .. } => None,
         }
     }
 

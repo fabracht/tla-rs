@@ -16,7 +16,9 @@
 //! When the names an expression reads change value, it is evaluated for the new ones and keeps
 //! that value instead: one that reads a variable of the state is then evaluated once for each
 //! value of it that follows another. One whose names change more often than its value is used,
-//! as those of an expression that reads a bound variable do, is not looked up any more.
+//! as those of an expression that reads a bound variable do, looks for its value among a limited
+//! number of recent ones, shared by all such expressions, as long as it often finds it there: the
+//! next states have many of the values of this one, in another order ([`Recent`]).
 //!
 //! Expressions are identified by address. Those a run starts with are known:
 //! the run borrows them, or ends when the resolved instances they are in are
@@ -55,6 +57,16 @@ const KEPT_POINTS: usize = 4096;
 /// of their members included.
 const MADE_MEMBERS: usize = 1 << 20;
 
+/// How many values are kept together for the expressions whose names change more often than
+/// one value is used, a power of two ([`Recent`]).
+const RECENT_VALUES: usize = 1 << 16;
+
+/// How many members such a value can have, with those of what it was found for.
+const RECENT_MEMBERS: usize = 1 << 8;
+
+/// How many times such an expression is looked up before half of the times have to find a value.
+const TRIED_LOOKUPS: u32 = 1 << 10;
+
 #[derive(Clone)]
 enum Known {
     Value(Value),
@@ -82,12 +94,18 @@ type ReadValues = Vec<Option<Value>>;
 /// times and `uses` the times a kept value was taken: one that is used less often than
 /// it changes is given up ([`Constant::is_worth_keeping`]).
 struct Constant {
+    written: Fingerprint,
     reads: Reads,
     read: ReadValues,
     known: Option<Known>,
     users: usize,
     changes: u64,
     uses: u64,
+    /// How many times its value was looked for among the recent ones, and found there.
+    lookups: u32,
+    found: u32,
+    /// Whether expressions look for its value there.
+    is_recent: bool,
     /// Whether only expressions made for the run share it: what such constants keep has a
     /// limit, as the run can make many expressions.
     is_made: bool,
@@ -108,9 +126,20 @@ impl Constant {
 
 #[derive(Clone, Copy)]
 enum Entry {
-    Unvisited { is_made: bool },
+    Unvisited {
+        is_made: bool,
+    },
     Varies,
     Constant(usize),
+    /// A constant given up, which looks for its value among the [`Recent`] ones.
+    Recent(usize),
+}
+
+/// The value that the constant `index` had when its names had the values `read`.
+struct Recent {
+    index: usize,
+    read: ReadValues,
+    value: Value,
 }
 
 /// Hashes an address by multiplying it, which spreads its bits enough: every
@@ -149,6 +178,7 @@ struct Run {
     constants: Vec<Constant>,
     alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
+    recent: Vec<Option<Recent>>,
     /// The sizes of the constants together.
     made_members: usize,
 }
@@ -246,6 +276,7 @@ pub(crate) fn keep_constant_expressions<'a>(
         constants: Vec::new(),
         alike: HashMap::new(),
         kept: Vec::new(),
+        recent: Vec::new(),
         made_members: 0,
     };
     ConstantExpressions {
@@ -322,6 +353,8 @@ enum Lookup {
     Known(Known),
     /// The expression kept no value yet, and evaluates to one to keep.
     Keep,
+    /// The value the constant at `index` evaluates to belongs at `place` among the recent ones.
+    KeepRecent { index: usize, place: usize },
     /// The expression is evaluated without keeping its value.
     Evaluate,
 }
@@ -331,6 +364,7 @@ impl Run {
         let index = match self.entries.get(&address(expr)) {
             None | Some(Entry::Varies) => return Lookup::Evaluate,
             Some(Entry::Constant(index)) => *index,
+            Some(&Entry::Recent(index)) => return self.lookup_recent(expr, index, env, defs),
             Some(&Entry::Unvisited { is_made }) => match self.visit(expr, is_made, env, defs) {
                 Some(index) => index,
                 None => return Lookup::Evaluate,
@@ -347,10 +381,76 @@ impl Run {
                 return Lookup::Keep;
             }
             self.leave(expr, index);
+            let constant = &self.constants[index];
+            let alike = self.recent_alike(constant.written, &constant.reads);
+            let recent = alike.unwrap_or(index);
+            self.constants[recent].is_recent = true;
+            self.entries.insert(address(expr), Entry::Recent(recent));
             return Lookup::Evaluate;
         }
         constant.uses += u64::from(constant.known.is_some());
         constant.known.clone().map_or(Lookup::Keep, Lookup::Known)
+    }
+
+    /// The constant with values among the recent ones for the expressions that are `written`
+    /// alike and have the same `reads`.
+    fn recent_alike(&self, written: Fingerprint, reads: &Reads) -> Option<usize> {
+        self.alike.get(&written)?.iter().copied().find(|&index| {
+            let constant = &self.constants[index];
+            constant.is_recent && constant.reads.are_those_of(reads)
+        })
+    }
+
+    /// The value of the constant at `index` among the recent ones.
+    fn lookup_recent(
+        &mut self,
+        expr: &Expr,
+        index: usize,
+        env: &Env,
+        defs: &Definitions,
+    ) -> Lookup {
+        let in_run_definitions = std::ptr::from_ref(defs) as usize == self.run_definitions;
+        let constant = &mut self.constants[index];
+        if !constant.reads.resolve_alike(defs, in_run_definitions) {
+            return Lookup::Evaluate;
+        }
+        constant.lookups += 1;
+        let place = constant.reads.place(index, env);
+        if let Some(Some(recent)) = self.recent.get(place)
+            && recent.index == index
+            && constant.reads.are_unchanged(&recent.read, env)
+        {
+            constant.found += 1;
+            return Lookup::Known(Known::Value(recent.value.clone()));
+        }
+        if constant.lookups >= TRIED_LOOKUPS {
+            let is_worth_looking = constant.found >= constant.lookups / 4;
+            constant.lookups = 0;
+            constant.found = 0;
+            if !is_worth_looking {
+                self.entries.insert(address(expr), Entry::Varies);
+                return Lookup::Evaluate;
+            }
+        }
+        Lookup::KeepRecent { index, place }
+    }
+
+    /// Keeps `value` for the values that the names of the constant at `index` have in `env`,
+    /// at `place` among the recent ones.
+    fn keep_recent(&mut self, index: usize, place: usize, value: &Value, env: &Env) {
+        let read = self.constants[index].reads.values(env);
+        let members = read.iter().flatten().chain([value]);
+        if members_together(members, RECENT_MEMBERS).is_none() {
+            return;
+        }
+        if self.recent.is_empty() {
+            self.recent.resize_with(RECENT_VALUES, || None);
+        }
+        self.recent[place] = Some(Recent {
+            index,
+            read,
+            value: value.clone(),
+        });
     }
 
     /// The constant that `expr`, evaluated for the first time, shares with an
@@ -376,6 +476,12 @@ impl Run {
                     && reads.are_unchanged(&constant.read, env)
             })
         });
+        if shared.is_none()
+            && let Some(recent) = self.recent_alike(written, &reads)
+        {
+            self.entries.insert(address(expr), Entry::Recent(recent));
+            return None;
+        }
         let index = shared.unwrap_or(self.constants.len());
         if shared.is_none() {
             let read = reads.values(env);
@@ -385,12 +491,16 @@ impl Run {
             };
             self.made_members += read_size;
             self.constants.push(Constant {
+                written,
                 read,
                 reads,
                 known: None,
                 users: 0,
                 changes: 0,
                 uses: 0,
+                lookups: 0,
+                found: 0,
+                is_recent: false,
                 is_made,
                 size: 0,
                 read_size,
@@ -550,6 +660,17 @@ pub(super) fn constant_value(
             }
             Ok(value)
         }
+        Lookup::KeepRecent { index, place } if !mismatch_is_false() => {
+            let value = evaluate(env)?;
+            if !is_undecided_noted() {
+                RUN.with(|run| {
+                    if let Some(run) = run.borrow_mut().as_mut() {
+                        run.keep_recent(index, place, &value, env);
+                    }
+                });
+            }
+            Ok(value)
+        }
         _ => evaluate(env),
     }
 }
@@ -595,7 +716,7 @@ pub(super) fn in_constant_filter(
             keep(filter, Known::Function(answers.clone()), kept_so_far());
             answers
         }
-        Lookup::Evaluate => return holds(env),
+        Lookup::KeepRecent { .. } | Lookup::Evaluate => return holds(env),
     };
     if let Some(Value::Bool(answer)) = answers.known_at(element) {
         return Ok(answer);
@@ -687,6 +808,25 @@ impl Reads {
                 (Some(now), Some(then)) => is_known_same(now, then),
                 (now, then) => now.is_none() && then.is_none(),
             })
+    }
+
+    /// Where the value that the constant `index` has in `env` is among the recent ones.
+    fn place(&self, index: usize, env: &Env) -> usize {
+        let mut hasher = AddressHasher::default();
+        hasher.write_usize(index);
+        for value in self.names.iter().filter_map(|name| env.get(name)) {
+            match (collection_address(value), value) {
+                (Some(address), _) => hasher.write_usize(address),
+                (None, Value::Str(text) | Value::Model(text)) => {
+                    text.len().hash(&mut hasher);
+                    let (words, rest) = text.as_bytes().as_chunks::<8>();
+                    (words.iter()).for_each(|word| hasher.write_u64(u64::from_le_bytes(*word)));
+                    hasher.write(rest);
+                }
+                (None, _) => value.hash(&mut hasher),
+            }
+        }
+        hasher.finish() as usize & (RECENT_VALUES - 1)
     }
 
     /// Whether each name read has the definition in `defs` that it had, or none as
@@ -1126,12 +1266,50 @@ mod tests {
     }
 
     #[test]
-    fn a_value_whose_names_change_at_each_use_is_given_up() {
+    fn a_value_whose_names_change_at_each_use_is_kept_among_the_recent_ones() {
         let defs = Definitions::new();
-        let changing: Vec<(&str, i64)> = (0..100).map(|n| ("x", n)).collect();
-        let states = [changing.as_slice(), &[("x", 7); 3]].concat();
+        let changing = (0..100).map(|n| ("x", n));
+        let states: Vec<(&str, i64)> = changing.chain([("x", 7), ("x", 8), ("x", 7)]).collect();
         let found = evaluations(&powerset(var("x")), &defs, &states);
-        assert_eq!(found[100..], ints(&[101, 102, 103]));
+        assert_eq!(found[100..], ints(&[101, 102, 101]));
+    }
+
+    #[test]
+    fn a_value_rarely_found_among_the_recent_ones_is_given_up() {
+        let defs = Definitions::new();
+        let changing = (0..i64::from(TRIED_LOOKUPS) + 100).map(|n| ("x", n));
+        let states: Vec<(&str, i64)> = changing.chain([("x", 7); 3]).collect();
+        let found = evaluations(&powerset(var("x")), &defs, &states);
+        let last = found.len() as i64;
+        assert_eq!(found[found.len() - 3..], ints(&[last - 2, last - 1, last]));
+    }
+
+    #[test]
+    fn recent_values_are_shared_by_copies_and_have_a_limited_size() {
+        let evaluated_again = |members: usize| {
+            let (copies, defs) = ([powerset(var("x")), powerset(var("x"))], Definitions::new());
+            let _run = keep_constant_expressions(&copies, &defs);
+            let count = Cell::new(0);
+            with_state_vars(&[name("x")], || {
+                let mut evaluate = |copy: usize, value: i64| {
+                    let mut env = Env::new();
+                    env.insert(name("x"), Value::Int(value));
+                    let set = (0..members as i64).map(Value::Int).collect();
+                    constant_value(&copies[copy], &mut env, &defs, |_| {
+                        count.set(count.get() + 1);
+                        Ok(Value::set(set))
+                    })
+                    .unwrap();
+                };
+                (0..100).for_each(|value| evaluate(0, value));
+                evaluate(1, 98);
+                count.set(0);
+                evaluate(1, 99);
+            });
+            count.get()
+        };
+        assert_eq!(evaluated_again(10), 0);
+        assert_eq!(evaluated_again(RECENT_MEMBERS), 1);
     }
 
     /// `[f EXCEPT ![key] = value]`

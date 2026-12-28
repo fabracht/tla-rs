@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Value};
 use crate::eval::{
     Definitions, calls_itself, eval, evaluation_is_observable, expr_references, for_each_part,
-    know_expressions, references_state,
+    held_value, know_expressions, references_state,
 };
 use crate::shared_values::{KnownValues, combined_hash};
 use crate::substitution::{is_free_of_let_instances, substitute_expr};
@@ -298,7 +298,8 @@ impl<'a> Conditions<'a> {
         }
     }
 
-    /// Whether `expr` is an entry of a variable, such as `f[i]` or `f[g[i]].r`, that [`entry`]
+    /// Whether `expr` is an entry of a variable, such as `f[i]` or `f[g[i]].r`, that
+    /// [`held_value`]
     /// can find.
     fn is_entry(&self, expr: &Expr, bound: &[Arc<str>], inner: &[Arc<str>]) -> bool {
         match expr {
@@ -340,7 +341,10 @@ impl<'a> Conditions<'a> {
         let value = self.value_of_parts(condition, env)?;
         let mut known = condition.known.borrow_mut();
         if self.room.get() > 0 && known.values.len() < REMEMBERED_BY_PART {
-            let read = reads.iter().map(|read| entry(read, env).cloned()).collect();
+            let read = reads
+                .iter()
+                .map(|read| held_value(read, env).cloned())
+                .collect();
             if let Some(read) = read {
                 known.values.insert(hash, read, value.clone());
                 self.room.set(self.room.get() - 1);
@@ -354,7 +358,7 @@ impl<'a> Conditions<'a> {
     fn look_up(&self, condition: &Condition, reads: &[Expr], env: &Env) -> Option<Found> {
         let mut values = [&Value::Bool(false); MOST_READ];
         for (value, read) in values.iter_mut().zip(reads) {
-            *value = entry(read, env)?;
+            *value = held_value(read, env)?;
         }
         let values = &values[..reads.len()];
         let hash = combined_hash(values);
@@ -411,28 +415,6 @@ impl<'a> Conditions<'a> {
     fn truth(&self, condition: &Condition, env: &mut Env) -> Option<Value> {
         let value = self.value(condition, env);
         value.filter(|value| matches!(value, Value::Bool(_)))
-    }
-}
-
-/// The value in `env` of `expr`, a name or an entry of a variable, or `None` when it is not
-/// found without evaluating `expr`.
-fn entry<'e>(expr: &'e Expr, env: &'e Env) -> Option<&'e Value> {
-    match expr {
-        Expr::Lit(value) => Some(value),
-        Expr::Var(name) => env.get(name),
-        Expr::RecordAccess(record, field) => match entry(record, env)? {
-            Value::Record(fields) => fields.get(field),
-            _ => None,
-        },
-        Expr::FnApp(function, argument) => match entry(function, env)? {
-            Value::Fn(function) => function.get(entry(argument, env)?),
-            Value::Tuple(items) => match entry(argument, env)? {
-                Value::Int(index) => items.get(usize::try_from(*index).ok()?.checked_sub(1)?),
-                _ => None,
-            },
-            _ => None,
-        },
-        _ => None,
     }
 }
 

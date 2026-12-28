@@ -82,12 +82,45 @@ pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
                 return Ok(value.clone());
             }
         }
+        Expr::FnApp(..) | Expr::RecordAccess(..) => {
+            if let Some(value) = held_value(expr, env) {
+                return Ok(value.clone());
+            }
+        }
         _ => {}
     }
     let value = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs));
     match crate::lazy_value::take_undecided() {
         Some(infinite) => Err(undecided("an equality", &infinite)),
         None => value,
+    }
+}
+
+/// The value of `expr` where `env` holds it: a literal, a bound name, or an entry such as `f[i]`
+/// or `f[g[i]].r` of a bound function. `None` when it has to be evaluated, or has no value.
+pub(crate) fn held_value<'e>(expr: &'e Expr, env: &'e Env) -> Option<&'e Value> {
+    match expr {
+        Expr::Lit(value) => Some(value),
+        Expr::Var(name) => env.get(name),
+        Expr::RecordAccess(record, field) => match held_value(record, env)? {
+            Value::Record(fields) => fields.get(field),
+            _ => None,
+        },
+        Expr::FnApp(function, argument) => {
+            let function = held_value(function, env)?;
+            match (function, held_value(argument, env)?) {
+                (Value::Tuple(items), Value::Int(index)) => {
+                    items.get(usize::try_from(*index).ok()?.checked_sub(1)?)
+                }
+                (Value::Record(fields), Value::Str(field)) => fields.get(field),
+                (
+                    Value::Fn(entries),
+                    key @ (Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)),
+                ) => entries.get(key),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1253,6 +1286,11 @@ fn equiv_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<
 /// `l = r`. A primed variable `l` without a next-state value is an assignment TLC
 /// evaluates `r` for first, so an error in `r` is reported ahead of it.
 fn eq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Some(left) = held_value(l, env)
+        && let Some(right) = held_value(r, env)
+    {
+        return Ok(Value::Bool(operands_equal(left, right)?));
+    }
     let lv = match (eval(l, env, defs), l) {
         (Ok(value), _) => value,
         (Err(error), Expr::Prime(_)) => {

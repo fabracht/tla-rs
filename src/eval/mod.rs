@@ -97,7 +97,7 @@ pub(crate) use self::ast_utils::{
 pub(crate) use self::constant_expressions::{
     collection_address, is_known_same, keep_constant_expressions, know_expressions,
 };
-pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, operator_call};
+pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, held_value, operator_call};
 pub(crate) use self::global_state::copy_let_instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::global_state::definitions_of_instances;

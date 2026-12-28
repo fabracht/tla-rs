@@ -1793,6 +1793,10 @@ fn check_prepared(
     let constraint_parts: Vec<Option<Condition>> = (config.state_constraints.iter())
         .map(|constraint| conditions.condition(constraint))
         .collect();
+    let stored_states_pass = !config.state_constraints.is_empty()
+        && config.action_constraints.is_empty()
+        && constraint_parts.iter().all(Option::is_some)
+        && symmetry.is_empty();
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
             if config.state_constraints.is_empty() {
@@ -2807,8 +2811,13 @@ fn check_prepared(
             let violated_as_generated = emission
                 .as_mut()
                 .and_then(|emission| emission.violated_properties.take());
+            let stored_at = match emission {
+                None if stored_states_pass => states.position(&transition.state),
+                _ => None,
+            };
             let within_constraints = match &emission {
                 Some(emission) => Ok(emission.within),
+                None if stored_at.is_some() => Ok(true),
                 None => passes_constraints(&transition, &mut constraint_env, &mut env),
             };
             set_checker_level(depth as i64);
@@ -2835,7 +2844,9 @@ fn check_prepared(
             if let Err(error) = unjudged.judge(spec, &domains, &defs) {
                 return CheckResult::PrepareError(error);
             }
-            let inserted = if within_constraints {
+            let inserted = if let Some(index) = stored_at {
+                Some((index, false))
+            } else if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
                 set_checker_level(depth as i64 + 1);
@@ -2910,12 +2921,17 @@ fn check_prepared(
                     duration: run_time,
                     generated: stats.states_generated as i64,
                 });
+                let stored = inserted
+                    .filter(|_| symmetry.is_empty())
+                    .and_then(|(index, _)| states.get(index));
                 let violated = emission
                     .and_then(|emission| match emission.outcome {
                         Some(Checked::Invariants(verdict)) => Some(verdict),
                         _ => None,
                     })
-                    .unwrap_or_else(|| invariants.first_violated(&transition.state));
+                    .unwrap_or_else(|| {
+                        invariants.first_violated(stored.unwrap_or(&transition.state))
+                    });
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
                 let violated = match violated {
