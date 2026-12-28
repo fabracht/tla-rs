@@ -202,7 +202,7 @@ impl<'a> Conditions<'a> {
 
     fn whole(&self, expr: &Expr, bound: &[Arc<str>]) -> Condition {
         let kept = Rc::new(expr.clone());
-        know_expressions([kept.as_ref()]);
+        know_expressions([(kept.as_ref(), false)]);
         self.part(expr, Shape::Whole(kept), bound)
     }
 

@@ -32,7 +32,7 @@ use super::core::{
 };
 use super::enumerate::Generated;
 use super::error::{EvalError, Result};
-use super::expansions::{Expansion, Part, part_of, with_resolved_instance};
+use super::expansions::{Expansion, NamedDisjunct, Part, part_of, with_resolved_instance};
 use super::helpers::{eval_bool, eval_elements, get_nested, update_nested_value};
 use super::search_reads::{after_replacement, within_replacement};
 use super::state::env_to_next_state;
@@ -597,7 +597,7 @@ fn walk_inner(
         }
 
         Expr::QualifiedCall(instance_expr, op, args) => {
-            walk_qualified_call(instance_expr, op, args, cont, env, ctx, run)
+            walk_qualified_call((instance_expr, op, args), part, cont, env, ctx, run)
         }
 
         Expr::Exists(var, domain, body) => {
@@ -758,14 +758,19 @@ pub(super) fn visit_disjuncts(
     mut visit: impl FnMut(&Expr, Option<Arc<str>>) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     let expand = || {
-        let named = collect_disjuncts_with_labels(node, defs)
-            .into_iter()
-            .map(|(disjunct, label)| (disjunct.into_owned(), label));
+        let named =
+            collect_disjuncts_with_labels(node, defs)
+                .into_iter()
+                .map(|(disjunct, label)| NamedDisjunct {
+                    is_as_written: matches!(disjunct, Cow::Borrowed(_)),
+                    disjunct: disjunct.into_owned(),
+                    label,
+                });
         Some(Expansion::Disjuncts(named.collect()))
     };
     if let Some(Expansion::Disjuncts(named)) = part.and_then(|part| part.expansion(expand)) {
-        for (disjunct, label) in named.iter() {
-            if visit(disjunct, label.clone())?.is_break() {
+        for named in named.iter() {
+            if visit(&named.disjunct, named.label.clone())?.is_break() {
                 break;
             }
         }
@@ -789,9 +794,20 @@ fn kept_call(part: &Part, node: &Expr, ctx: &WalkCtx<'_>, run: &Run<'_>) -> Opti
     if args.iter().any(|arg| uses_local_operator(arg, run)) {
         return None;
     }
+    let (params, body) = ctx.defs.get(name)?;
+    kept_body(part, (params, body), args, (ctx.defs, ctx.defs))
+}
+
+/// The body of an operator with `args`, the arguments of the call `part`, in place of its
+/// parameters, if it can be the same in every state. `defs` are the definitions the arguments
+/// are evaluated in and those of the body.
+fn kept_body(
+    part: &Part,
+    (params, body): (&[Arc<str>], &Arc<Expr>),
+    args: &[Expr],
+    defs: (&Definitions, &Definitions),
+) -> Option<Rc<Expr>> {
     let expand = || {
-        let (params, body) = ctx.defs.get(name)?;
-        let defs = (ctx.defs, ctx.defs);
         if !is_free_of_let_instances(params, body, args)
             || ArgumentVariables::are_possible(params, body, args, defs)
         {
@@ -1414,9 +1430,8 @@ type InstanceOperator = (Rc<Definitions>, Vec<Arc<str>>, Arc<Expr>);
 /// Resolve an instance operator to `(merged defs, params, body)`, then
 /// substitute the call arguments and walk the body as an action.
 fn walk_qualified_call(
-    instance_expr: &Expr,
-    op: &Arc<str>,
-    args: &[Expr],
+    (instance_expr, op, args): (&Expr, &Arc<str>, &[Expr]),
+    part: Option<&Part>,
     cont: &Cont<'_>,
     env: &mut Env,
     ctx: &WalkCtx<'_>,
@@ -1469,11 +1484,32 @@ fn walk_qualified_call(
 
     let merged = merged.as_ref();
     let defs = (ctx.defs, merged);
+    let sub_ctx = WalkCtx {
+        vars: ctx.vars,
+        state_keys: ctx.state_keys,
+        defs: merged,
+        phase: ctx.phase,
+        require_total: ctx.require_total,
+        partial_successors: ctx.partial_successors,
+        side_effects: ctx.side_effects.clone(),
+        keeps_expansions: ctx.keeps_expansions,
+    };
+    let is_kept_apart = |arg: &Expr| {
+        super::ast_utils::is_operator_reference(arg, env, ctx.defs) || uses_local_operator(arg, run)
+    };
+    let kept = part
+        .filter(|_| matches!(instance_expr, Expr::Var(_)) && !args.iter().any(is_kept_apart))
+        .and_then(|part| kept_body(part, (&params, &body), args, defs));
+    if let Some(bound) = kept {
+        return in_call(None, args, part, env, run, |env, run| {
+            walk(&bound, cont, env, &sub_ctx, run)
+        });
+    }
     let args = arguments_of_call(&params, &body, args, env, defs);
     if let Some(variables) = ArgumentVariables::of(&params, &body, &args, env, defs) {
         let args = variables.args.clone();
         return variables.inside(env, |env| {
-            walk_qualified_call(instance_expr, op, &args, cont, env, ctx, run)
+            walk_qualified_call((instance_expr, op, &args), None, cont, env, ctx, run)
         });
     }
     let args = args.as_ref();
@@ -1489,17 +1525,6 @@ fn walk_qualified_call(
     let bound_body = match carries_names || is_read {
         true => applied(&body, &subs),
         false => substitute_expr(&body, &subs),
-    };
-
-    let sub_ctx = WalkCtx {
-        vars: ctx.vars,
-        state_keys: ctx.state_keys,
-        defs: merged,
-        phase: ctx.phase,
-        require_total: ctx.require_total,
-        partial_successors: ctx.partial_successors,
-        side_effects: ctx.side_effects.clone(),
-        keeps_expansions: ctx.keeps_expansions,
     };
     let arguments: Vec<Expr> = match instance_expr {
         Expr::FnCall(_, instance_args) => instance_args.iter().chain(args).cloned().collect(),
