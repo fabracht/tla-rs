@@ -17,9 +17,9 @@ use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
 use crate::eval::{
-    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, InitialStates, Observed,
-    Observer, Successors, bind_state, contains_prime_ref, eval, eval_with_context,
-    evaluation_is_observable, expr_contains, expr_references, generate_next_states, loads_tlcext,
+    CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Generated,
+    InitialStates, Observed, Observer, Successors, bind_state, contains_prime_ref, eval,
+    eval_with_context, evaluation_is_observable, expr_contains, expr_references, loads_tlcext,
     make_primed_names, observed_initial_states, observed_next_states, reads_variables,
     set_checker_level, set_initial_states, track_trace, update_checker_stats,
 };
@@ -319,8 +319,16 @@ pub enum CheckResult {
     PropertyViolation(PropertyViolation, CheckStats),
     Deadlock(Vec<State>, Vec<Option<Arc<str>>>, CheckStats),
     PostconditionFailure(PostconditionFailure, CheckStats),
-    InitError(EvalError),
-    NextError(EvalError, Vec<State>, Vec<Option<Arc<str>>>, Option<String>),
+    /// The statistics of this and the next three hold the violations recorded before the
+    /// error under [`CheckerConfig::continue_on_violation`].
+    InitError(EvalError, CheckStats),
+    NextError(
+        EvalError,
+        Vec<State>,
+        Vec<Option<Arc<str>>>,
+        Option<String>,
+        CheckStats,
+    ),
     /// An error evaluating a check on a successor `Next` produced; the trace ends
     /// at that successor.
     SuccessorError(
@@ -329,6 +337,7 @@ pub enum CheckResult {
         Vec<State>,
         Vec<Option<Arc<str>>>,
         Option<String>,
+        CheckStats,
     ),
     InvariantError(
         EvalError,
@@ -336,6 +345,7 @@ pub enum CheckResult {
         Vec<Option<Arc<str>>>,
         Option<String>,
         InvariantState,
+        CheckStats,
     ),
     LivenessError(LivenessError, CheckStats),
     MaxStatesExceeded {
@@ -349,6 +359,22 @@ pub enum CheckResult {
     MaxTimeExceeded(CheckStats),
     NoInitialStates,
     PrepareError(PrepareSpecError),
+}
+
+impl CheckResult {
+    /// The statistics of a search that recorded violations, under
+    /// [`CheckerConfig::continue_on_violation`], before the evaluation error it ended at.
+    pub fn violations_before_error(&self) -> Option<&CheckStats> {
+        match self {
+            CheckResult::InitError(_, stats)
+            | CheckResult::NextError(.., stats)
+            | CheckResult::SuccessorError(.., stats)
+            | CheckResult::InvariantError(.., stats) => {
+                (stats.violation_count > 0).then_some(stats)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The state whose invariants failed to evaluate: an initial state, a successor
@@ -1697,6 +1723,7 @@ fn check_prepared(
                 vec![],
                 vec![],
                 None,
+                CheckStats::default(),
             );
         }
     };
@@ -1826,13 +1853,13 @@ fn check_prepared(
     } else {
         observed_initial_states(init_expr, &spec.vars, &domains, &defs, None)
     };
-    let generated = match generated {
-        Ok(generated) => generated,
-        Err(e) => return CheckResult::InitError(e),
-    };
+    let Generated {
+        found: generated,
+        error: init_error,
+    } = generated;
     let initial = generated.states;
     let initial_states_generated = generated.generated;
-    if !config.quiet {
+    if !config.quiet && init_error.is_none() {
         let found = match asks_each_initial {
             true => initial.iter().collect::<HashSet<_>>().len(),
             false => initial.len(),
@@ -1840,7 +1867,7 @@ fn check_prepared(
         eprintln!("  Found {found} initial states");
     }
 
-    if initial.is_empty() && !spec.vars.is_empty() {
+    if initial.is_empty() && !spec.vars.is_empty() && init_error.is_none() {
         if spec.specification_init.is_some()
             && let Err(error) = init_without_constants(spec, &domains, &defs)
         {
@@ -1851,7 +1878,7 @@ fn check_prepared(
         }
     }
 
-    if !config.quiet {
+    if !config.quiet && init_error.is_none() {
         let limit_desc = match (config.max_states, config.quick_mode) {
             (Some(limit), true) => format!("limit: {limit} states, quick mode"),
             (Some(limit), false) => format!("limit: {limit} states"),
@@ -1904,6 +1931,10 @@ fn check_prepared(
         states_left_on_queue: 0,
         postcondition_failure: None,
     };
+    let init_error = match init_error {
+        Some(e) if initial.is_empty() => return CheckResult::InitError(e, stats),
+        other => other,
+    };
 
     let primed_vars = make_primed_names(&spec.vars);
     let mut reusable_env = base_env.clone();
@@ -1942,7 +1973,7 @@ fn check_prepared(
                 &mut action_properties,
             )
         {
-            return CheckResult::InitError(e);
+            return CheckResult::InitError(e, stats);
         }
     }
     let action_properties =
@@ -1974,6 +2005,15 @@ fn check_prepared(
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
     let max_violation_traces: usize = 10;
+    let stats_at_error = |mut stats: CheckStats,
+                          diameter: usize,
+                          by_invariant: &[usize],
+                          by_property: &BTreeMap<Arc<str>, usize>| {
+        stats.elapsed_secs = elapsed_secs();
+        stats.max_depth_reached = stats.max_depth_reached.max(diameter);
+        record_violation_breakdown(&mut stats, by_invariant, &spec.invariant_names, by_property);
+        stats
+    };
 
     let count_exprs: Vec<(Arc<str>, Expr)> = config
         .count_properties
@@ -2114,7 +2154,17 @@ fn check_prepared(
                 Some(Emission {
                     outcome: Some(Checked::Failed(_, e)),
                     ..
-                }) => return CheckResult::InitError(e),
+                }) => {
+                    return CheckResult::InitError(
+                        e,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
+                }
                 Some(emission) => {
                     let verdict = match emission.outcome {
                         Some(Checked::Invariants(verdict)) => Some(verdict),
@@ -2130,7 +2180,17 @@ fn check_prepared(
                 }
                 None => match state_passes_constraints(&state, &mut constraint_env) {
                     Ok(passes) => (passes, None, None, None),
-                    Err(e) => return CheckResult::InitError(e),
+                    Err(e) => {
+                        return CheckResult::InitError(
+                            e,
+                            stats_at_error(
+                                stats,
+                                kept_diameter,
+                                &violation_counts_by_inv,
+                                &property_violation_counts,
+                            ),
+                        );
+                    }
                 },
             };
         if let Err(error) = unjudged.judge(spec, &domains, &defs) {
@@ -2140,7 +2200,17 @@ fn check_prepared(
             let canonical = symmetry.canonicalize(&state).into_owned();
             let (idx, is_new) = match states.insert(canonical, view_key, &spec.vars, &defs) {
                 Ok(inserted) => inserted,
-                Err(e) => return CheckResult::InitError(e),
+                Err(e) => {
+                    return CheckResult::InitError(
+                        e,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
+                }
             };
             if is_new {
                 parent.push(None);
@@ -2183,6 +2253,12 @@ fn check_prepared(
                     vec![None],
                     dot,
                     InvariantState::Initial,
+                    stats_at_error(
+                        stats,
+                        kept_diameter,
+                        &violation_counts_by_inv,
+                        &property_violation_counts,
+                    ),
                 );
             }
         };
@@ -2235,7 +2311,17 @@ fn check_prepared(
                     stats,
                 );
             }
-            Err(e) => return CheckResult::InitError(e),
+            Err(e) => {
+                return CheckResult::InitError(
+                    e,
+                    stats_at_error(
+                        stats,
+                        kept_diameter,
+                        &violation_counts_by_inv,
+                        &property_violation_counts,
+                    ),
+                );
+            }
         }
         if let Some(refinement) = &refinement {
             match refinement.init_holds(&state, &spec.vars, &base_env, &defs) {
@@ -2260,9 +2346,30 @@ fn check_prepared(
                         stats,
                     );
                 }
-                Err(e) => return CheckResult::InitError(e),
+                Err(e) => {
+                    return CheckResult::InitError(
+                        e,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
+                }
             }
         }
+    }
+    if let Some(e) = init_error {
+        return CheckResult::InitError(
+            e,
+            stats_at_error(
+                stats,
+                kept_diameter,
+                &violation_counts_by_inv,
+                &property_violation_counts,
+            ),
+        );
     }
 
     set_initial_states(initial_states_generated);
@@ -2379,6 +2486,12 @@ fn check_prepared(
                 vec![],
                 vec![],
                 None,
+                stats_at_error(
+                    stats,
+                    kept_diameter,
+                    &violation_counts_by_inv,
+                    &property_violation_counts,
+                ),
             );
         };
         let mut env = base_env.clone();
@@ -2447,22 +2560,16 @@ fn check_prepared(
             }))
         };
         let generated = match (checks_as_generated, limits) {
-            (false, None) => generate_next_states(
+            (false, _) => observed_next_states(
                 next_expr,
                 current,
                 &spec.vars,
                 &primed_vars,
                 &mut reusable_env,
                 &defs,
-            ),
-            (false, Some(_)) => observed_next_states(
-                next_expr,
-                current,
-                &spec.vars,
-                &primed_vars,
-                &mut reusable_env,
-                &defs,
-                Some(Observer::OfWalker(&within_limits)),
+                limits
+                    .is_some()
+                    .then_some(Observer::OfWalker(&within_limits)),
             ),
             (true, _) => {
                 let envs = RefCell::new((&mut constraint_env, &mut env, &mut successor_env));
@@ -2548,15 +2655,13 @@ fn check_prepared(
                 }
             }
         };
-        let successors = match generated {
-            Ok(successors) if asks_each_successor => successors,
-            Ok(successors) => produced.into_inner().count_dropped(successors),
-            Err(e) => {
-                let (trace, actions) =
-                    reconstruct_trace(current_idx, &states, &parent, &parent_action);
-                let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                return CheckResult::NextError(e, trace, actions, dot);
-            }
+        let Generated {
+            found: successors,
+            error: next_error,
+        } = generated;
+        let successors = match asks_each_successor {
+            true => successors,
+            false => produced.into_inner().count_dropped(successors),
         };
 
         if let Some(limits) = limits.filter(|limits| limits.reached.get().is_some()) {
@@ -2565,7 +2670,7 @@ fn check_prepared(
                 stats,
             };
         }
-        if successors.transitions.is_empty() && !config.allow_deadlock {
+        if successors.transitions.is_empty() && next_error.is_none() && !config.allow_deadlock {
             let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
             stats.elapsed_secs = elapsed_secs();
             stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
@@ -2622,11 +2727,18 @@ fn check_prepared(
                         },
                         || do_export(&states, &parent, Some(current_idx), &all_edges),
                     );
-                    let leftovers = match settled {
-                        Ok(leftovers) => leftovers,
-                        Err(result) => return *result,
-                    };
-                    for leftover in leftovers {
+                    for leftover in settled {
+                        let leftover = match leftover {
+                            Ok(leftover) => leftover,
+                            Err(failed) => {
+                                return failed.ending_with(stats_at_error(
+                                    stats,
+                                    kept_diameter,
+                                    &violation_counts_by_inv,
+                                    &property_violation_counts,
+                                ));
+                            }
+                        };
                         leftover.record(
                             &mut stats,
                             &mut violation_counts_by_inv,
@@ -2643,7 +2755,19 @@ fn check_prepared(
                 }) => {
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::SuccessorError(check, e, trace, actions, dot);
+                    return CheckResult::SuccessorError(
+                        check,
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
                 }
                 other => other,
             };
@@ -2660,7 +2784,19 @@ fn check_prepared(
                 Err((check, e)) => {
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
-                    return CheckResult::SuccessorError(check, e, trace, actions, dot);
+                    return CheckResult::SuccessorError(
+                        check,
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
                 }
             };
             if let Err(error) = unjudged.judge(spec, &domains, &defs) {
@@ -2683,6 +2819,12 @@ fn check_prepared(
                             trace,
                             actions,
                             dot,
+                            stats_at_error(
+                                stats,
+                                kept_diameter,
+                                &violation_counts_by_inv,
+                                &property_violation_counts,
+                            ),
                         );
                     }
                 }
@@ -2754,7 +2896,19 @@ fn check_prepared(
                             Some(_) => InvariantState::Explored,
                             None => InvariantState::Excluded,
                         };
-                        return CheckResult::InvariantError(e, trace, actions, dot, checked);
+                        return CheckResult::InvariantError(
+                            e,
+                            trace,
+                            actions,
+                            dot,
+                            checked,
+                            stats_at_error(
+                                stats,
+                                kept_diameter,
+                                &violation_counts_by_inv,
+                                &property_violation_counts,
+                            ),
+                        );
                     }
                 };
                 if let Some(first) = violated {
@@ -2837,6 +2991,12 @@ fn check_prepared(
                             trace,
                             actions,
                             dot,
+                            stats_at_error(
+                                stats,
+                                kept_diameter,
+                                &violation_counts_by_inv,
+                                &property_violation_counts,
+                            ),
                         );
                     }
                 }
@@ -2876,6 +3036,12 @@ fn check_prepared(
                             trace,
                             actions,
                             dot,
+                            stats_at_error(
+                                stats,
+                                kept_diameter,
+                                &violation_counts_by_inv,
+                                &property_violation_counts,
+                            ),
                         );
                     }
                 }
@@ -2891,11 +3057,18 @@ fn check_prepared(
                 |reached| leftover_trace(current_idx, &states, &parent, &parent_action, reached),
                 || do_export(&states, &parent, Some(current_idx), &all_edges),
             );
-            let leftovers = match settled {
-                Ok(leftovers) => leftovers,
-                Err(result) => return *result,
-            };
-            for leftover in leftovers {
+            for leftover in settled {
+                let leftover = match leftover {
+                    Ok(leftover) => leftover,
+                    Err(failed) => {
+                        return failed.ending_with(stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ));
+                    }
+                };
                 if config.continue_on_violation {
                     leftover.record(
                         &mut stats,
@@ -2921,6 +3094,22 @@ fn check_prepared(
             }
         }
         stats.states_generated = generated_before + successors.generated;
+        if let Some(e) = next_error {
+            let (trace, actions) = reconstruct_trace(current_idx, &states, &parent, &parent_action);
+            let dot = do_export(&states, &parent, Some(current_idx), &all_edges);
+            return CheckResult::NextError(
+                e,
+                trace,
+                actions,
+                dot,
+                stats_at_error(
+                    stats,
+                    kept_diameter,
+                    &violation_counts_by_inv,
+                    &property_violation_counts,
+                ),
+            );
+        }
     }
 
     stats.elapsed_secs = elapsed_secs();
@@ -3087,7 +3276,7 @@ fn liveness_without_view(
         CheckResult::MaxDepthExceeded { limit, .. } => {
             Err(format!("there are states deeper than {limit}"))
         }
-        CheckResult::InitError(error)
+        CheckResult::InitError(error, _)
         | CheckResult::NextError(error, ..)
         | CheckResult::SuccessorError(_, error, ..)
         | CheckResult::InvariantError(error, ..) => failed(error.to_string()),
@@ -3535,45 +3724,63 @@ impl Leftover {
     }
 }
 
-/// What a successor the BFS loop dropped as a repeat still reports: what it violates, in
-/// the order it was checked, or the error of its `CONSTRAINT`, `VIEW`, invariants or
-/// properties as the run's result.
+/// The error of a check on a successor the BFS loop dropped as a repeat.
+struct FailedLeftover {
+    check: FailedCheck,
+    error: EvalError,
+    steps: Steps,
+    dot: Option<String>,
+}
+
+enum FailedCheck {
+    Invariant(InvariantState),
+    Successor(SuccessorCheck),
+}
+
+impl FailedLeftover {
+    fn ending_with(self, stats: CheckStats) -> CheckResult {
+        let (trace, actions) = self.steps;
+        match self.check {
+            FailedCheck::Invariant(checked) => {
+                CheckResult::InvariantError(self.error, trace, actions, self.dot, checked, stats)
+            }
+            FailedCheck::Successor(check) => {
+                CheckResult::SuccessorError(check, self.error, trace, actions, self.dot, stats)
+            }
+        }
+    }
+}
+
+/// What a successor the BFS loop dropped as a repeat still reports, in the order it was
+/// checked: what it violates, and the error of its `CONSTRAINT`, `VIEW`, invariants or
+/// properties.
 fn settle_leftover(
     emission: Emission,
     trace: impl Fn(Transition) -> Steps,
     dot: impl Fn() -> Option<String>,
-) -> Result<Vec<Leftover>, Box<CheckResult>> {
-    let failed = |check: SuccessorCheck, e: EvalError, reached: Transition| {
-        let (trace, actions) = trace(reached);
-        Box::new(CheckResult::SuccessorError(check, e, trace, actions, dot()))
-    };
-    let invariant = match emission.outcome {
-        None => None,
-        Some(Checked::Invariants(Ok(violated))) => violated,
+) -> Vec<Result<Leftover, FailedLeftover>> {
+    let (invariant, failed) = match emission.outcome {
+        None => (None, None),
+        Some(Checked::Invariants(Ok(violated))) => (violated, None),
         Some(Checked::Invariants(Err(e))) => {
-            let (trace, actions) = trace(emission.transition);
             let checked = match emission.within {
                 true => InvariantState::Explored,
                 false => InvariantState::Excluded,
             };
-            let error = CheckResult::InvariantError(e, trace, actions, dot(), checked);
-            return Err(Box::new(error));
+            (None, Some((FailedCheck::Invariant(checked), e)))
         }
-        Some(Checked::Failed(check, e)) => return Err(failed(check, e, emission.transition)),
+        Some(Checked::Failed(check, e)) => (None, Some((FailedCheck::Successor(check), e))),
     };
-    let properties = match emission.violated_properties {
-        None => Vec::new(),
-        Some(Ok(violated)) => violated,
-        Some(Err(e)) => {
-            return Err(failed(
-                SuccessorCheck::ActionProperty,
-                e,
-                emission.transition,
-            ));
-        }
+    let (properties, failed) = match emission.violated_properties {
+        None => (Vec::new(), failed),
+        Some(Ok(violated)) => (violated, failed),
+        Some(Err(e)) => (
+            Vec::new(),
+            Some((FailedCheck::Successor(SuccessorCheck::ActionProperty), e)),
+        ),
     };
-    if invariant.is_none() && properties.is_empty() {
-        return Ok(Vec::new());
+    if invariant.is_none() && properties.is_empty() && failed.is_none() {
+        return Vec::new();
     }
     let (trace, actions) = trace(emission.transition);
     let invariant = invariant.map(|violated_invariant| {
@@ -3591,7 +3798,18 @@ fn settle_leftover(
             actions: actions.clone(),
         })
     });
-    Ok(invariant.into_iter().chain(properties).collect())
+    let failed = failed.map(|(check, error)| FailedLeftover {
+        check,
+        error,
+        steps: (trace.clone(), actions.clone()),
+        dot: dot(),
+    });
+    invariant
+        .into_iter()
+        .chain(properties)
+        .map(Ok)
+        .chain(failed.map(Err))
+        .collect()
 }
 
 /// Whether the transition to `successor` satisfies every `ACTION_CONSTRAINT`;
@@ -5683,6 +5901,10 @@ fn postcondition_failure_json(failure: &PostconditionFailure) -> String {
 }
 
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
+    let stats_before_error = result
+        .violations_before_error()
+        .map(|stats| format!(r#", "stats": {}"#, stats_json(stats)))
+        .unwrap_or_default();
     match result {
         CheckResult::Ok(stats) => {
             let mut parts = Vec::new();
@@ -5785,30 +6007,30 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 stats_json(stats)
             )
         }
-        CheckResult::InitError(e) => {
+        CheckResult::InitError(e, _) => {
             format!(
-                r#"{{"status": "init_error", "error": {}}}"#,
+                r#"{{"status": "init_error", "error": {}{stats_before_error}}}"#,
                 json_string(&format_eval_error(e))
             )
         }
-        CheckResult::SuccessorError(check, e, trace, actions, _) => {
+        CheckResult::SuccessorError(check, e, trace, actions, ..) => {
             format!(
-                r#"{{"status": "{}", "error": {}, "trace": {}}}"#,
+                r#"{{"status": "{}", "error": {}, "trace": {}{stats_before_error}}}"#,
                 check.json_status(),
                 json_string(&format_eval_error(e)),
                 trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
-        CheckResult::NextError(e, trace, actions, _) => {
+        CheckResult::NextError(e, trace, actions, ..) => {
             format!(
-                r#"{{"status": "next_error", "error": {}, "trace": {}}}"#,
+                r#"{{"status": "next_error", "error": {}, "trace": {}{stats_before_error}}}"#,
                 json_string(&format_eval_error(e)),
                 trace_to_json_with_actions(trace, actions, &spec.vars)
             )
         }
         CheckResult::InvariantError(e, trace, actions, ..) => {
             format!(
-                r#"{{"status": "invariant_error", "error": {}, "trace": {}}}"#,
+                r#"{{"status": "invariant_error", "error": {}, "trace": {}{stats_before_error}}}"#,
                 json_string(&format_eval_error(e)),
                 trace_to_json_with_actions(trace, actions, &spec.vars)
             )
@@ -6085,7 +6307,10 @@ mod tests {
             specification_init: None,
             slash_uses: Default::default(),
         };
-        let result = CheckResult::InitError(EvalError::domain_error("line one\nline \"two\"\t"));
+        let result = CheckResult::InitError(
+            EvalError::domain_error("line one\nline \"two\"\t"),
+            CheckStats::default(),
+        );
         let json = check_result_to_json(&result, &spec);
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
         assert!(

@@ -29,6 +29,7 @@ use super::core::{
     ArgumentVariables, STACK_GROWTH, STACK_RED_ZONE, UnchangedPart, eval, unchanged_parts,
     value_of_let_instance,
 };
+use super::enumerate::Generated;
 use super::error::{EvalError, Result};
 use super::global_state::{ConstantValue, constant_value, constants_are_named, without_effects};
 use super::helpers::{
@@ -314,7 +315,7 @@ pub(crate) fn walk_next(
 
 /// Walk the Init predicate over one partial state, binding unprimed variables,
 /// asking `stop_at` about each state as it is produced, and return the distinct
-/// initial states with the number generated. The same
+/// initial states with the number generated, before the error if there is one. The same
 /// machine as `walk_next`, so `\E`/`IF`/`LET`/operator calls in Init branch
 /// exactly as they do in Next.
 pub(crate) fn walk_init(
@@ -323,7 +324,7 @@ pub(crate) fn walk_init(
     vars: &[Arc<str>],
     defs: &Definitions,
     stop_at: Option<&StopAt<'_>>,
-) -> Result<super::init::InitialStates> {
+) -> Generated<super::init::InitialStates> {
     let ctx = WalkCtx {
         vars,
         state_keys: vars,
@@ -337,22 +338,20 @@ pub(crate) fn walk_init(
         },
     };
     let mut results = Vec::new();
-    {
-        let mut run = Run {
-            action: None,
-            results: &mut results,
-            journal: Vec::new(),
-            local_operators: Vec::new(),
-            instances: 0,
-            assigned_paths: Vec::new(),
-            fully_assigned: Vec::new(),
-            deferred_guards: Vec::new(),
-            unassigned: Vec::new(),
-            stop_at,
-            stopped: false,
-        };
-        walk(init, &Cont::Nil, env, &ctx, &mut run)?;
-    }
+    let mut run = Run {
+        action: None,
+        results: &mut results,
+        journal: Vec::new(),
+        local_operators: Vec::new(),
+        instances: 0,
+        assigned_paths: Vec::new(),
+        fully_assigned: Vec::new(),
+        deferred_guards: Vec::new(),
+        unassigned: Vec::new(),
+        stop_at,
+        stopped: false,
+    };
+    let error = walk(init, &Cont::Nil, env, &ctx, &mut run).err();
     let generated = results.len();
     let mut first_generated: indexmap::IndexMap<crate::ast::State, usize> =
         indexmap::IndexMap::with_capacity(generated);
@@ -360,11 +359,14 @@ pub(crate) fn walk_init(
         first_generated.entry(transition.state).or_insert(position);
     }
     let (states, first_generated_at) = first_generated.into_iter().unzip();
-    Ok(super::init::InitialStates {
-        states,
-        first_generated_at,
-        generated,
-    })
+    Generated {
+        found: super::init::InitialStates {
+            states,
+            first_generated_at,
+            generated,
+        },
+        error,
+    }
 }
 
 /// `ENABLED action` in the current state: does the action have any successor?

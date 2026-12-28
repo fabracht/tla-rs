@@ -60,6 +60,7 @@ pub(crate) fn eval_on_mismatch_false(
     compare::with_on_mismatch(compare::OnMismatch::False, || eval(expr, env, defs))
 }
 pub use self::diagnostics::explain_invariant_failure;
+pub(crate) use self::enumerate::Generated;
 pub use self::enumerate::Successors;
 pub use self::error::EvalError;
 pub use self::global_state::{
