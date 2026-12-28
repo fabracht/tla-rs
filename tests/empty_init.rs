@@ -75,7 +75,6 @@ fn a_postcondition_is_checked_without_states() {
 fn an_init_that_may_have_states_is_an_error() {
     for (name, engine, init) in [
         ("inference", "inference", "NoMember"),
-        ("bounded_nat", "walker", "PastTheBound"),
         ("constant", "walker", "ConstantFalse"),
     ] {
         let run = check(name, engine, &format!("INIT {init}"), &[]);
@@ -86,6 +85,20 @@ fn an_init_that_may_have_states_is_an_error() {
             run.stderr
         );
         assert!(!run.stderr.contains(WARNING), "{name}: {}", run.stderr);
+    }
+}
+
+/// `x \in Nat /\ x > 1000` has initial states, which cannot be listed.
+#[test]
+fn an_init_that_draws_from_nat_is_an_error() {
+    for engine in ["walker", "inference"] {
+        let run = check(&format!("nat_{engine}"), engine, "INIT DrawnFromNat", &[]);
+        assert_eq!(run.status, Some(75), "{engine}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("cannot enumerate the infinite set Nat"),
+            "{engine}: {}",
+            run.stderr
+        );
     }
 }
 

@@ -405,7 +405,6 @@ Not every invariant violation is a bug. An offline auth system might have 25% of
 | Check liveness/fairness | `--check-liveness` |
 | Use the liveness engine before 0.16 | `--liveness-engine legacy` |
 | Use a cfg file other than `Spec.cfg` | `--config path.cfg` |
-| Treat `Nat`/`Int` as infinite sets | `--symbolic-integers` |
 | Check that the spec refines an instance | `--check-refinement ALIAS` |
 | Treat variables an action leaves unassigned as unchanged | `--allow-unassigned-stutter` |
 

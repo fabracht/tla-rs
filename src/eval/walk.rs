@@ -31,9 +31,7 @@ use super::core::{
 };
 use super::enumerate::Generated;
 use super::error::{EvalError, Result};
-use super::helpers::{
-    eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
-};
+use super::helpers::{eval_bool, eval_elements, get_nested, update_nested_value};
 use super::search_reads::{after_replacement, within_replacement};
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
@@ -238,10 +236,6 @@ struct Run<'r> {
     /// the value already there, not an overwrite — `f' = g /\ f'[1] = 5` requires
     /// `g[1] = 5`, it does not rebind index 1 to 5.
     fully_assigned: Vec<Arc<str>>,
-    /// Membership constraints (`x' \in S`) over a non-enumerable set that could
-    /// not assign the variable and were deferred until a sibling conjunct binds
-    /// it. Checked as boolean guards when the state is emitted.
-    deferred_guards: Vec<Expr>,
     /// With `WalkCtx::partial_successors`, the indices of the variables each
     /// result left unassigned, in the order of `results`.
     unassigned: Vec<Vec<usize>>,
@@ -299,7 +293,6 @@ pub(crate) fn walk_next(
         local_operators: Vec::new(),
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
-        deferred_guards: Vec::new(),
         unassigned: Vec::new(),
         stop_at,
         stopped: false,
@@ -337,7 +330,6 @@ pub(crate) fn walk_init(
         local_operators: Vec::new(),
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
-        deferred_guards: Vec::new(),
         unassigned: Vec::new(),
         stop_at,
         stopped: false,
@@ -387,7 +379,6 @@ pub(crate) fn walk_action_enabled(
         local_operators: Vec::new(),
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
-        deferred_guards: Vec::new(),
         unassigned: Vec::new(),
         stop_at: None,
         stopped: false,
@@ -424,7 +415,6 @@ pub(crate) fn walk_action_successors(
         local_operators: Vec::new(),
         assigned_paths: Vec::new(),
         fully_assigned: Vec::new(),
-        deferred_guards: Vec::new(),
         unassigned: Vec::new(),
         stop_at: Some(stop_at),
         stopped: false,
@@ -571,7 +561,7 @@ fn walk_inner(
         }
 
         Expr::Exists(var, domain, body) => {
-            let dom = eval_set_within_bound(domain, env, ctx.defs)?;
+            let dom = eval_elements(domain, env, ctx.defs)?;
             for val in dom {
                 if ctx.satisfied(run) {
                     break;
@@ -582,7 +572,7 @@ fn walk_inner(
         }
 
         Expr::Forall(var, domain, body) => {
-            let dom = eval_set_within_bound(domain, env, ctx.defs)?;
+            let dom = eval_elements(domain, env, ctx.defs)?;
             let is_read = is_read_by_instance(var, body);
             let items: Vec<Expr> = dom
                 .into_iter()
@@ -940,20 +930,8 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
 /// variable the action left unbound is a malformed action and a hard error,
 /// unless `--allow-unassigned-stutter` opts into treating it as an implicit
 /// `UNCHANGED` — only possible in `Next`, where the current value exists.
-fn deferred_guards_hold(env: &mut Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> Result<bool> {
-    for guard in &run.deferred_guards {
-        if !eval_bool(guard, env, ctx.defs)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
     if !ctx.require_total {
-        if !deferred_guards_hold(env, ctx, run)? {
-            return Ok(());
-        }
         run.results.push(Transition {
             state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
             action: run.action.clone(),
@@ -966,9 +944,6 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         .collect();
 
     if missing.is_empty() {
-        if !deferred_guards_hold(env, ctx, run)? {
-            return Ok(());
-        }
         run.results.push(Transition {
             state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
             action: run.action.clone(),
@@ -985,9 +960,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
                 env.insert(ctx.state_keys[i].clone(), current);
             }
         }
-        if ctx.state_keys.iter().all(|k| env.get(k).is_some())
-            && deferred_guards_hold(env, ctx, run)?
-        {
+        if ctx.state_keys.iter().all(|k| env.get(k).is_some()) {
             run.results.push(Transition {
                 state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
                 action: run.action.clone(),
@@ -1110,66 +1083,10 @@ fn walk_eq(
     walk_bool(node, cont, env, ctx, run)
 }
 
-/// Whether a conjunct binds state variable `name` in this phase — a direct
-/// assignment (`name' = e`, `name' \in S`), an `UNCHANGED name`, or one inside a
-/// conjunction/disjunction/`IF` branch. Used to decide whether a membership over
-/// a non-enumerable set can be deferred: it can only be deferred if some sibling
-/// will actually bind the variable, otherwise the membership is the sole (and
-/// unusable) source and must error where it stands.
-fn action_assigns_var(
-    expr: &Expr,
-    name: &Arc<str>,
-    ctx: &WalkCtx<'_>,
-    journal: &[(Arc<str>, Option<Value>)],
-) -> bool {
-    let is_target = |e: &Expr| {
-        ctx.assign_target(e, journal)
-            .is_some_and(|(n, _)| &n == name)
-    };
-    match expr {
-        Expr::Eq(l, r) => is_target(l) || is_target(r),
-        Expr::In(e, _) => is_target(e),
-        Expr::And(l, r) | Expr::Or(l, r) => {
-            action_assigns_var(l, name, ctx, journal) || action_assigns_var(r, name, ctx, journal)
-        }
-        Expr::If(_, t, e) => {
-            action_assigns_var(t, name, ctx, journal) || action_assigns_var(e, name, ctx, journal)
-        }
-        Expr::Unchanged(names) => ctx.phase == Phase::Next && names.iter().any(|n| n == name),
-        _ => false,
-    }
-}
-
-fn cont_assigns_var(
-    cont: &Cont<'_>,
-    name: &Arc<str>,
-    ctx: &WalkCtx<'_>,
-    journal: &[(Arc<str>, Option<Value>)],
-) -> bool {
-    let mut current = cont;
-    loop {
-        match current {
-            Cont::Nil => return false,
-            Cont::Cons(head, _, tail) => {
-                if action_assigns_var(head, name, ctx, journal) {
-                    return true;
-                }
-                current = tail;
-            }
-            Cont::Slice(items, _, tail) => {
-                if items
-                    .iter()
-                    .any(|e| action_assigns_var(e, name, ctx, journal))
-                {
-                    return true;
-                }
-                current = tail;
-            }
-            Cont::AfterReplacement(_, tail) => current = tail,
-        }
-    }
-}
-
+/// `elem \in set`: gives an unassigned state variable each element of `set` in turn, so
+/// `set` is enumerated, and tests one that has a value. The conjuncts after it are not
+/// looked at, as in TLC, so `x' \in Nat /\ x' = 1` is an error and `x' = 1 /\ x' \in Nat`
+/// is not.
 fn walk_in(
     node: &Expr,
     elem: &Expr,
@@ -1183,15 +1100,7 @@ fn walk_in(
         if keys.is_empty() {
             let key = ctx.key_for(&name);
             if env.get(&key).is_none() {
-                if cont_assigns_var(cont, &name, ctx, &run.journal)
-                    && is_non_enumerable_set_expr(set, env, ctx.defs)?
-                {
-                    run.deferred_guards.push(node.clone());
-                    let result = advance(cont, env, ctx, run);
-                    run.deferred_guards.pop();
-                    return result;
-                }
-                let dom = eval_set_within_bound(set, env, ctx.defs)?;
+                let dom = eval_elements(set, env, ctx.defs)?;
                 run.fully_assigned.push(key.clone());
                 let mut result = Ok(());
                 for val in dom {
@@ -1208,8 +1117,8 @@ fn walk_in(
                 env.remove(&key);
                 return result;
             }
-        } else {
-            let dom = eval_set_within_bound(set, env, ctx.defs)?;
+        } else if !is_assigned(&ctx.key_for(&name), &evaluated(&keys, env, ctx.defs)?, run) {
+            let dom = eval_elements(set, env, ctx.defs)?;
             let mut result = Ok(());
             for val in dom {
                 if ctx.satisfied(run) {
@@ -1224,6 +1133,20 @@ fn walk_in(
         }
     }
     walk_bool(node, cont, env, ctx, run)
+}
+
+fn evaluated(keys: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Vec<Value>> {
+    keys.iter().map(|key| eval(key, env, defs)).collect()
+}
+
+/// Whether the part of the variable `key` at the key path `path` has its value on this
+/// branch.
+fn is_assigned(key: &Arc<str>, path: &[Value], run: &Run<'_>) -> bool {
+    run.fully_assigned.contains(key)
+        || run
+            .assigned_paths
+            .iter()
+            .any(|(assigned, at)| assigned == key && at == path)
 }
 
 /// Bind `name'` (possibly at a nested key path) to the value of `rhs`, or, if it
@@ -1278,17 +1201,8 @@ fn assign_or_constrain(
             }
         }
     } else {
-        let key_vals: Vec<Value> = keys
-            .iter()
-            .map(|k| eval(k, env, ctx.defs))
-            .collect::<Result<_>>()?;
-
-        let already_assigned = run.fully_assigned.contains(&key)
-            || run
-                .assigned_paths
-                .iter()
-                .any(|(k, p)| *k == key && *p == key_vals);
-        if already_assigned {
+        let key_vals = evaluated(keys, env, ctx.defs)?;
+        if is_assigned(&key, &key_vals, run) {
             let current = match env.get(&key) {
                 Some(v) => get_nested(v, &key_vals)?,
                 None => return Ok(()),

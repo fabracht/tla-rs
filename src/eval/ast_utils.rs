@@ -5,7 +5,8 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use super::Definitions;
-use crate::ast::{Expr, OLD_VALUE, TlcExtOperator, Value};
+use super::infinite_sets::holds_infinite;
+use crate::ast::{Env, Expr, OLD_VALUE, TlcExtOperator, Value};
 use crate::checker::format_value;
 
 /// How tightly the outermost operator of an expression binds, as far as
@@ -2135,12 +2136,32 @@ pub(crate) fn evaluation_is_observable(expr: &Expr, defs: &Definitions) -> bool 
     )
 }
 
-pub(crate) fn needs_effects_in_order(
+/// Whether `expr`, a definition it uses or a parameterized instance of the run names an
+/// infinite set: `Nat`, `Int`, `STRING`, a constant that has one as its value or in it, or
+/// `Seq(S)`. A register can hold one, so reading one counts too. Any other one that appears while `expr` is evaluated comes from the state.
+pub(crate) fn names_infinite_set(expr: &Expr, env: &Env, defs: &Definitions) -> bool {
+    let is_infinite_set = |part: &Expr| match part {
+        Expr::Var(name) => env.get(name).is_some_and(holds_infinite),
+        Expr::Lit(value) => holds_infinite(value),
+        Expr::SeqSet(_) | Expr::TLCGet(_) | Expr::TLCExt(TlcExtOperator::GetOrDefault, _) => true,
+        _ => false,
+    };
+    super::global_state::any_in_parameterized_instances(&|text| {
+        visit_subexpressions(text, &is_infinite_set)
+    }) || refers_through_definitions(expr, defs, &is_infinite_set)
+}
+
+/// Whether the inference engine leaves `expr` to the walker, having `seen` this while it
+/// looked for candidate values: an effect, or a set that cannot be enumerated. The
+/// candidates come from every conjunct and disjunct, so only the walker, which takes them
+/// in order as TLC does, tells whether the elements of the set are needed.
+pub(crate) fn needs_walk_in_order(
     expr: &Expr,
     defs: &Definitions,
     seen: super::global_state::EffectsSeen,
 ) -> bool {
     seen.effect_run
+        || seen.enumeration_refused
         || (seen.register_read
             && refers_through_defs(
                 expr,
@@ -2966,8 +2987,13 @@ fn refers_through_defs(
             refers_through_call(name, args.into_iter(), defs, visited, leaf, scope)
         }
         Expr::QualifiedCall(instance_expr, op, args) => {
-            if args
+            let instance_args = match instance_expr.as_ref() {
+                Expr::FnCall(_, instance_args) => instance_args.as_slice(),
+                _ => &[],
+            };
+            if instance_args
                 .iter()
+                .chain(args)
                 .any(|a| refers_through_defs(a, defs, visited, leaf, scope))
             {
                 return true;

@@ -185,7 +185,7 @@ Inv == (\E S \in SUBSET (Nat \cap 1..3) : Cardinality(S) = 2)
 ---- holds (TLC holds)
 Max(S) == CHOOSE m \in S : \A n \in S : n <= m
 Inv == Max({n \in Nat : n > 5} \cap 1..1000) = 1000
----- holds (TLC error)
+---- error (TLC error)
 Mn(S) == CHOOSE m \in S : \A n \in S : n >= m
 Inv == Mn({n \in Nat : n > 5}) = 6
 ---- holds (TLC holds)
@@ -292,7 +292,7 @@ Inv == S(2,1000) \cap 2..1001 = 2..1000
 ---- error (TLC error)
 S(a,b) == {n \in Nat : n >= a /\ n <= b}
 Inv == S(2,5) = 2..5
----- holds (TLC error)
+---- error (TLC error)
 S(a,b) == {n \in Nat : n >= a /\ n <= b}
 Inv == \A i \in S(2,5) : i < 6
 ---- violated (TLC error)
@@ -357,7 +357,7 @@ Inv == UNION Q = 0..100
 ---- holds (TLC error)
 Q(s) == UNION {s, 1..2}
 Inv == 1000 \in Q({n \in Nat : n > 5})
----- holds (TLC error)
+---- error (TLC error)
 A == {n \in Nat : n > 5}
 Inv == \A i \in {n \in A : n < 9} : i \in A
 ---- error (TLC error)
@@ -601,10 +601,10 @@ Inv == Range([a \in 1..2 |-> 1000]) \subseteq A
 ---- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
 A == {n \in Nat : n > 5}
 Inv == Max(A \cap 0..1000) = 1000
----- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
 A == {n \in Nat : n > 5}
 Inv == Max(A) = 100
----- holds (TLC error), FiniteSetsExt, Functions, SequencesExt
+---- error (TLC error), FiniteSetsExt, Functions, SequencesExt
 A == {n \in Nat : n > 5}
 Inv == Min(A) = 6
 ---- error (TLC error), FiniteSetsExt, Functions, SequencesExt

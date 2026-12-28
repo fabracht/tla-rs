@@ -92,35 +92,61 @@ thread_local! {
     static EFFECTS_RUN: Cell<u64> = const { Cell::new(0) };
     static REGISTER_READS: Cell<u64> = const { Cell::new(0) };
     static STATS_READS: Cell<u64> = const { Cell::new(0) };
-    static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
+    static ENUMERATIONS_REFUSED: Cell<u64> = const { Cell::new(0) };
+    static WALKED_IN_ORDER: Cell<usize> = const { Cell::new(0) };
     static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    static ACTION_INFINITE_SETS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    static INITIAL_INFINITE_SETS: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(crate) fn walked_for_effects(action: &Expr) -> bool {
-    WALKED_FOR_EFFECTS.with(Cell::get) == std::ptr::from_ref(action) as usize
+pub(crate) fn walked_in_order(action: &Expr) -> bool {
+    WALKED_IN_ORDER.with(Cell::get) == std::ptr::from_ref(action) as usize
 }
 
-pub(crate) fn remember_walked_for_effects(action: &Expr) {
-    WALKED_FOR_EFFECTS.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
+pub(crate) fn remember_walked_in_order(action: &Expr) {
+    WALKED_IN_ORDER.with(|cell| cell.set(std::ptr::from_ref(action) as usize));
 }
 
-pub(crate) fn forget_walked_for_effects() {
-    WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
-    ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
+pub(crate) fn forget_walked_in_order() {
+    WALKED_IN_ORDER.with(|cell| cell.set(0));
+    ACTION_SIDE_EFFECTS.set((0, false));
+    ACTION_INFINITE_SETS.set((0, false));
+    INITIAL_INFINITE_SETS.set(false);
 }
 
 /// Whether `action` can run a side effect, computed by `performs` once per run
 /// for the action last asked about.
 pub(crate) fn action_side_effects(action: &Expr, performs: impl FnOnce() -> bool) -> bool {
+    ACTION_SIDE_EFFECTS.with(|cell| known_of_action(cell, action, performs))
+}
+
+/// Remembers for the run whether its initial predicate names an infinite set, which a state
+/// can then hold.
+pub(crate) fn remember_initial_infinite_sets(are_named: bool) {
+    INITIAL_INFINITE_SETS.set(are_named);
+}
+
+/// Whether evaluating `action` can meet an infinite set: the initial predicate names one, or
+/// `action` does, computed by `names` once per run for the action last asked about.
+pub(crate) fn action_infinite_sets(action: &Expr, names: impl FnOnce() -> bool) -> bool {
+    INITIAL_INFINITE_SETS.get()
+        || ACTION_INFINITE_SETS.with(|cell| known_of_action(cell, action, names))
+}
+
+fn known_of_action(
+    known: &Cell<(usize, bool)>,
+    action: &Expr,
+    compute: impl FnOnce() -> bool,
+) -> bool {
     let key = std::ptr::from_ref(action) as usize;
-    ACTION_SIDE_EFFECTS.with(|cell| match cell.get() {
-        (cached, effects) if cached == key => effects,
+    match known.get() {
+        (cached, answer) if cached == key => answer,
         _ => {
-            let effects = performs();
-            cell.set((key, effects));
-            effects
+            let answer = compute();
+            known.set((key, answer));
+            answer
         }
-    })
+    }
 }
 
 pub(crate) fn note_register_read() {
@@ -129,6 +155,11 @@ pub(crate) fn note_register_read() {
 
 pub(crate) fn note_stats_read() {
     STATS_READS.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+/// Notes that the elements of a set were asked for and it cannot be enumerated.
+pub(crate) fn note_enumeration_refused() {
+    ENUMERATIONS_REFUSED.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
 /// `body`, and whether it read a `TLCSet` register or the statistics of `TLCGet`, whose
@@ -145,6 +176,7 @@ pub(crate) struct EffectsSeen {
     pub(crate) effect_run: bool,
     pub(crate) register_read: bool,
     pub(crate) stats_read: bool,
+    pub(crate) enumeration_refused: bool,
 }
 
 pub(crate) fn effects_silenced() -> bool {
@@ -195,11 +227,13 @@ pub(crate) fn without_effects<T>(body: impl FnOnce() -> T) -> (T, EffectsSeen) {
     let effects_before = EFFECTS_RUN.with(Cell::get);
     let reads_before = REGISTER_READS.with(Cell::get);
     let stats_reads_before = STATS_READS.with(Cell::get);
+    let refused_before = ENUMERATIONS_REFUSED.with(Cell::get);
     let result = body();
     let seen = EffectsSeen {
         effect_run: EFFECTS_RUN.with(Cell::get) != effects_before,
         register_read: REGISTER_READS.with(Cell::get) != reads_before,
         stats_read: STATS_READS.with(Cell::get) != stats_reads_before,
+        enumeration_refused: ENUMERATIONS_REFUSED.with(Cell::get) != refused_before,
     };
     drop(undo);
     (result, seen)
@@ -416,7 +450,6 @@ pub(crate) fn deferred_error(name: &str) -> Option<EvalError> {
 }
 
 thread_local! {
-    static SYMBOLIC_INTEGERS: Cell<bool> = const { Cell::new(false) };
     static CHECKS_DEADLOCK: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -463,14 +496,6 @@ pub(crate) fn tlc_config_record() -> Value {
             Value::Bool(CHECKS_DEADLOCK.with(|c| c.get())),
         ),
     ]))
-}
-
-pub fn set_symbolic_integers(on: bool) {
-    SYMBOLIC_INTEGERS.with(|c| c.set(on));
-}
-
-pub fn symbolic_integers() -> bool {
-    SYMBOLIC_INTEGERS.with(|c| c.get())
 }
 
 /// Maximum sizes for the eager set-enumeration operators that would otherwise

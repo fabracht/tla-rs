@@ -775,10 +775,10 @@ fn an_initial_value_waits_for_the_variable_it_reads() {
     }
 }
 
-/// A variable that `Init` also restricts to `Nat`, or to a set built from it, keeps a value that
-/// another variable gives it beyond the range `Nat` is listed in. The numbers of states are TLC's.
+/// A variable that `Init` also restricts to `Nat`, or to a set built from it, keeps a
+/// large value that another variable gives it. The numbers of states are TLC's.
 #[test]
-fn an_initial_value_beyond_the_listed_integers_is_kept() {
+fn a_large_initial_value_restricted_to_the_naturals_is_kept() {
     for (index, (init, restriction, states)) in [
         (
             "(a \\in {0, 5000} /\\ b = a) \\/ (FALSE /\\ a = b)",

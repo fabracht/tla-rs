@@ -6,7 +6,7 @@ NoMember == x \in {}
 Contradiction == x = 0 /\ x > 1
 FalseGuard == N > 5 /\ x = 0
 ConstantFalse == N > 5
-PastTheBound == x \in Nat /\ x > 1000
+DrawnFromNat == x \in Nat /\ x > 1000
 Next == x < 2 /\ x' = x + 1
 Within == x > 5
 Reached == <>(x = 2)

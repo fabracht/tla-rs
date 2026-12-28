@@ -6,7 +6,6 @@ use std::time::Instant;
 
 use super::Definitions;
 use super::ast_utils::infix_call;
-use super::bounded_integers::enumerations_ever;
 use super::candidates::restore_env;
 use super::compare::{OnMismatch, with_on_mismatch};
 use super::core::eval;
@@ -14,8 +13,10 @@ use super::enumerate::Generated;
 use super::error::Result;
 #[cfg(feature = "profiling")]
 use super::global_state::PROFILING_STATS;
-use super::global_state::{forget_walked_for_effects, without_effects};
-use super::helpers::{eval_bool, eval_set_within_bound};
+use super::global_state::{
+    forget_walked_in_order, remember_initial_infinite_sets, without_effects,
+};
+use super::helpers::{eval_bool, eval_elements};
 use super::walk::StopAt;
 use crate::ast::{Env, Expr, State, Value};
 
@@ -60,7 +61,10 @@ pub(crate) fn observed_initial_states(
     let _start = Instant::now();
 
     let mut initial_env = domains.clone();
-    forget_walked_for_effects();
+    forget_walked_in_order();
+    if !super::walk::walk_enabled() {
+        remember_initial_infinite_sets(super::ast_utils::names_infinite_set(init, domains, defs));
+    }
     if super::walk::walk_enabled() || observe.is_some() {
         return super::walk::walk_init(init, &mut initial_env, vars, defs, observe);
     }
@@ -73,7 +77,7 @@ pub(crate) fn observed_initial_states(
     };
     let (enumerated, seen) =
         without_effects(|| search.enumerate(&mut initial_env, vars, &mut results));
-    if super::ast_utils::needs_effects_in_order(init, defs, seen)
+    if super::ast_utils::needs_walk_in_order(init, defs, seen)
         || !matches!(enumerated, Ok(Coverage::Complete))
     {
         return super::walk::walk_init(init, &mut domains.clone(), vars, defs, None);
@@ -274,21 +278,6 @@ fn enter_call(
     CallBody::Substituted(crate::substitution::applied(body, &bindings))
 }
 
-/// The elements of the set `expr`, and whether these are all of them: of a set built from `Nat`
-/// or `Int`, only those within the bound are listed.
-fn listed_elements(
-    expr: &Expr,
-    env: &mut Env,
-    defs: &Definitions,
-) -> Option<(BTreeSet<Value>, Coverage)> {
-    let enumerations = enumerations_ever();
-    let elements = eval_set_within_bound(expr, env, defs).ok()?;
-    Some((
-        elements,
-        Coverage::when(enumerations == enumerations_ever()),
-    ))
-}
-
 impl Collector<'_> {
     /// Gathers the values `expr` gives the variable, and whether these are all the values it
     /// has where `expr` holds.
@@ -431,11 +420,11 @@ impl Collector<'_> {
                 coverage
             }
             Expr::In(elem, set) if self.is_variable(elem) => {
-                let Some((elements, coverage)) = listed_elements(set, env, defs) else {
+                let Ok(elements) = eval_elements(set, env, defs) else {
                     return Coverage::Partial;
                 };
                 self.candidates.extend(elements);
-                coverage
+                Coverage::Complete
             }
             Expr::And(l, r) => {
                 let left = self.collect(l, env, defs, reached);
@@ -457,10 +446,10 @@ impl Collector<'_> {
                 if !may_assign(body, self.var, &[], &[], defs, &mut Vec::new()) {
                     return Coverage::Partial;
                 }
-                let Some((domain, listed)) = listed_elements(domain, env, defs) else {
+                let Ok(domain) = eval_elements(domain, env, defs) else {
                     return Coverage::Partial;
                 };
-                let mut are_complete = listed.is_complete();
+                let mut are_complete = true;
                 for value in domain {
                     let coverage =
                         self.collect_with_value((bound, value), body, env, defs, reached);
