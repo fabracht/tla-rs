@@ -318,6 +318,7 @@ impl Parser {
                     Ok(Expr::Var(name))
                 } else if !self.let_scope.contains(&name)
                     && !self.function_names.contains(&name)
+                    && !self.named_definitions.contains(&name)
                     && let Some(def) = self.definitions.get(&name)
                 {
                     Ok(def.clone())
@@ -380,6 +381,8 @@ impl Parser {
         if !self.at_infix_operator_call() {
             return Ok(None);
         }
+        let symbol = Self::infix_op_name(self.peek());
+        let span = self.current_span();
         let Some(Expr::Lambda(params, body)) = self.operator_as_lambda() else {
             return Ok(None);
         };
@@ -388,6 +391,13 @@ impl Parser {
         self.expect(Token::Comma)?;
         let right = self.parse_argument()?;
         self.expect(Token::RParen)?;
+        if let Some(symbol) =
+            symbol.filter(|symbol| self.at_selector(self.selects_by_label(symbol)))
+        {
+            return self
+                .select_subexpression(symbol, span, vec![left, right])
+                .map(Some);
+        }
         let arguments: Vec<(Arc<str>, Expr)> = params.into_iter().zip([left, right]).collect();
         Ok(Some(crate::substitution::substitute_expr(
             &body, &arguments,
@@ -1305,12 +1315,8 @@ impl Parser {
         }
     }
 
-    /// `LET defs IN body`. An infix definition `a \op b == e` is bound under
-    /// `ast::infix_key` of its symbol, a name no identifier can have, and its uses
-    /// from that definition to the end of `body` are renamed to it, so it does not
-    /// take the place of an operator `op` of the `LET` or around it. From the next
-    /// definition on, its symbol parses as that operator, also where the symbol is
-    /// built in or defined at the top level.
+    /// `LET defs IN body`. From the definition after `a \op b == e` on, the symbol parses
+    /// as that operator, also where it is built in or defined at the top level.
     pub(super) fn parse_let(&mut self) -> Result<Expr> {
         let scope_start = self.let_scope.len();
         let instances_start = self.let_instances.len();
@@ -1323,19 +1329,7 @@ impl Parser {
         self.let_arities.truncate(arities_start);
         self.let_bodies.truncate(bodies_start);
         self.user_infix_ops = infix_symbols;
-        let (mut bindings, mut body) = parsed?;
-
-        for defined in 0..bindings.len() {
-            let key = bindings[defined].0.clone();
-            if !key.starts_with('\\') {
-                continue;
-            }
-            let renaming = [(key.clone(), Expr::Var(key))];
-            for (_, binding) in bindings.iter_mut().skip(defined) {
-                *binding = crate::substitution::substitute_expr(binding, &renaming);
-            }
-            body = crate::substitution::substitute_expr(&body, &renaming);
-        }
+        let (bindings, mut body) = parsed?;
 
         let no_defs = crate::eval::Definitions::new();
         for (var, binding) in bindings.into_iter().rev() {
@@ -1378,7 +1372,7 @@ impl Parser {
                 for (name, arity, span) in self.parse_recursive_declaration()? {
                     if defined.contains(&name) || declared.iter().any(|(other, ..)| *other == name)
                     {
-                        let symbol = crate::ast::definition_name_shown(&name);
+                        let symbol = crate::ast::name_shown(&name);
                         return Err(ParseError::new(format!(
                             "multiple declarations or definitions for symbol {symbol}"
                         ))
@@ -1415,12 +1409,11 @@ impl Parser {
                 self.let_arities.push((var.clone(), arity));
             }
 
-            if let Some(symbol) = self.infix_definition_at(0) {
-                let key = crate::ast::infix_key(&symbol);
+            if let Some(key) = self.infix_definition_at(0) {
                 if defined.contains(&key) {
                     return Err(ParseError::new(format!(
                         "operator {} already defined or declared",
-                        crate::ast::infix_display(&symbol)
+                        crate::ast::name_shown(&key)
                     ))
                     .with_span(name_span));
                 }
@@ -1429,16 +1422,25 @@ impl Parser {
                 let rhs = self.expect_ident()?;
                 self.expect(Token::EqEq)?;
                 let before = self.instances.len();
+                let start = self.pos;
                 let body = self.within_definition(Self::parse_expr)?;
                 self.bind_around(before..self.instances.len(), &[var.clone(), rhs.clone()]);
+                self.let_bodies.push((
+                    key.clone(),
+                    DefinitionBody {
+                        params: vec![var.clone(), rhs.clone()],
+                        start,
+                        end: self.pos,
+                    },
+                ));
                 self.let_scope.push(key.clone());
+                self.slash_defined |= Self::is_slash(&key);
+                self.user_infix_ops.insert(key.clone());
                 let params = Expr::TupleLit(vec![Expr::Var(var), Expr::Var(rhs)]);
                 bindings.push((
                     key,
                     Expr::Let("_params".into(), Box::new(params), Box::new(body)),
                 ));
-                self.slash_defined |= symbol.as_ref() == "/";
-                self.user_infix_ops.insert(symbol);
             } else if *self.peek() == Token::LBracket {
                 self.advance();
                 let binders = self.within_definition(Self::parse_function_binders)?;
@@ -1521,7 +1523,7 @@ impl Parser {
         }
 
         if let Some((name, _, span)) = declared.iter().find(|(name, ..)| !defined.contains(name)) {
-            let symbol = crate::ast::definition_name_shown(name);
+            let symbol = crate::ast::name_shown(name);
             return Err(ParseError::new(format!(
                 "symbol {symbol} declared in RECURSIVE statement but not defined"
             ))
@@ -1589,9 +1591,9 @@ impl Parser {
             let name = match &symbol {
                 Some(symbol) => {
                     self.pos += 3;
-                    self.slash_defined |= symbol.as_ref() == "/";
+                    self.slash_defined |= Self::is_slash(symbol);
                     self.user_infix_ops.insert(symbol.clone());
-                    crate::ast::infix_key(symbol)
+                    symbol.clone()
                 }
                 None => self.expect_ident()?,
             };
@@ -1648,7 +1650,7 @@ impl Parser {
                 let param = match Self::infix_op_name(self.peek()) {
                     Some(symbol) => {
                         self.advance();
-                        crate::ast::infix_key(&symbol)
+                        symbol
                     }
                     None => self.expect_ident()?,
                 };

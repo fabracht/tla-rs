@@ -1162,10 +1162,41 @@ fn restore_named_definitions(
     }
     for name in restored {
         if let Some(definition) = written.definitions.get(&name) {
-            overridden.definitions.insert(name, definition.clone());
+            overridden
+                .definitions
+                .insert(name.clone(), definition.clone());
+            add_used_definitions(&name, &written, overridden);
         }
     }
     Ok(())
+}
+
+/// Gives `overridden` the definitions that the one of `name` uses, directly or through others,
+/// and that only `written` has: the copies that its own merge made of an instanced module's.
+fn add_used_definitions(name: &Arc<str>, written: &Spec, overridden: &mut Spec) {
+    let mut pending = vec![name.clone()];
+    while let Some(user) = pending.pop() {
+        let Some((_, body)) = written.definitions.get(&user) else {
+            continue;
+        };
+        let used = std::cell::RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(body, &|part| {
+            used.borrow_mut()
+                .extend(crate::eval::names_of(part).iter().cloned());
+            false
+        });
+        for copied in used.into_inner() {
+            if overridden.definitions.contains_key(&copied) {
+                continue;
+            }
+            if let Some(definition) = written.definitions.get(&copied) {
+                overridden
+                    .definitions
+                    .insert(copied.clone(), definition.clone());
+                pending.push(copied);
+            }
+        }
+    }
 }
 
 /// A cfg value given to the definition of `name` a module sees
@@ -3522,9 +3553,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3594,9 +3623,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3666,9 +3693,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3740,9 +3765,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3816,9 +3839,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),
@@ -3938,9 +3959,7 @@ mod tests {
             operator_overrides: Default::default(),
             theorem_names: Default::default(),
             infix_symbols: Default::default(),
-            local_infix_symbols: Default::default(),
             local_definitions: Default::default(),
-            defined_infix_symbols: Default::default(),
             operator_arities: Default::default(),
             written_conjuncts: Default::default(),
             specification_names: Vec::new(),

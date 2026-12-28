@@ -88,7 +88,12 @@ fn run(name: &str, declarations: &str, value: &str) -> (Option<i32>, String) {
 }
 
 fn run_with(engine: &str, name: &str, declarations: &str, value: &str) -> (Option<i32>, String) {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("instance_{name}"));
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("main");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("instance_substitutions")
+        .join(test)
+        .join(name);
     std::fs::create_dir_all(&dir).unwrap();
     for (module, text) in INSTANCED {
         let text = format!("---- MODULE {module} ----\n{text}\n====\n");

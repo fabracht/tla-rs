@@ -1,7 +1,8 @@
 //! What reads the search, with `TLCGet` or a register, is read where TLC reads it: at each
 //! use of a constant the cfg replaces by such a definition (#790), and for each copy of a
-//! state that one step generates, in a constraint (#787) or a property (#564). The counts and
-//! verdicts are TLC's.
+//! state that one step generates, in a constraint (#787) or a property (#564). A definition
+//! that sets a register is walked at each use (#803), and a formula is not taken for a
+//! definition with the same body (#561). The counts and verdicts are TLC's.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -168,6 +169,86 @@ ByArgumentSecond == x = 0 \\/ ByArgument(AddRegister, 0)!Get = 2
 const HOLDS_MODULE: &str = "---- MODULE Holds ----
 CONSTANTS H(_), n
 Get == H(n)
+====
+";
+
+/// `Next` and `Init` of the cfg are `Step` or `Before` with one of the definitions.
+const SETTERS: &str = "---- MODULE Setters ----
+EXTENDS Integers, TLC, Shared
+CONSTANT c
+VARIABLE x
+Either == TLCSet(1, 1) \\/ TLCSet(1, 2)
+Chained == Either
+Within == 1 < 2 /\\ Either
+From(a) == TLCSet(1, a) \\/ TLCSet(1, a + 1)
+Applied == From(1)
+Local == LET L == TLCSet(1, 1) \\/ TLCSet(1, 2) IN L
+Some == \\E i \\in {1, 2} : TLCSet(1, i)
+Branch == IF 1 < 2 THEN Either ELSE FALSE
+Chosen == CASE 1 < 2 -> Either [] OTHER -> FALSE
+Implied == TRUE => Either
+Printed == TLCSet(1, 1) \\/ (PrintT(\"set\") /\\ TLCSet(1, 2))
+Checked == TLCSet(1, 1) \\/ (Assert(TRUE, \"set\") /\\ TLCSet(1, 2))
+LastWitness == \\E i \\in {1, 2} : i = 2 \\/ TLCSet(1, i)
+Named == INSTANCE Given WITH n <- 1
+Parameterized(n) == INSTANCE Given
+ByName == Named!Set
+ByParameter == Parameterized(1)!Set
+Unset == TRUE \\/ TLCSet(1, 2)
+UnsetWithin == 1 < 2 /\\ (TRUE \\/ TLCSet(1, 2))
+UnsetOver == TRUE \\/ Either
+UnsetWitness == 1 < 2 /\\ \\E i \\in {1, 2} : i = 1 \\/ TLCSet(1, i)
+UnsetGuarded == (1 > 2 /\\ TLCSet(1, 2)) \\/ TRUE
+UnsetByName == Named!Unset
+UnsetOverInstance == 1 < 2 /\\ (TRUE \\/ Named!Set)
+UnsetOverBoolean == \\A b \\in BOOLEAN : TRUE \\/ TLCSet(1, 2)
+UnsetIfNamed == IF Named!Itself = 1 THEN TRUE \\/ TLCSet(1, 2) ELSE FALSE
+RECURSIVE Even(_), Odd(_)
+Even(k) == IF k = 0 THEN TRUE ELSE Odd(k - 1)
+Odd(k) == IF k = 0 THEN FALSE ELSE Even(k - 1)
+UnsetOverRecursion == \\A i \\in {2} : Even(i) \\/ TLCSet(1, 2)
+UnsetOverExtended == 1 < 2 /\\ (TRUE \\/ Extended)
+BesideUnset == TLCSet(1, 1) \\/ Unset
+UnsetBesideExtended == 1 < 2 /\\ (TRUE \\/ (Extended /\\ 2 < 1) \\/ TLCSet(1, 2))
+OnlyPrints == 1 < 2 /\\ (PrintT(\"a\") \\/ PrintT(\"b\"))
+UsesReplaced == c
+UsesReplacedWithin == 1 < 2 /\\ c
+Renames == Unset
+OfReplaced == INSTANCE Given WITH n <- c
+p ++ q == p \\/ q
+Joined == TLCSet(1, 1) ++ TLCSet(1, 2)
+JoinedUnset == (1 < 2 \\/ TLCSet(1, 2)) ++ FALSE
+Init == x = 0 /\\ TLCSet(1, 0)
+Small == x < 2
+Always == x < 9
+Counted == TLCGet(1) < 9
+Second == x < 3 /\\ ENABLED (Either /\\ TLCGet(1) = 2 /\\ x' = 7) /\\ x' = x + 1
+SecondAfter == x < 3 /\\ ENABLED (x' = 7 /\\ Either /\\ TLCGet(1) = 2) /\\ x' = x + 1
+After == x < 1 /\\ x' = x + 1 /\\ @
+Afterwards == x < 3 /\\ x' = x + 1 /\\ Either
+Advance == x < 2 /\\ Either /\\ x' = x + TLCGet(1)
+Fair == Init /\\ [][Advance]_x /\\ WF_x(Advance)
+Reaches == <>(x >= 3)
+Step == @ /\\ x < 3 /\\ x' = TLCGet(1)
+Count == @ /\\ TLCSet(1, TLCGet(1) + 1) /\\ x < 3 /\\ x' = TLCGet(1)
+Before == TLCSet(1, 0) /\\ @ /\\ x = TLCGet(1)
+Unnamed == (x < 3 /\\ (@ \\/ x' = 1) /\\ x' = TLCGet(1)) \\/ (x = 7 /\\ x' = x)
+Stay == UNCHANGED x
+====
+";
+
+const SHARED: &str = "---- MODULE Shared ----
+EXTENDS Integers, TLC
+Extended == TLCSet(1, 1) \\/ TLCSet(1, 2)
+====
+";
+
+const GIVEN: &str = "---- MODULE Given ----
+EXTENDS Integers, TLC
+CONSTANT n
+Set == TLCSet(1, n) \\/ TLCSet(1, n + 1)
+Unset == TRUE \\/ TLCSet(1, n + 1)
+Itself == n
 ====
 ";
 
@@ -756,6 +837,219 @@ fn liveness_reaches_the_states_of_a_later_copy() {
     }
 }
 
+/// Checks `Setters` with `used` as the definition that its `Step`, `Count` and `Before` use.
+fn assert_setters(name: &str, used: &str, cfg: &str, exit_code: i32, counts: (usize, usize)) {
+    let cfg = format!("CONSTANT c <- Either\n{cfg}");
+    assert_replaced(name, used, &cfg, exit_code, counts);
+}
+
+/// [`assert_setters`] with a `cfg` that replaces `c`.
+fn assert_replaced(name: &str, used: &str, cfg: &str, exit_code: i32, counts: (usize, usize)) {
+    let setters = SETTERS.replace('@', used);
+    let modules = [("Setters", &*setters), ("Shared", SHARED), ("Given", GIVEN)];
+    let cfg = format!("CHECK_DEADLOCK FALSE\n{cfg}\n");
+    assert_outcome(name, &modules, &cfg, exit_code, Some(counts));
+}
+
+/// Each disjunct of a definition that sets a register leads to a state of its own.
+#[test]
+fn a_step_takes_each_disjunct_of_a_definition_that_sets_a_register() {
+    for used in [
+        "Either",
+        "Chained",
+        "Within",
+        "Applied",
+        "Local",
+        "Some",
+        "Branch",
+        "Chosen",
+        "Implied",
+        "Printed",
+        "Checked",
+        "ByName",
+        "ByParameter",
+        "Named!Set",
+        "Parameterized(1)!Set",
+        "Extended",
+        "c",
+    ] {
+        let name = format!("set_{}", used.replace(['!', '(', ')'], "_"));
+        let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+        assert_setters(&name, used, cfg, INVARIANT_VIOLATED, (3, 3));
+    }
+    let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+    assert_setters(
+        "last_witness",
+        "LastWitness",
+        cfg,
+        INVARIANT_VIOLATED,
+        (4, 3),
+    );
+}
+
+/// A definition whose evaluation sets no register has one value, also where a part of it
+/// that is not reached would set one, and its disjuncts are not walked.
+#[test]
+fn a_definition_that_does_not_reach_a_register_has_one_value() {
+    for used in [
+        "Unset",
+        "UnsetWithin",
+        "UnsetOver",
+        "UnsetWitness",
+        "UnsetGuarded",
+        "UnsetByName",
+        "UnsetOverInstance",
+        "UnsetOverBoolean",
+        "UnsetIfNamed",
+        "UnsetOverRecursion",
+        "UnsetOverExtended",
+    ] {
+        let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+        assert_setters(&format!("one_value_{used}"), used, cfg, HOLDS, (2, 1));
+        let cfg = "INIT Before\nNEXT Stay\nINVARIANT Small";
+        assert_setters(&format!("initial_{used}"), used, cfg, HOLDS, (2, 1));
+    }
+    let cfg = "INIT Before\nNEXT Stay\nINVARIANT Small";
+    assert_setters("initial_beside", "BesideUnset", cfg, HOLDS, (3, 1));
+    let cfg = "INIT Init\nNEXT Count\nINVARIANT Always";
+    assert_setters("prints", "OnlyPrints", cfg, HOLDS, (4, 4));
+}
+
+/// A constant that the cfg replaces has no value of its own: TLC walks the definition that
+/// replaces it at each use, also in `Init`, until every variable is assigned.
+#[test]
+fn a_definition_that_replaces_a_constant_is_walked_at_each_use() {
+    for (name, cfg, exit_code, counts) in [
+        (
+            "step",
+            "INIT Init\nNEXT Step\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 2),
+        ),
+        ("initial", "INIT Before\nNEXT Stay", HOLDS, (4, 2)),
+        ("assigned", "INIT Init\nNEXT After", HOLDS, (2, 2)),
+    ] {
+        let cfg = format!("CONSTANT c <- Unset\n{cfg}");
+        assert_replaced(&format!("replaced_{name}"), "c", &cfg, exit_code, counts);
+    }
+}
+
+/// A definition that uses the replaced constant is evaluated once, also through an instance,
+/// and so is a definition that the one replacing it uses.
+#[test]
+fn a_definition_that_uses_a_replaced_constant_has_one_value() {
+    for (used, replacement) in [
+        ("UsesReplaced", "Unset"),
+        ("UsesReplacedWithin", "Unset"),
+        ("OfReplaced!Itself", "Unset"),
+        ("c", "Renames"),
+    ] {
+        let name = used.replace('!', "_");
+        for (from, behavior) in [
+            ("step", "INIT Init\nNEXT Step"),
+            ("initial", "INIT Before\nNEXT Stay"),
+        ] {
+            let cfg = format!("CONSTANT c <- {replacement}\nINVARIANT Small\n{behavior}");
+            assert_replaced(&format!("{from}_{name}"), used, &cfg, HOLDS, (2, 1));
+        }
+    }
+}
+
+/// A formula written in an action is walked, also when a definition of the module has the
+/// same body (#561).
+#[test]
+fn a_formula_equal_to_a_definition_is_walked() {
+    for (name, used) in [
+        ("disjunction", "(TRUE \\/ TLCSet(1, 2))"),
+        ("conjunction", "(1 < 2 /\\ (TRUE \\/ TLCSet(1, 2)))"),
+        (
+            "extended",
+            "(1 < 2 /\\ (TRUE \\/ (Extended /\\ 2 < 1) \\/ TLCSet(1, 2)))",
+        ),
+        ("local", "(LET G == 1 < 2 /\\ (TRUE \\/ TLCSet(1, 2)) IN G)"),
+    ] {
+        let step = "INIT Init\nNEXT Step\nINVARIANT Small";
+        let name = format!("equal_{name}");
+        assert_setters(&name, used, step, INVARIANT_VIOLATED, (3, 2));
+        let initial = "INIT Before\nNEXT Stay";
+        assert_setters(&format!("{name}_initial"), used, initial, HOLDS, (4, 2));
+    }
+}
+
+/// An infix operator of the module is walked as an operator called by its name is.
+#[test]
+fn an_infix_operator_that_sets_a_register_is_walked() {
+    let cfg = "INIT Init\nNEXT Step\nINVARIANT Small";
+    for (name, used) in [
+        ("infix", "Joined"),
+        ("infix_written", "(TLCSet(1, 1) ++ TLCSet(1, 2))"),
+    ] {
+        assert_setters(name, used, cfg, INVARIANT_VIOLATED, (3, 3));
+    }
+    assert_setters(
+        "infix_last",
+        "(TLCSet(1, 2) ++ TLCSet(1, 1))",
+        cfg,
+        INVARIANT_VIOLATED,
+        (2, 2),
+    );
+    assert_setters("infix_unset", "JoinedUnset", cfg, HOLDS, (2, 1));
+}
+
+/// The value of a definition is one disjunct beside others, one that primes a variable too.
+#[test]
+fn a_definition_with_one_value_is_one_disjunct() {
+    let cfg = "INIT Init\nNEXT Unnamed\nINVARIANT Small";
+    assert_setters("one_disjunct", "Unset", cfg, HOLDS, (2, 1));
+}
+
+/// A definition that prints does so when it is evaluated, once in a run.
+#[test]
+fn a_definition_that_prints_does_it_once() {
+    let setters = SETTERS.replace('@', "OnlyPrints");
+    let modules = [("Setters", &*setters), ("Shared", SHARED), ("Given", GIVEN)];
+    let cfg = "CONSTANT c <- Either\nCHECK_DEADLOCK FALSE\nINIT Init\nNEXT Count\n";
+    for (run, output) in outcomes("prints_once", &modules, cfg, &[]) {
+        let shown = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert_eq!(shown.matches("[Print]").count(), 1, "{run}: {shown}");
+    }
+}
+
+/// `ENABLED` and fairness walk the definition as `Next` does. Once every variable is
+/// assigned, the rest of `Next` is a condition, and its first true disjunct decides.
+#[test]
+fn a_definition_that_sets_a_register_is_walked_under_enabled_and_fairness() {
+    for (name, cfg, exit_code, counts) in [
+        (
+            "enabled",
+            "INIT Init\nNEXT Second\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "enabled_after",
+            "INIT Init\nNEXT SecondAfter\nINVARIANT Small",
+            INVARIANT_VIOLATED,
+            (3, 3),
+        ),
+        (
+            "fair",
+            "SPECIFICATION Fair\nPROPERTY Reaches",
+            PROPERTY_VIOLATED,
+            (5, 4),
+        ),
+        (
+            "assigned",
+            "INIT Init\nNEXT Afterwards\nINVARIANT Counted",
+            HOLDS,
+            (4, 4),
+        ),
+    ] {
+        assert_setters(name, "Either", cfg, exit_code, counts);
+    }
+}
+
 const STEPS: &str = r#"---- MODULE Steps ----
 EXTENDS Integers, Sequences, TLC, TLCExt
 CONSTANTS c, Members
@@ -1106,4 +1400,325 @@ fn an_error_of_a_property_on_a_later_copy_is_reported() {
             assert!(text.contains("an action PROPERTY"), "{run}: {text}");
         }
     }
+}
+
+/// A cfg replacement for one module gives the root's definition of the same name, which
+/// uses a definition of a copy of an instanced module, back as written.
+#[test]
+fn a_replacement_scoped_to_a_module_keeps_the_definitions_a_copy_uses() {
+    for (name, next) in [
+        ("scoped_plain", "x < 2 /\\ x' = x + 1 /\\ E = 3"),
+        (
+            "scoped_prints",
+            "PrintT(x) /\\ x < 2 /\\ x' = x + 1 /\\ E = 3",
+        ),
+    ] {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("search_reads_{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\nZr == TRUE\n\
+             I == INSTANCE B\nINSTANCE A WITH k <- 2\nInit == x = 0\nNext == {next}\n====\n"
+        );
+        let a = "---- MODULE A ----\nEXTENDS Integers\nCONSTANT k\nF(a) == a + 1\nW == F(k)\n\
+                 E == W\n====\n";
+        let b = "---- MODULE B ----\nE == TRUE\n====\n";
+        let cfg = "CONSTANT E <- [B] Zr\nINIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+        for (file, text) in [
+            ("Root.tla", root.as_str()),
+            ("A.tla", a),
+            ("B.tla", b),
+            ("Root.cfg", cfg),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        for engine in ENGINES {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .arg("Root.tla")
+                .env("TLA_ENGINE", engine)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(HOLDS), "{name} {engine}: {text}");
+            assert!(text.contains(" 3 distinct"), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// A definition beside the operator of a parameterized instance, which is taken to have a side
+/// effect, has one value: its witnesses lead to no successors of their own.
+#[test]
+fn a_definition_beside_a_parameterized_instance_has_one_value() {
+    let modules = [
+        (
+            "Beside",
+            "---- MODULE Beside ----
+EXTENDS Integers
+VARIABLE x
+I(k) == INSTANCE Whether
+D == \\A i \\in {1, 2, 3} : \\E b \\in {1, 2} : b > 0
+Init == x = 0
+Next == D /\\ I(1)!Op /\\ x < 2 /\\ x' = x + 1
+====
+",
+        ),
+        (
+            "Whether",
+            "---- MODULE Whether ----
+EXTENDS Integers
+CONSTANT k
+Op == k = 1
+====
+",
+        ),
+    ];
+    let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+    assert_outcome("beside_parameterized", &modules, cfg, 0, Some((3, 3)));
+}
+
+/// What the walker knows of a definition does not depend on formulas equal to its body, and one
+/// that uses an operator of an instance has one value, unless a `LET` declares the instance and
+/// its module shows a definition that TLC takes for no constant.
+#[test]
+fn a_definition_that_uses_an_instance_is_told_from_an_equal_formula() {
+    let walked = (INVARIANT_VIOLATED, (3, 2));
+    let one_value = (HOLDS, (2, 1));
+    let equal = "TRUE \\/ J!Set";
+    let guarded = "1 = 1 /\\ (TRUE \\/ J!Set)";
+    let of_let = "(LET K == INSTANCE Sets IN K!Holds) \\/ TLCSet(1, 2)";
+    let of_plain_let = "(LET K == INSTANCE Plain IN K!Holds) \\/ TLCSet(1, 2)";
+    let of_setting_let = "(LET K == INSTANCE Setting IN K!Holds) \\/ TLCSet(1, 2)";
+    let of_getting_let = "(LET K == INSTANCE Getting IN K!Holds) \\/ TLCSet(1, 2)";
+    let of_counting_let = "(LET K == INSTANCE Counting IN K!Holds) \\/ TLCSet(1, 2)";
+    let over_let = "LET K == INSTANCE Sets IN 1 < 2 /\\ (TRUE \\/ K!Set)";
+    for (name, definition, used, constant, (exit_code, counts)) in [
+        ("equal", equal, "(TRUE \\/ J!Set)", "c = 1", walked),
+        ("named", equal, "D", "c = 1", one_value),
+        ("guarded", guarded, "D", "c = 1", one_value),
+        ("replacing", guarded, "c", "c <- D", walked),
+        ("let", of_let, "D", "c = 1", walked),
+        ("plain_let", of_plain_let, "D", "c = 1", one_value),
+        ("setting_let", of_setting_let, "D", "c = 1", one_value),
+        ("getting_let", of_getting_let, "D", "c = 1", walked),
+        ("counting_let", of_counting_let, "D", "c = 1", walked),
+        ("over_let", over_let, "D", "c = 1", walked),
+        (
+            "of_imported",
+            "Same(1, 1) \\/ TLCSet(1, 2)",
+            "D",
+            "c = 1",
+            one_value,
+        ),
+    ] {
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC, Imported\nCONSTANT c\nVARIABLE x\n\
+             J == INSTANCE Sets\nD == {definition}\nInit == x = 0 /\\ TLCSet(1, 0)\n\
+             Next == x < 3 /\\ {used} /\\ x' = TLCGet(1)\nInv == x < 2\n====\n"
+        );
+        let modules = [
+            ("Root", root.as_str()),
+            (
+                "Sets",
+                "---- MODULE Sets ----\nEXTENDS TLC\nSet == TLCSet(1, 2)\nHolds == TRUE\n====\n",
+            ),
+            ("Plain", "---- MODULE Plain ----\nHolds == TRUE\n====\n"),
+            (
+                "Setting",
+                "---- MODULE Setting ----\nLOCAL INSTANCE TLC\nSet == TLCSet(1, 2)\n\
+                 LOCAL Got == TLCGet(1)\nHolds == TRUE\n====\n",
+            ),
+            (
+                "Getting",
+                "---- MODULE Getting ----\nLOCAL INSTANCE TLC\nGot == TLCGet(1)\nHolds == TRUE\n\
+                 ====\n",
+            ),
+            (
+                "Counting",
+                "---- MODULE Counting ----\nEXTENDS FiniteSets\nHolds == TRUE\n====\n",
+            ),
+            (
+                "Imported",
+                "---- MODULE Imported ----\nQ == INSTANCE Equality\nSame(a, b) == Q!Eq(a, b)\n\
+                 ====\n",
+            ),
+            (
+                "Equality",
+                "---- MODULE Equality ----\nEq(a, b) == a = b\n====\n",
+            ),
+        ];
+        let cfg = format!(
+            "CONSTANT {constant}\nINIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n"
+        );
+        let name = format!("of_instance_{name}");
+        assert_outcome(&name, &modules, &cfg, exit_code, Some(counts));
+    }
+}
+
+/// An instance that a `LET` declares inside an instanced module is told by its module as one of
+/// the root is, also through another instance and for one with parameters.
+#[test]
+fn a_let_instance_of_an_instanced_module_is_told_by_its_module() {
+    let of = |module: &str| {
+        format!(
+            "---- MODULE Uses ----\nLOCAL INSTANCE TLC\n\
+             D == (LET K == INSTANCE {module} IN K!Holds) \\/ TLCSet(1, 2)\n====\n"
+        )
+    };
+    let next = "x < 3 /\\ I!D /\\ x' = TLCGet(1)";
+    let init = "TLCSet(1, 0) /\\ I!D /\\ x = TLCGet(1)";
+    let set = "x = 0 /\\ TLCSet(1, 0)";
+    let walked = (INVARIANT_VIOLATED, Some((3, 2)));
+    for (name, module, init, next, (exit_code, counts)) in [
+        ("setting", "Setting", set, next, (HOLDS, Some((2, 1)))),
+        ("getting", "Getting", set, next, walked),
+        ("nested", "Nested", set, next, walked),
+        (
+            "init",
+            "Getting",
+            init,
+            "x < 0 /\\ x' = x",
+            (INVARIANT_VIOLATED, None),
+        ),
+    ] {
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\nI == INSTANCE Uses\n\
+             Init == {init}\nNext == {next}\nInv == x < 2\n====\n"
+        );
+        let uses = of(module);
+        let modules = [
+            ("Root", root.as_str()),
+            ("Uses", uses.as_str()),
+            (
+                "Setting",
+                "---- MODULE Setting ----\nLOCAL INSTANCE TLC\nSet == TLCSet(1, 2)\nHolds == TRUE\n\
+                 ====\n",
+            ),
+            (
+                "Getting",
+                "---- MODULE Getting ----\nLOCAL INSTANCE TLC\nGot == TLCGet(1)\nHolds == TRUE\n\
+                 ====\n",
+            ),
+            (
+                "Nested",
+                "---- MODULE Nested ----\nK2(q) == INSTANCE Getting\nHolds == TRUE\n====\n",
+            ),
+        ];
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        assert_outcome(&format!("of_uses_{name}"), &modules, cfg, exit_code, counts);
+    }
+}
+
+/// A definition of an extended module that uses one of a module it instances without a name has
+/// one value, as one that uses a definition of its own has.
+#[test]
+fn a_definition_over_an_unnamed_instance_of_an_extended_module_has_one_value() {
+    for instance in ["INSTANCE Setter", "LOCAL INSTANCE Setter"] {
+        let extended = format!(
+            "---- MODULE Extended ----\nEXTENDS Integers, TLC\nVARIABLE x\n{instance}\n\
+             Some == TRUE \\/ Set\nBoth == Some /\\ x < 9\n====\n"
+        );
+        let modules = [
+            (
+                "Root",
+                "---- MODULE Root ----\nEXTENDS Integers, TLC, Extended\n\
+                 Init == x = 0 /\\ TLCSet(1, 0)\nNext == x < 3 /\\ Both /\\ x' = TLCGet(1)\n\
+                 Inv == x < 2\n====\n",
+            ),
+            ("Extended", extended.as_str()),
+            (
+                "Setter",
+                "---- MODULE Setter ----\nLOCAL INSTANCE TLC\nSet == TLCSet(1, 2)\n====\n",
+            ),
+        ];
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        let name = format!("over_{}", instance.replace(' ', "_"));
+        assert_outcome(&name, &modules, cfg, HOLDS, Some((2, 1)));
+    }
+}
+
+/// A definition that reaches an operator of an instance, or one defined later, through a
+/// function, an infix operator or an argument has one value.
+#[test]
+fn a_definition_that_reaches_an_unknown_operator_has_one_value() {
+    let of_instance = "Y == INSTANCE Plain\n";
+    let defined_later = "RECURSIVE F(_)\n";
+    let later = "F(n) == IF n = 0 THEN TRUE ELSE F(n - 1)\n";
+    for (name, before, reaching, after, used) in [
+        (
+            "function",
+            of_instance,
+            "f[a \\in {1}] == Y!Eq(a, 1)\n",
+            "",
+            "f[1]",
+        ),
+        (
+            "argument",
+            of_instance,
+            "H(a) == Y!Eq(a, 1)\nAp(G(_)) == G(1)\n",
+            "",
+            "Ap(H)",
+        ),
+        (
+            "infix",
+            of_instance,
+            "a ++ b == Y!Eq(a, b)\n",
+            "",
+            "(1 ++ 1)",
+        ),
+        (
+            "later",
+            defined_later,
+            "f[b \\in {1}] == F(b)\n",
+            later,
+            "f[1]",
+        ),
+    ] {
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\n{before}{reaching}{after}\
+             D == {used} \\/ TLCSet(1, 2)\nInit == x = 0 /\\ TLCSet(1, 0)\n\
+             Next == x < 3 /\\ D /\\ x' = TLCGet(1)\nInv == x < 2\n====\n"
+        );
+        let modules = [
+            ("Root", root.as_str()),
+            ("Plain", "---- MODULE Plain ----\nEq(a, b) == a = b\n====\n"),
+        ];
+        let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+        assert_outcome(
+            &format!("reaching_{name}"),
+            &modules,
+            cfg,
+            HOLDS,
+            Some((2, 1)),
+        );
+    }
+}
+
+/// A caller of the library that does not merge the modules a specification uses has the side
+/// effects of an instanced one all the same.
+#[test]
+fn a_library_run_has_the_side_effects_of_an_instanced_module() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("search_reads_library");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Sets.tla"),
+        "---- MODULE Sets ----\nEXTENDS TLC\nSet(n) == TLCSet(1, n)\n====\n",
+    )
+    .unwrap();
+    let root = "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\nJ == INSTANCE Sets\n\
+         Init == x = 0 /\\ J!Set(0)\nNext == x < 3 /\\ (TRUE \\/ J!Set(2)) /\\ x' = TLCGet(1)\n\
+         Inv == x < 2\n====\n";
+    let spec = tla_checker::parser::parse(root).unwrap();
+    let config = tla_checker::checker::CheckerConfig {
+        spec_path: Some(dir.join("Root.tla")),
+        quiet: true,
+        ..Default::default()
+    };
+    let result = tla_checker::checker::check(&spec, &tla_checker::ast::Env::new(), &config);
+    assert!(
+        matches!(
+            result,
+            tla_checker::checker::CheckResult::InvariantViolation(..)
+        ),
+        "{result:?}"
+    );
 }
