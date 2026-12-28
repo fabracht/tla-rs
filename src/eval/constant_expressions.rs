@@ -16,9 +16,10 @@
 //! An expression whose names change value between two evaluations is not looked
 //! up any more: it depends on a bound variable or parameter.
 //!
-//! Expressions are identified by address. Only those a run starts with are known:
+//! Expressions are identified by address. Those a run starts with are known:
 //! the run borrows them, or ends when the resolved instances they are in are
-//! replaced, so no other expression can take the address of one. A run keeps at most
+//! replaced, so no other expression can take the address of one, and those the walker makes
+//! and keeps for the run ([`super::expansions`]). A run keeps at most
 //! one value for each costly expression of its spec, from the second evaluation on, so a
 //! set built once, to enumerate the initial states say, is not kept at all. The number of
 //! values is bounded by the size of the spec; the size of one is not, as with the
@@ -27,7 +28,7 @@
 //! limited number of points of limited size ([`KeptFunction`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -37,6 +38,7 @@ use super::Definitions;
 use super::ast_utils::{definition, expr_references, visit_subexpressions};
 use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
+use super::expansions::{Expansions, forget_expansions};
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::KeptFunction;
 use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, TlcExtOperator, Value};
@@ -84,7 +86,7 @@ enum Entry {
 /// Hashes an address by multiplying it, which spreads its bits enough: every
 /// costly expression looks itself up at each evaluation.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub(super) struct AddressHasher(u64);
 
 impl Hasher for AddressHasher {
     fn finish(&self) -> u64 {
@@ -127,6 +129,7 @@ thread_local! {
 /// those of an enclosing run.
 pub(crate) struct ConstantExpressions<'a> {
     enclosing: Option<Run>,
+    expansions: Option<Expansions>,
     expressions: PhantomData<&'a Expr>,
 }
 
@@ -134,6 +137,7 @@ impl Drop for ConstantExpressions<'_> {
     fn drop(&mut self) {
         let enclosing = self.enclosing.take();
         RUN.with(|run| *run.borrow_mut() = enclosing);
+        self.expansions = None;
     }
 }
 
@@ -175,7 +179,7 @@ fn fingerprint(expr: &Expr) -> Fingerprint {
     (hashers.0.finish(), hashers.1.finish())
 }
 
-fn address(expr: &Expr) -> usize {
+pub(super) fn address(expr: &Expr) -> usize {
     std::ptr::from_ref(expr) as usize
 }
 
@@ -186,8 +190,10 @@ pub(crate) fn keep_constant_expressions<'a>(
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
     let entries = RefCell::new(HashMap::default());
+    let nodes = RefCell::new(HashSet::default());
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
+            nodes.borrow_mut().insert(address(e));
             if is_costly(e) {
                 entries.borrow_mut().insert(address(e), Entry::Unvisited);
             }
@@ -210,6 +216,7 @@ pub(crate) fn keep_constant_expressions<'a>(
     };
     ConstantExpressions {
         enclosing: RUN.with(|current| current.borrow_mut().replace(run)),
+        expansions: Some(Expansions::start(nodes.into_inner(), defs)),
         expressions: PhantomData,
     }
 }
@@ -217,6 +224,25 @@ pub(crate) fn keep_constant_expressions<'a>(
 /// Ends the run in progress, whose expressions are no longer known to live.
 pub(super) fn forget_constant_expressions() {
     RUN.with(|run| *run.borrow_mut() = None);
+    forget_expansions();
+}
+
+/// Adds `expressions`, made for the run in progress and kept until it ends, to those whose
+/// values it keeps.
+pub(super) fn know_expressions<'a>(expressions: impl IntoIterator<Item = &'a Expr>) {
+    RUN.with(|run| {
+        let mut run = run.borrow_mut();
+        let Some(run) = run.as_mut() else { return };
+        let entries = RefCell::new(&mut run.entries);
+        for expr in expressions {
+            visit_subexpressions(expr, &|e| {
+                if is_costly(e) {
+                    entries.borrow_mut().insert(address(e), Entry::Unvisited);
+                }
+                false
+            });
+        }
+    });
 }
 
 /// Whether evaluating an expression of this kind can cost much more than looking
