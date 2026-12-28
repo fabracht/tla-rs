@@ -248,6 +248,64 @@ fn a_local_definition_is_not_shown() {
     );
 }
 
+/// A `LOCAL INSTANCE` before another import of the name hides that one from the modules
+/// importing its module, which then see the next one, also through a cfg replacement scoped to
+/// the module of a hidden definition. All values are TLC's.
+#[test]
+fn a_name_from_a_local_instance_is_not_shown() {
+    let three = ("Three", "D == 3\nUsesThree == D");
+    let hiding = (
+        "Hiding",
+        "LOCAL INSTANCE One\nINSTANCE Two\nUsesHiding == D",
+    );
+    let extending = ("Hiding", "EXTENDS Two\nLOCAL INSTANCE One\nUsesHiding == D");
+    let between = (
+        "Between",
+        "INSTANCE Hiding\nINSTANCE Three\nUsesBetween == D",
+    );
+    let imports = "VARIABLE out\nINSTANCE Hiding\nINSTANCE Three";
+    let value = "<<D, UsesHiding>>";
+    for (name, module, expected) in [
+        ("local_instance", hiding, "<<3, 1>>"),
+        ("local_instance_after", extending, "<<2, 2>>"),
+    ] {
+        assert_value(name, &[ONE, TWO, three, module], imports, value, expected);
+    }
+    let modules = [ONE, TWO, three, hiding, between];
+    assert_value(
+        "local_instance_between",
+        &modules,
+        "VARIABLE out\nI == INSTANCE Between\nINSTANCE Between",
+        "<<D, UsesHiding, UsesBetween, I!D, I!UsesBetween>>",
+        "<<3, 1, 3, 3, 3>>",
+    );
+    assert_value(
+        "local_instance_around",
+        &modules,
+        "EXTENDS Hiding\nVARIABLE out\n---- MODULE Inner ----\nINSTANCE Three\n\
+         Both == <<D, UsesHiding>>\n====\nI == INSTANCE Inner",
+        "<<I!Both, I!D>>",
+        "<<<<3, 1>>, 3>>",
+    );
+    let written = ("Hiding", "LOCAL D == 1\nINSTANCE Two\nUsesHiding == D");
+    let uses = [
+        ("ExtendsTwo", "EXTENDS Two\nSeesTwo == D"),
+        ("ExtendsThree", "EXTENDS Three\nSeesThree == D"),
+    ];
+    for (kind, module) in [("written", written), ("instanced", hiding)] {
+        for (target, expected) in [("Two", "<<3, 1, 9, 3>>"), ("Three", "<<9, 1, 2, 9>>")] {
+            assert_value_with(
+                &format!("hidden_{kind}_{target}"),
+                &[ONE, TWO, three, module, uses[0], uses[1]],
+                "EXTENDS Hiding, Three, ExtendsTwo, ExtendsThree\nVARIABLE out\nNine == 9",
+                &format!("CONSTANT D <- [{target}] Nine"),
+                "<<D, UsesHiding, SeesTwo, SeesThree>>",
+                expected,
+            );
+        }
+    }
+}
+
 /// The definitions kept for the imported modules are neither counted nor taken for a use of
 /// the predicate that the root sees.
 #[test]

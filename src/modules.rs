@@ -830,7 +830,7 @@ impl ModuleRegistry {
                 .as_ref()
                 .is_none_or(|scope| !scope.captured.contains(*name))
         };
-        let public = public_instances(loaded);
+        let instances = loaded.instances.clone();
         let local = loaded.local_names();
         let mut names = ScopeNames {
             variables: loaded.vars.iter().filter(own).cloned().collect(),
@@ -841,7 +841,7 @@ impl ModuleRegistry {
                 .filter(|name| !loaded.defines_local(name))
                 .cloned()
                 .collect(),
-            instances: public
+            instances: public_instances(loaded)
                 .iter()
                 .filter(|inst| inst.alias.is_some())
                 .cloned()
@@ -851,13 +851,33 @@ impl ModuleRegistry {
         let captured = loaded.nested.as_ref().map(|scope| scope.captured.clone());
         self.exported.insert(module.clone(), Arc::default());
         names.include(&self.imported_names(&extends, &[], base_path));
-        let mut instanced = self.imported_names(&[], &public, base_path);
+        let mut instanced = self.shown_by_instances(&instances, base_path);
         instanced.forget(&captured.unwrap_or_default());
         instanced.forget(&local);
         names.include_definitions(&instanced);
         let names = Arc::new(names);
         self.exported.insert(module.clone(), names.clone());
         names
+    }
+
+    /// The definitions that the unnamed `instances` of a module bring to those importing it.
+    /// The first instance with a name counts, so a `LOCAL` one hides the name of a later one.
+    fn shown_by_instances(&mut self, instances: &[InstanceDecl], base_path: &Path) -> ScopeNames {
+        let mut shown = ScopeNames::default();
+        let mut hidden: BTreeSet<Arc<str>> = BTreeSet::new();
+        for inst in instances.iter().filter(|inst| inst.alias.is_none()) {
+            let mut names = ScopeNames::default();
+            names.include_definitions(&self.exported_names(&inst.module_name, base_path));
+            names.forget(&hidden);
+            if !inst.local {
+                shown.include_definitions(&names);
+                continue;
+            }
+            let aliases = names.instances.iter().filter_map(|inst| inst.alias.clone());
+            let brought = names.definitions.iter().cloned().chain(aliases);
+            hidden.extend(brought.filter(|name| !shown.contains(name)));
+        }
+        shown
     }
 
     /// The constants and variables an `INSTANCE` of `module` has to substitute. Empty for a
@@ -2024,6 +2044,16 @@ pub fn link_nested_modules(mut spec: Spec, spec_path: &Path) -> Spec {
     spec
 }
 
+/// The definitions of a name that a module gets from those it extends and instances
+/// ([`Loader::definition_chain`]).
+#[derive(Default)]
+struct ImportedChain {
+    definitions: Vec<Option<Arc<str>>>,
+    /// Whether a `LOCAL INSTANCE` brings them in, so that the modules importing this one do
+    /// not see them.
+    is_local: bool,
+}
+
 /// Where a definition that a module gets from others is held, and the module that SANY
 /// says it is originally defined in: the one that writes it (`writer`), or the last to
 /// substitute something in it.
@@ -2363,6 +2393,7 @@ impl SpecModules {
             name,
             &mut vec![Arc::from(module)],
         )
+        .definitions
     }
 
     /// [`Self::definition_chain`] for the root module `root`, named `root_name`.
@@ -2385,6 +2416,7 @@ impl SpecModules {
             name,
             &mut vec![root_name.clone()],
         )
+        .definitions
     }
 
     fn imported_chain(
@@ -2394,14 +2426,14 @@ impl SpecModules {
         instances: &[InstanceDecl],
         name: &str,
         visiting: &mut Vec<Arc<str>>,
-    ) -> Vec<Option<Arc<str>>> {
-        let shared = extends.iter().map(|module| (module, false));
+    ) -> ImportedChain {
+        let shared = extends.iter().map(|module| (module, None));
         let instanced = instances
             .iter()
             .filter(|inst| inst.alias.is_none())
-            .map(|inst| (&inst.module_name, true));
-        let mut chain = Vec::new();
-        for (imported, is_instanced) in shared.chain(instanced) {
+            .map(|inst| (&inst.module_name, Some(inst.local)));
+        let mut chain = ImportedChain::default();
+        for (imported, instance) in shared.chain(instanced) {
             if visiting.contains(imported) {
                 continue;
             }
@@ -2414,11 +2446,12 @@ impl SpecModules {
                 let Some(loaded) = self.load(imported) else {
                     continue;
                 };
-                let defines = loaded.definitions.contains_key(name) && !loaded.defines_local(name);
-                let declares = loaded.constants.iter().any(|c| c.as_ref() == name);
+                let defines = loaded.definitions.contains_key(name);
+                let hides = loaded.defines_local(name)
+                    || loaded.constants.iter().any(|c| c.as_ref() == name);
                 let (next_extends, next_instances) =
-                    (loaded.extends.clone(), public_instances(loaded));
-                let reached = match (declares, defines) {
+                    (loaded.extends.clone(), loaded.instances.clone());
+                let reached = match (hides, defines) {
                     (true, _) => Vec::new(),
                     (false, true) => vec![Some(imported.clone())],
                     (false, false) => {
@@ -2431,10 +2464,13 @@ impl SpecModules {
                             visiting,
                         );
                         visiting.pop();
-                        reached
+                        match reached.is_local {
+                            true => Vec::new(),
+                            false => reached.definitions,
+                        }
                     }
                 };
-                let is_copied = is_instanced
+                let is_copied = instance.is_some()
                     && !self.is_parameter_free(imported)
                     && matches!(reached.first(), Some(Some(origin)) if !self.is_parameter_free(origin));
                 if is_copied {
@@ -2445,9 +2481,13 @@ impl SpecModules {
                     reached
                 }
             };
-            let is_known = !chain.is_empty() && chain.last() != Some(&None);
+            let known = &chain.definitions;
+            let is_known = !known.is_empty() && known.last() != Some(&None);
             if !is_known && !reached.is_empty() {
-                chain = reached;
+                chain = ImportedChain {
+                    definitions: reached,
+                    is_local: instance == Some(true),
+                };
             }
         }
         chain
@@ -3641,12 +3681,17 @@ impl InstanceResolver {
         if loaded.definitions.contains_key(name) || declares_instance(&loaded.instances, name) {
             return Some(module.clone());
         }
-        let (extends, instances) = (loaded.extends.clone(), public_instances(loaded));
+        let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
         visiting.push(module.clone());
         let extended = (extends.iter()).find_map(|used| self.provider(name, used, visiting));
         let found = extended.or_else(|| {
             let mut unnamed = instances.iter().filter(|inst| inst.alias.is_none());
-            unnamed.find_map(|inst| self.provided_by_instance(name, inst, module, visiting))
+            unnamed
+                .find_map(|inst| {
+                    let found = self.provided_by_instance(name, inst, module, visiting)?;
+                    Some((!inst.local).then_some(found))
+                })
+                .flatten()
         });
         visiting.pop();
         found
@@ -4444,9 +4489,9 @@ impl InstanceResolver {
             .into_iter()
             .cloned()
             .chain(instance_links)
-            .filter(|link| !link.local)
             .collect();
-        let links = first_links(&links, |_| false);
+        let mut links = first_links(&links, |_| false);
+        links.retain(|link| !link.local);
         inner.scopes.insert(name.clone(), renamings);
         Ok(Some(Imports {
             links,
