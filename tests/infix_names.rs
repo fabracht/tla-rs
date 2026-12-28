@@ -544,3 +544,46 @@ fn a_let_operator_does_not_capture_the_infix_operator_of_a_passed_operator() {
         "<<13, 2>>, <<8, 2>>, <<13, 2>>",
     )]);
 }
+
+/// The symbol of an infix parameter can contain `=`, also where an `INSTANCE` in a `LET`
+/// reads the parameter.
+#[test]
+fn an_infix_parameter_with_an_equals_sign_is_read_by_a_let_instance() {
+    let given = |name, definitions| {
+        spec(name, definitions, "G(LAMBDA p, q : p * 10 + q)")
+            .among(&[("N", "EXTENDS Naturals\nCONSTANT u\nV == u")])
+    };
+    assert_shown(&[
+        (
+            given(
+                "equals_bar",
+                "G(_ =| _) == LET J == INSTANCE N WITH u <- 5 =| 1 IN J!V",
+            ),
+            "51",
+        ),
+        (
+            given(
+                "colon_equals",
+                "G(_ := _) == LET J == INSTANCE N WITH u <- 5 := 1 IN J!V",
+            ),
+            "51",
+        ),
+    ]);
+}
+
+/// A `LOCAL` operator is shown by its symbol too.
+#[test]
+fn a_local_infix_action_is_named_by_its_symbol() {
+    let local = spec("local_action", "ASSUME TRUE", "x")
+        .extending("TLC, A")
+        .behaving("Init == x = 0\nLeft == x < 2 \\/ Assert(FALSE, \"two\")")
+        .among(&[(
+            "A",
+            "EXTENDS Naturals\nVARIABLE x\nLOCAL a ++ b == x = a /\\ x' = b\n\
+             Next == 0 ++ 1 \\/ 1 ++ 2",
+        )])
+        .configured("INVARIANT Left\n");
+    let (_, output) = local.run("walker");
+    assert!(output.contains("--[ ++ ]-->"), "{output}");
+    assert!(!output.contains("\\++"), "{output}");
+}

@@ -537,7 +537,7 @@ fn renamed_alias(alias: &Arc<str>, renames: &[(Arc<str>, Arc<str>)]) -> Arc<str>
     }
     let written: Vec<String> = all
         .iter()
-        .map(|(from, to)| format!("{from}={to}"))
+        .map(|(from, to)| format!("{from} {to}"))
         .collect();
     let copy: Arc<str> = format!("{base}{RENAMED}{}", written.join(",")).into();
     load_renamed_instance(&copy);
@@ -577,7 +577,7 @@ pub(crate) fn names_given_to_instance(alias: &str) -> impl Iterator<Item = &str>
     let renames = alias.split_once(RENAMED).map_or("", |(_, renames)| renames);
     renames
         .split(',')
-        .filter_map(|rename| rename.split_once('=').map(|(_, to)| to))
+        .filter_map(|rename| rename.split_once(' ').map(|(_, to)| to))
 }
 
 /// The alias `alias` as declared, without what tells a copy apart.
@@ -597,7 +597,7 @@ fn instance_renames(alias: &str) -> (&str, BTreeMap<Arc<str>, Arc<str>>) {
     let (base, renames) = alias.split_once(RENAMED).unwrap_or((alias, ""));
     let renames = renames
         .split(',')
-        .filter_map(|rename| rename.split_once('='))
+        .filter_map(|rename| rename.split_once(' '))
         .map(|(from, to)| (from.into(), to.into()));
     (base, renames.collect())
 }

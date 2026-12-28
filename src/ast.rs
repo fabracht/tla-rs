@@ -872,6 +872,11 @@ pub fn definition_display(key: &str) -> Cow<'_, str> {
         Some((alias, name)) if alias.starts_with(|c: char| c.is_ascii_alphabetic()) => name,
         _ => key,
     };
+    local_name_shown(name)
+}
+
+/// [`name_shown`] of `name` [`without_local_mark`].
+fn local_name_shown(name: &str) -> Cow<'_, str> {
     match without_local_mark(name) {
         Cow::Borrowed(name) => Cow::Borrowed(name_shown(name)),
         Cow::Owned(name) => Cow::Owned(name_shown(&name).to_string()),
@@ -882,7 +887,11 @@ pub fn definition_display(key: &str) -> Cow<'_, str> {
 /// from others of that name.
 pub(crate) fn operator_display(name: &str) -> Cow<'_, str> {
     let name = crate::substitution::name_without_forward(name);
-    definition_display(crate::substitution::name_without_level(name))
+    let name = crate::substitution::name_without_level(name);
+    let written = name
+        .split_once(crate::substitution::OWNED)
+        .map_or(name, |(written, _)| written);
+    definition_display(written)
 }
 
 /// The name of the infix operator `symbol`, which is `o` for `\o` and `++` for `++`: a
@@ -2507,7 +2516,7 @@ impl Normalizer<'_> {
 /// substitution gave it another.
 pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
     if is_local_key(name) {
-        return without_local_mark(name);
+        return local_name_shown(name);
     }
     let name = crate::substitution::name_without_level(name);
     let mark = match infix_symbol(name) {
