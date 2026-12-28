@@ -660,9 +660,12 @@ impl Parser {
     }
 
     /// The error of a second definition of the infix operator `name`, or of one of a
-    /// constant, by the symbol it was first written with or by a synonym of it.
+    /// constant, by the symbol it was first written with or by a synonym of it. After a
+    /// definition that did not parse, what looks like one of the module can belong to a `LET`
+    /// of the failed one, so a second one is no error there and replaces the first.
     fn check_defined_once(&self, name: &Arc<str>, span: Span) -> Result<()> {
         let first = match self.definition_sites.get(name) {
+            Some(_) if self.first_definition_error.is_some() => return Ok(()),
             Some((line, column)) => format!("defined at line {line}, column {column}"),
             None if self.constants.contains(name) => "declared as a constant".to_string(),
             None => return Ok(()),

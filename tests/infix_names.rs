@@ -508,6 +508,31 @@ fn an_infix_operator_is_defined_once_by_any_of_its_symbols() {
     ]);
 }
 
+/// The definitions of a `LET` that starts in the column of the module's own belong to the
+/// definition that did not parse, so `++` is defined once here.
+#[test]
+fn an_infix_operator_after_a_failed_definition_is_not_a_second_one() {
+    assert_shown(&[
+        (
+            spec(
+                "failed_let",
+                "U == LET F(_ \\prec _) == 1\na ++ b == a\n      IN 1\na ++ b == b",
+                "1 ++ 2",
+            ),
+            "2",
+        ),
+        (
+            spec(
+                "two_failed_lets",
+                "U == LET F(_ \\prec _) == 1\na ++ b == a\n      IN 1\n\
+                 V == LET F(_ \\prec _) == 1\na ++ b == b\n      IN 1",
+                "7",
+            ),
+            "7",
+        ),
+    ]);
+}
+
 /// An infix parameter has the meaning the operator gives it, whatever an `INSTANCE` below
 /// defines (#798).
 #[test]

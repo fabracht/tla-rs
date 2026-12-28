@@ -2016,8 +2016,10 @@ impl Normalizer<'_> {
             return None;
         }
         let operator = || match name.split_once('!') {
-            Some((alias, op)) => format!("{}!{}", instance_display(alias), name_shown(op)),
-            None => written_name(name).to_string(),
+            Some((alias, op)) if !name.starts_with('\\') => {
+                format!("{}!{}", instance_display(alias), name_shown(op))
+            }
+            _ => written_name(name).to_string(),
         };
         if self.mode == Classification::Syntactic && depth >= MAX_RECURSION_DEPTH {
             self.unsupported.replace(Some(format!(
