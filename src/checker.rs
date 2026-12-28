@@ -838,8 +838,7 @@ pub fn unimported_standard_operator(
         .collect();
     let mut pending: Vec<Arc<str>> = spec.extends.clone();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-        .with_selections(spec.selections.keys().cloned().collect());
+    let mut registry = ModuleRegistry::for_spec(spec);
     while let Some(module) = pending.pop() {
         if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
             continue;
@@ -1157,8 +1156,7 @@ pub fn resolve_spec_instances(
     spec_path: &std::path::Path,
     quiet: bool,
 ) -> Result<Result<crate::modules::InstanceResolution, ModuleError>, PrepareSpecError> {
-    let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-        .with_selections(spec.selections.keys().cloned().collect());
+    let mut registry = ModuleRegistry::for_spec(spec);
     let mut loaded: BTreeSet<Arc<str>> = BTreeSet::new();
     let mut pending: VecDeque<(InstanceDecl, Vec<Arc<str>>)> = spec
         .instances
@@ -1272,6 +1270,7 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))] quiet: bool,
 ) -> Result<(Env, Definitions), PrepareSpecError> {
     crate::eval::set_checks_deadlock(checks_deadlock);
+    crate::eval::set_constants_are_named(spec.has_side_effect());
     crate::eval::clear_resolved_instances();
     let user_constants = domains.clone();
     let mut domains = Env::new();
@@ -1290,8 +1289,7 @@ pub fn prepare_spec(
     let mut is_merged = true;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spec_path) = spec_path {
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-            .with_selections(spec.selections.keys().cloned().collect());
+        let mut registry = ModuleRegistry::for_spec(spec);
         let mut ancestors: Vec<Arc<str>> = Vec::new();
         for module in &spec.extends {
             if stdlib::is_stdlib_module(module) {

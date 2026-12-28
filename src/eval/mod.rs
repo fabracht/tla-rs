@@ -106,7 +106,7 @@ pub(crate) use self::global_state::{
     track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{
-    set_checks_deadlock, spec_mentions_enabled, with_enabled_in_run,
+    set_checks_deadlock, set_constants_are_named, spec_mentions_enabled, with_enabled_in_run,
 };
 pub(crate) use self::helpers::{elements_within_bound, eval_set_within_bound};
 pub(crate) use self::infinite_sets::state_value;

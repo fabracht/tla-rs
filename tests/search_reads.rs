@@ -1390,3 +1390,46 @@ fn an_error_of_a_property_on_a_later_copy_is_reported() {
         }
     }
 }
+
+/// A cfg replacement for one module gives the root's definition of the same name, which
+/// uses a definition of a copy of an instanced module, back as written.
+#[test]
+fn a_replacement_scoped_to_a_module_keeps_the_definitions_a_copy_uses() {
+    for (name, next) in [
+        ("scoped_plain", "x < 2 /\\ x' = x + 1 /\\ E = 3"),
+        (
+            "scoped_prints",
+            "PrintT(x) /\\ x < 2 /\\ x' = x + 1 /\\ E = 3",
+        ),
+    ] {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("search_reads_{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\nZr == TRUE\n\
+             I == INSTANCE B\nINSTANCE A WITH k <- 2\nInit == x = 0\nNext == {next}\n====\n"
+        );
+        let a = "---- MODULE A ----\nEXTENDS Integers\nCONSTANT k\nF(a) == a + 1\nW == F(k)\n\
+                 E == W\n====\n";
+        let b = "---- MODULE B ----\nE == TRUE\n====\n";
+        let cfg = "CONSTANT E <- [B] Zr\nINIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
+        for (file, text) in [
+            ("Root.tla", root.as_str()),
+            ("A.tla", a),
+            ("B.tla", b),
+            ("Root.cfg", cfg),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        for engine in ENGINES {
+            let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+                .arg("Root.tla")
+                .env("TLA_ENGINE", engine)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(HOLDS), "{name} {engine}: {text}");
+            assert!(text.contains(" 3 distinct"), "{name} {engine}: {text}");
+        }
+    }
+}

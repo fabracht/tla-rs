@@ -30,7 +30,7 @@ use super::core::{
     value_of_let_instance,
 };
 use super::error::{EvalError, Result};
-use super::global_state::{ConstantValue, constant_value, without_effects};
+use super::global_state::{ConstantValue, constant_value, constants_are_named, without_effects};
 use super::helpers::{
     eval_bool, eval_set_within_bound, get_nested, is_non_enumerable_set_expr, update_nested_value,
 };
@@ -331,7 +331,10 @@ pub(crate) fn walk_init(
         phase: Phase::Init,
         require_total: true,
         partial_successors: false,
-        side_effects: SideEffects::of(init, defs),
+        side_effects: match constants_are_named() {
+            true => SideEffects::of(init, defs),
+            false => SideEffects::known(false),
+        },
     };
     let mut results = Vec::new();
     {
@@ -830,8 +833,9 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 
 /// The value of `node` if it is the use of a definition that TLC has one for instead of
 /// walking it. The parser leaves such a use as a name when it can tell that the definition is
-/// a constant. It cannot for one that calls an operator of an instance, which it inlines, so a
-/// disjunction or `\E` with such a call is taken for the definition it is equal to.
+/// a constant. It cannot for one that calls an operator of an instance, which it inlines, as it
+/// does every one where it knows of no side effect, so a disjunction or `\E` is then taken for
+/// the definition it is equal to.
 fn value_of_definition_used(
     node: &Expr,
     env: &mut Env,
@@ -848,11 +852,12 @@ fn value_of_definition_used(
             _ => Ok(None),
         },
         Expr::Or(..) | Expr::Exists(..) if ctx.phase == Phase::Next => {
-            let calls_instance = super::ast_utils::visit_subexpressions(node, &|part| {
-                matches!(part, Expr::QualifiedCall(..))
-            });
+            let is_inlined = !constants_are_named()
+                || super::ast_utils::visit_subexpressions(node, &|part| {
+                    matches!(part, Expr::QualifiedCall(..))
+                });
             let defined =
-                calls_instance.then(|| ctx.defs.values().find(|(_, body)| body.as_ref() == node));
+                is_inlined.then(|| ctx.defs.values().find(|(_, body)| body.as_ref() == node));
             match defined.flatten() {
                 Some((params, body)) if params.is_empty() => value_of_constant(body, env, ctx, run),
                 _ => Ok(None),

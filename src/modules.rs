@@ -440,6 +440,7 @@ pub struct ModuleRegistry {
     search_paths: Vec<PathBuf>,
     overrides: parser::OperatorOverrides,
     selections: BTreeSet<Selection>,
+    has_side_effect: bool,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
     trailing_files: RefCell<BTreeMap<PathBuf, Option<Arc<TrailingFile>>>>,
     outlines: BTreeMap<Arc<str>, Arc<Outline>>,
@@ -482,11 +483,21 @@ impl ModuleRegistry {
             search_paths: Vec::new(),
             overrides,
             selections: BTreeSet::new(),
+            has_side_effect: false,
             written: BTreeMap::new(),
             trailing_files: RefCell::new(BTreeMap::new()),
             outlines: BTreeMap::new(),
             exported: BTreeMap::new(),
             declared: BTreeMap::new(),
+        }
+    }
+
+    /// A registry that parses each module as one of the modules of `spec`.
+    pub(crate) fn for_spec(spec: &Spec) -> Self {
+        Self {
+            has_side_effect: spec.has_side_effect(),
+            ..Self::with_overrides(spec.operator_overrides.clone())
+                .with_selections(spec.selections.keys().cloned().collect())
         }
     }
 
@@ -643,7 +654,11 @@ impl ModuleRegistry {
         symbols: &BTreeSet<Arc<str>>,
         base_path: &Path,
     ) -> Result<Option<ParsedModule>, parser::ParseError> {
-        let parsed = parse_module_source(content, &self.overrides, symbols, &self.selections)?;
+        let side_effect = self
+            .has_side_effect
+            .then(|| crate::ast::SIDE_EFFECT_KEY.into());
+        let symbols: BTreeSet<Arc<str>> = symbols.iter().cloned().chain(side_effect).collect();
+        let parsed = parse_module_source(content, &self.overrides, &symbols, &self.selections)?;
         let Some(module) = nested_module(parsed, name) else {
             return Ok(None);
         };
@@ -1046,8 +1061,10 @@ impl ModuleRegistry {
         let content = self
             .module_source(source_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut written = Self::with_overrides(uses_only.clone())
-            .with_selections(self.selections.clone())
+        let mut registry =
+            Self::with_overrides(uses_only.clone()).with_selections(self.selections.clone());
+        registry.has_side_effect = self.has_side_effect;
+        let mut written = registry
             .parse_named(name, &content, &BTreeSet::new(), base_path)
             .map_err(|error| format!("{}: {error}", source_path.display()))?
             .ok_or_else(|| ModuleError::NotFound(name.into()).describe(name))?
@@ -1286,8 +1303,7 @@ impl FileImports {
 /// that one of these files gives to a nested module can mean that one, so it closes none.
 fn file_circle(spec: &Spec, spec_path: &Path) -> Option<Vec<Arc<str>>> {
     let root: Arc<str> = spec_path.file_stem()?.to_str()?.into();
-    let registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-        .with_selections(spec.selections.keys().cloned().collect());
+    let registry = ModuleRegistry::for_spec(spec);
     let of_root = FileImports::of(&root, spec);
     let mut pending: VecDeque<Arc<str>> = of_root.imported.iter().cloned().collect();
     let mut files = IndexMap::from([(root, of_root)]);
@@ -1852,11 +1868,7 @@ fn merge_reparsing(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Rep
 }
 
 fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<MergePass, String> {
-    let mut resolver = InstanceResolver::new(
-        spec_path,
-        spec.operator_overrides.clone(),
-        spec.selections.keys().cloned().collect(),
-    );
+    let mut resolver = InstanceResolver::new(spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
     let omitted = resolver.omitted_infix_constants(&spec.instances);
     spec.instances = std::mem::take(&mut spec.instances)
@@ -1914,8 +1926,19 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
 
     let source = resolver.registry.module_source(source_path);
     let constants = match source {
-        Ok(_) => imported_constants(&spec.definitions, &spec.vars, &declarations),
-        Err(_) => BTreeSet::new(),
+        Ok(_) if spec.has_side_effect() => {
+            imported_constants(&spec.definitions, &spec.vars, &declarations)
+        }
+        Ok(_)
+            if resolver
+                .registry
+                .modules
+                .values()
+                .any(Spec::has_side_effect) =>
+        {
+            BTreeSet::from([crate::ast::SIDE_EFFECT_KEY.into()])
+        }
+        _ => BTreeSet::new(),
     };
     let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
         &spec.extends,
@@ -1929,8 +1952,7 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     .collect();
     if !inherited.is_empty() {
         let content = source.map_err(|error| format!("{}: {error}", source_path.display()))?;
-        let mut registry = ModuleRegistry::with_overrides(spec.operator_overrides.clone())
-            .with_selections(spec.selections.keys().cloned().collect());
+        let mut registry = ModuleRegistry::for_spec(spec);
         let (reparsed, warnings) = reparse_with_infix_symbols(
             spec,
             &content,
@@ -2863,7 +2885,8 @@ pub fn instance_interfaces(
     spec_path: &Path,
     overrides: &parser::OperatorOverrides,
 ) -> InstanceInterfaces {
-    let mut resolver = InstanceResolver::new(spec_path, overrides.clone(), BTreeSet::new());
+    let mut resolver =
+        InstanceResolver::new(spec_path, ModuleRegistry::with_overrides(overrides.clone()));
     let mut interfaces = InstanceInterfaces::new();
     for inst in instances.iter().filter(|inst| inst.alias.is_some()) {
         if !interfaces.contains_key(&inst.module_name) {
@@ -2944,7 +2967,10 @@ fn collect_declarations(
         &resolver.spec_path,
     )
     .into_iter()
-    .chain(imported_constants(&written.0, &vars, declarations))
+    .chain(match infix_symbols.contains(crate::ast::SIDE_EFFECT_KEY) {
+        true => imported_constants(&written.0, &vars, declarations),
+        false => BTreeSet::new(),
+    })
     .filter(|symbol| !infix_symbols.contains(symbol))
     .collect();
     let (definitions, assumes, instances, written_conjuncts) = match inherited.is_empty() {
@@ -3299,13 +3325,9 @@ struct InstanceResolver {
 }
 
 impl InstanceResolver {
-    fn new(
-        spec_path: &Path,
-        overrides: parser::OperatorOverrides,
-        selections: BTreeSet<Selection>,
-    ) -> Self {
+    fn new(spec_path: &Path, registry: ModuleRegistry) -> Self {
         Self {
-            registry: ModuleRegistry::with_overrides(overrides).with_selections(selections),
+            registry,
             spec_path: spec_path.to_path_buf(),
             deferred_modules: Vec::new(),
         }

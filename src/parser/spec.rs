@@ -618,6 +618,10 @@ impl Parser {
                         .iter()
                         .map(|name| crate::ast::imported_constant_key(name)),
                 )
+                .chain(
+                    self.has_side_effect
+                        .then(|| crate::ast::SIDE_EFFECT_KEY.into()),
+                )
                 .collect(),
             local_infix_symbols: self.local_infix_ops.clone(),
             local_definitions: self.local_definitions.clone(),

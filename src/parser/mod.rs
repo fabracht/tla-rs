@@ -200,6 +200,10 @@ fn parse_as_written(
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
     for symbol in symbols {
+        if **symbol == *crate::ast::SIDE_EFFECT_KEY {
+            parser.has_side_effect = true;
+            continue;
+        }
         match (symbol.strip_prefix('\\'), symbol.strip_suffix("()")) {
             (_, Some(constant)) => parser.imported_constants.insert(constant.into()),
             (Some(constant), None) => parser.infix_constants.insert(constant.into()),

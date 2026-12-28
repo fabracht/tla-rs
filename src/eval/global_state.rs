@@ -96,6 +96,7 @@ thread_local! {
     static WALKED_FOR_EFFECTS: Cell<usize> = const { Cell::new(0) };
     static CONSTANT_VALUES: RefCell<BTreeMap<usize, (Arc<Expr>, ConstantValue)>> =
         const { RefCell::new(BTreeMap::new()) };
+    static CONSTANTS_ARE_NAMED: Cell<bool> = const { Cell::new(false) };
     static ACTION_SIDE_EFFECTS: Cell<(usize, bool)> = const { Cell::new((0, false)) };
 }
 
@@ -111,6 +112,16 @@ pub(crate) fn forget_walked_for_effects() {
     WALKED_FOR_EFFECTS.with(|cell| cell.set(0));
     ACTION_SIDE_EFFECTS.with(|cell| cell.set((0, false)));
     CONSTANT_VALUES.with_borrow_mut(BTreeMap::clear);
+}
+
+/// Records whether the parser left the uses of constant definitions in actions as names, as it
+/// does for a specification with a side effect.
+pub fn set_constants_are_named(are_named: bool) {
+    CONSTANTS_ARE_NAMED.with(|cell| cell.set(are_named));
+}
+
+pub(crate) fn constants_are_named() -> bool {
+    CONSTANTS_ARE_NAMED.with(Cell::get)
 }
 
 /// What the walk of an action makes of the use of a definition without arguments.

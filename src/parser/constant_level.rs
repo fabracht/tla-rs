@@ -1,6 +1,7 @@
 //! The definitions without arguments that the parser leaves as names. TLC evaluates one whose
 //! value no state changes once, before the search, and walks an equal formula written in an
-//! action at each step, so the use of the definition has to be told from the formula.
+//! action at each step. Where a step can run a side effect, the use of the definition has to be
+//! told from the formula.
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use crate::ast::{Expr, TlcExtOperator};
 use crate::eval::{binder_names, for_each_part};
 
 impl Parser {
-    /// Records what is known of the definition `name`, whose `body` was just parsed: whether
+    /// In a specification with a side effect, records what is known of the definition `name`, whose `body` was just parsed: whether
     /// it is a constant, and if so whether its uses are left as names. A definition that uses
     /// a name of another module is known to be one when the module is parsed again with that
     /// name among its `imported_constants`.
@@ -19,6 +20,9 @@ impl Parser {
         params: Option<&[Arc<str>]>,
         body: &Expr,
     ) {
+        if !self.has_side_effect {
+            return;
+        }
         let bound: Vec<Arc<str>> = std::iter::once(name)
             .chain(params.unwrap_or_default())
             .cloned()
@@ -92,5 +96,25 @@ pub(crate) fn can_branch(expr: &Expr, is_constant: &dyn Fn(&Arc<str>) -> bool) -
             branches(body)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::Expr;
+
+    fn body_of_user(printed: &str) -> Expr {
+        let source = format!(
+            "---- MODULE M ----\nEXTENDS Integers, TLC\nCONSTANT N\nUpto(m) == 0..m\n\
+             Time == Upto(N)\nUser == Time\nOther == {printed}\n====\n"
+        );
+        let spec = crate::parser::parse(&source).unwrap();
+        spec.definitions["User"].1.as_ref().clone()
+    }
+
+    #[test]
+    fn a_use_is_left_as_a_name_only_in_a_module_with_a_side_effect() {
+        assert!(!matches!(body_of_user("TRUE"), Expr::Var(_)));
+        assert!(matches!(body_of_user("PrintT(1)"), Expr::Var(name) if *name == *"Time"));
     }
 }

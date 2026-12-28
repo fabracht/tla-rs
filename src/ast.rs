@@ -882,6 +882,12 @@ pub fn infix_key(name: &str) -> Arc<str> {
     format!("\\{name}").into()
 }
 
+/// The key in [`Spec::infix_symbols`] that tells that a module of the specification has a side
+/// effect (`TLCSet`, `Print`, `PrintT` or `Assert`). Only then does it matter whether an action
+/// uses a definition that is a constant or the formula it is defined as, and the parser leaves
+/// such a use as a name.
+pub(crate) const SIDE_EFFECT_KEY: &str = "()";
+
 /// The key in [`Spec::infix_symbols`] of `name`, which another module defines or declares and
 /// which is a constant.
 pub(crate) fn imported_constant_key(name: &str) -> Arc<str> {
@@ -1046,7 +1052,8 @@ pub struct Spec {
     /// as defining itself, so that their uses apply its definition, and those it was
     /// parsed as declaring constants, by their [`infix_key`]. A nested module has the
     /// infix operators that the modules around it import too. The constants of other modules
-    /// that it was parsed as using are here as well, by their [`imported_constant_key`].
+    /// that it was parsed as using are here as well, by their [`imported_constant_key`], and
+    /// [`SIDE_EFFECT_KEY`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The infix symbols the module defines `LOCAL`: the modules extending it do
     /// not see those definitions.
@@ -1208,6 +1215,11 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// Whether a module of the specification is known to have a side effect.
+    pub(crate) fn has_side_effect(&self) -> bool {
+        self.infix_symbols.contains(SIDE_EFFECT_KEY)
+    }
+
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
     /// (`Op!1`) of such a definition: the modules importing it do not see it.
     pub(crate) fn defines_local(&self, name: &str) -> bool {
