@@ -6,7 +6,7 @@ use super::combinatorics::{
 use super::compare::{
     domains_are_comparable, every_part_contained, lenient_membership, matches_tuple, operands_equal,
 };
-use super::constant_expressions::{constant_value, is_costly};
+use super::constant_expressions::{constant_value, keeps_its_value};
 use super::error::{EvalError, Result};
 use super::except::updated_at;
 use super::expansions::with_resolved_instance;
@@ -75,10 +75,52 @@ pub(crate) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
 /// The value of `expr`. A comparison of two sets or functions that their parts did
 /// not decide, wherever the evaluation made it, is an error here.
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    match expr {
+        Expr::Lit(value) => return Ok(value.clone()),
+        Expr::Var(name) => {
+            if let Some(value) = env.get(name) {
+                return Ok(value.clone());
+            }
+        }
+        Expr::FnApp(..) | Expr::RecordAccess(..) => {
+            if let Some(value) = held_value(expr, env) {
+                return Ok(value.clone());
+            }
+        }
+        _ => {}
+    }
     let value = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs));
     match crate::lazy_value::take_undecided() {
         Some(infinite) => Err(undecided("an equality", &infinite)),
         None => value,
+    }
+}
+
+/// The value of `expr` where `env` holds it: a literal, a bound name, or an entry such as `f[i]`
+/// or `f[g[i]].r` of a bound function. `None` when it has to be evaluated, or has no value.
+pub(crate) fn held_value<'e>(expr: &'e Expr, env: &'e Env) -> Option<&'e Value> {
+    match expr {
+        Expr::Lit(value) => Some(value),
+        Expr::Var(name) => env.get(name),
+        Expr::RecordAccess(record, field) => match held_value(record, env)? {
+            Value::Record(fields) => fields.get(field),
+            _ => None,
+        },
+        Expr::FnApp(function, argument) => {
+            let function = held_value(function, env)?;
+            match (function, held_value(argument, env)?) {
+                (Value::Tuple(items), Value::Int(index)) => {
+                    items.get(usize::try_from(*index).ok()?.checked_sub(1)?)
+                }
+                (Value::Record(fields), Value::Str(field)) => fields.get(field),
+                (
+                    Value::Fn(entries),
+                    key @ (Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)),
+                ) => entries.get(key),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -709,7 +751,7 @@ fn in_next_state(
 /// every node evaluated.
 #[inline]
 fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if is_costly(expr) {
+    if keeps_its_value(expr) {
         return eval_costly(expr, env, defs);
     }
     eval_node(expr, env, defs)
@@ -1248,6 +1290,11 @@ fn equiv_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<
 /// `l = r`. A primed variable `l` without a next-state value is an assignment TLC
 /// evaluates `r` for first, so an error in `r` is reported ahead of it.
 fn eq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Some(left) = held_value(l, env)
+        && let Some(right) = held_value(r, env)
+    {
+        return Ok(Value::Bool(operands_equal(left, right)?));
+    }
     let lv = match (eval(l, env, defs), l) {
         (Ok(value), _) => value,
         (Err(error), Expr::Prime(_)) => {
@@ -1824,9 +1871,17 @@ fn fn_app_value(f: &Expr, arg: &Expr, env: &mut Env, defs: &Definitions) -> Resu
     if let Some(result) = apply_function_definition_at(f, Argument::Expr(arg), env, defs) {
         return result;
     }
+    if let Expr::Var(name) = f
+        && env.contains_key(name)
+    {
+        let av = eval(arg, env, defs)?;
+        if let Some(function) = env.get(name) {
+            return apply_fn_value(function, av);
+        }
+    }
     let fval = eval(f, env, defs)?;
     let av = eval(arg, env, defs)?;
-    apply_fn_value(fval, av)
+    apply_fn_value(&fval, av)
 }
 
 fn fn_def_value(
@@ -2191,7 +2246,7 @@ fn record_access_value(
 ) -> Result<Value> {
     let record = eval(rec, env, defs)?;
     if let Value::LazyFn(_) = record {
-        return apply_fn_value(record, Value::Str(field.clone()));
+        return apply_fn_value(&record, Value::Str(field.clone()));
     }
     as_record(record)?
         .get(field)
@@ -2214,7 +2269,7 @@ fn tuple_access_value(tup: &Expr, idx: usize, env: &mut Env, defs: &Definitions)
     }
     let v = eval(tup, env, defs)?;
     match v {
-        Value::LazyFn(_) => apply_fn_value(v, Value::Int((idx + 1) as i64)),
+        Value::LazyFn(_) => apply_fn_value(&v, Value::Int((idx + 1) as i64)),
         Value::Tuple(tv) => tv.get(idx).cloned().ok_or_else(|| {
             EvalError::domain_error(format!(
                 "sequence index {} out of bounds (sequence has {} elements)",
@@ -2505,7 +2560,7 @@ fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
                 "level" => Ok(Value::Int(stats.level)),
                 "diameter" => Ok(Value::Int(stats.diameter)),
                 "queue" => Ok(Value::Int(stats.queue)),
-                "duration" => Ok(Value::Int(stats.duration)),
+                "duration" => Ok(Value::Int(stats.duration.seconds())),
                 "generated" => Ok(Value::Int(stats.generated)),
                 other => Err(EvalError::domain_error(format!(
                     "TLCGet: unknown key \"{}\"",

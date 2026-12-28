@@ -1228,9 +1228,8 @@ pub(crate) fn functions_equal(left: &Value, right: &Value) -> Result<bool> {
             Value::LazyFn(function) => function.updates.keys().cloned().collect(),
             _ => Vec::new(),
         });
-    let image = |function: &Value, key: &Value| {
-        super::helpers::apply_fn_value(function.clone(), key.clone())
-    };
+    let image =
+        |function: &Value, key: &Value| super::helpers::apply_fn_value(function, key.clone());
     let same_images = every_part_contained(
         updated
             .chain(witnesses(&left_domain))
