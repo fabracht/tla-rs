@@ -46,6 +46,8 @@ impl Levels {
 enum Local {
     Value(Levels),
     Operator(Vec<Arc<str>>, Expr),
+    /// A recursive operator inside its own body, which adds nothing to the level of the rest.
+    InProgress,
 }
 
 /// Computes [`Levels`] over a module's variables and definitions. Each definition
@@ -244,10 +246,14 @@ impl<'a> LevelAnalysis<'a> {
     }
 
     fn name_levels(&mut self, name: &Arc<str>, locals: &mut Vec<(Arc<str>, Local)>) -> Levels {
-        if let Some((_, local)) = locals.iter().rev().find(|(bound, _)| bound == name) {
-            return match local.clone() {
-                Local::Value(levels) => levels,
-                Local::Operator(params, body) => self.bound_levels(&params, &body, locals),
+        if let Some(position) = locals.iter().rposition(|(bound, _)| bound == name) {
+            return match &locals[position].1 {
+                Local::Value(levels) => *levels,
+                Local::Operator(params, _) => {
+                    let arguments = vec![Levels::CONSTANT; params.len()];
+                    self.local_application(position, &arguments, locals)
+                }
+                Local::InProgress => Levels::CONSTANT,
             };
         }
         if self.vars.contains(name) {
@@ -295,15 +301,12 @@ impl<'a> LevelAnalysis<'a> {
         let arguments = arg_levels
             .iter()
             .fold(Levels::CONSTANT, |acc, l| acc.max(*l));
-        let local = locals
-            .iter()
-            .rev()
-            .find(|(bound, _)| bound == name)
-            .map(|(_, local)| local.clone());
-        let body = match local {
-            Some(Local::Operator(params, body)) if params.len() == args.len() => {
-                self.applied_body(&params, &body, &arg_levels, locals)
+        let position = locals.iter().rposition(|(bound, _)| bound == name);
+        let body = match position.map(|position| (position, &locals[position].1)) {
+            Some((position, Local::Operator(params, _))) if params.len() == args.len() => {
+                self.local_application(position, &arg_levels, locals)
             }
+            Some((_, Local::InProgress)) => Levels::CONSTANT,
             Some(_) => return arguments,
             None => match self.global_application(name, &arg_levels) {
                 Some(body) => body,
@@ -314,6 +317,22 @@ impl<'a> LevelAnalysis<'a> {
             exact: body.exact,
             bound: body.bound.max(arguments.bound),
         }
+    }
+
+    /// The levels of the operator at `position` of `locals` applied to `arg_levels`.
+    fn local_application(
+        &mut self,
+        position: usize,
+        arg_levels: &[Levels],
+        locals: &mut Vec<(Arc<str>, Local)>,
+    ) -> Levels {
+        let operator = std::mem::replace(&mut locals[position].1, Local::InProgress);
+        let levels = match &operator {
+            Local::Operator(params, body) => self.applied_body(params, body, arg_levels, locals),
+            Local::Value(_) | Local::InProgress => Levels::CONSTANT,
+        };
+        locals[position].1 = operator;
+        levels
     }
 
     fn global_application(&mut self, name: &Arc<str>, arg_levels: &[Levels]) -> Option<Levels> {
@@ -361,7 +380,7 @@ mod tests {
 
     const MODULE: &str = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y\n\
         Inc == x < 2 /\\ x' = x + 1 /\\ y' = y\nChanged(v) == v' # v\nEn(a) == ENABLED a\n\
-        P == TRUE\n====";
+        Ap(F(_)) == F(1)\nP == TRUE\n====";
 
     fn classify(property: &str) -> Result<Vec<PropertyPart>, String> {
         let module = MODULE.replace("P == TRUE", &format!("P == {property}"));
@@ -410,6 +429,32 @@ mod tests {
         assert_eq!(kind("[](ENABLED (LET a == Inc IN a))"), "invariant");
         assert_eq!(kind("[](LET a == ENABLED Inc IN a)"), "invariant");
         assert_eq!(kind("[](LET a == x + 1 IN a < 3)"), "invariant");
+    }
+
+    #[test]
+    fn a_recursive_operator_of_a_let_has_the_level_of_the_rest_of_its_body() {
+        let recursive = |step: &str, formula: &str| {
+            format!(
+                "LET RECURSIVE q(_) q(a) == IF a = 0 THEN 0 ELSE q(a - 1) + {step} IN [](q(x) = {formula})"
+            )
+        };
+        assert_eq!(kind(&recursive("1", "x")), "invariant");
+        assert_eq!(kind(&recursive("q(x)", "x")), "invariant");
+        assert!(classify(&recursive("x'", "x")).is_err());
+        assert_eq!(
+            kind(
+                "LET RECURSIVE q(_), r(_) q(a) == IF a = 0 THEN 0 ELSE r(a - 1) \
+                 r(a) == IF a = 0 THEN 1 ELSE q(a - 1) IN [](q(x) < 2)"
+            ),
+            "invariant"
+        );
+        assert_eq!(
+            kind(
+                "LET RECURSIVE q(_) q(a) == IF a = 0 THEN 0 ELSE Ap(q) \
+                 IN [](Ap(q) = 0)"
+            ),
+            "invariant"
+        );
     }
 
     #[test]
