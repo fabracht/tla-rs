@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- A definition without parameters of an extended or instanced module that stands for a next value, `Later == c'`, did not give the variable its value: `Later = 1` was the error "undefined variable `c'`", and so was `Now = 0` in `Init` for `Now == c` (#774).
 - A record field with the name of a standard operator did not parse after a selector `!<<` or `!>>` in the same brackets, as in `[f |-> F!<<, Len |-> 3]` (#839).
 - A primed operator of a `LET` instance read the current value of a `LET` name in its `WITH`: `LET y == x IN LET M == INSTANCE N WITH w <- y IN M!Op'` gave a wrong set of states, without an error. When the name was primed too, it was the error "undefined variable `y`" (#792). The same holds where what is primed uses the instance through an operator, a function or another `LET` name, `F(1)'` for `F(n) == M!Op + n`, and where the `WITH` reads a parameter of the operator around the `LET`.
 - A recursive `LET` definition without parameters, such as `LET RECURSIVE A, B A == IF x = 0 THEN B ELSE {1} B == ... IN A`, was the error "undefined variable `B`" (#705), and so was a `RECURSIVE` operator of a `LET` that the `WITH` of an instance in it uses before it is defined. A `LET` definition without parameters could not use a `RECURSIVE` one that is written after it.

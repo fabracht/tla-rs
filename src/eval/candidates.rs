@@ -60,6 +60,17 @@ impl CandidateTarget for AllVarsTarget<'_> {
     }
 }
 
+/// The part `base` of an indexed access as [`extract_indexed_prime`] gives it. An entry of a
+/// definition that stands for a next value, without a prime of its own, is only compared.
+fn indexed_base<T: CandidateTarget>(
+    base: &Expr,
+    defs: &Definitions,
+    target: &T,
+) -> Option<(usize, Vec<Expr>)> {
+    let (name, path) = extract_indexed_prime(base, defs, target)?;
+    (!path.is_empty() || super::walk::is_primed(base)).then_some((name, path))
+}
+
 fn extract_indexed_prime<T: CandidateTarget>(
     expr: &Expr,
     defs: &Definitions,
@@ -67,17 +78,17 @@ fn extract_indexed_prime<T: CandidateTarget>(
 ) -> Option<(usize, Vec<Expr>)> {
     match expr {
         Expr::FnApp(f, idx) => {
-            let (name, mut path) = extract_indexed_prime(f, defs, target)?;
+            let (name, mut path) = indexed_base(f, defs, target)?;
             path.push(idx.as_ref().clone());
             Some((name, path))
         }
         Expr::RecordAccess(r, field) => {
-            let (name, mut path) = extract_indexed_prime(r, defs, target)?;
+            let (name, mut path) = indexed_base(r, defs, target)?;
             path.push(Expr::Lit(Value::Str(field.clone())));
             Some((name, path))
         }
         Expr::TupleAccess(t, idx) => {
-            let (name, mut path) = extract_indexed_prime(t, defs, target)?;
+            let (name, mut path) = indexed_base(t, defs, target)?;
             path.push(Expr::Lit(Value::Int(*idx as i64 + 1)));
             Some((name, path))
         }
@@ -394,7 +405,7 @@ impl CandidateSources<'_> {
             }
             Expr::Let(..) => !self.held_next_values(base).is_empty(),
             _ => crate::substitution::primed_call(base).is_some(),
-        };
+        } || self.next_value(assigned).is_some();
         if can_be_primed {
             self.add(source);
             indices.into_iter().for_each(|index| self.add(index));
@@ -403,10 +414,8 @@ impl CandidateSources<'_> {
 
     /// The variable whose next value `expr` is.
     fn next_value(&self, expr: &Expr) -> Option<usize> {
-        let Expr::Prime(name) = expr else {
-            return None;
-        };
-        self.vars.iter().position(|var| var == name)
+        let name = super::walk::primed_variable(expr, self.vars, self.defs)?;
+        self.vars.iter().position(|var| *var == name)
     }
 
     /// Adds the variables whose next values `source` reads.
