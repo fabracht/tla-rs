@@ -566,7 +566,7 @@ impl InstanceScopes {
     pub(crate) fn names(&self, names: &[Arc<str>], inside: &[&Expr]) -> Vec<Arc<str>> {
         let used: BTreeSet<Arc<str>> = inside.iter().flat_map(|expr| let_instances(expr)).collect();
         let name = |name: &Arc<str>| {
-            let is_read = (is_exchangeable(name) || name.starts_with('\\'))
+            let is_read = is_exchangeable(name)
                 && !is_owned(name)
                 && used.iter().any(|alias| self.can_read(alias, name));
             match is_read {
@@ -792,7 +792,9 @@ fn add_names_read(names: &mut BTreeSet<Arc<str>>, expr: &Expr, params: &[Arc<str
         }
     };
     visit_nodes(expr, &|part| match part {
-        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => add(name),
+        Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
+            add(name)
+        }
         Expr::Unchanged(names) => names.iter().for_each(add),
         _ => {}
     });

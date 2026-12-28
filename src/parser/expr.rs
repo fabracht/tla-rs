@@ -383,18 +383,10 @@ impl Parser {
         let name = match token {
             Token::CustomOp(name) => name.clone(),
             token => Self::infix_op_name(token).filter(|name| {
-                self.user_infix_ops.contains(name)
-                    || self.infix_params.contains(name)
-                    || self.infix_constants.contains(name)
+                self.user_infix_ops.contains(name) || self.infix_params.contains(name)
             })?,
         };
-        let operator = precedence::operator(token, Fixity::Infix)?;
-        let name = if self.infix_params.contains(&name) || self.infix_constants.contains(&name) {
-            crate::ast::infix_key(&name)
-        } else {
-            name
-        };
-        Some((name, operator))
+        Some((name, precedence::operator(token, Fixity::Infix)?))
     }
 
     fn peek_term_operator(&self) -> Option<(precedence::Operator, TermOperator)> {
@@ -764,9 +756,9 @@ impl Parser {
                 self.parse_unbounded_quantifier(Quantifier::Forall)
             }
             Token::CustomOp(name)
-                if matches!(&**name, "AA" | "EE") && self.unbounded_binders_at(1) =>
+                if matches!(&**name, "\\AA" | "\\EE") && self.unbounded_binders_at(1) =>
             {
-                let quantifier = if &**name == "AA" {
+                let quantifier = if &**name == "\\AA" {
                     Quantifier::TemporalForall
                 } else {
                     Quantifier::TemporalExists
@@ -932,7 +924,7 @@ impl Parser {
     /// the instance resolves it to the standard operator when its module imports
     /// that standard module.
     fn standard_module_infix(token: &Token) -> Option<Arc<str>> {
-        let name = match token {
+        let symbol = match token {
             Token::Plus => "+",
             Token::Minus => "-",
             Token::Star => "*",
@@ -947,7 +939,7 @@ impl Parser {
             Token::SqSubseteq => "sqsubseteq",
             _ => return None,
         };
-        Some(Arc::from(name))
+        Some(crate::ast::infix_key(symbol))
     }
 
     pub(super) fn parse_qualified_suffix(&mut self, expr: Expr) -> Result<Expr> {

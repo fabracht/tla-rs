@@ -136,15 +136,12 @@ pub struct Parser {
     pub(super) written_names: crate::ast::WrittenNames,
     /// How many instances were declared before the one written at each site.
     pub(super) declared_before: BTreeMap<(usize, usize), usize>,
-    /// Canonical names of infix operators the module defines itself (e.g. `oplus`
-    /// from `a \oplus b == ...`). A use of such a symbol resolves to the user
-    /// definition instead of the built-in, shadowing it within the module.
+    /// The infix operators, by their [`crate::ast::infix_key`], that the module defines,
+    /// declares or imports. A use of such a symbol resolves to that operator instead of
+    /// the built-in one, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
-    pub(super) local_infix_ops: BTreeSet<Arc<str>>,
     pub(super) local_definitions: BTreeSet<Arc<str>>,
-    pub(super) defined_infix_ops: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
-    pub(super) infix_constants: BTreeSet<Arc<str>>,
     /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
     /// arguments each takes.
     pub(super) constant_operators: BTreeMap<Arc<str>, usize>,
@@ -311,11 +308,8 @@ impl Parser {
             written_names: Default::default(),
             declared_before: BTreeMap::new(),
             user_infix_ops: BTreeSet::new(),
-            local_infix_ops: BTreeSet::new(),
             local_definitions: BTreeSet::new(),
-            defined_infix_ops: BTreeSet::new(),
             infix_params: BTreeSet::new(),
-            infix_constants: BTreeSet::new(),
             constant_operators: BTreeMap::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),

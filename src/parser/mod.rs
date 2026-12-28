@@ -141,8 +141,8 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
     ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|", "$"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
-/// `symbols` refer to definitions it extends, or to constants it extends where a symbol
-/// is given as its [`infix_key`](crate::ast::infix_key). They can hold the
+/// `symbols`, each given as its [`infix_key`](crate::ast::infix_key), refer to definitions
+/// or constants it extends. They can hold the
 /// [`imported_constant_key`](crate::ast::imported_constant_key) or the
 /// [`imported_candidate_key`](crate::ast::imported_candidate_key) of other names too.
 pub fn parse_with_infix_symbols(
@@ -203,17 +203,13 @@ fn parse_as_written(
     for symbol in symbols {
         if **symbol == *crate::ast::SIDE_EFFECT_KEY {
             parser.has_side_effect = true;
-            continue;
-        }
-        if let Some(candidate) = symbol.strip_suffix("(?)") {
+        } else if let Some(candidate) = symbol.strip_suffix("(?)") {
             parser.imported_candidates.insert(candidate.into());
-            continue;
+        } else if let Some(constant) = symbol.strip_suffix("()") {
+            parser.imported_constants.insert(constant.into());
+        } else {
+            parser.user_infix_ops.insert(symbol.clone());
         }
-        match (symbol.strip_prefix('\\'), symbol.strip_suffix("()")) {
-            (_, Some(constant)) => parser.imported_constants.insert(constant.into()),
-            (Some(constant), None) => parser.infix_constants.insert(constant.into()),
-            (None, None) => parser.user_infix_ops.insert(symbol.clone()),
-        };
     }
     parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
@@ -1522,7 +1518,7 @@ THEN x' = 1 ELSE x' = 2";
 
     #[test]
     fn an_infix_definition_whose_body_does_not_parse_is_recorded_under_its_symbol() {
-        let (_, bad) = unparsed("VARIABLE x\na \\o b == ]\nInit == x = 0", "o");
+        let (_, bad) = unparsed("VARIABLE x\na \\o b == ]\nInit == x = 0", "\\o");
         assert_eq!(bad.line, 2);
     }
 

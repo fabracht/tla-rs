@@ -143,7 +143,7 @@ fn infix_operator(token: &Token) -> Option<Operator> {
         Token::Ampersand => infix("&", 13, 13, true),
         Token::Concat => infix("\\o", 13, 13, true),
         Token::Caret => infix("^", 14, 14, false),
-        Token::CustomOp(name) => return custom_infix_operator(name),
+        Token::CustomOp(name) => return custom_infix_operator(crate::ast::infix_symbol(name)?),
         _ => return None,
     })
 }
