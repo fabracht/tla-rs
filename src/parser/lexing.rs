@@ -69,6 +69,11 @@ pub struct Parser {
     /// Whether a module of the specification has a side effect, so that the uses of some
     /// definitions are left as names.
     pub(super) has_side_effect: bool,
+    /// Whether a module of the specification makes a random choice.
+    pub(super) chooses_at_random: bool,
+    /// The definitions of the module that are constants and make a random choice through what
+    /// other definitions choose.
+    pub(super) random_constants: BTreeSet<Arc<str>>,
     /// The definitions of the module that are known to be constants.
     pub(super) constant_definitions: BTreeSet<Arc<str>>,
     /// The ones that can be constants, by an instance or a definition not known yet.
@@ -264,8 +269,13 @@ impl Parser {
                 Token::TLCSet | Token::Print | Token::PrintT | Token::Assert
             )
         });
+        let chooses_at_random = tokens
+            .iter()
+            .any(|token| token.value == Token::RandomElement);
         Ok(Self {
             has_side_effect,
+            chooses_at_random,
+            random_constants: BTreeSet::new(),
             unclosed_module: lexer.unclosed_module().map(ParseError::from),
             first_definition_error: None,
             tokens,

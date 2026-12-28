@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::lexing::Parser;
 use crate::ast::{Expr, TlcExtOperator};
-use crate::eval::{binder_names, for_each_part};
+use crate::eval::{binder_names, for_each_part, names_in, visit_subexpressions};
 
 /// What the parser knows of the value of an expression, the least certain last.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,6 +50,75 @@ impl Parser {
         {
             self.named_definitions.insert(name.clone());
         }
+    }
+
+    /// `body`, that of the definition `name` without parameters, as an [`Expr::RandomConstant`]
+    /// when it is a constant that makes a random choice. The parser tells one that uses nothing
+    /// but built-in operators and the constants of its module. The modules together tell the
+    /// others, which are among the `random_constants` when the module is parsed again. A
+    /// `RECURSIVE` operator chooses again when it uses itself, or it would never end. A filter
+    /// `{x \in S : P}` becomes `{x \in S : [x \in Any |-> P][x]}`, whose function is the constant,
+    /// so that an element is looked for without the others.
+    pub(super) fn with_one_choice(&self, name: &Arc<str>, body: Expr) -> Expr {
+        let is_function = matches!(body, Expr::FnDef(..));
+        if !self.chooses_at_random || (self.recursive_names.contains(name) && !is_function) {
+            return body;
+        }
+        let used = names_in(&body);
+        let bound = binder_names(&body);
+        let applies_itself = is_function && used.contains(name);
+        let is_bound = |used: &Arc<str>| {
+            used.starts_with('$') || bound.contains(used) || (applies_itself && used == name)
+        };
+        let is_built_in = |used: &Arc<str>| {
+            super::builtin_arity(used).is_some() || matches!(used.as_ref(), "BOOLEAN" | "STRING")
+        };
+        let is_random_constant = self.random_constants.contains(name)
+            || (visit_subexpressions(&body, &|part| matches!(part, Expr::RandomElement(_)))
+                && !visit_subexpressions(&body, &|part| {
+                    crate::eval::is_changing(part) || matches!(part, Expr::QualifiedCall(..))
+                })
+                && used.iter().all(|used| {
+                    is_bound(used) || is_built_in(used) || self.constants.contains(used)
+                }));
+        if !is_random_constant {
+            return body;
+        }
+        let body = match applies_itself {
+            true => {
+                let own: Arc<str> = format!("{name}$own").into();
+                let subs = [(name.clone(), Expr::Var(own.clone()))];
+                let function = crate::substitution::substitute_expr(&body, &subs);
+                Expr::Let(own.clone(), Box::new(function), Box::new(Expr::Var(own)))
+            }
+            false => body,
+        };
+        let with_choice = |body: Expr| self.random_constant(name, body);
+        match body {
+            Expr::SetFilter(param, domain, condition)
+                if !visit_subexpressions(&domain, &|part| {
+                    matches!(part, Expr::RandomElement(_))
+                }) =>
+            {
+                let chosen = Expr::FnDef(param.clone(), Box::new(Expr::Any), condition);
+                let holds = Expr::FnApp(
+                    Box::new(with_choice(chosen)),
+                    Box::new(Expr::Var(param.clone())),
+                );
+                Expr::SetFilter(param, domain, Box::new(holds))
+            }
+            body => with_choice(body),
+        }
+    }
+
+    fn random_constant(&self, name: &Arc<str>, body: Expr) -> Expr {
+        let module = self.module_name.as_deref().unwrap_or_default();
+        let instance = Expr::Var(crate::ast::INSTANCE_NAME.into());
+        Expr::RandomConstant(
+            format!("{module}!{name}").into(),
+            Box::new(instance),
+            Box::new(body),
+        )
     }
 
     fn level(&self, expr: &Expr, bound: &[Arc<str>]) -> Level {

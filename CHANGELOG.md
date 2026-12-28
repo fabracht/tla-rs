@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- A `PROPERTY` that uses a constant computed with `RandomElement` was rejected, and such a constant was computed again at each use, so `D = D` could be FALSE for `D == RandomElement(S)` (#524). A definition without parameters that makes a random choice and reads no state now has one value for the whole run, as in TLC, also in each instance without arguments that is not in a `LET`, where TLC can choose again at each use. A `RandomElement` written in the property itself is still rejected there.
 - An operator that a `LET` defines could not have an operator parameter: `LET Ap(g(_), a) == g(a) IN Ap(Pos, x)` and `LET F(_ \prec _) == 1 \prec 2 IN F(<)` did not parse (#423).
 - The infix parameter of an operator was read as the built-in operator where a part of the operator is selected, as in `F(-, 7)!1` for `F(_ / _, a) == <<a / 2, 0>>`, and in the `WITH` of an instance with such a parameter, `J(_ / _, k) == INSTANCE M WITH K <- k / 2`. A violated invariant could pass.
 - A record field could not have the name of an operator of a standard module: `[Head |-> 0]`, `[Len : S]`, `r.Head` and `[r EXCEPT !.Head = 5]` did not parse, also in a module that does not extend the standard one (#358).

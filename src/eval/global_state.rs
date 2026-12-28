@@ -606,12 +606,14 @@ pub fn enum_caps() -> EnumCaps {
 
 pub fn set_random_seed(seed: u64) {
     RNG.with(|rng| *rng.borrow_mut() = fastrand::Rng::with_seed(seed));
+    super::random_constants::set_seed(seed);
 }
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
     update_checker_stats(CheckerStats::new());
     set_initial_states(0);
+    super::random_constants::forget();
     crate::lazy_value::take_undecided();
 }
 
