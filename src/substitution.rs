@@ -946,16 +946,19 @@ pub(crate) fn evaluated_where_used(binding: Expr) -> Expr {
     }
 }
 
+/// Names, each with the expression it is bound to or replaced by.
+type Named = Vec<(Arc<str>, Expr)>;
+
 /// The definitions and body of a `LET` with a new name for each operator of `recursive` when
 /// one is used before it is defined, and what replaces the names; `id` tells the `LET`s of a
 /// module apart.
 pub(crate) fn naming_forward_uses(
-    bindings: Vec<(Arc<str>, Expr)>,
+    bindings: Named,
     body: Expr,
     recursive: &[Arc<str>],
     id: usize,
-) -> (Vec<(Arc<str>, Expr)>, Expr, Vec<(Arc<str>, Expr)>) {
-    let bindings: Vec<(Arc<str>, Expr)> = bindings
+) -> (Named, Expr, Named) {
+    let bindings: Named = bindings
         .into_iter()
         .map(|(name, binding)| match recursive.contains(&name) {
             true => (name, evaluated_where_used(binding)),
@@ -972,7 +975,7 @@ pub(crate) fn naming_forward_uses(
         return (bindings, body, Vec::new());
     }
     let named = |name: &Arc<str>| -> Arc<str> { format!("{name}{FORWARD}{id}").into() };
-    let renames: Vec<(Arc<str>, Expr)> = bindings
+    let renames: Named = bindings
         .iter()
         .filter(|(name, binding)| recursive.contains(name) && is_operator(binding))
         .map(|(name, _)| (name.clone(), Expr::Var(named(name))))
