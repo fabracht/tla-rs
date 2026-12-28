@@ -1733,6 +1733,22 @@ fn check_prepared(
                     && config.view.is_some()
                     && evaluation_is_observable(expr, &defs)
         });
+    let init_properties: Vec<(&Arc<str>, &Expr)> = spec
+        .safety_properties
+        .iter()
+        .filter_map(|property| match property {
+            SafetyProperty::Init { name, predicate } => Some((name, predicate)),
+            SafetyProperty::Action { .. } => None,
+        })
+        .collect();
+    let init_properties_vary = init_properties
+        .iter()
+        .any(|(_, predicate)| crate::eval::varies_within_step(predicate, &defs));
+    let invariants_vary = spec
+        .invariants
+        .iter()
+        .any(|invariant| crate::eval::varies_within_step(invariant, &defs));
+    let asks_each_initial = asks_each_copy || init_properties_vary || invariants_vary;
 
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
@@ -1767,11 +1783,14 @@ fn check_prepared(
     };
 
     let mut initial_emissions: BTreeMap<usize, Emission> = BTreeMap::new();
-    let generated = if asks_each_copy {
+    let generated = if asks_each_initial {
         let constraint_env = RefCell::new(&mut constraint_env);
         let is_within = |transition: &Transition| {
             state_passes_constraints(&transition.state, &mut constraint_env.borrow_mut())
                 .map_err(|e| (SuccessorCheck::Constraint, e))
+        };
+        let violated_properties = |transition: &Transition| {
+            violated_init_property(&init_properties, spec, &transition.state, &base_env, &defs)
         };
         let checks = GeneratedChecks {
             spec,
@@ -1786,6 +1805,7 @@ fn check_prepared(
             generated_before: 0,
             elapsed_secs: &|| 0,
             is_within: &is_within,
+            violated_properties: init_properties_vary.then_some(&violated_properties),
             found: GeneratedStates::default(),
         };
         let observe = |transition: &Transition, _: &[usize]| {
@@ -1815,7 +1835,7 @@ fn check_prepared(
     let initial = generated.states;
     let initial_states_generated = generated.generated;
     if !config.quiet {
-        let found = match asks_each_copy {
+        let found = match asks_each_initial {
             true => initial.iter().collect::<HashSet<_>>().len(),
             false => initial.len(),
         };
@@ -1912,14 +1932,6 @@ fn check_prepared(
         None => None,
     };
 
-    let init_properties: Vec<(&Arc<str>, &Expr)> = spec
-        .safety_properties
-        .iter()
-        .filter_map(|property| match property {
-            SafetyProperty::Init { name, predicate } => Some((name, predicate)),
-            SafetyProperty::Action { .. } => None,
-        })
-        .collect();
     let mut action_properties: Vec<ActionPropertyCheck> = Vec::new();
     for property in &spec.safety_properties {
         if let SafetyProperty::Action { name, formula } = property
@@ -1935,7 +1947,10 @@ fn check_prepared(
             return CheckResult::InitError(e);
         }
     }
-    let mut successor_env = if action_properties.is_empty() {
+    let action_properties =
+        ActionProperties::new(action_properties, &defs, config.continue_on_violation);
+    let asks_each_successor = asks_each_copy || action_properties.vary;
+    let mut successor_env = if action_properties.checks.is_empty() {
         Env::new()
     } else {
         base_env.clone()
@@ -2096,7 +2111,7 @@ fn check_prepared(
             duration: elapsed_secs_i64(),
             generated: initial_generated as i64,
         });
-        let (within_constraints, view_key, verdict) =
+        let (within_constraints, view_key, verdict, violated_properties) =
             match initial_emissions.remove(&first_generated_at) {
                 Some(Emission {
                     outcome: Some(Checked::Failed(_, e)),
@@ -2107,10 +2122,16 @@ fn check_prepared(
                         Some(Checked::Invariants(verdict)) => Some(verdict),
                         _ => None,
                     };
-                    (emission.within, emission.view_key, verdict)
+                    let Emission {
+                        within,
+                        view_key,
+                        violated_properties,
+                        ..
+                    } = emission;
+                    (within, view_key, verdict, violated_properties)
                 }
                 None => match state_passes_constraints(&state, &mut constraint_env) {
-                    Ok(passes) => (passes, None, None),
+                    Ok(passes) => (passes, None, None, None),
                     Err(e) => return CheckResult::InitError(e),
                 },
             };
@@ -2191,43 +2212,32 @@ fn check_prepared(
                 max_violation_traces,
             );
         }
-        if !init_properties.is_empty() {
-            let mut env = base_env.clone();
-            bind_state(&mut env, &spec.vars, &state);
-            let init_ctx = EvalContext {
-                state_vars: spec.vars.clone(),
-            };
-            for (name, predicate) in &init_properties {
-                match eval_with_context(predicate, &mut env, &defs, &init_ctx) {
-                    Ok(Value::Bool(true)) => {}
-                    Ok(Value::Bool(false)) => {
-                        stats.elapsed_secs = elapsed_secs();
-                        stats.max_depth_reached = 1;
-                        stats.states_generated = initial_generated;
-                        record_violation_breakdown(
-                            &mut stats,
-                            &violation_counts_by_inv,
-                            &spec.invariant_names,
-                            &property_violation_counts,
-                        );
-                        return CheckResult::PropertyViolation(
-                            PropertyViolation {
-                                property: (*name).clone(),
-                                kind: PropertyViolationKind::Init,
-                                trace: vec![state.clone()],
-                                actions: vec![None],
-                            },
-                            stats,
-                        );
-                    }
-                    Ok(other) => {
-                        return CheckResult::InitError(EvalError::type_mismatch_ctx(
-                            "Bool", other, "PROPERTY",
-                        ));
-                    }
-                    Err(e) => return CheckResult::InitError(e),
-                }
+        let violated_properties = violated_properties.unwrap_or_else(|| {
+            violated_init_property(&init_properties, spec, &state, &base_env, &defs)
+        });
+        match violated_properties.map(|violated| violated.into_iter().next()) {
+            Ok(None) => {}
+            Ok(Some(property)) => {
+                stats.elapsed_secs = elapsed_secs();
+                stats.max_depth_reached = 1;
+                stats.states_generated = initial_generated;
+                record_violation_breakdown(
+                    &mut stats,
+                    &violation_counts_by_inv,
+                    &spec.invariant_names,
+                    &property_violation_counts,
+                );
+                return CheckResult::PropertyViolation(
+                    PropertyViolation {
+                        property,
+                        kind: PropertyViolationKind::Init,
+                        trace: vec![state.clone()],
+                        actions: vec![None],
+                    },
+                    stats,
+                );
             }
+            Err(e) => return CheckResult::InitError(e),
         }
         if let Some(refinement) = &refinement {
             match refinement.init_holds(&state, &spec.vars, &base_env, &defs) {
@@ -2259,7 +2269,7 @@ fn check_prepared(
 
     set_initial_states(initial_states_generated);
 
-    let checks_as_generated = asks_each_copy
+    let checks_as_generated = asks_each_successor
         || evaluation_is_observable(next_expr, &defs)
         || spec
             .invariants
@@ -2457,10 +2467,25 @@ fn check_prepared(
                 Some(Observer::OfWalker(&within_limits)),
             ),
             (true, _) => {
-                let envs = RefCell::new((&mut constraint_env, &mut env));
+                let envs = RefCell::new((&mut constraint_env, &mut env, &mut successor_env));
                 let is_within = |transition: &Transition| {
-                    let (constraint_env, step_env) = &mut *envs.borrow_mut();
+                    let (constraint_env, step_env, _) = &mut *envs.borrow_mut();
                     passes_constraints(transition, constraint_env, step_env)
+                };
+                let violated_properties = |transition: &Transition| {
+                    let (_, step_env, successor_env) = &mut *envs.borrow_mut();
+                    if let Some(trace) = &trace {
+                        trace.at_successor(false);
+                    }
+                    set_checker_level(depth as i64);
+                    action_properties.violated(
+                        step_env,
+                        successor_env,
+                        &primed_vars,
+                        &transition.state,
+                        &defs,
+                        &ctx,
+                    )
                 };
                 let checks = GeneratedChecks {
                     spec,
@@ -2475,6 +2500,7 @@ fn check_prepared(
                     generated_before: stats.states_generated,
                     elapsed_secs: &elapsed_secs_i64,
                     is_within: &is_within,
+                    violated_properties: action_properties.vary.then_some(&violated_properties),
                     found: GeneratedStates::default(),
                 };
                 let observe = |transition: &Transition, at: &[usize]| {
@@ -2495,7 +2521,7 @@ fn check_prepared(
                     if limits.is_none() {
                         return Ok(answer);
                     }
-                    let is_let_in = asks_each_copy && checks.found.is_first_within(transition);
+                    let is_let_in = asks_each_successor && checks.found.is_first_within(transition);
                     match answer {
                         Observed::Drop if !is_let_in => {
                             checks.found.forget_last();
@@ -2511,21 +2537,21 @@ fn check_prepared(
                     &primed_vars,
                     &mut reusable_env,
                     &defs,
-                    Some(match asks_each_copy {
+                    Some(match asks_each_successor {
                         true => Observer::OfEach(&observe),
                         false => Observer::OfWalker(&observe),
                     }),
                 );
                 let count = checks.found.count.get();
                 emissions = checks.found.into_emissions();
-                match asks_each_copy {
+                match asks_each_successor {
                     true => generated.map(|_| successors_by_answer(&emissions, count)),
                     false => generated,
                 }
             }
         };
         let successors = match generated {
-            Ok(successors) if asks_each_copy => successors,
+            Ok(successors) if asks_each_successor => successors,
             Ok(successors) => produced.into_inner().count_dropped(successors),
             Err(e) => {
                 let (trace, actions) =
@@ -2591,29 +2617,28 @@ fn check_prepared(
             if config.continue_on_violation {
                 let later = emissions.split_off(&first_generated_at);
                 for (_, earlier) in std::mem::replace(&mut emissions, later) {
-                    match settle_leftover(
+                    let settled = settle_leftover(
                         earlier,
                         |reached| {
                             leftover_trace(current_idx, &states, &parent, &parent_action, reached)
                         },
                         || do_export(&states, &parent, Some(current_idx), &all_edges),
-                    ) {
-                        Leftover::Ends(result) => return *result,
-                        Leftover::Passes => {}
-                        Leftover::Violates(violated, (trace, actions)) => {
-                            record_invariant_violation(
-                                &mut stats,
-                                &mut violation_counts_by_inv,
-                                violated,
-                                &trace,
-                                &actions,
-                                max_violation_traces,
-                            )
-                        }
+                    );
+                    let leftovers = match settled {
+                        Ok(leftovers) => leftovers,
+                        Err(result) => return *result,
+                    };
+                    for leftover in leftovers {
+                        leftover.record(
+                            &mut stats,
+                            &mut violation_counts_by_inv,
+                            &mut property_violation_counts,
+                            max_violation_traces,
+                        );
                     }
                 }
             }
-            let emission = match emissions.remove(&first_generated_at) {
+            let mut emission = match emissions.remove(&first_generated_at) {
                 Some(Emission {
                     outcome: Some(Checked::Failed(check, e)),
                     ..
@@ -2624,6 +2649,9 @@ fn check_prepared(
                 }
                 other => other,
             };
+            let violated_as_generated = emission
+                .as_mut()
+                .and_then(|emission| emission.violated_properties.take());
             let within_constraints = match &emission {
                 Some(emission) => Ok(emission.within),
                 None => passes_constraints(&transition, &mut constraint_env, &mut env),
@@ -2759,21 +2787,23 @@ fn check_prepared(
             if let Some(trace) = &trace {
                 trace.at_successor(false);
             }
-            if !action_properties.is_empty() {
-                match violated_action_property(
-                    &action_properties,
-                    &mut env,
-                    &mut successor_env,
-                    &primed_vars,
-                    &transition.state,
-                    &defs,
-                    &ctx,
-                ) {
+            if !action_properties.checks.is_empty() {
+                let violated = violated_as_generated.unwrap_or_else(|| {
+                    action_properties.violated(
+                        &mut env,
+                        &mut successor_env,
+                        &primed_vars,
+                        &transition.state,
+                        &defs,
+                        &ctx,
+                    )
+                });
+                match violated {
                     Ok(violated) if violated.is_empty() => {}
                     Ok(violated) => {
                         let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                         let mut violations = violated.into_iter().map(|name| PropertyViolation {
-                            property: name.clone(),
+                            property: name,
                             kind: PropertyViolationKind::Action,
                             trace: trace.clone(),
                             actions: actions.clone(),
@@ -2858,37 +2888,39 @@ fn check_prepared(
             }
         }
         for (position, emission) in emissions {
-            let (violated, trace, actions) = match settle_leftover(
+            let settled = settle_leftover(
                 emission,
                 |reached| leftover_trace(current_idx, &states, &parent, &parent_action, reached),
                 || do_export(&states, &parent, Some(current_idx), &all_edges),
-            ) {
-                Leftover::Ends(result) => return *result,
-                Leftover::Passes => continue,
-                Leftover::Violates(violated, (trace, actions)) => (violated, trace, actions),
+            );
+            let leftovers = match settled {
+                Ok(leftovers) => leftovers,
+                Err(result) => return *result,
             };
-            if !config.continue_on_violation {
+            for leftover in leftovers {
+                if config.continue_on_violation {
+                    leftover.record(
+                        &mut stats,
+                        &mut violation_counts_by_inv,
+                        &mut property_violation_counts,
+                        max_violation_traces,
+                    );
+                    continue;
+                }
                 stats.states_generated = generated_before + position + 1;
                 stats.elapsed_secs = elapsed_secs();
                 stats.max_depth_reached = stats.max_depth_reached.max(kept_diameter);
-                stats.dot_graph = do_export(&states, &parent, Some(current_idx), &all_edges);
-                return CheckResult::InvariantViolation(
-                    Counterexample {
-                        trace,
-                        actions,
-                        violated_invariant: violated,
-                    },
-                    stats,
-                );
+                return match leftover {
+                    Leftover::Invariant(violation) => {
+                        stats.dot_graph =
+                            do_export(&states, &parent, Some(current_idx), &all_edges);
+                        CheckResult::InvariantViolation(violation, stats)
+                    }
+                    Leftover::Property(violation) => {
+                        CheckResult::PropertyViolation(violation, stats)
+                    }
+                };
             }
-            record_invariant_violation(
-                &mut stats,
-                &mut violation_counts_by_inv,
-                violated,
-                &trace,
-                &actions,
-                max_violation_traces,
-            );
         }
         stats.states_generated = generated_before + successors.generated;
     }
@@ -3155,15 +3187,118 @@ fn expand_action_property(
     }
 }
 
+/// The `[][A]_v` properties of a run. When what one of them reads can change within a step
+/// (`vary`), they are checked on each successor as it is generated and in TLC's order.
+struct ActionProperties {
+    checks: Vec<ActionPropertyCheck>,
+    vary: bool,
+    continue_on_violation: bool,
+}
+
+impl ActionProperties {
+    fn new(
+        checks: Vec<ActionPropertyCheck>,
+        defs: &Definitions,
+        continue_on_violation: bool,
+    ) -> Self {
+        let vary = checks
+            .iter()
+            .flat_map(|property| [&property.action, &property.subscript])
+            .any(|part| crate::eval::varies_within_step(part, defs));
+        Self {
+            checks,
+            vary,
+            continue_on_violation,
+        }
+    }
+
+    /// The properties the transition breaks: an `A`-step is required only when the
+    /// transition changes `v`. `env` holds the current state (`ctx`) and gets the successor
+    /// bound to the primed names; `successor_env` holds the successor alone.
+    ///
+    /// TLC evaluates `A` first, also for a step that does not change `v`, and nothing after
+    /// the first violation. That is only done here when the properties vary within a step,
+    /// where `A` can set a register.
+    fn violated(
+        &self,
+        env: &mut Env,
+        successor_env: &mut Env,
+        primed_vars: &[Arc<str>],
+        successor: &State,
+        defs: &Definitions,
+        ctx: &EvalContext,
+    ) -> Result<Vec<Arc<str>>, EvalError> {
+        bind_state(env, primed_vars, successor);
+        bind_state(successor_env, &ctx.state_vars, successor);
+        let mut violated = Vec::new();
+        for ActionPropertyCheck {
+            name,
+            action,
+            subscript,
+        } in &self.checks
+        {
+            let mut is_unchanged = |env: &mut Env| -> Result<bool, EvalError> {
+                Ok(eval(subscript, env, defs)? == eval(subscript, successor_env, defs)?)
+            };
+            if !self.vary && is_unchanged(env)? {
+                continue;
+            }
+            match eval_with_context(action, env, defs, ctx)? {
+                Value::Bool(true) => {}
+                Value::Bool(false) if self.vary && is_unchanged(env)? => {}
+                Value::Bool(false) => {
+                    violated.push(name.clone());
+                    if self.vary && !self.continue_on_violation {
+                        break;
+                    }
+                }
+                other => return Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
+            }
+        }
+        Ok(violated)
+    }
+}
+
+/// The first of the `properties` on the initial states that `state` does not satisfy.
+fn violated_init_property(
+    properties: &[(&Arc<str>, &Expr)],
+    spec: &Spec,
+    state: &State,
+    base_env: &Env,
+    defs: &Definitions,
+) -> Result<Vec<Arc<str>>, EvalError> {
+    if properties.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut env = base_env.clone();
+    bind_state(&mut env, &spec.vars, state);
+    let ctx = EvalContext {
+        state_vars: spec.vars.clone(),
+    };
+    for (name, predicate) in properties {
+        match eval_with_context(predicate, &mut env, defs, &ctx)? {
+            Value::Bool(true) => {}
+            Value::Bool(false) => return Ok(vec![(*name).clone()]),
+            other => return Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The names of the properties that one state or step violates.
+type PropertyVerdict = Result<Vec<Arc<str>>, EvalError>;
+
 /// What checking one state as it was generated found: whether it is within the
 /// constraints, its `VIEW` value, and either its invariants' verdict, when it was checked
 /// (a new state, or one outside the constraints), or the error of the constraint or
-/// `VIEW` that ended generation.
+/// `VIEW` that ended generation. `violated_properties` is there when the properties were
+/// asked about it too.
 struct Emission {
     transition: Transition,
     within: bool,
     view_key: Option<Value>,
     outcome: Option<Checked>,
+    violated_properties: Option<PropertyVerdict>,
 }
 
 /// What checking the states of one step of the search as they were generated found.
@@ -3208,7 +3343,8 @@ impl GeneratedStates {
 type WithinConstraints = Result<bool, (SuccessorCheck, EvalError)>;
 
 /// Checks each state as it is generated, in TLC's order: the constraints, the `VIEW`,
-/// and the invariants when it is new or outside the constraints.
+/// the invariants when it is new or outside the constraints, and the properties, on an
+/// initial state only when its invariants were checked.
 struct GeneratedChecks<'a> {
     spec: &'a Spec,
     config: &'a CheckerConfig,
@@ -3223,6 +3359,8 @@ struct GeneratedChecks<'a> {
     generated_before: usize,
     elapsed_secs: &'a dyn Fn() -> i64,
     is_within: &'a dyn Fn(&Transition) -> WithinConstraints,
+    /// Given when what a property reads can change from one state to the next.
+    violated_properties: Option<&'a dyn Fn(&Transition) -> PropertyVerdict>,
     found: GeneratedStates,
 }
 
@@ -3239,16 +3377,44 @@ impl GeneratedChecks<'_> {
             Some(Checked::Invariants(Ok(Some(_)))) => !self.config.continue_on_violation,
             Some(Checked::Invariants(Err(_)) | Checked::Failed(..)) => true,
         };
-        self.found.emissions.borrow_mut().insert(
-            position,
-            Emission {
-                transition: transition.clone(),
-                within,
-                view_key,
-                outcome,
-            },
-        );
+        let is_initial = self.level == 1;
+        let is_new = within && outcome.is_some();
+        let violated_properties = self
+            .violated_properties
+            .filter(|_| !stops && (!is_initial || outcome.is_some()))
+            .map(|violated_properties| {
+                self.set_stats(position, usize::from(is_new && !is_initial));
+                let violated = violated_properties(transition);
+                self.set_stats(position, 0);
+                set_checker_level(self.level as i64 - 1);
+                violated
+            });
+        let stops = stops
+            || violated_properties.as_ref().is_some_and(|verdict| {
+                verdict.as_ref().map_or(true, |violated| {
+                    !violated.is_empty() && (is_initial || !self.config.continue_on_violation)
+                })
+            });
+        if !(is_initial && outcome.is_none() && self.is_stored_as_generated(transition, &view_key))
+        {
+            self.found.emissions.borrow_mut().insert(
+                position,
+                Emission {
+                    transition: transition.clone(),
+                    within,
+                    view_key,
+                    outcome,
+                    violated_properties,
+                },
+            );
+        }
         stops
+    }
+
+    /// Whether the state that `transition` repeats is stored as the same state, with neither
+    /// a `VIEW` nor a renaming between them.
+    fn is_stored_as_generated(&self, transition: &Transition, view_key: &Option<Value>) -> bool {
+        view_key.is_none() && *self.symmetry.canonicalize(&transition.state) == transition.state
     }
 
     fn judge(
@@ -3293,7 +3459,7 @@ impl GeneratedChecks<'_> {
 
     /// Gives `TLCGet` the statistics at the state generated at `position`, when
     /// `unqueued` of the new ones are not on the queue yet: TLC queues a successor after
-    /// its invariants, and an initial state before them.
+    /// its invariants and properties, and an initial state before them.
     fn set_stats(&self, position: usize, unqueued: usize) {
         let new = self.found.new_count();
         let generated = self.generated_before + position + 1;
@@ -3314,8 +3480,9 @@ impl GeneratedChecks<'_> {
     }
 }
 
-/// The successors to explore when the `VIEW` or a constraint depends on the run, and so
-/// can answer differently for two equal ones: each once for every answer.
+/// The successors to explore when the `VIEW`, a constraint or a property depends on the
+/// run, and so can answer differently for two equal ones: each once for every answer of the
+/// constraints and the `VIEW`.
 fn successors_by_answer(emissions: &BTreeMap<usize, Emission>, generated: usize) -> Successors {
     let mut answers = HashSet::with_capacity(emissions.len());
     let (first_generated_at, transitions) = emissions
@@ -3340,79 +3507,93 @@ enum Checked {
     Failed(SuccessorCheck, EvalError),
 }
 
+/// What a successor the BFS loop dropped as a repeat violates.
 enum Leftover {
-    Passes,
-    Violates(usize, Steps),
-    Ends(Box<CheckResult>),
+    Invariant(Counterexample),
+    Property(PropertyViolation),
 }
 
-/// What a successor the BFS loop dropped as a repeat still reports: the error of
-/// its `CONSTRAINT`, `VIEW` or invariants as the run's result, or the invariant it
-/// violates with its trace.
+impl Leftover {
+    fn record(
+        self,
+        stats: &mut CheckStats,
+        invariant_counts: &mut [usize],
+        property_counts: &mut BTreeMap<Arc<str>, usize>,
+        max_traces: usize,
+    ) {
+        match self {
+            Leftover::Invariant(violation) => record_invariant_violation(
+                stats,
+                invariant_counts,
+                violation.violated_invariant,
+                &violation.trace,
+                &violation.actions,
+                max_traces,
+            ),
+            Leftover::Property(violation) => {
+                record_property_violation(stats, property_counts, violation, max_traces)
+            }
+        }
+    }
+}
+
+/// What a successor the BFS loop dropped as a repeat still reports: what it violates, in
+/// the order it was checked, or the error of its `CONSTRAINT`, `VIEW`, invariants or
+/// properties as the run's result.
 fn settle_leftover(
     emission: Emission,
-    trace: impl FnOnce(Transition) -> Steps,
-    dot: impl FnOnce() -> Option<String>,
-) -> Leftover {
-    match emission.outcome {
-        Some(Checked::Invariants(Ok(Some(violated)))) => {
-            Leftover::Violates(violated, trace(emission.transition))
-        }
+    trace: impl Fn(Transition) -> Steps,
+    dot: impl Fn() -> Option<String>,
+) -> Result<Vec<Leftover>, Box<CheckResult>> {
+    let failed = |check: SuccessorCheck, e: EvalError, reached: Transition| {
+        let (trace, actions) = trace(reached);
+        Box::new(CheckResult::SuccessorError(check, e, trace, actions, dot()))
+    };
+    let invariant = match emission.outcome {
+        None => None,
+        Some(Checked::Invariants(Ok(violated))) => violated,
         Some(Checked::Invariants(Err(e))) => {
             let (trace, actions) = trace(emission.transition);
             let checked = match emission.within {
                 true => InvariantState::Explored,
                 false => InvariantState::Excluded,
             };
-            Leftover::Ends(Box::new(CheckResult::InvariantError(
+            let error = CheckResult::InvariantError(e, trace, actions, dot(), checked);
+            return Err(Box::new(error));
+        }
+        Some(Checked::Failed(check, e)) => return Err(failed(check, e, emission.transition)),
+    };
+    let properties = match emission.violated_properties {
+        None => Vec::new(),
+        Some(Ok(violated)) => violated,
+        Some(Err(e)) => {
+            return Err(failed(
+                SuccessorCheck::ActionProperty,
                 e,
-                trace,
-                actions,
-                dot(),
-                checked,
-            )))
+                emission.transition,
+            ));
         }
-        Some(Checked::Failed(check, e)) => {
-            let (trace, actions) = trace(emission.transition);
-            Leftover::Ends(Box::new(CheckResult::SuccessorError(
-                check,
-                e,
-                trace,
-                actions,
-                dot(),
-            )))
-        }
-        Some(Checked::Invariants(Ok(None))) | None => Leftover::Passes,
+    };
+    if invariant.is_none() && properties.is_empty() {
+        return Ok(Vec::new());
     }
-}
-
-/// Every `[][A]_v` property the transition breaks: an `A`-step is required only
-/// when the transition changes `v`. `env` holds the current state (`ctx`) and gets
-/// the successor bound to the primed names; `successor_env` holds the successor alone.
-fn violated_action_property<'a>(
-    properties: &'a [ActionPropertyCheck],
-    env: &mut Env,
-    successor_env: &mut Env,
-    primed_vars: &[Arc<str>],
-    successor: &State,
-    defs: &Definitions,
-    ctx: &EvalContext,
-) -> Result<Vec<&'a Arc<str>>, EvalError> {
-    bind_state(env, primed_vars, successor);
-    bind_state(successor_env, &ctx.state_vars, successor);
-    let mut violated = Vec::new();
-    for property in properties {
-        if eval(&property.subscript, env, defs)? == eval(&property.subscript, successor_env, defs)?
-        {
-            continue;
-        }
-        match eval_with_context(&property.action, env, defs, ctx)? {
-            Value::Bool(true) => {}
-            Value::Bool(false) => violated.push(&property.name),
-            other => return Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
-        }
-    }
-    Ok(violated)
+    let (trace, actions) = trace(emission.transition);
+    let invariant = invariant.map(|violated_invariant| {
+        Leftover::Invariant(Counterexample {
+            trace: trace.clone(),
+            actions: actions.clone(),
+            violated_invariant,
+        })
+    });
+    let properties = properties.into_iter().map(|property| {
+        Leftover::Property(PropertyViolation {
+            property,
+            kind: PropertyViolationKind::Action,
+            trace: trace.clone(),
+            actions: actions.clone(),
+        })
+    });
+    Ok(invariant.into_iter().chain(properties).collect())
 }
 
 /// Whether the transition to `successor` satisfies every `ACTION_CONSTRAINT`;
