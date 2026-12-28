@@ -271,11 +271,21 @@ Total(op(_, _)) == FoldSet(op, 0, {1, 2})
 ====
 I == INSTANCE Sums
 Also == I!Total(Plus) < 20
+---- MODULE Adding ----
+EXTENDS Integers, FiniteSetsExt
+VARIABLE v
+Adds(a, b) == a + b + v
+Small == FoldSet(Adds, 0, {1, 2}) < 20
+====
+J == INSTANCE Adding WITH v <- x
+Own == J!Small
 Sum == FoldSet(Shown, 0, {1}) = 1"#;
     for (directive, exit_code, expected) in [
         ("INVARIANT Few", 12, "(Few) violated"),
         ("INVARIANT Also", 12, "(Also) violated"),
+        ("INVARIANT Own", 12, "(Own) violated"),
         ("CONSTRAINT Few", 0, " 189 distinct states found"),
+        ("CONSTRAINT Own", 0, " 189 distinct states found"),
     ] {
         let cfg = format!("{PLAIN}{directive}");
         let (code, text) = run_with(
@@ -290,4 +300,33 @@ Sum == FoldSet(Shown, 0, {1}) = 1"#;
     let cfg = format!("{PLAIN}INVARIANT Sum");
     let (_, text) = run_with("fold_prints", header, definitions, &cfg);
     assert_eq!(text.matches("\"seen\"").count(), 441, "{text}");
+}
+
+/// An operator of another module stands for a parameter that a built-in operator applies.
+#[test]
+fn an_operator_of_another_module_given_to_an_operator_is_read() {
+    let header = r"EXTENDS Integers, TLC, FiniteSetsExt
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Next == \/ x < 20 /\ x' = x + 1 /\ y' = y
+        \/ y < 20 /\ y' = y + 1 /\ x' = x
+";
+    let definitions = r"---- MODULE Adding ----
+EXTENDS Integers
+VARIABLE v
+Adds(a, b) == a + b + v
+====
+INSTANCE Adding WITH v <- x
+Total(op(_, _)) == FoldSet(op, 0, {1, 2})
+Given == Total(Adds) < 20";
+    for (directive, exit_code, expected) in [
+        ("INVARIANT Given", 12, "(Given) violated"),
+        ("CONSTRAINT Given", 0, " 189 distinct states found"),
+    ] {
+        let cfg = format!("{PLAIN}{directive}");
+        let name = format!("given_{}", directive.replace(' ', "_"));
+        let (code, text) = run_with(&name, header, definitions, &cfg);
+        assert_eq!(code, Some(exit_code), "{directive}: {text}");
+        assert!(text.contains(expected), "{directive}: {text}");
+    }
 }

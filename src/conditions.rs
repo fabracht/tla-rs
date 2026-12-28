@@ -68,6 +68,9 @@ struct Known {
     members: usize,
     asked: usize,
     found: usize,
+    /// The most room that was left when a value did not fit, so that others are not counted
+    /// in the same room, which takes as long as the room is large.
+    refused: Option<usize>,
 }
 
 impl Known {
@@ -345,17 +348,21 @@ impl<'a> Conditions<'a> {
         };
         let value = self.value_of_parts(condition, env)?;
         let mut known = condition.known.borrow_mut();
-        if known.values.len() < REMEMBERED_BY_PART {
+        let room = self.room.get();
+        let has_room = known.refused.is_none_or(|refused| room > refused);
+        if known.values.len() < REMEMBERED_BY_PART && has_room {
             let read: Option<Vec<Value>> = reads
                 .iter()
                 .map(|read| held_value(read, env).cloned())
                 .collect();
-            let room = self.room.get();
-            let sized = read.and_then(|read| {
-                let members = members_with(1, read.iter().chain([&value]), room)?;
-                Some((read, members))
+            let sized = read.map(|read| {
+                let members = members_with(1, read.iter().chain([&value]), room);
+                (read, members)
             });
-            if let Some((read, members)) = sized {
+            if let Some((_, None)) = sized {
+                known.refused = Some(room);
+            }
+            if let Some((read, Some(members))) = sized {
                 known
                     .values
                     .insert(hash, read.into_iter().collect(), value.clone());
