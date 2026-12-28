@@ -796,13 +796,6 @@
   "reason": "evaluation error where TLC passes: next_error: Assertion failed: \"Failure pre next-state\""
  },
  {
-  "id": "TSXPropParam",
-  "tlc": "violation property",
-  "observed": "error",
-  "group": "cfg directive not applied as TLC applies it",
-  "reason": "cfg directive not applied as TLC applies it: Warning: failed to parse operator 'Prop': unexpected `(` (expected `)`, found `(`) --> TSXPropParam.tla:14:14 error applying TSXPropParam.cfg: PROPERTY `Prop` is defined, but its definition did n"
- },
- {
   "id": "TSXTLCCache",
   "tlc": "pass 1",
   "observed": "error",
