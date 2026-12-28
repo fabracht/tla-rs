@@ -77,6 +77,8 @@ pub use self::state::{
     generate_next_states, is_action_enabled, make_primed_names, next_states,
     next_states_with_guards, state_to_env,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::walk::runs_effect;
 pub(crate) use self::walk::{Observed, Observer};
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -619,6 +619,11 @@ impl Parser {
                         .map(|name| crate::ast::imported_constant_key(name)),
                 )
                 .chain(
+                    self.imported_candidates
+                        .iter()
+                        .map(|name| crate::ast::imported_candidate_key(name)),
+                )
+                .chain(
                     self.has_side_effect
                         .then(|| crate::ast::SIDE_EFFECT_KEY.into()),
                 )

@@ -2711,8 +2711,12 @@ impl Declarations {
     }
 }
 
-/// The names of `declarations` that the constants among the `definitions` of a module with the
-/// variables `vars` use, by their [`imported_constant_key`](crate::ast::imported_constant_key).
+/// The names of `declarations` that the definitions of a module with the variables `vars` use
+/// that can be constants, by their [`imported_constant_key`](crate::ast::imported_constant_key)
+/// or, if they cannot be told to be constants, [`imported_candidate_key`].
+///
+/// [`imported_candidate_key`]: crate::ast::imported_candidate_key
+///
 /// The module has to be parsed knowing them when one of these constants has no parameters and
 /// can branch: the parser tells the use of such a definition from the formula it is defined
 /// as. A root module given as text, without a file, is not parsed again for them.
@@ -2752,21 +2756,28 @@ fn imported_constants(
             .iter()
             .map(|(name, d)| (name.clone(), d.clone())),
     );
-    let constants: Vec<_> = users
+    let candidates: Vec<_> = users
         .into_iter()
-        .filter(|(_, body, _)| !crate::eval::references_state(body, &all_vars, &all))
+        .filter(|(_, body, _)| {
+            !crate::eval::references_state_through(body, &all_vars, &all, &|_| false)
+        })
         .collect();
-    let is_named = constants
+    let is_named = candidates
         .iter()
         .any(|(is_plain, body, _)| *is_plain && parser::can_branch(body, &is_imported));
-    match is_named {
-        true => constants
-            .into_iter()
-            .flat_map(|(_, _, imported)| imported)
-            .map(|name| crate::ast::imported_constant_key(&name))
-            .collect(),
-        false => BTreeSet::new(),
+    if !is_named {
+        return BTreeSet::new();
     }
+    candidates
+        .into_iter()
+        .flat_map(|(_, _, imported)| imported)
+        .map(|name| match declarations.definitions.get(&name) {
+            Some((_, body)) if crate::eval::references_state(body, &all_vars, &all) => {
+                crate::ast::imported_candidate_key(&name)
+            }
+            _ => crate::ast::imported_constant_key(&name),
+        })
+        .collect()
 }
 
 /// The built-in infix symbols that a module with these imports does not use as built in:

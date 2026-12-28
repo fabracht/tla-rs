@@ -143,7 +143,8 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
 /// `symbols` refer to definitions it extends, or to constants it extends where a symbol
 /// is given as its [`infix_key`](crate::ast::infix_key). They can hold the
-/// [`imported_constant_key`](crate::ast::imported_constant_key) of other names too.
+/// [`imported_constant_key`](crate::ast::imported_constant_key) or the
+/// [`imported_candidate_key`](crate::ast::imported_candidate_key) of other names too.
 pub fn parse_with_infix_symbols(
     input: &str,
     overrides: &OperatorOverrides,
@@ -202,6 +203,10 @@ fn parse_as_written(
     for symbol in symbols {
         if **symbol == *crate::ast::SIDE_EFFECT_KEY {
             parser.has_side_effect = true;
+            continue;
+        }
+        if let Some(candidate) = symbol.strip_suffix("(?)") {
+            parser.imported_candidates.insert(candidate.into());
             continue;
         }
         match (symbol.strip_prefix('\\'), symbol.strip_suffix("()")) {

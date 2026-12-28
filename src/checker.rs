@@ -1291,6 +1291,18 @@ pub(crate) fn load_instances(
     Ok(())
 }
 
+/// Whether a side effect is written in `defs` or in the instances of the run. The parser knows
+/// of those of other modules once [`crate::modules::merge_extended_declarations`] has read them,
+/// which a caller of the library may leave out.
+#[cfg(not(target_arch = "wasm32"))]
+fn loaded_have_side_effect(defs: &Definitions) -> bool {
+    let of_instances = crate::eval::definitions_of_instances();
+    let bodies = defs.values().map(|(_, body)| body);
+    bodies
+        .chain(of_instances.iter().map(|(_, body)| body))
+        .any(|body| crate::eval::visit_subexpressions(body, &crate::eval::runs_effect))
+}
+
 /// The constants and definitions of `spec` once its modules are loaded and its
 /// ASSUMEs hold. `checks_deadlock` is the run's deadlock setting, which
 /// `TLCGet("config").deadlock` reports to the ASSUMEs and to every evaluation
@@ -1379,6 +1391,9 @@ pub fn prepare_spec(
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(spec_path) = spec_path {
         load_instances(spec, &defs, spec_path, quiet)?;
+        if !spec.has_side_effect() {
+            crate::eval::set_constants_are_named(loaded_have_side_effect(&defs));
+        }
     }
 
     substitute_constants(spec, &mut domains, &mut defs)?;

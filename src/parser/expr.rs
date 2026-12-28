@@ -876,7 +876,10 @@ impl Parser {
                     let constants: Vec<Arc<str>> = self
                         .constants
                         .iter()
-                        .chain(&self.named_definitions)
+                        .chain(
+                            self.named_definitions
+                                .intersection(&self.constant_definitions),
+                        )
                         .cloned()
                         .collect();
                     expr = crate::substitution::prime_distribute(&expr, &constants);

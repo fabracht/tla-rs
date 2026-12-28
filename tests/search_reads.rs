@@ -1475,3 +1475,91 @@ Op == k = 1
     let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
     assert_outcome("beside_parameterized", &modules, cfg, 0, Some((3, 3)));
 }
+
+/// What the walker knows of a definition does not depend on formulas equal to its body, and one
+/// that uses an operator of an instance has one value, unless a `LET` declares the instance and
+/// its module can set a register.
+#[test]
+fn a_definition_that_uses_an_instance_is_told_from_an_equal_formula() {
+    let walked = (INVARIANT_VIOLATED, (3, 2));
+    let one_value = (HOLDS, (2, 1));
+    let equal = "TRUE \\/ J!Set";
+    let guarded = "1 = 1 /\\ (TRUE \\/ J!Set)";
+    let of_let = "(LET K == INSTANCE Sets IN K!Holds) \\/ TLCSet(1, 2)";
+    let of_plain_let = "(LET K == INSTANCE Plain IN K!Holds) \\/ TLCSet(1, 2)";
+    let over_let = "LET K == INSTANCE Sets IN 1 < 2 /\\ (TRUE \\/ K!Set)";
+    for (name, definition, used, constant, (exit_code, counts)) in [
+        ("equal", equal, "(TRUE \\/ J!Set)", "c = 1", walked),
+        ("named", equal, "D", "c = 1", one_value),
+        ("guarded", guarded, "D", "c = 1", one_value),
+        ("replacing", guarded, "c", "c <- D", walked),
+        ("let", of_let, "D", "c = 1", walked),
+        ("plain_let", of_plain_let, "D", "c = 1", one_value),
+        ("over_let", over_let, "D", "c = 1", walked),
+        (
+            "of_imported",
+            "Same(1, 1) \\/ TLCSet(1, 2)",
+            "D",
+            "c = 1",
+            one_value,
+        ),
+    ] {
+        let root = format!(
+            "---- MODULE Root ----\nEXTENDS Integers, TLC, Imported\nCONSTANT c\nVARIABLE x\n\
+             J == INSTANCE Sets\nD == {definition}\nInit == x = 0 /\\ TLCSet(1, 0)\n\
+             Next == x < 3 /\\ {used} /\\ x' = TLCGet(1)\nInv == x < 2\n====\n"
+        );
+        let modules = [
+            ("Root", root.as_str()),
+            (
+                "Sets",
+                "---- MODULE Sets ----\nEXTENDS TLC\nSet == TLCSet(1, 2)\nHolds == TRUE\n====\n",
+            ),
+            ("Plain", "---- MODULE Plain ----\nHolds == TRUE\n====\n"),
+            (
+                "Imported",
+                "---- MODULE Imported ----\nQ == INSTANCE Equality\nSame(a, b) == Q!Eq(a, b)\n\
+                 ====\n",
+            ),
+            (
+                "Equality",
+                "---- MODULE Equality ----\nEq(a, b) == a = b\n====\n",
+            ),
+        ];
+        let cfg = format!(
+            "CONSTANT {constant}\nINIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n"
+        );
+        let name = format!("of_instance_{name}");
+        assert_outcome(&name, &modules, &cfg, exit_code, Some(counts));
+    }
+}
+
+/// A caller of the library that does not merge the modules a specification uses has the side
+/// effects of an instanced one all the same.
+#[test]
+fn a_library_run_has_the_side_effects_of_an_instanced_module() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("search_reads_library");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Sets.tla"),
+        "---- MODULE Sets ----\nEXTENDS TLC\nSet(n) == TLCSet(1, n)\n====\n",
+    )
+    .unwrap();
+    let root = "---- MODULE Root ----\nEXTENDS Integers, TLC\nVARIABLE x\nJ == INSTANCE Sets\n\
+         Init == x = 0 /\\ J!Set(0)\nNext == x < 3 /\\ (TRUE \\/ J!Set(2)) /\\ x' = TLCGet(1)\n\
+         Inv == x < 2\n====\n";
+    let spec = tla_checker::parser::parse(root).unwrap();
+    let config = tla_checker::checker::CheckerConfig {
+        spec_path: Some(dir.join("Root.tla")),
+        quiet: true,
+        ..Default::default()
+    };
+    let result = tla_checker::checker::check(&spec, &tla_checker::ast::Env::new(), &config);
+    assert!(
+        matches!(
+            result,
+            tla_checker::checker::CheckResult::InvariantViolation(..)
+        ),
+        "{result:?}"
+    );
+}

@@ -73,6 +73,8 @@ pub struct Parser {
     pub(super) constant_definitions: BTreeSet<Arc<str>>,
     /// The names of other modules that are known to be constants.
     pub(super) imported_constants: BTreeSet<Arc<str>>,
+    /// The names of other modules that can be constants.
+    pub(super) imported_candidates: BTreeSet<Arc<str>>,
     /// The ones of `constant_definitions` whose uses are left as names, not inlined.
     pub(super) named_definitions: BTreeSet<Arc<str>>,
     pub(super) variables: Vec<Arc<str>>,
@@ -276,6 +278,7 @@ impl Parser {
             function_names: BTreeSet::new(),
             constant_definitions: BTreeSet::new(),
             imported_constants: BTreeSet::new(),
+            imported_candidates: BTreeSet::new(),
             named_definitions: BTreeSet::new(),
             variables: Vec::new(),
             constants: Vec::new(),
