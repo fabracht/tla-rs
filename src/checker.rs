@@ -1097,10 +1097,17 @@ fn substituted_value(
             return Ok(value);
         }
     }
-    substituted_definition(name, target, 0, defs)?;
-    eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| {
-        format!("substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {e}")
-    })
+    let (_, body) = substituted_definition(name, target, 0, defs)?;
+    let varies = |reason: &dyn std::fmt::Display| {
+        format!(
+            "substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {reason}"
+        )
+    };
+    let is_enabled = |part: &Expr| matches!(part, Expr::EnabledOp(_) | Expr::InstanceEnabled(..));
+    if crate::eval::refers_through_definitions(body, defs, &is_enabled) {
+        return Err(varies(&"it uses ENABLED, which depends on the state"));
+    }
+    eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| varies(&e))
 }
 
 /// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant` or a sweep
@@ -5875,7 +5882,7 @@ pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Optio
         .filter_map(|(name, (params, body))| {
             let body: &Expr = body;
             let looks_unchecked = params.is_empty()
-                && !crate::ast::is_local_key(name)
+                && crate::ast::definition_display(name) == **name
                 && !spec.theorem_names.contains(name)
                 && is_boolean_shaped(body)
                 && spec.vars.iter().any(|v| expr_references(body, v))

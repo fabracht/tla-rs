@@ -2801,7 +2801,7 @@ fn diamond_action_value(
 }
 
 fn enabled_op_value(action: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let (vars, current) = current_state(enabled_state_vars()?, env);
+    let (vars, current) = EnabledState::of(enabled_state_vars()?, env).into_parts();
     action_enabled(action, &current, &vars, env, defs)
 }
 
@@ -2818,18 +2818,49 @@ fn enabled_state_vars() -> Result<Vec<Arc<str>>> {
     Ok(vars)
 }
 
-/// Those of `vars` that have a value in `env`, and these values. A variable has none in the
-/// next state of an action that says nothing about it, which matters only to an `ENABLED` in a
-/// primed expression that reads it.
-fn current_state(vars: Vec<Arc<str>>, env: &Env) -> (Vec<Arc<str>>, crate::ast::State) {
-    let (vars, values) = vars
-        .into_iter()
-        .filter_map(|var| {
-            let value = env.get(&var)?.clone();
-            Some((var, value))
-        })
-        .unzip();
-    (vars, crate::ast::State { values })
+/// The state variables an `ENABLED` is about.
+struct EnabledState {
+    /// Those with a value, in the order of the values of `current`.
+    vars: Vec<Arc<str>>,
+    current: crate::ast::State,
+    /// The others, which the action can assign but not read: a variable has no value in the next
+    /// state of an action that says nothing about it, when a primed expression has the `ENABLED`.
+    without_value: Vec<Arc<str>>,
+}
+
+impl EnabledState {
+    fn of(state_vars: Vec<Arc<str>>, env: &Env) -> Self {
+        let (vars, without_value): (Vec<_>, Vec<_>) = state_vars
+            .into_iter()
+            .partition(|var| env.get(var).is_some());
+        let values = vars.iter().filter_map(|var| env.get(var).cloned());
+        let current = crate::ast::State {
+            values: values.collect(),
+        };
+        Self {
+            vars,
+            current,
+            without_value,
+        }
+    }
+
+    /// Gives `name` the value `value`.
+    fn bind(&mut self, name: &Arc<str>, value: Value) {
+        match self.vars.iter().position(|var| var == name) {
+            Some(index) => self.current.values[index] = value,
+            None => {
+                self.without_value.retain(|var| var != name);
+                self.vars.push(name.clone());
+                self.current.values.push(value);
+            }
+        }
+    }
+
+    /// The state, and all the variables, first those with a value.
+    fn into_parts(self) -> (Vec<Arc<str>>, crate::ast::State) {
+        let vars = self.vars.into_iter().chain(self.without_value).collect();
+        (vars, self.current)
+    }
 }
 
 fn action_enabled(
@@ -2859,17 +2890,12 @@ fn instance_enabled_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let (mut vars, mut current) = current_state(enabled_state_vars()?, env);
+    let mut state = EnabledState::of(enabled_state_vars()?, env);
     for (name, value) in bindings {
         let value = eval(value, env, defs)?;
-        match vars.iter().position(|var| var == name) {
-            Some(index) => current.values[index] = value,
-            None => {
-                current.values.push(value);
-                vars.push(name.clone());
-            }
-        }
+        state.bind(name, value);
     }
+    let (vars, current) = state.into_parts();
     super::global_state::with_state_vars(&vars, || {
         action_enabled(action, &current, &vars, env, defs)
     })

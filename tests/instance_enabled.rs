@@ -7,6 +7,8 @@ const HOLDS: i32 = 0;
 const ASSUMPTION_FAILS: i32 = 10;
 const INVARIANT_VIOLATED: i32 = 12;
 const PROPERTY_VIOLATED: i32 = 13;
+const CONSTANT_REPLACEMENT_FAILS: i32 = 151;
+const EVALUATION_FAILS: i32 = 75;
 
 /// Checks that `check`, a line of the cfg about the root module, a counter `x` from 0 to 3
 /// followed by `body`, gives the exit code `expected` on both engines.
@@ -223,6 +225,36 @@ fn a_primed_enabled_needs_only_its_variables() {
     assert_exit("primed", &[("Mid", mid)], body, "INVARIANT Inv", HOLDS);
 }
 
+/// An `ENABLED` in a primed expression can assign a variable that has no next value, and leave
+/// one without a value to itself. Reading one is an error.
+#[test]
+fn a_primed_enabled_assigns_a_variable_without_a_value() {
+    let assigns = "VARIABLES v, w\nD == ENABLED (w' = 1)\nR == ENABLED (v' = 0 /\\ D')";
+    let body = "I == INSTANCE Mid WITH v <- x, w <- x + 1\nInv == I!R";
+    assert_exit("assigns", &[("Mid", assigns)], body, "INVARIANT Inv", HOLDS);
+    let root = |action: &str| {
+        format!(
+            "VARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+             Next == x < 3 /\\ x' = x + 1 /\\ y' = 1 - y\nSpec == Init /\\ [][Next]_<<x, y>>\n\
+             Inv == ENABLED (x' = 1 /\\ ({action})')"
+        )
+    };
+    for (name, action, expected) in [
+        ("equal", "ENABLED (y' = 1)", HOLDS),
+        ("member", "ENABLED (y' \\in {1, 2})", HOLDS),
+        ("empty", "~ENABLED (y' \\in {})", HOLDS),
+        ("box", "ENABLED [y' = 1]_y", HOLDS),
+        ("angle", "ENABLED <<x' = 2>>_x", HOLDS),
+        ("angle_both", "ENABLED <<x' = 2 /\\ y' = 3>>_x", HOLDS),
+        ("angle_same", "~ENABLED <<x' = 1>>_x", HOLDS),
+        ("never", "ENABLED <<x' = 1>>_x", INVARIANT_VIOLATED),
+        ("reads", "ENABLED (y' = y)", EVALUATION_FAILS),
+    ] {
+        let name = format!("without_value_{name}");
+        assert_root(&name, &[], &root(action), "INVARIANT Inv", expected);
+    }
+}
+
 /// `ENABLED` in a definition used by the `WITH` of an extended module's instance (#716).
 #[test]
 fn enabled_through_an_extended_module_is_about_its_variables() {
@@ -367,4 +399,17 @@ fn a_local_instance_is_not_replaced_by_one_of_the_root() {
                 Spec == x = 0 /\\ [][UNCHANGED x]_x\nSmall == Value < 100";
     let check = "CONSTANT N = 5\nINVARIANT Small";
     assert_root("same_alias", &modules, root, check, HOLDS);
+}
+
+/// A constant cannot be replaced by a definition that uses `ENABLED`, which is about a state.
+#[test]
+fn a_constant_is_not_replaced_by_an_enabled() {
+    let body = "CONSTANT c\nE == ENABLED (1 = 1)\nInv == c";
+    assert_exit(
+        "constant",
+        &[],
+        body,
+        "CONSTANT c <- E\nINVARIANT Inv",
+        CONSTANT_REPLACEMENT_FAILS,
+    );
 }
