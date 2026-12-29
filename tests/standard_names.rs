@@ -336,6 +336,40 @@ fn a_name_is_the_operator_after_its_instance() {
     assert_holds("below", &[], start, &conjuncts);
 }
 
+/// The `INSTANCE` can be of a module that brings the standard one in, and the name can be a
+/// parameter of an infix operator.
+#[test]
+fn a_name_is_the_operator_after_an_instance_of_an_importing_module() {
+    let modules = [
+        ("Extending", "EXTENDS Sequences"),
+        ("Instancing", "INSTANCE Sequences"),
+    ];
+    let conjuncts = ["More(1) = 2", "(1 ++ 2) = 3", "Len(<<1, x>>) = 2"].map(String::from);
+    for (role, module) in [
+        ("extending", "Extending"),
+        ("instancing", "Instancing"),
+        ("standard", "Sequences"),
+    ] {
+        let start = format!(
+            "EXTENDS Integers\nVARIABLE x\nMore(Len) == Len + 1\na ++ Len == a + Len\n\
+             INSTANCE {module}"
+        );
+        assert_holds(&format!("below_{role}"), &modules, &start, &conjuncts);
+    }
+}
+
+/// A module can have the name of a standard operator.
+#[test]
+fn a_module_can_have_such_a_name() {
+    let modules = [
+        ("Len", "EXTENDS Integers\nMore(a) == a + 10"),
+        ("Head", "EXTENDS Integers\nLess(a) == a - 10"),
+    ];
+    let start = "EXTENDS Integers, Len\nVARIABLE x\nINSTANCE Head\nT == INSTANCE Len";
+    let conjuncts = ["More(x) = x + 10", "Less(x) = x - 10", "T!More(1) = 11"].map(String::from);
+    assert_holds("module", &modules, start, &conjuncts);
+}
+
 /// An instance takes a constant with the name of a standard operator from the `WITH`, or the
 /// operator itself where the `WITH` leaves it out.
 #[test]

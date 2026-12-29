@@ -8,8 +8,8 @@ use crate::lexer::{NestedModuleBound, Token, builtin_operator};
 use crate::span::Spanned;
 
 /// Makes the name of a standard operator an identifier where no other reading is possible:
-/// `I!Len`, whatever `I` is an instance of, and `WITH Len <- e`. Returns the names used in the
-/// first way.
+/// `I!Len`, whatever `I` is an instance of, `WITH Len <- e`, and as the name of a module. Returns
+/// the names used in the first way.
 pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) -> BTreeSet<Arc<str>> {
     let mut qualified = BTreeSet::new();
     for at in 0..tokens.len() {
@@ -20,18 +20,37 @@ pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) -> BTreeSet<Arc<str>
         if is_qualified && let Some((name, _)) = builtin_operator(&tokens[at].value) {
             qualified.insert(name.into());
         }
-        if is_qualified || is_substituted {
+        if is_qualified || is_substituted || names_module(tokens, at) {
             name_token(&mut tokens[at].value);
         }
     }
     qualified
 }
 
+/// Whether the standard operator's name at `at` is that of a module, in its header or where it is
+/// imported.
+fn names_module(tokens: &[Spanned<Token>], at: usize) -> bool {
+    if builtin_operator(&tokens[at].value).is_none() {
+        return false;
+    }
+    let before = &tokens[..at];
+    match before.last().map(|token| &token.value) {
+        Some(Token::Module | Token::Instance | Token::Extends) => true,
+        Some(Token::Comma) => {
+            let mut listed = before.iter().rev();
+            listed
+                .find(|token| !(token.value == Token::Comma || is_name(&token.value)))
+                .is_some_and(|token| token.value == Token::Extends)
+        }
+        _ => false,
+    }
+}
+
 /// Makes the name of a standard operator an identifier in each module of `tokens` that defines,
 /// declares or binds it, or sees it so from around it, and everywhere if it is among the
 /// `imported`, which other modules define. SANY refuses to give a name another meaning where the
 /// standard operator is visible, so such a module does not use that one, except after an unnamed
-/// `INSTANCE` that brings it in below a definition with a parameter or bound variable of the
+/// `INSTANCE`, which can bring it in, below a definition with a parameter or bound variable of the
 /// name. Returns the names that became identifiers.
 pub(super) fn name_own(
     tokens: &mut [Spanned<Token>],
@@ -45,12 +64,10 @@ pub(super) fn name_own(
         let around = modules.iter().filter(|range| range.contains(&offset));
         around.min_by_key(|range| range.end - range.start)
     };
-    let is_instanced_between = |name: &str, from: u32, to: u32| {
-        instanced.iter().any(|(module, at)| {
-            (from..to).contains(at)
-                && innermost(*at) == innermost(to)
-                && crate::stdlib::definition_seen_through(module, name).is_some()
-        })
+    let is_instanced_between = |from: u32, to: u32| {
+        instanced
+            .iter()
+            .any(|at| (from..to).contains(at) && innermost(*at) == innermost(to))
     };
     let is_own = |name: &'static str, offset: u32| {
         let is_here = |at: u32| innermost(at) == innermost(offset);
@@ -59,7 +76,7 @@ pub(super) fn name_own(
             .iter()
             .any(|(other, at)| *other == name && is_here(*at))
             || own.anywhere.iter().any(|(other, at)| {
-                *other == name && is_here(*at) && !is_instanced_between(name, *at, offset)
+                *other == name && is_here(*at) && !is_instanced_between(*at, offset)
             });
         let around = || {
             own.of_module.iter().any(|(other, at)| {
@@ -86,16 +103,15 @@ pub(super) fn name_own(
     named
 }
 
-/// The modules that an `INSTANCE` without a name instances, each with the offset of that.
-fn unnamed_instances(tokens: &[Spanned<Token>]) -> Vec<(Arc<str>, u32)> {
+/// The offset of each `INSTANCE` without a name.
+fn unnamed_instances(tokens: &[Spanned<Token>]) -> Vec<u32> {
     tokens
-        .windows(2)
+        .iter()
         .enumerate()
-        .filter(|(at, _)| *at == 0 || tokens[at - 1].value != Token::EqEq)
-        .filter_map(|(_, pair)| match (&pair[0].value, &pair[1].value) {
-            (Token::Instance, Token::Ident(module)) => Some((module.clone(), pair[0].span.start)),
-            _ => None,
+        .filter(|(at, token)| {
+            token.value == Token::Instance && (*at == 0 || tokens[at - 1].value != Token::EqEq)
         })
+        .map(|(_, token)| token.span.start)
         .collect()
 }
 
@@ -151,7 +167,11 @@ impl OwnNames {
                 _ => {}
             }
             if let Some(parameters) = defined_at(tokens, at) {
-                own.add(tokens, [at], open_lets == 0);
+                own.add(
+                    tokens,
+                    [at],
+                    open_lets == 0 && !is_right_parameter(tokens, at),
+                );
                 own.add(tokens, parameters, false);
             }
             if is_bound_in_set(tokens, at) || is_left_parameter(tokens, at) {
@@ -343,6 +363,13 @@ fn is_left_parameter(tokens: &[Spanned<Token>], at: usize) -> bool {
     super::Parser::infix_op_name(value_at(tokens, at + 1)).is_some()
         && is_name(value_at(tokens, at + 2))
         && *value_at(tokens, at + 3) == Token::EqEq
+}
+
+/// Whether the name at `at`, which comes before a `==`, is the right parameter in the definition
+/// of an infix operator, `p ++ q == e`.
+fn is_right_parameter(tokens: &[Spanned<Token>], at: usize) -> bool {
+    at.checked_sub(1)
+        .is_some_and(|before| super::Parser::infix_op_name(&tokens[before].value).is_some())
 }
 
 /// Whether the name at `at` is an operator with parameters before a `\in`: it is no element, so
