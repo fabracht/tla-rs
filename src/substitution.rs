@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::Expr;
+use crate::ast::{Expr, InstanceDecl};
 use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, mentions};
 
 /// A `$`-suffixed name derived from `base` that no `clashes` predicate rejects.
@@ -721,6 +721,22 @@ pub(crate) fn names_given_to_instance(alias: &str) -> impl Iterator<Item = &str>
 /// The alias `alias` as declared, without what tells a copy apart.
 pub(crate) fn instance_without_renames(alias: &str) -> &str {
     alias.split_once(RENAMED).map_or(alias, |(base, _)| base)
+}
+
+/// The names `expr` reads, a copy of a `LET` instance also the names it is given.
+pub(crate) fn names_read_by(expr: &Expr) -> BTreeSet<Arc<str>> {
+    crate::eval::used_names(expr)
+        .into_iter()
+        .flat_map(|name| {
+            let given = names_given_to_instance(&name).map(Arc::from);
+            let written = instance_without_renames(&name);
+            let written: Arc<str> = written.into();
+            given
+                .chain([written])
+                .chain([name.clone()])
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The alias of the instance a `LET` declares that the path `alias` starts from in the text
@@ -1484,11 +1500,13 @@ pub struct InstanceAbstraction {
     renames: Vec<(Arc<str>, Expr)>,
     expands_fairness: bool,
     bound: Vec<Arc<str>>,
+    used_by_instances: bool,
 }
 
 /// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
 /// `bindings` in `action`: a substitution of one of them does not reach the
-/// action, and one whose replacement uses one of them renames it first.
+/// action, and one that the action uses and whose replacement uses one of them renames it
+/// first. The definitions the action uses read these names too, so nothing else renames them.
 fn substitute_instance_enabled(
     bindings: &[(Arc<str>, Expr)],
     action: &Expr,
@@ -1499,10 +1517,15 @@ fn substitute_instance_enabled(
         .filter(|(target, _)| !bindings.iter().any(|(name, _)| name == target))
         .cloned()
         .collect();
+    let read = names_read_by(action);
+    let captured = |name: &Arc<str>| {
+        free.iter()
+            .any(|(target, repl)| read.contains(target) && mentions(repl, name))
+    };
     let mut action = action.clone();
     let mut names = Vec::with_capacity(bindings.len());
     for (name, _) in bindings {
-        if !free.iter().any(|(_, repl)| mentions(repl, name)) {
+        if !captured(name) {
             names.push(name.clone());
             continue;
         }
@@ -1524,7 +1547,7 @@ fn substitute_instance_enabled(
 }
 
 /// Whether `expr` is a name or a tuple of names, as the body of `vars == <<x, y>>`.
-fn is_variable_tuple(expr: &Expr) -> bool {
+pub(crate) fn is_variable_tuple(expr: &Expr) -> bool {
     match expr {
         Expr::Var(_) => true,
         Expr::TupleLit(items) => items.iter().all(is_variable_tuple),
@@ -1631,6 +1654,88 @@ fn maps_to_distinct_variables(
     targets.is_some_and(|targets| targets.len() == vars.len())
 }
 
+/// `renames` with the name of each of `tuples`, definitions whose body is a variable or a tuple
+/// of them ([`is_variable_tuple`]), renamed to that body with the other renames applied.
+pub(crate) fn with_variable_tuples(
+    renames: Vec<(Arc<str>, Expr)>,
+    tuples: &[(Arc<str>, Arc<Expr>)],
+) -> Vec<(Arc<str>, Expr)> {
+    let bodies: BTreeMap<&Arc<str>, &Arc<Expr>> = tuples
+        .iter()
+        .rev()
+        .map(|(name, body)| (name, body))
+        .collect();
+    let mut renames = renames;
+    let expanded: Vec<(usize, &Arc<Expr>)> = renames
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (name, _))| Some((index, *bodies.get(name)?)))
+        .collect();
+    for _ in 0..=tuples.len() {
+        let replaced: Vec<(usize, Expr)> = expanded
+            .iter()
+            .map(|(index, body)| (*index, substitute_expr(body, &renames)))
+            .collect();
+        let unchanged = replaced
+            .iter()
+            .all(|(index, replacement)| renames[*index].1 == *replacement);
+        for (index, replacement) in replaced {
+            renames[index].1 = replacement;
+        }
+        if unchanged {
+            break;
+        }
+    }
+    renames
+}
+
+/// Whether the `WITH` expression of one of `instances` mentions `ENABLED`.
+pub(crate) fn substitute_enabled(instances: &[InstanceDecl]) -> bool {
+    instances
+        .iter()
+        .flat_map(|instance| &instance.substitutions)
+        .any(|(_, with)| crate::eval::mentions_enabled(with))
+}
+
+/// What the names that an [`InstanceAbstraction`] makes are told from others by.
+#[derive(Clone, Copy)]
+pub enum InstanceNames<'a> {
+    /// The alias of a named instance.
+    Alias(&'a str),
+    /// The `copy` that an unnamed `INSTANCE` makes of `module`. What it copies can hold abstract
+    /// copies already, made for another unnamed `INSTANCE` in that module, and these are not the
+    /// same. A copy in a module that is not the root can be instanced again with a
+    /// substitution for a variable of that module, which must not reach the ones it binds.
+    Copy {
+        module: &'a str,
+        copy: &'a str,
+        is_in_root: bool,
+    },
+}
+
+impl InstanceNames<'_> {
+    pub fn abstract_key(self, key: &str) -> Arc<str> {
+        match self {
+            Self::Alias(_) => InstanceAbstraction::abstract_key(key),
+            Self::Copy { copy, .. } => InstanceAbstraction::abstract_key(&format!("{key}~{copy}")),
+        }
+    }
+
+    fn fresh_variable(self, var: &Arc<str>, scope_vars: &[Arc<str>]) -> Arc<str> {
+        match self {
+            Self::Alias(alias) => InstanceAbstraction::fresh_variable(alias, var, scope_vars),
+            Self::Copy {
+                module,
+                copy,
+                is_in_root,
+            } => {
+                let kept = if is_in_root { scope_vars } else { &[] };
+                InstanceAbstraction::fresh_variable(&format!("{module}#{copy}"), var, kept)
+            }
+        }
+    }
+}
+
 impl InstanceAbstraction {
     /// The abstraction of the instance of a module with the variables
     /// `module_vars` and the constants `constants`, instanced with
@@ -1643,8 +1748,7 @@ impl InstanceAbstraction {
     /// or constant names that. A definition whose body is a variable or a tuple of them,
     /// as `vars == <<x, y>>`, is replaced by that body over the fresh
     /// variables, so `UNCHANGED vars` and the subscript `_vars` name variables.
-    /// The fresh variable names start with `prefix`
-    /// ([`InstanceAbstraction::fresh_variable`]). `instances` replaces each path
+    /// `names` gives the fresh variables and the keys of the abstract copies. `instances` replaces each path
     /// to a named instance the module declares by the path to its abstract
     /// twin, the same instance with the `WITH` expressions over the fresh
     /// variables and the abstract copies.
@@ -1653,7 +1757,7 @@ impl InstanceAbstraction {
         constants: &[Arc<str>],
         substitutions: &[(Arc<str>, Expr)],
         scope_vars: &[Arc<str>],
-        prefix: &str,
+        names: InstanceNames,
         definitions: impl IntoIterator<Item = AbstractedDefinition>,
         instances: Vec<(Arc<str>, Expr)>,
     ) -> Option<Self> {
@@ -1662,7 +1766,7 @@ impl InstanceAbstraction {
         }
         let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
             .iter()
-            .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
+            .map(|var| (var.clone(), names.fresh_variable(var, scope_vars)))
             .collect();
         let definitions: Vec<AbstractedDefinition> = definitions.into_iter().collect();
         let mut renames: Vec<(Arc<str>, Expr)> = fresh
@@ -1670,38 +1774,57 @@ impl InstanceAbstraction {
             .filter(|(var, name)| var != name)
             .map(|(var, name)| (var.clone(), Expr::Var(name.clone())))
             .collect();
-        let mut tuples: Vec<(usize, Arc<Expr>)> = Vec::new();
+        let mut tuples: Vec<(Arc<str>, Arc<Expr>)> = Vec::new();
         for (name, key, body) in &definitions {
             if module_vars.contains(name) || constants.contains(name) {
                 continue;
             }
             if let Some(body) = body.as_ref().filter(|body| is_variable_tuple(body)) {
-                tuples.push((renames.len(), body.clone()));
+                tuples.push((name.clone(), body.clone()));
             }
-            renames.push((name.clone(), Expr::Var(Self::abstract_key(key))));
+            renames.push((name.clone(), Expr::Var(names.abstract_key(key))));
         }
         renames.extend(instances);
-        for _ in 0..=tuples.len() {
-            let replaced: Vec<(usize, Expr)> = tuples
-                .iter()
-                .map(|(index, body)| (*index, substitute_expr(body, &renames)))
-                .collect();
-            let unchanged = replaced
-                .iter()
-                .all(|(index, replacement)| renames[*index].1 == *replacement);
-            for (index, replacement) in replaced {
-                renames[index].1 = replacement;
-            }
-            if unchanged {
-                break;
-            }
-        }
         Some(Self {
             fresh,
+            renames: with_variable_tuples(renames, &tuples),
+            expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
+            bound: Vec::new(),
+            used_by_instances: false,
+        })
+    }
+
+    /// The abstraction [`InstanceAbstraction::new`] makes for the instance, for the
+    /// `WITH` expressions of the named instances its module declares, which are
+    /// evaluated outside the instance: `renames` give each variable of the module its
+    /// fresh name, and reach its abstract copies and twins from there.
+    pub fn for_nested_instances(
+        module_vars: &[Arc<str>],
+        substitutions: &[(Arc<str>, Expr)],
+        scope_vars: &[Arc<str>],
+        prefix: &str,
+        renames: Vec<(Arc<str>, Expr)>,
+    ) -> Self {
+        Self {
+            fresh: module_vars
+                .iter()
+                .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
+                .collect(),
             renames,
             expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
             bound: Vec::new(),
-        })
+            used_by_instances: true,
+        }
+    }
+
+    /// This abstraction, whose abstract copies are needed whatever the module's
+    /// definitions mention when the `WITH` expression of one of `instances`, the ones
+    /// the module declares, mentions `ENABLED`.
+    pub fn with_instances(self, instances: &[InstanceDecl]) -> Self {
+        Self {
+            used_by_instances: substitute_enabled(instances),
+            ..self
+        }
     }
 
     /// This abstraction for a module nested in others, whose variables include
@@ -1735,9 +1858,16 @@ impl InstanceAbstraction {
     /// to expressions.
     pub fn applies_to(&self, body: &Expr) -> bool {
         match self.expands_fairness {
+            _ if self.used_by_instances => true,
             true => crate::eval::mentions_enabled(body),
             false => crate::eval::contains_enabled(body),
         }
+    }
+
+    /// Whether the `WITH` expression of an instance that the module declares mentions
+    /// `ENABLED`, so that it needs this abstraction even if no definition does.
+    pub fn is_used_by_instances(&self) -> bool {
+        self.used_by_instances
     }
 
     /// The key of the abstract copy of the definition with the key `key`, and
@@ -1811,6 +1941,12 @@ impl InstanceAbstraction {
     /// defines.
     pub fn substituting<T>(&self, substitute: impl FnOnce() -> T) -> T {
         with_abstraction_in_scope(Some(self.clone()), substitute)
+    }
+
+    /// [`InstanceAbstraction::substituting`] for an expression in the scope of the
+    /// parameters `names`.
+    pub fn substituting_under<T>(&self, names: &[Arc<str>], substitute: impl FnOnce() -> T) -> T {
+        self.substituting(|| with_bound(names, substitute))
     }
 
     /// The abstract copy of the operator `params` `body`: over the fresh
