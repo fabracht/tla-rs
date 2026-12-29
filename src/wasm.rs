@@ -12,7 +12,7 @@ use crate::checker::{
 use crate::config::{apply_config, override_operators, parse_cfg};
 use crate::eval::{Definitions, eval, init_states, make_primed_names, next_states};
 use crate::export::DotMode;
-use crate::parser::{parse, parse_expr};
+use crate::parser::{parse, parse_expr_about};
 use crate::scenario::compute_changes;
 use crate::trace_io::{json_to_state, state_to_json, value_to_json};
 
@@ -722,7 +722,7 @@ pub fn explore_eval(
     let Some(current) = json_to_state(&parsed, &spec.vars) else {
         return err_json("could not parse state");
     };
-    let expr = match parse_expr(expr_source) {
+    let expr = match parse_expr_about(expr_source, &spec) {
         Ok(e) => e,
         Err(e) => return err_json(&format!("parse error: {}", e.message)),
     };
