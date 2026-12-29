@@ -886,20 +886,31 @@ fn kept_call(part: &Part, node: &Expr, ctx: &WalkCtx<'_>, run: &Run<'_>) -> Opti
         return None;
     }
     let (params, body) = ctx.defs.get(name)?;
-    kept_body(part, (params, body), args, (ctx.defs, ctx.defs))
+    let grows =
+        || args.iter().any(grows_when_kept) && super::ast_utils::calls_itself(name, body, ctx.defs);
+    kept_body(part, (params, body), args, (ctx.defs, ctx.defs), grows)
+}
+
+/// Whether `arg` of a recursive call is arithmetic on names, which would nest one level deeper
+/// at each call that is kept for every state: the names have no value there.
+fn grows_when_kept(arg: &Expr) -> bool {
+    is_operation(arg) && !names_nothing(arg) && is_arithmetic(arg, &|_| true)
 }
 
 /// The body of an operator with `args`, the arguments of the call `part`, in place of its
-/// parameters, if it can be the same in every state. `defs` are the definitions the arguments
+/// parameters, if it can be the same in every state and the arguments do not grow with each
+/// call, as `grows` tells. `defs` are the definitions the arguments
 /// are evaluated in and those of the body.
 fn kept_body(
     part: &Part,
     (params, body): (&[Arc<str>], &Arc<Expr>),
     args: &[Expr],
     defs: (&Definitions, &Definitions),
+    grows: impl FnOnce() -> bool,
 ) -> Option<Rc<Expr>> {
     let expand = || {
-        if !is_free_of_let_instances(params, body, args)
+        if grows()
+            || !is_free_of_let_instances(params, body, args)
             || ArgumentVariables::are_possible(params, body, args, defs)
         {
             return None;
@@ -1663,7 +1674,7 @@ fn walk_qualified_call(
     };
     let kept = part
         .filter(|_| matches!(instance_expr, Expr::Var(_)) && !args.iter().any(is_kept_apart))
-        .and_then(|part| kept_body(part, (&params, &body), args, defs));
+        .and_then(|part| kept_body(part, (&params, &body), args, defs, || false));
     if let Some(bound) = kept {
         return in_call(None, args, part, env, run, |env, run| {
             walk_instance_operator(&bound, constant.as_ref(), cont, env, &sub_ctx, run)
@@ -1734,8 +1745,8 @@ fn uses_local_operator(arg: &Expr, run: &Run<'_>) -> bool {
 /// the call replaced by its value when `name` calls itself: the call can be inside an
 /// earlier call of `name`, and the body defines the `LET` operator again, with other values
 /// of the names it reads. An argument whose parameter the body primes, or that has no value
-/// here, stays an expression. Of the other arguments, one that names nothing is replaced by
-/// its value, so that `n - 1` does not grow with the depth of the recursion.
+/// here, stays an expression. Of the other arguments, arithmetic on what has a value here is
+/// replaced by its value, so that `n - 1` does not grow with the depth of the recursion.
 fn arguments_of_recursion<'a>(
     name: &Arc<str>,
     params: &[Arc<str>],
@@ -1750,10 +1761,22 @@ fn arguments_of_recursion<'a>(
         args.iter().any(uses_local) && super::ast_utils::calls_itself(name, body, defs);
     if !is_recursive {
         let args = arguments_of_call(params, body, args, env, (defs, defs));
-        if !args.iter().any(names_nothing) {
+        if !args.iter().any(is_operation) {
             return args;
         }
-        let valued = args.iter().map(|arg| number_or_written(arg, defs));
+        let calls_itself =
+            args.iter().any(grows_when_kept) && super::ast_utils::calls_itself(name, body, defs);
+        let valued = args.iter().zip(params).map(|(arg, param)| {
+            let has_one_value = names_nothing(arg)
+                || calls_itself
+                    && is_operation(arg)
+                    && is_arithmetic(arg, &|name| env.contains_key(name))
+                    && !super::ast_utils::reaches_primed(body, std::slice::from_ref(param), defs);
+            match has_one_value {
+                true => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+                false => arg.clone(),
+            }
+        });
         return Cow::Owned(valued.collect());
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {
@@ -1780,16 +1803,33 @@ fn number_or_written(arg: &Expr, defs: &Definitions) -> Expr {
 /// Whether `arg` is an operation on numbers written out, so that it has one value wherever it
 /// is evaluated.
 fn names_nothing(arg: &Expr) -> bool {
-    fn is_closed(expr: &Expr) -> bool {
+    is_operation(arg) && is_arithmetic(arg, &|_| false)
+}
+
+fn is_operation(arg: &Expr) -> bool {
+    !matches!(arg, Expr::Lit(_) | Expr::Var(_))
+}
+
+/// Whether `expr` only computes with literals and the names that `has_value` accepts, by
+/// arithmetic, comparisons and `IF`.
+fn is_arithmetic(expr: &Expr, has_value: &dyn Fn(&Arc<str>) -> bool) -> bool {
+    crate::lazy_value::one_level(|| {
+        let is_part = |part: &Expr| is_arithmetic(part, has_value);
         match expr {
             Expr::Lit(_) => true,
-            Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) => is_closed(l) && is_closed(r),
-            Expr::Div(l, r) | Expr::Mod(l, r) => is_closed(l) && is_closed(r),
-            Expr::Neg(operand) | Expr::Tail(operand) => is_closed(operand),
+            Expr::Var(name) => has_value(name),
+            Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) => is_part(l) && is_part(r),
+            Expr::Div(l, r) | Expr::Mod(l, r) => is_part(l) && is_part(r),
+            Expr::Eq(l, r) | Expr::Neq(l, r) => is_part(l) && is_part(r),
+            Expr::Lt(l, r) | Expr::Le(l, r) => is_part(l) && is_part(r),
+            Expr::Gt(l, r) | Expr::Ge(l, r) => is_part(l) && is_part(r),
+            Expr::Neg(operand) | Expr::Tail(operand) => is_part(operand),
+            Expr::If(condition, then_branch, else_branch) => {
+                is_part(condition) && is_part(then_branch) && is_part(else_branch)
+            }
             _ => false,
         }
-    }
-    !matches!(arg, Expr::Lit(_)) && is_closed(arg)
+    })
 }
 
 /// `args` of a call, each that uses an instance a `LET` declares replaced by its value

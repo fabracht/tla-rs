@@ -86,6 +86,31 @@ fn a_deep_recursion_in_init_and_next_ends() {
     assert!(text.contains("3 distinct states"), "{}", start_of(&text));
 }
 
+/// The same when the count starts from a variable or a constant, and when an argument uses its
+/// parameter twice, which would double it at each level.
+#[test]
+fn a_recursion_on_a_state_or_a_constant_ends() {
+    let from_state = "RECURSIVE Step(_)\nStep(n) == IF n = 0 THEN x' = 5000 ELSE Step(n - 1)\n\
+                      Init == x = 5000\nNext == Step(x) /\\ x > 0\nInv == x = 5000";
+    let from_constant = "Start == 5000\nRECURSIVE Down(_)\n\
+                         Down(n) == IF n = 0 THEN x >= 0 ELSE Down(n - 1)\n\
+                         Init == x = 1 /\\ Down(Start)\nNext == UNCHANGED x /\\ Down(Start)\n\
+                         Inv == x = 1";
+    let twice = "RECURSIVE Step(_, _)\n\
+                 Step(n, k) == IF n = 0 THEN x' = (x + k) % 3\n\
+                 \x20             ELSE Step(n - 1, IF n = 2 THEN k + 1 ELSE k)\n\
+                 Init == x = 0\nNext == Step(60, 0)\nInv == x \\in 0..2";
+    for (name, body, states) in [
+        ("from_state", from_state, "1 distinct states"),
+        ("from_constant", from_constant, "1 distinct states"),
+        ("twice", twice, "3 distinct states"),
+    ] {
+        let (code, text) = run(name, "walker", body, &[]);
+        assert_eq!(code, Some(HOLDS), "{name}: {}", start_of(&text));
+        assert!(text.contains(states), "{name}: {}", start_of(&text));
+    }
+}
+
 /// The size of an interval is known without its elements, and one too large to list is an
 /// error (#667).
 #[test]
@@ -128,6 +153,17 @@ fn a_primed_level_is_that_of_the_next_state() {
         ("definition", "D == TLCGet(\"level\")", "D'"),
         ("written", "", "(TLCGet(\"level\"))'"),
         ("operator", "D(k) == TLCGet(\"level\") + k", "D(0)'"),
+        ("key", "D(k) == TLCGet(k)", "D(\"level\")'"),
+        (
+            "bound_key",
+            "",
+            "(CHOOSE n \\in {TLCGet(k) : k \\in {\"level\"}} : TRUE)'",
+        ),
+        (
+            "key_and_written",
+            "D(k) == TLCGet(k)",
+            "(IF D(\"level\") = TLCGet(\"level\") THEN TLCGet(\"level\") ELSE 99)'",
+        ),
         (
             "with_state",
             "D == TLCGet(\"level\") + 0 * x",
