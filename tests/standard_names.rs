@@ -121,6 +121,50 @@ fn a_module_gives_the_names_its_own_meaning() {
     assert_holds("infix", &[], left, &["3 ++ 1 = 2".into()]);
 }
 
+/// Of several modules that give a name, the first one that a module imports counts, a standard
+/// one as any other, and the modules it is imported by get that one.
+#[test]
+fn the_first_module_that_gives_a_name_counts() {
+    let modules = [
+        ("Own", "Len(s) == <<\"own\", s>>\nEmptyBag == \"own\""),
+        ("StandardFirst", "INSTANCE Sequences\nINSTANCE Own"),
+        (
+            "OwnFirst",
+            "INSTANCE Own\nINSTANCE Sequences\nINSTANCE Bags",
+        ),
+        (
+            "Hidden",
+            "LOCAL INSTANCE Sequences\nINSTANCE Own\nL == Len(<<7, 8>>)",
+        ),
+    ];
+    let own = "Len(<<7, 8>>) = <<\"own\", <<7, 8>>>>";
+    for (name, imports, conjuncts) in [
+        (
+            "extended",
+            "EXTENDS Naturals, StandardFirst\nVARIABLE x",
+            ["Len(<<7, 8>>) = 2", "EmptyBag = \"own\""],
+        ),
+        (
+            "instanced",
+            "EXTENDS Naturals\nVARIABLE x\nINSTANCE OwnFirst\nINSTANCE Bags",
+            [own, "EmptyBag = \"own\""],
+        ),
+        (
+            "hidden",
+            "EXTENDS Naturals\nVARIABLE x\nINSTANCE Hidden\nINSTANCE Own",
+            ["L = 2", own],
+        ),
+        (
+            "through",
+            "EXTENDS Naturals\nVARIABLE x\nI == INSTANCE StandardFirst\nJ == INSTANCE OwnFirst",
+            ["I!Len(<<7, 8>>) = 2", "J!EmptyBag = \"own\""],
+        ),
+    ] {
+        let conjuncts = conjuncts.map(str::to_owned);
+        assert_holds(&format!("first_{name}"), &modules, imports, &conjuncts);
+    }
+}
+
 /// A name is bound where the expression or the set beside it has a `LET`, a `CHOOSE` or a
 /// quantifier of its own.
 #[test]
@@ -162,15 +206,14 @@ fn the_names_can_be_declared() {
         assert_exit(role, &[], &definitions, &cfg, 0);
     }
     let module = "VARIABLES x, Seq, Any\nNotEmpty == Seq # <<>>\nInv == Any = {1}";
-    let extending = "EXTENDS Integers, Declares\n\
+    let whole = "EXTENDS Integers, Declares\nInit == x = 0\nNext == x' = 1 - x\n\
         First == Init /\\ Seq = <<>> /\\ Any = {1}\n\
         Step == Next /\\ Seq' = <<x>> /\\ Any' = Any\n\
         Changes == [][Seq' # Seq \\/ Any' = {1}]_<<Seq, Any>>\n\
-        Whole == First /\\ [][Step]_<<x, Seq, Any>>";
+        Spec == First /\\ [][Step]_<<x, Seq, Any>>";
     let cfg = "INVARIANT Inv\nPROPERTY Changes";
     let modules = [("Declares", module)];
-    let whole = format!("{extending}\nInit == x = 0\nNext == x' = 1 - x\nSpec == Whole");
-    assert_module("variables", &modules, &whole, cfg, 0);
+    assert_module("variables", &modules, whole, cfg, 0);
 }
 
 /// A module that imports a definition of a name uses that one, however many arguments it takes,
@@ -220,7 +263,10 @@ fn a_nested_module_has_names_of_its_own() {
         "B!Outer = 8".into(),
     ];
     let modules = modules.replace("EXTENDS Sequences", "LOCAL INSTANCE FiniteSets");
-    let modules = modules.replace("Count(s) == Len(s)", "Count(s) == Cardinality({s, 0})");
+    let modules = modules.replace(
+        "Count(s) == Len(s)",
+        "Count(s) == Cardinality({s, <<2, 2>>})",
+    );
     assert_holds("nested", &[], &modules, &conjuncts);
 }
 

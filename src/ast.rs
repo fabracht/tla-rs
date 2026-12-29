@@ -879,6 +879,12 @@ pub(crate) fn is_local_key(name: &str) -> bool {
     name.contains(LOCAL_MARK)
 }
 
+/// Whether `key` is the [`local_key`] of `name` in some module.
+pub(crate) fn is_local_key_of(key: &str, name: &str) -> bool {
+    key.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with(LOCAL_MARK))
+}
+
 /// `name` with each [`local_key`] in it, such as the instance of an
 /// [`instance_key`], as its module writes it.
 fn without_local_mark(name: &str) -> Cow<'_, str> {
@@ -1315,6 +1321,18 @@ impl Spec {
             || name
                 .split_once('!')
                 .is_some_and(|(base, _)| !base.is_empty() && is_local(base))
+    }
+
+    /// The definitions and named instances that this module declares `LOCAL`. They hide what
+    /// an unnamed `INSTANCE` brings in under the same names, also from those importing it.
+    pub(crate) fn local_names(&self) -> BTreeSet<Arc<str>> {
+        let definitions = self.definitions.keys();
+        let instances = self.instances.iter().filter(|inst| inst.local);
+        definitions
+            .filter(|name| self.defines_local(name))
+            .chain(instances.filter_map(|inst| inst.alias.as_ref()))
+            .cloned()
+            .collect()
     }
 
     /// The definitions that the unnamed instances without substitutions of modules
