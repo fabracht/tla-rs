@@ -104,8 +104,12 @@ fn a_recursion_on_a_state_or_a_constant_ends() {
                    Step(n, m) == IF n = 0 THEN x' = m\n\
                    \x20             ELSE Step(n - 1, IF f[n] > m /\\ ~(n \\in {41}) THEN f[n] ELSE m)\n\
                    Init == x = 0\nNext == Step(40, 0)\nInv == x \\in {0, 40}";
+    let interval = "RECURSIVE Down(_, _)\nDown(n, s) == IF n = 0 THEN 1 \\in s\n\
+                    \x20             ELSE Down(n - 1, 0..(n * 1000000000))\n\
+                    Init == x = 0 /\\ Down(3, {1})\nNext == UNCHANGED x\nInv == x = 0";
     for (name, body, states) in [
         ("largest", largest, "2 distinct states"),
+        ("interval", interval, "1 distinct states"),
         ("from_state", from_state, "1 distinct states"),
         ("from_constant", from_constant, "1 distinct states"),
         ("twice", twice, "3 distinct states"),

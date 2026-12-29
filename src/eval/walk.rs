@@ -1775,7 +1775,7 @@ fn arguments_of_recursion<'a>(
                     })
                     && !super::ast_utils::reaches_primed(body, std::slice::from_ref(param), defs);
             match has_one_value {
-                true => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+                true => valued(arg, env, defs),
                 false => arg.clone(),
             }
         });
@@ -1798,8 +1798,45 @@ fn arguments_of_recursion<'a>(
 fn number_or_written(arg: &Expr, defs: &Definitions) -> Expr {
     Some(arg)
         .filter(|arg| names_nothing(arg))
-        .and_then(|arg| eval(arg, &mut Env::new(), defs).ok())
-        .map_or_else(|| arg.clone(), Expr::Lit)
+        .map_or_else(|| arg.clone(), |arg| valued(arg, &mut Env::new(), defs))
+}
+
+/// `arg` as its value, or as it is written when it has none. TLC does not list an interval, a
+/// function, a filter or a map before something needs all of it, so an interval keeps the
+/// values of its bounds, and the others stay expressions.
+fn valued(arg: &Expr, env: &mut Env, defs: &Definitions) -> Expr {
+    let pair = |build: fn(Box<Expr>, Box<Expr>) -> Expr, l: &Expr, r: &Expr, env: &mut Env| {
+        let left = valued(l, env, defs);
+        build(Box::new(left), Box::new(valued(r, env, defs)))
+    };
+    match arg {
+        _ if !is_listed_late(arg) => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+        Expr::SetRange(l, r) => pair(Expr::SetRange, l, r, env),
+        Expr::Union(l, r) => pair(Expr::Union, l, r, env),
+        Expr::Intersect(l, r) => pair(Expr::Intersect, l, r, env),
+        Expr::SetMinus(l, r) => pair(Expr::SetMinus, l, r, env),
+        Expr::If(condition, then_branch, else_branch) => match eval(condition, env, defs) {
+            Ok(Value::Bool(true)) => valued(then_branch, env, defs),
+            Ok(Value::Bool(false)) => valued(else_branch, env, defs),
+            _ => arg.clone(),
+        },
+        _ => arg.clone(),
+    }
+}
+
+/// Whether the value of `arg` can be an interval, a function, a filter or a map as written, or
+/// have one as a part.
+fn is_listed_late(arg: &Expr) -> bool {
+    crate::lazy_value::one_level(|| match arg {
+        Expr::SetRange(..) | Expr::FnDef(..) | Expr::SetFilter(..) | Expr::SetMap(..) => true,
+        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) => {
+            is_listed_late(l) || is_listed_late(r)
+        }
+        Expr::Concat(l, r) | Expr::Append(l, r) => is_listed_late(l) || is_listed_late(r),
+        Expr::If(_, l, r) => is_listed_late(l) || is_listed_late(r),
+        Expr::SetEnum(parts) | Expr::TupleLit(parts) => parts.iter().any(is_listed_late),
+        _ => false,
+    })
 }
 
 /// Whether `arg` is an operation on numbers written out, so that it has one value wherever it
