@@ -87,7 +87,6 @@ pub(crate) use self::walk::{Observed, Observer};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::rejected_argument_of_run;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,

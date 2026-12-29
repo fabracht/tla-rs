@@ -480,8 +480,9 @@ impl Parser {
 
     /// `name(args)`: the operator's body with the arguments inlined when it is a
     /// non-recursive operator defined earlier and not shadowed by a `LET`, a call
-    /// resolved at evaluation otherwise, also when an argument can have another value at
-    /// its next use: the call evaluates it once, and a `LET` in an action at each use.
+    /// resolved at evaluation otherwise, also when an argument that it uses can have
+    /// another value at its next use: the call evaluates it once, and a `LET` in an action at
+    /// each use.
     pub(super) fn apply_operator(&self, name: Arc<str>, args: Vec<Expr>) -> Result<Expr> {
         let inlined = (!self.recursive_names.contains(&name) && !self.let_scope.contains(&name))
             .then(|| self.fn_definitions.get(&name))
@@ -496,8 +497,11 @@ impl Parser {
             .into()),
             Some((params, body)) => {
                 let is_operator = |arg: &Expr| self.operator_argument(arg, body).is_some();
-                let is_called = args.iter().any(|arg| self.varies_within_step(arg))
-                    && !args.iter().any(is_operator);
+                let varies = |(param, arg): (&Arc<str>, &Expr)| {
+                    crate::eval::uses_name(body, param) && self.varies_within_step(arg)
+                };
+                let is_called =
+                    params.iter().zip(&args).any(varies) && !args.iter().any(is_operator);
                 Ok(match is_called {
                     true => Expr::FnCall(name, args),
                     false => self.inline_call(params, body, args),
@@ -520,7 +524,9 @@ impl Parser {
                 Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => name,
                 _ => return crate::eval::varies_itself_within_step(part),
             };
-            self.fn_definitions.get(name).is_some_and(|(_, body)| {
+            let with_parameters = self.fn_definitions.get(name).map(|(_, body)| body);
+            let body = with_parameters.or_else(|| self.definitions.get(name));
+            body.is_some_and(|body| {
                 let is_new = seen.borrow_mut().insert(name.clone());
                 is_new && self.varies_through_definitions(body, seen)
             })

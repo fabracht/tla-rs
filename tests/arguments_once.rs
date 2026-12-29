@@ -77,6 +77,11 @@ fn a_random_argument_is_chosen_once() {
              Next == n' = n + 1 /\\ Go(D(n))",
         ),
         (
+            "through_a_state_definition",
+            "D == n + RandomElement(R)\nGo(r) == x' = r /\\ y' = r\n\
+             Next == n' = n + 1 /\\ Go(D)",
+        ),
+        (
             "within_a_tuple",
             "Go(r) == x' = r[1] /\\ y' = r[1]\nNext == n' = n + 1 /\\ Go(<<RandomElement(R), 1>>)",
         ),
@@ -144,6 +149,34 @@ fn the_side_effect_of_an_argument_happens_once() {
                 text.contains("6 distinct states"),
                 "{name} {engine}: {text}"
             );
+        }
+    }
+}
+
+/// An argument that is a step of the action takes each of its disjuncts, unless its value is
+/// known from an earlier use.
+#[test]
+fn an_argument_that_is_a_step_takes_all_its_branches() {
+    for (name, op, largest) in [
+        ("conjunct", "Op(p) == p", 2),
+        ("under_a_quantifier", "Op(p) == \\E d \\in {5} : p", 2),
+        ("handed_on", "In(q) == q\nOp(p) == In(p)", 2),
+        ("as_a_value", "Op(p) == p = TRUE", 1),
+        ("after_a_use", "Op(p) == p = TRUE /\\ p", 1),
+    ] {
+        let body = format!(
+            "VARIABLE x\n{op}\nD == TLCSet(1, 1) \\/ TLCSet(1, 2)\n\
+             Init == x = 0 /\\ TLCSet(1, 0)\nNext == x = 0 /\\ Op(D) /\\ x' = TLCGet(1)\n\
+             Small == x < 2"
+        );
+        let expected = if largest == 2 {
+            INVARIANT_VIOLATED
+        } else {
+            HOLDS
+        };
+        for engine in ENGINES {
+            let (code, text) = run(name, engine, &body, "INVARIANT Small");
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
         }
     }
 }

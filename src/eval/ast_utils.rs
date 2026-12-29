@@ -2099,7 +2099,6 @@ pub(crate) fn names_let_instance(expr: &Expr) -> bool {
 
 /// Whether `expr` uses `name`, as a value, primed or not, as an operator or as the
 /// instance a path starts from. A use of a bound variable of that name counts too.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn uses_name(expr: &Expr, name: &Arc<str>) -> bool {
     refers_through_defs(
         expr,

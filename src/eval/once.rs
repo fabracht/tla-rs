@@ -1,6 +1,7 @@
 //! Arguments of a call that are evaluated once, at their first use, as in TLC: the walker writes
 //! an argument out for its parameter, so one that makes a random choice or runs a side effect
-//! would do so at each use.
+//! would do so at each use. An argument that is a step of the action, such as `p` in
+//! `Op(p) == p /\ x' = 1`, is walked as the action it is, unless an earlier use gave its value.
 
 use super::ast_utils::{holds_prime, is_operator_reference, reaches_primed};
 use super::search_reads::varies_within_step;
@@ -85,6 +86,11 @@ pub(super) fn place_of(name: &Arc<str>, binding: &Expr) -> Option<usize> {
         Expr::Lit(Value::Int(place)) if name.as_ref() == ONCE => usize::try_from(*place).ok(),
         _ => None,
     }
+}
+
+/// Whether an earlier use of the argument gave the value in `place`.
+pub(super) fn is_known(place: usize) -> bool {
+    VALUES.with(|values| matches!(values.borrow().get(place), Some(Some(_))))
 }
 
 /// The value in `place`, which is that of `evaluate` the first time.
