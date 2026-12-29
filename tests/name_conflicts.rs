@@ -475,6 +475,75 @@ fn a_nested_module_sees_the_standard_module_around_it() {
     }
 }
 
+/// An infix constant that the module around a nested module extends is that constant in the
+/// nested one, and what a sibling of the nested module sees around it is not a constant of the
+/// sibling. All values are TLC's.
+#[test]
+fn a_nested_module_tells_constants_from_what_it_sees() {
+    let sibling = "---- MODULE Sibling ----\nOther == 1\n====\n";
+    let inner = |extends: &str| {
+        format!(
+            "---- MODULE Inner ----\nEXTENDS {extends}\nJoined == <<3>> \\o <<4>>\n====\n\
+             Inside == INSTANCE Inner"
+        )
+    };
+    let around = format!("EXTENDS Declaring\n{}", inner("Naturals"));
+    let modules = [
+        ("TwoJoin", "f \\o g == 2"),
+        ("Declaring", "CONSTANT _ \\o _"),
+        ("Around", around.as_str()),
+        (
+            "Hiding",
+            "LOCAL INSTANCE TwoJoin\n---- MODULE Hidden ----\nOther == 1\n====",
+        ),
+    ];
+    for (name, imports, value, expected) in [
+        (
+            "constant",
+            "VARIABLE out\nSeventy(a, b) == 70\nA == INSTANCE Around WITH \\o <- Seventy".into(),
+            "A!Inside!Joined",
+            "70",
+        ),
+        (
+            "outermost",
+            format!(
+                "EXTENDS Naturals\nINSTANCE Sequences\nVARIABLE out\n\
+                 ---- MODULE Between ----\nINSTANCE TwoJoin\n{sibling}{}\n====\n\
+                 B == INSTANCE Between",
+                inner("Sibling")
+            ),
+            "B!Inside!Joined",
+            "<<3, 4>>",
+        ),
+        (
+            "sibling",
+            format!(
+                "EXTENDS TwoJoin\nVARIABLE out\n{sibling}{}",
+                inner("Sequences, Sibling")
+            ),
+            "Inside!Joined",
+            "<<3, 4>>",
+        ),
+        (
+            "hidden",
+            format!(
+                "EXTENDS Sequences, Hiding\nVARIABLE out\n{}",
+                inner("Hidden")
+            ),
+            "Inside!Joined",
+            "<<3, 4>>",
+        ),
+    ] {
+        assert_value(
+            &format!("constants_{name}"),
+            &modules,
+            &imports,
+            value,
+            expected,
+        );
+    }
+}
+
 /// The definitions kept for the imported modules are neither counted nor taken for a use of
 /// the predicate that the root sees.
 #[test]

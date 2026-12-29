@@ -3044,7 +3044,8 @@ type ShownSymbols = BTreeMap<Arc<str>, SymbolSource>;
 
 /// The [`redefinable_symbols`] that a module with these imports does not use as built in: the
 /// ones whose first definition among what it imports is not that of a standard module, and
-/// those that are constants of what it extends. An `INSTANCE` shows no constants.
+/// those that are constants of what it extends, or of what the modules `around` it extend unless
+/// it imports the standard one itself. An `INSTANCE` shows no constants.
 fn inherited_infix_symbols(
     extends: &[Arc<str>],
     around: Option<&crate::ast::NestedScope>,
@@ -3052,12 +3053,32 @@ fn inherited_infix_symbols(
     registry: &mut ModuleRegistry,
     spec_path: &Path,
 ) -> BTreeSet<Arc<str>> {
-    let imported = registry.imported_symbols(extends, around, instances, spec_path);
-    let mut symbols: BTreeSet<Arc<str>> = imported
+    let extended = registry.imported_symbols(extends, None, &[], spec_path);
+    let constants_around = around.map_or_else(BTreeSet::new, |scope| {
+        extended_infix_constants(&scope.extends, registry, spec_path)
+    });
+    registry
+        .imported_symbols(extends, around, instances, spec_path)
         .into_iter()
         .filter(|(_, (source, _))| *source == SymbolSource::Specification)
         .map(|(key, _)| key)
-        .collect();
+        .chain(
+            constants_around
+                .into_iter()
+                .filter(|key| !extended.contains_key(key)),
+        )
+        .chain(extended_infix_constants(extends, registry, spec_path))
+        .collect()
+}
+
+/// The [`redefinable_symbols`] that are constants declared in the modules `extends` or in those
+/// that they extend.
+fn extended_infix_constants(
+    extends: &[Arc<str>],
+    registry: &mut ModuleRegistry,
+    spec_path: &Path,
+) -> BTreeSet<Arc<str>> {
+    let mut constants = BTreeSet::new();
     let mut pending = extends.to_vec();
     let mut seen = BTreeSet::new();
     while let Some(name) = pending.pop() {
@@ -3067,10 +3088,14 @@ fn inherited_infix_symbols(
         let Ok(module) = registry.load(&name, spec_path) else {
             continue;
         };
-        symbols.extend(redefinable_symbols().filter(|key| module.constants.contains(key)));
+        let captured = captured_names(module);
+        constants.extend(
+            redefinable_symbols()
+                .filter(|key| module.constants.contains(key) && !captured.contains(key)),
+        );
         pending.extend(module.extends.iter().cloned());
     }
-    symbols
+    constants
 }
 
 /// What a named instance `I` of a module shows besides the definitions of the
