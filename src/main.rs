@@ -12,8 +12,8 @@ use tla_checker::Source;
 use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE,
-    PostconditionFailure, PrepareSpecError, PropertyViolationKind, check, check_result_to_json,
-    eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
+    PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
+    check_result_to_json, eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
     format_trace_with_diffs, format_value, no_behavior_warning, prepare_spec,
     unchecked_predicate_warning, write_trace_json,
 };
@@ -236,6 +236,46 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
         .collect()
 }
 
+/// Whether a run of a sweep ended before it had checked every reachable state. A violation that
+/// `--continue` goes on after is not its result.
+fn ended_early(result: &CheckResult) -> bool {
+    match result {
+        CheckResult::Ok(_)
+        | CheckResult::LivenessViolation(..)
+        | CheckResult::LivenessError(..)
+        | CheckResult::PostconditionFailure(..)
+        | CheckResult::PrepareError(_)
+        | CheckResult::NoInitialStates => false,
+        CheckResult::InvariantViolation(..)
+        | CheckResult::PropertyViolation(..)
+        | CheckResult::RefinementViolation(..)
+        | CheckResult::Deadlock(..)
+        | CheckResult::MaxStatesExceeded { .. }
+        | CheckResult::MaxDepthExceeded { .. }
+        | CheckResult::MaxTimeExceeded(_)
+        | CheckResult::InitError(..)
+        | CheckResult::NextError(..)
+        | CheckResult::SuccessorError(..)
+        | CheckResult::InvariantError(..) => true,
+    }
+}
+
+/// The part of a row of a sweep's table with the counts of `prop_names`.
+fn counted_columns(stats: &CheckStats, prop_names: &[Arc<str>], width: usize) -> String {
+    let column = |name: &Arc<str>| {
+        let counted = stats.property_stats.iter().find(|p| p.name == *name);
+        let text = counted
+            .map(|p| (p.satisfied, p.satisfied + p.violated + p.errors))
+            .filter(|(_, total)| *total > 0)
+            .map_or("n/a".to_string(), |(satisfied, total)| {
+                let percent = satisfied as f64 / total as f64 * 100.0;
+                format!("{satisfied}/{total} ({percent:.1}%)")
+            });
+        format!(" | {text:>width$}")
+    };
+    prop_names.iter().map(column).collect()
+}
+
 fn print_more_states_hint(limit: usize, action: &str) {
     println!("To continue exploration:");
     println!("  --max-states {}   {action}", limit.saturating_mul(2));
@@ -316,39 +356,34 @@ fn run_sweep(
 
     let mut any_error = false;
     for (label, result) in &results {
+        let counted_stats = extract_stats(result).or(result.stats_before_error());
         if let Some(stats) = extract_stats(result) {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", stats.states_explored, w = col_width);
             print!(" | {:>w$}", stats.transitions, w = col_width);
             print!(" | {:>w$}", stats.max_depth_reached, w = col_width);
             print!(" | {:>w$.3}s", stats.elapsed_secs, w = col_width - 1);
-
-            for prop in &prop_names {
-                if let Some(p) = stats.property_stats.iter().find(|p| p.name == *prop) {
-                    let total = p.satisfied + p.violated + p.errors;
-                    if total > 0 {
-                        let pct = p.satisfied as f64 / total as f64 * 100.0;
-                        print!(
-                            " | {:>w$}",
-                            format!("{}/{} ({:.1}%)", p.satisfied, total, pct),
-                            w = col_width
-                        );
-                    } else {
-                        print!(" | {:>w$}", "n/a", w = col_width);
-                    }
-                } else {
-                    print!(" | {:>w$}", "n/a", w = col_width);
-                }
-            }
-            println!();
+            println!("{}", counted_columns(stats, &prop_names, col_width));
             any_error |= stats.violation_count > 0;
         } else {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", "ERROR", w = col_width);
+            if let Some(stats) = counted_stats {
+                let blank = format!(" | {:>w$}", "", w = col_width).repeat(3);
+                print!("{blank}{}", counted_columns(stats, &prop_names, col_width));
+            }
             println!();
             any_error = true;
         }
-        let counted = extract_stats(result).map_or(&[][..], |stats| &stats.property_stats);
+        if let Some(stats) = counted_stats
+            && ended_early(result)
+        {
+            println!(
+                "  The search ended early: the row is about the {} state(s) checked until then",
+                stats.states_explored
+            );
+        }
+        let counted = counted_stats.map_or(&[][..], |stats| &stats.property_stats);
         for property in counted {
             if let Some(errors) = property.error_summary() {
                 println!("  {}: {errors}", property.name);
@@ -1423,6 +1458,14 @@ fn main() -> ExitCode {
         .and_then(|stats| stats.postcondition_failure.as_ref())
         .map(|failure| rendered_postcondition_failure(failure, &source, &colors));
 
+    let counted_before_end = match &result {
+        CheckResult::Ok(_) => Vec::new(),
+        ended => extract_stats(ended)
+            .or(ended.stats_before_error())
+            .map(|stats| stats.property_stats.clone())
+            .unwrap_or_default(),
+    };
+
     if let Some(stats) = result.violations_before_error() {
         print_violations_before_end(stats);
         print_first_violation_traces(stats, &spec);
@@ -1465,41 +1508,7 @@ fn main() -> ExitCode {
                 println!();
             }
 
-            if !stats.property_stats.is_empty() {
-                println!("Property statistics:");
-                for p in &stats.property_stats {
-                    let total = p.satisfied + p.violated + p.errors;
-                    if total > 0 {
-                        let pct = p.satisfied as f64 / total as f64 * 100.0;
-                        println!(
-                            "  {}: {}/{} satisfied ({:.1}%)",
-                            p.name, p.satisfied, total, pct
-                        );
-                    } else {
-                        println!("  {}: no states evaluated", p.name);
-                    }
-                    if let Some(errors) = p.error_summary() {
-                        println!("  {}: {errors}", p.name);
-                    }
-
-                    if config.verbosity >= 2 && !p.depth_total.is_empty() {
-                        println!("  {} by depth:", p.name);
-                        for (&depth, &total) in &p.depth_total {
-                            let sat = p.depth_satisfied.get(&depth).copied().unwrap_or(0);
-                            let pct = if total > 0 {
-                                sat as f64 / total as f64 * 100.0
-                            } else {
-                                0.0
-                            };
-                            println!(
-                                "    depth {:>3}: {:>6}/{:<6} ({:.1}%)",
-                                depth, sat, total, pct
-                            );
-                        }
-                    }
-                }
-                println!();
-            }
+            print_property_statistics(&stats.property_stats, config.verbosity);
 
             print_tlc_statistics(&stats);
             println!("  Reachable states: {}", stats.states_explored);
@@ -1788,6 +1797,10 @@ fn main() -> ExitCode {
         }
         CheckResult::PrepareError(error) => report_prepare_error(&error, &spec, &source, &colors),
     }
+    if !counted_before_end.is_empty() {
+        println!();
+        print_property_statistics(&counted_before_end, config.verbosity);
+    }
     if let Some(failure) = also_failed {
         println!();
         println!("{failure}");
@@ -1869,6 +1882,46 @@ fn print_first_violation_traces(stats: &CheckStats, spec: &Spec) {
         );
         println!();
     }
+}
+
+/// How often the definitions of `--count-satisfying` hold in the states explored.
+fn print_property_statistics(counted: &[PropertyStats], verbosity: u8) {
+    if counted.is_empty() {
+        return;
+    }
+    println!("Property statistics:");
+    for p in counted {
+        let total = p.satisfied + p.violated + p.errors;
+        if total > 0 {
+            let pct = p.satisfied as f64 / total as f64 * 100.0;
+            println!(
+                "  {}: {}/{} satisfied ({:.1}%)",
+                p.name, p.satisfied, total, pct
+            );
+        } else {
+            println!("  {}: no states evaluated", p.name);
+        }
+        if let Some(errors) = p.error_summary() {
+            println!("  {}: {errors}", p.name);
+        }
+
+        if verbosity >= 2 && !p.depth_total.is_empty() {
+            println!("  {} by depth:", p.name);
+            for (&depth, &total) in &p.depth_total {
+                let sat = p.depth_satisfied.get(&depth).copied().unwrap_or(0);
+                let pct = if total > 0 {
+                    sat as f64 / total as f64 * 100.0
+                } else {
+                    0.0
+                };
+                println!(
+                    "    depth {:>3}: {:>6}/{:<6} ({:.1}%)",
+                    depth, sat, total, pct
+                );
+            }
+        }
+    }
+    println!();
 }
 
 fn print_violations_before_end(stats: &CheckStats) {

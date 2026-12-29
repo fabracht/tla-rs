@@ -30,7 +30,7 @@ use crate::eval::{set_parameterized_instances, set_resolved_instances};
 use crate::export::{DotExport, DotMode, EdgeList, export_dot};
 use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
-use crate::invariants::Invariants;
+use crate::invariants::{Invariants, Verdict};
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{
@@ -275,7 +275,7 @@ pub struct CheckStats {
     pub postcondition_failure: Option<PostconditionFailure>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PropertyStats {
     pub name: Arc<str>,
     pub satisfied: usize,
@@ -387,12 +387,19 @@ impl CheckResult {
     /// The statistics of a search that recorded violations, under
     /// [`CheckerConfig::continue_on_violation`], before the evaluation error it ended at.
     pub fn violations_before_error(&self) -> Option<&CheckStats> {
+        self.stats_before_error()
+            .filter(|stats| stats.violation_count > 0)
+    }
+
+    /// The statistics of a search that ended at an evaluation error, if it recorded violations or
+    /// counted definitions ([`CheckerConfig::count_properties`]) until then.
+    pub fn stats_before_error(&self) -> Option<&CheckStats> {
         match self {
             CheckResult::InitError(_, stats)
             | CheckResult::NextError(.., stats)
             | CheckResult::SuccessorError(.., stats)
             | CheckResult::InvariantError(.., stats) => {
-                (stats.violation_count > 0).then_some(stats)
+                (stats.violation_count > 0 || !stats.property_stats.is_empty()).then_some(stats)
             }
             _ => None,
         }
@@ -2094,7 +2101,7 @@ fn check_prepared(
         })
         .collect();
 
-    let mut property_counters: Vec<PropertyStats> = count_exprs
+    stats.property_stats = count_exprs
         .iter()
         .map(|(name, _)| PropertyStats {
             name: name.clone(),
@@ -2295,27 +2302,9 @@ fn check_prepared(
             duration: run_time,
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated = verdict.unwrap_or_else(|| invariants.first_violated(&state));
-        let violated = match violated {
-            Ok(violated) => violated,
-            Err(e) => {
-                let dot = do_export(&states, &parent, stored_idx, &all_edges);
-                return CheckResult::InvariantError(
-                    e,
-                    vec![state.clone()],
-                    vec![None],
-                    dot,
-                    InvariantState::Initial,
-                    stats_at_error(
-                        stats,
-                        kept_diameter,
-                        &violation_counts_by_inv,
-                        &property_violation_counts,
-                    ),
-                );
-            }
-        };
-        if let Some(first) = violated {
+        let verdict =
+            verdict.unwrap_or_else(|| invariants.verdict(&state, config.continue_on_violation));
+        for violated in verdict.violated {
             if !config.continue_on_violation {
                 stats.elapsed_secs = elapsed_secs();
                 stats.max_depth_reached = 1;
@@ -2325,7 +2314,7 @@ fn check_prepared(
                     Counterexample {
                         trace: vec![state.clone()],
                         actions: vec![None],
-                        violated_invariant: first,
+                        violated_invariant: violated,
                     },
                     stats,
                 );
@@ -2333,10 +2322,26 @@ fn check_prepared(
             record_invariant_violation(
                 &mut stats,
                 &mut violation_counts_by_inv,
-                first,
+                violated,
                 std::slice::from_ref(&state),
                 &[None],
                 max_violation_traces,
+            );
+        }
+        if let Some(e) = verdict.error {
+            let dot = do_export(&states, &parent, stored_idx, &all_edges);
+            return CheckResult::InvariantError(
+                e,
+                vec![state.clone()],
+                vec![None],
+                dot,
+                InvariantState::Initial,
+                stats_at_error(
+                    stats,
+                    kept_diameter,
+                    &violation_counts_by_inv,
+                    &property_violation_counts,
+                ),
             );
         }
         let violated_properties = violated_properties.unwrap_or_else(|| {
@@ -2499,6 +2504,7 @@ fn check_prepared(
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_explored -= 1;
             stats.states_left_on_queue += 1;
             return CheckResult::MaxStatesExceeded { limit, stats };
         }
@@ -2514,6 +2520,7 @@ fn check_prepared(
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_explored -= 1;
             stats.states_left_on_queue += 1;
             return CheckResult::MaxDepthExceeded { limit, stats };
         }
@@ -2529,6 +2536,7 @@ fn check_prepared(
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_explored -= 1;
             stats.states_left_on_queue += 1;
             return CheckResult::MaxTimeExceeded(stats);
         }
@@ -2566,7 +2574,7 @@ fn check_prepared(
 
         if !count_exprs.is_empty() {
             for (idx, (_name, expr)) in count_exprs.iter().enumerate() {
-                let entry = &mut property_counters[idx];
+                let entry = &mut stats.property_stats[idx];
                 *entry.depth_total.entry(depth).or_default() += 1;
                 match eval_with_context(expr, &mut env, &defs, &ctx) {
                     Ok(Value::Bool(true)) => {
@@ -2951,41 +2959,38 @@ fn check_prepared(
                 let stored = inserted
                     .filter(|_| symmetry.is_empty())
                     .and_then(|(index, _)| states.get(index));
-                let violated = emission
+                let verdict = emission
                     .and_then(|emission| match emission.outcome {
                         Some(Checked::Invariants(verdict)) => Some(verdict),
                         _ => None,
                     })
                     .unwrap_or_else(|| {
-                        invariants.first_violated(stored.unwrap_or(&transition.state))
+                        invariants.verdict(stored.unwrap_or(&transition.state), false)
                     });
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
-                let violated = match violated {
-                    Ok(violated) => violated,
-                    Err(e) => {
-                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
-                        let dot = do_export(&states, &parent, error_state, &all_edges);
-                        let checked = match inserted {
-                            Some(_) => InvariantState::Explored,
-                            None => InvariantState::Excluded,
-                        };
-                        return CheckResult::InvariantError(
-                            e,
-                            trace,
-                            actions,
-                            dot,
-                            checked,
-                            stats_at_error(
-                                stats,
-                                kept_diameter,
-                                &violation_counts_by_inv,
-                                &property_violation_counts,
-                            ),
-                        );
-                    }
-                };
-                if let Some(first) = violated {
+                if let Some(e) = verdict.error {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    let dot = do_export(&states, &parent, error_state, &all_edges);
+                    let checked = match inserted {
+                        Some(_) => InvariantState::Explored,
+                        None => InvariantState::Excluded,
+                    };
+                    return CheckResult::InvariantError(
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                        checked,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
+                }
+                for violated in verdict.violated {
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     if !config.continue_on_violation {
                         stats.elapsed_secs = elapsed_secs();
@@ -2995,7 +3000,7 @@ fn check_prepared(
                             Counterexample {
                                 trace,
                                 actions,
-                                violated_invariant: first,
+                                violated_invariant: violated,
                             },
                             stats,
                         );
@@ -3003,7 +3008,7 @@ fn check_prepared(
                     record_invariant_violation(
                         &mut stats,
                         &mut violation_counts_by_inv,
-                        first,
+                        violated,
                         &trace,
                         &actions,
                         max_violation_traces,
@@ -3198,7 +3203,6 @@ fn check_prepared(
         &spec.invariant_names,
         &property_violation_counts,
     );
-    stats.property_stats = property_counters;
     stats.properties_checked = properties_checked(spec, config, &stats);
 
     if needs_liveness_check {
@@ -3611,9 +3615,11 @@ impl GeneratedChecks<'_> {
         let (within, view_key, outcome) = self.judge(&transition.state, within, position);
         set_checker_level(self.level as i64 - 1);
         let stops = match &outcome {
-            None | Some(Checked::Invariants(Ok(None))) => false,
-            Some(Checked::Invariants(Ok(Some(_)))) => !self.config.continue_on_violation,
-            Some(Checked::Invariants(Err(_)) | Checked::Failed(..)) => true,
+            None => false,
+            Some(Checked::Invariants(Verdict { violated, error })) => {
+                error.is_some() || (!violated.is_empty() && !self.config.continue_on_violation)
+            }
+            Some(Checked::Failed(..)) => true,
         };
         let is_initial = self.level == 1;
         let is_new = within && outcome.is_some();
@@ -3690,7 +3696,8 @@ impl GeneratedChecks<'_> {
         }
         let unqueued = usize::from(within && self.level > 1);
         self.set_stats(position, unqueued);
-        let verdict = self.invariants.first_violated(state);
+        let checks_all = self.level == 1 && self.config.continue_on_violation;
+        let verdict = self.invariants.verdict(state, checks_all);
         self.set_stats(position, 0);
         (within, view_key, Some(Checked::Invariants(verdict)))
     }
@@ -3741,7 +3748,7 @@ fn successors_by_answer(emissions: &BTreeMap<usize, Emission>, generated: usize)
 type Steps = (Vec<State>, Vec<Option<Arc<str>>>);
 
 enum Checked {
-    Invariants(Result<Option<usize>, EvalError>),
+    Invariants(Verdict),
     Failed(SuccessorCheck, EvalError),
 }
 
@@ -3810,17 +3817,19 @@ fn settle_leftover(
     trace: impl Fn(Transition) -> Steps,
     dot: impl Fn() -> Option<String>,
 ) -> Vec<Result<Leftover, FailedLeftover>> {
-    let (invariant, failed) = match emission.outcome {
-        None => (None, None),
-        Some(Checked::Invariants(Ok(violated))) => (violated, None),
-        Some(Checked::Invariants(Err(e))) => {
+    let (invariants, failed) = match emission.outcome {
+        None => (Vec::new(), None),
+        Some(Checked::Invariants(Verdict { violated, error })) => {
             let checked = match emission.within {
                 true => InvariantState::Explored,
                 false => InvariantState::Excluded,
             };
-            (None, Some((FailedCheck::Invariant(checked), e)))
+            (
+                violated,
+                error.map(|e| (FailedCheck::Invariant(checked), e)),
+            )
         }
-        Some(Checked::Failed(check, e)) => (None, Some((FailedCheck::Successor(check), e))),
+        Some(Checked::Failed(check, e)) => (Vec::new(), Some((FailedCheck::Successor(check), e))),
     };
     let (properties, failed) = match emission.violated_properties {
         None => (Vec::new(), failed),
@@ -3830,11 +3839,11 @@ fn settle_leftover(
             Some((FailedCheck::Successor(SuccessorCheck::ActionProperty), e)),
         ),
     };
-    if invariant.is_none() && properties.is_empty() && failed.is_none() {
+    if invariants.is_empty() && properties.is_empty() && failed.is_none() {
         return Vec::new();
     }
     let (trace, actions) = trace(emission.transition);
-    let invariant = invariant.map(|violated_invariant| {
+    let invariants = invariants.into_iter().map(|violated_invariant| {
         Leftover::Invariant(Counterexample {
             trace: trace.clone(),
             actions: actions.clone(),
@@ -3855,8 +3864,7 @@ fn settle_leftover(
         steps: (trace.clone(), actions.clone()),
         dot: dot(),
     });
-    invariant
-        .into_iter()
+    invariants
         .chain(properties)
         .map(Ok)
         .chain(failed.map(Err))
@@ -6030,10 +6038,48 @@ fn postcondition_failure_json(failure: &PostconditionFailure) -> String {
     )
 }
 
+/// The `"stats"` member of a result and, when definitions are counted, the `"properties"` one.
+fn outcome_json(stats: &CheckStats) -> String {
+    let counted: Vec<String> = stats.property_stats.iter().map(property_json).collect();
+    let properties = match counted.is_empty() {
+        true => String::new(),
+        false => format!(r#", "properties": [{}]"#, counted.join(", ")),
+    };
+    format!(r#""stats": {}{properties}"#, stats_json(stats))
+}
+
+fn property_json(property: &PropertyStats) -> String {
+    let PropertyStats {
+        name,
+        satisfied,
+        violated,
+        errors,
+        ..
+    } = property;
+    let total = satisfied + violated + errors;
+    let ratio = match total {
+        0 => 0.0,
+        total => *satisfied as f64 / total as f64,
+    };
+    let depths: Vec<String> = property
+        .depth_total
+        .iter()
+        .map(|(depth, total)| {
+            let satisfied = property.depth_satisfied.get(depth).copied().unwrap_or(0);
+            format!(r#"{{"depth": {depth}, "satisfied": {satisfied}, "total": {total}}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"name": {}, "satisfied": {satisfied}, "violated": {violated}, "errors": {errors}, "total": {total}, "ratio": {ratio:.3}, "depth_breakdown": [{}]}}"#,
+        json_string(name),
+        depths.join(", ")
+    )
+}
+
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
     let stats_before_error = result
-        .violations_before_error()
-        .map(|stats| format!(r#", "stats": {}"#, stats_json(stats)))
+        .stats_before_error()
+        .map(|stats| format!(", {}", outcome_json(stats)))
         .unwrap_or_default();
     match result {
         CheckResult::Ok(stats) => {
@@ -6047,38 +6093,7 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             };
             parts.push(format!(r#""status": "{}""#, status));
 
-            parts.push(format!(r#""stats": {}"#, stats_json(stats)));
-
-            if !stats.property_stats.is_empty() {
-                let props: Vec<String> = stats
-                    .property_stats
-                    .iter()
-                    .map(|p| {
-                        let total = p.satisfied + p.violated + p.errors;
-                        let ratio = if total > 0 {
-                            p.satisfied as f64 / total as f64
-                        } else {
-                            0.0
-                        };
-                        let depth_entries: Vec<String> = p
-                            .depth_total
-                            .iter()
-                            .map(|(&d, &t)| {
-                                let s = p.depth_satisfied.get(&d).copied().unwrap_or(0);
-                                format!(
-                                    r#"{{"depth": {}, "satisfied": {}, "total": {}}}"#,
-                                    d, s, t
-                                )
-                            })
-                            .collect();
-                        format!(
-                            r#"{{"name": {}, "satisfied": {}, "violated": {}, "errors": {}, "total": {}, "ratio": {:.3}, "depth_breakdown": [{}]}}"#,
-                            json_string(&p.name), p.satisfied, p.violated, p.errors, total, ratio, depth_entries.join(", ")
-                        )
-                    })
-                    .collect();
-                parts.push(format!(r#""properties": [{}]"#, props.join(", ")));
-            }
+            parts.push(outcome_json(stats));
 
             if !stats.properties_checked.is_empty() {
                 let names: Vec<String> = stats
@@ -6092,9 +6107,9 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             format!("{{{}}}", parts.join(", "))
         }
         CheckResult::PostconditionFailure(failure, stats) => format!(
-            r#"{{"status": "postcondition_violation", "postcondition": {}, "stats": {}}}"#,
+            r#"{{"status": "postcondition_violation", "postcondition": {}, {}}}"#,
             postcondition_failure_json(failure),
-            stats_json(stats)
+            outcome_json(stats)
         ),
         CheckResult::InvariantViolation(cex, stats) => {
             let inv_name = spec
@@ -6104,37 +6119,37 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .map(|n| json_string(n))
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, {}}}"#,
                 cex.violated_invariant,
                 inv_name,
                 trace_to_json_with_actions(&cex.trace, &cex.actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::RefinementViolation(violation, stats) => {
             let kind = if violation.at_init { "init" } else { "step" };
             format!(
-                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, {}}}"#,
                 json_string(&violation.alias),
                 kind,
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::PropertyViolation(violation, stats) => {
             format!(
-                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, {}}}"#,
                 json_string(&violation.property),
                 property_violation_kind_name(violation.kind),
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::Deadlock(trace, actions, stats) => {
             format!(
-                r#"{{"status": "deadlock", "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "deadlock", "trace": {}, {}}}"#,
                 trace_to_json_with_actions(trace, actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::InitError(e, _) => {
@@ -6171,28 +6186,28 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .as_deref()
                 .map_or("null".to_string(), json_string);
             format!(
-                r#"{{"status": "liveness_error", "property": {}, "error": {}, "stats": {}}}"#,
+                r#"{{"status": "liveness_error", "property": {}, "error": {}, {}}}"#,
                 property,
                 json_string(&format_eval_error(&error.error)),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::MaxStatesExceeded { stats, .. } => {
             format!(
-                r#"{{"status": "max_states_exceeded", "stats": {}}}"#,
-                stats_json(stats)
+                r#"{{"status": "max_states_exceeded", {}}}"#,
+                outcome_json(stats)
             )
         }
         CheckResult::MaxDepthExceeded { stats, .. } => {
             format!(
-                r#"{{"status": "max_depth_exceeded", "stats": {}}}"#,
-                stats_json(stats)
+                r#"{{"status": "max_depth_exceeded", {}}}"#,
+                outcome_json(stats)
             )
         }
         CheckResult::MaxTimeExceeded(stats) => {
             format!(
-                r#"{{"status": "max_time_exceeded", "stats": {}}}"#,
-                stats_json(stats)
+                r#"{{"status": "max_time_exceeded", {}}}"#,
+                outcome_json(stats)
             )
         }
         CheckResult::NoInitialStates => r#"{"status": "no_initial_states"}"#.to_string(),
@@ -6278,11 +6293,11 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
         }
         CheckResult::LivenessViolation(violation, stats) => {
             format!(
-                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, "stats": {}}}"#,
+                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, {}}}"#,
                 json_string(&violation.property),
                 trace_to_json(&violation.prefix, &spec.vars),
                 trace_to_json(&violation.cycle, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
     }
