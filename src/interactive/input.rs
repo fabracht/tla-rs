@@ -197,7 +197,7 @@ pub(super) fn run_app(
                             }
                             None => (input.as_str(), 1000),
                         };
-                        match crate::parser::parse_expr(expr_str) {
+                        match crate::parser::parse_expr_about(expr_str, ctx.spec) {
                             Ok(condition) => {
                                 explorer
                                     .step_until(&condition, max_steps, ctx.spec, ctx.env, ctx.defs);

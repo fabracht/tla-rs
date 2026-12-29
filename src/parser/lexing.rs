@@ -145,6 +145,10 @@ pub struct Parser {
     /// declares or imports. A use of such a symbol resolves to that operator instead of
     /// the built-in one, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
+    /// The names of standard operators that a module of the text gives another meaning.
+    pub(super) own_standard_names: BTreeSet<Arc<str>>,
+    /// The names of standard operators that the text applies through an instance.
+    pub(super) selected_operators: BTreeSet<Arc<str>>,
     pub(super) local_definitions: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
     /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
@@ -260,9 +264,24 @@ impl Parser {
         }
     }
 
+    /// Reads the names of standard operators as identifiers where the module gives them a
+    /// meaning of its own, or sees one that is among the `user_infix_ops`.
+    pub(super) fn name_own_operators(&mut self) {
+        self.own_standard_names = super::standard_names::name_own(
+            &mut self.tokens,
+            &self.nested_module_bounds,
+            &self.user_infix_ops,
+        );
+    }
+
+    /// Whether a use of `name` is that of a standard operator.
+    pub(super) fn is_standard_operator(&self, name: &str) -> bool {
+        super::builtin_arity(name).is_some() && !self.own_standard_names.contains(name)
+    }
+
     pub fn new(input: &str) -> Result<Self> {
         let mut lexer = Lexer::new(input);
-        let tokens = lexer.tokenize_spanned()?;
+        let mut tokens = lexer.tokenize_spanned()?;
         let has_side_effect = tokens.iter().any(|token| {
             matches!(
                 token.value,
@@ -272,7 +291,10 @@ impl Parser {
         let chooses_at_random = tokens
             .iter()
             .any(|token| token.value == Token::RandomElement);
+        let selected_operators = super::standard_names::name_qualified(&mut tokens);
         Ok(Self {
+            selected_operators,
+            own_standard_names: BTreeSet::new(),
             has_side_effect,
             chooses_at_random,
             random_constants: BTreeSet::new(),

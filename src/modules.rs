@@ -12,6 +12,7 @@ use crate::ast::{
 };
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
+use crate::standard_operators::STANDARD_INFIX_OPERATORS;
 use crate::substitution::{
     InstanceAbstraction, InstanceNames, apply_instance_substitutions, apply_shared_substitutions,
     substitute_expr,
@@ -405,6 +406,8 @@ pub struct ModuleRegistry {
     overrides: parser::OperatorOverrides,
     selections: BTreeSet<Selection>,
     has_side_effect: bool,
+    /// The [`crate::ast::selected_operator_key`]s of the root module.
+    selected_operators: BTreeSet<Arc<str>>,
     written: BTreeMap<Arc<str>, WrittenDefinitions>,
     trailing_files: RefCell<BTreeMap<PathBuf, Option<Arc<TrailingFile>>>>,
     outlines: BTreeMap<Arc<str>, Arc<Outline>>,
@@ -449,6 +452,7 @@ impl ModuleRegistry {
             overrides,
             selections: BTreeSet::new(),
             has_side_effect: false,
+            selected_operators: BTreeSet::new(),
             written: BTreeMap::new(),
             trailing_files: RefCell::new(BTreeMap::new()),
             outlines: BTreeMap::new(),
@@ -462,6 +466,10 @@ impl ModuleRegistry {
     pub(crate) fn for_spec(spec: &Spec) -> Self {
         Self {
             has_side_effect: spec.has_side_effect(),
+            selected_operators: (spec.infix_symbols.iter())
+                .filter(|key| key.starts_with('!'))
+                .cloned()
+                .collect(),
             ..Self::with_overrides(spec.operator_overrides.clone())
                 .with_selections(spec.selections.keys().cloned().collect())
         }
@@ -613,6 +621,26 @@ impl ModuleRegistry {
     /// Whether one of the modules loaded so far makes a random choice.
     fn has_random_choice(&self) -> bool {
         self.modules.values().any(Spec::chooses_at_random)
+    }
+
+    /// Whether the root module or one loaded so far applies the standard operator `name` through
+    /// an instance.
+    fn selects_operator(&self, name: &str) -> bool {
+        let key = crate::ast::selected_operator_key(name);
+        self.selected_operators.contains(&key)
+            || self
+                .modules
+                .values()
+                .any(|module| module.selects_operator(name))
+    }
+
+    /// The [`crate::ast::selected_operator_key`]s of the modules loaded so far.
+    fn selected_operator_keys(&self) -> impl Iterator<Item = Arc<str>> {
+        self.modules
+            .values()
+            .flat_map(|module| &module.infix_symbols)
+            .filter(|symbol| symbol.starts_with('!'))
+            .cloned()
     }
 
     /// The module `name` of the text `content`, parsed with its uses of the
@@ -859,7 +887,7 @@ impl ModuleRegistry {
         instanced.forget(&captured.unwrap_or_default());
         instanced.forget(&local);
         names.include_definitions(&instanced);
-        let hidden: BTreeSet<Arc<str>> = redefinable_symbols()
+        let hidden: BTreeSet<Arc<str>> = redefinable_names()
             .filter(|key| names.definitions.contains(key))
             .filter(|key| !self.can_show(module, key, base_path))
             .collect();
@@ -869,7 +897,7 @@ impl ModuleRegistry {
         names
     }
 
-    /// The [`redefinable_symbols`] that a module sees through the modules it `extends` and its
+    /// The [`redefinable_names`] that a module sees through the modules it `extends` and its
     /// unnamed `instances`, with whether importers get the first definition from it: not when a
     /// `LOCAL INSTANCE` brings it in, or when the modules `around` it do, which come between.
     fn imported_symbols(
@@ -902,7 +930,7 @@ impl ModuleRegistry {
         imported
     }
 
-    /// The [`redefinable_symbols`] that `module` shows to those importing it.
+    /// The [`redefinable_names`] that `module` shows to those importing it.
     fn shown_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> Arc<ShownSymbols> {
         if let Some(known) = self.symbols.get(module) {
             return known.clone();
@@ -922,7 +950,7 @@ impl ModuleRegistry {
         let Ok(loaded) = self.load(module, base_path) else {
             return ShownSymbols::default();
         };
-        let own: BTreeMap<Arc<str>, bool> = redefinable_symbols()
+        let own: BTreeMap<Arc<str>, bool> = redefinable_names()
             .filter(|key| loaded.definition_sites.contains_key(key))
             .map(|key| (key.clone(), loaded.defines_local(&key)))
             .collect();
@@ -941,7 +969,7 @@ impl ModuleRegistry {
             .collect()
     }
 
-    /// The [`redefinable_symbols`] that the standard module `module` shows. TLC loads a file of
+    /// The [`redefinable_names`] that the standard module `module` shows. TLC loads a file of
     /// this name next to the specification in its place. Its own implementations then count for
     /// what the file shows, whether it defines or imports that.
     fn standard_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> ShownSymbols {
@@ -949,6 +977,11 @@ impl ModuleRegistry {
             .iter()
             .filter(|(writer, ..)| **writer == **module)
             .map(|(_, symbol, _)| infix_key(symbol))
+            .chain(
+                parser::standard_names()
+                    .filter(|name| crate::stdlib::defining_module(name) == Some(module))
+                    .map(crate::intern::intern),
+            )
             .collect();
         let is_replaced = base_path.with_file_name(format!("{module}.tla")).exists();
         if is_replaced && self.load(module, base_path).is_ok() {
@@ -961,7 +994,7 @@ impl ModuleRegistry {
                 .map(|(key, _)| (key, SymbolSource::Standard))
                 .collect();
         }
-        redefinable_symbols()
+        redefinable_names()
             .filter(|key| implemented.contains(key))
             .map(|key| (key, SymbolSource::Standard))
             .collect()
@@ -970,7 +1003,7 @@ impl ModuleRegistry {
     /// Whether `module` can show a definition of `name` that a module of the specification
     /// writes: not when `name` is a symbol that a standard module gives it first.
     fn can_show(&mut self, module: &Arc<str>, name: &Arc<str>, base_path: &Path) -> bool {
-        !redefinable_symbols().any(|key| key == *name)
+        !redefinable_names().any(|key| key == *name)
             || self.shown_symbols(module, base_path).get(name) == Some(&SymbolSource::Specification)
     }
 
@@ -1764,30 +1797,49 @@ fn is_given_to(name: &Arc<str>, inst: &InstanceDecl, written: Option<&Vec<Arc<st
     inst.params.contains(name) || written.is_some_and(|written| written.contains(name))
 }
 
-/// `inst`, written in `writer`, with each of the infix constants `omitted` by its `WITH` that
-/// is there an operator of a standard module given that operator, as `\o <- \o` would: it is
-/// no definition that could give it later, as those of `writer` do. One that a `LET` or a
-/// parameter binds around `inst` is left to that binder.
+/// `inst`, written in `writer`, with each of the names `omitted` by its `WITH` that
+/// is there an operator of a standard module given that operator, or what `replaced` has for it,
+/// as `\o <- \o` would: it is no definition that could give it later, as those of `writer` do.
+/// One that a `LET` or a parameter binds around `inst` is left to that binder.
 fn with_standard_operators(
     inst: InstanceDecl,
     omitted: &[Arc<str>],
     writer: &Spec,
+    replaced: &[(Arc<str>, Expr)],
 ) -> InstanceDecl {
     let bound = writer.written_names.bound.get(&inst.site);
     let given = omitted
         .iter()
         .filter(|key| !bound.is_some_and(|bound| bound.contains(*key)))
-        .filter_map(|key| Some((key.clone(), standard_operator(key, writer)?)));
+        .filter_map(|key| {
+            let operator = standard_operator(key, writer)?;
+            let replacement = replaced.iter().find(|(name, _)| name == key);
+            Some((
+                key.clone(),
+                replacement.map_or(operator, |(_, by)| by.clone()),
+            ))
+        });
     InstanceDecl {
         substitutions: inst.substitutions.iter().cloned().chain(given).collect(),
         ..inst
     }
 }
 
-/// The infix operator `name` of a standard module, where `module` reads it as that one.
+/// The operator `name` of a standard module, where `module` reads it as that one.
 fn standard_operator(name: &Arc<str>, module: &Spec) -> Option<Expr> {
-    if module.infix_symbols.contains(name) {
+    let is_own = module.infix_symbols.contains(name)
+        || module.definitions.contains_key(name)
+        || module.constants.contains(name)
+        || module.vars.contains(name);
+    if is_own {
         return None;
+    }
+    if crate::lexer::builtin_operator_arity(name).is_some() {
+        let (params, body) = parser::builtin_definition(name)?;
+        return Some(match params.is_empty() {
+            true => body,
+            false => Expr::Lambda(params, Box::new(body)),
+        });
     }
     let (_, _, operator) = STANDARD_INFIX_OPERATORS
         .iter()
@@ -1997,11 +2049,15 @@ fn merge_pass(
 ) -> Result<MergePass, String> {
     let mut resolver = InstanceResolver::merging(merge, spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
-    let omitted = resolver.omitted_infix_constants(&spec.instances);
+    let omitted = resolver.omitted_operators(&spec.instances);
+    let replaced = source_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map_or_else(Vec::new, |root| resolver.replaced_for(root));
     spec.instances = std::mem::take(&mut spec.instances)
         .into_iter()
         .zip(&omitted)
-        .map(|(inst, omitted)| with_standard_operators(inst, omitted, spec))
+        .map(|(inst, omitted)| with_standard_operators(inst, omitted, spec, &replaced))
         .collect();
     let mut visited = Vec::new();
     let mut declarations = Declarations {
@@ -2122,6 +2178,8 @@ fn merge_pass(
     }
     reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
     reject_wrong_substitutions(spec, source_path, &mut resolver)?;
+    spec.infix_symbols
+        .extend(resolver.registry.selected_operator_keys());
 
     let is_seen = |link: &&Link| {
         let mut same_name = seen.iter().filter(|first| first.name == link.name);
@@ -2226,13 +2284,12 @@ struct ImportedChain {
 }
 
 /// Where a definition that a module gets from others is held, and the module that SANY
-/// says it is originally defined in: the one that writes it (`writer`), or the last to
+/// says it is originally defined in: the one that writes it, or the last to
 /// substitute something in it.
 #[derive(Clone)]
 struct HeldDefinition {
     holder: Arc<str>,
     origin: Arc<str>,
-    writer: Arc<str>,
     /// Whether it comes by a `LOCAL INSTANCE`, so no module importing the holder gets it.
     is_local: bool,
 }
@@ -2414,7 +2471,6 @@ impl SpecModules {
             let written_in = |module: &Arc<str>| HeldDefinition {
                 holder: module.clone(),
                 origin: module.clone(),
-                writer: module.clone(),
                 is_local: false,
             };
             let found = if crate::stdlib::is_stdlib_module(imported) {
@@ -2443,13 +2499,7 @@ impl SpecModules {
                     }
                 }
             };
-            let is_known = |found: &HeldDefinition| {
-                home.as_ref().is_some_and(|known| {
-                    !crate::stdlib::is_stdlib_module(&known.writer)
-                        || crate::stdlib::is_stdlib_module(&found.writer)
-                })
-            };
-            let Some(found) = found.filter(|found| !is_known(found)) else {
+            let Some(found) = found.filter(|_| home.is_none()) else {
                 continue;
             };
             let is_substituted = instance.is_some()
@@ -2460,7 +2510,6 @@ impl SpecModules {
                     holder: module.clone(),
                     origin: module.clone(),
                     is_local: instance == Some(true),
-                    ..found
                 },
                 (false, Some(true)) => HeldDefinition {
                     holder: module.clone(),
@@ -2609,7 +2658,7 @@ impl SpecModules {
                 continue;
             }
             let reached = if crate::stdlib::is_stdlib_module(imported) {
-                match crate::parser::builtin_arity(name) {
+                match crate::stdlib::definition_seen_through(imported, name) {
                     Some(_) => vec![None],
                     None => Vec::new(),
                 }
@@ -2652,9 +2701,7 @@ impl SpecModules {
                     reached
                 }
             };
-            let known = &chain.definitions;
-            let is_known = !known.is_empty() && known.last() != Some(&None);
-            if !is_known && !reached.is_empty() {
+            if chain.definitions.is_empty() && !reached.is_empty() {
                 chain = ImportedChain {
                     definitions: reached,
                     is_local: instance == Some(true),
@@ -3077,26 +3124,29 @@ fn imported_constants(
         .collect()
 }
 
-/// The [`infix_key`]s of the symbols that are built in unless a module defines them.
-fn redefinable_symbols() -> impl Iterator<Item = Arc<str>> {
+/// The names that are built in unless a module gives them another meaning: the infix symbols,
+/// by their [`infix_key`], and the operators of the standard modules.
+fn redefinable_names() -> impl Iterator<Item = Arc<str>> {
     let symbols = parser::REDEFINABLE_INFIX_SYMBOLS.iter();
-    symbols.map(|symbol| infix_key(symbol))
+    symbols
+        .map(|symbol| infix_key(symbol))
+        .chain(parser::standard_names().map(crate::intern::intern))
 }
 
-/// Where a definition of one of the [`redefinable_symbols`] is written.
+/// Where a definition of one of the [`redefinable_names`] is written.
 #[derive(Clone, Copy, PartialEq)]
 enum SymbolSource {
     Standard,
     Specification,
 }
 
-/// The [`redefinable_symbols`] that a module shows, each with the first definition of it.
+/// The [`redefinable_names`] that a module shows, each with the first definition of it.
 type ShownSymbols = BTreeMap<Arc<str>, SymbolSource>;
 
-/// The [`redefinable_symbols`] that a module with these imports does not use as built in: the
+/// The [`redefinable_names`] that a module with these imports does not use as built in: the
 /// ones whose first definition among what it imports is not that of a standard module, and
-/// those that are constants of what it extends, or of what the modules `around` it extend unless
-/// it imports the standard one itself. An `INSTANCE` shows no constants.
+/// those that are constants or variables of what it extends, or of what the modules `around` it
+/// extend unless it imports the standard one itself. An `INSTANCE` shows neither.
 fn inherited_infix_symbols(
     extends: &[Arc<str>],
     around: Option<&crate::ast::NestedScope>,
@@ -3122,7 +3172,7 @@ fn inherited_infix_symbols(
         .collect()
 }
 
-/// The [`redefinable_symbols`] that are constants declared in the modules `extends` or in those
+/// The [`redefinable_names`] that are constants or variables declared in the modules `extends` or in those
 /// that they extend.
 fn extended_infix_constants(
     extends: &[Arc<str>],
@@ -3141,8 +3191,9 @@ fn extended_infix_constants(
         };
         let captured = captured_names(module);
         constants.extend(
-            redefinable_symbols()
-                .filter(|key| module.constants.contains(key) && !captured.contains(key)),
+            redefinable_names()
+                .filter(|key| module.constants.contains(key) || module.vars.contains(key))
+                .filter(|key| !captured.contains(key)),
         );
         pending.extend(module.extends.iter().cloned());
     }
@@ -3981,8 +4032,9 @@ impl InstanceResolver {
         Ok(imports)
     }
 
-    /// The infix constants that each of `instances` has to substitute and leaves out.
-    fn omitted_infix_constants(&mut self, instances: &[InstanceDecl]) -> Vec<Vec<Arc<str>>> {
+    /// The constants and variables that each of `instances` has to substitute and leaves out,
+    /// of those with the name of an infix operator or of a standard one.
+    fn omitted_operators(&mut self, instances: &[InstanceDecl]) -> Vec<Vec<Arc<str>>> {
         instances
             .iter()
             .map(|inst| {
@@ -3996,7 +4048,12 @@ impl InstanceResolver {
                 declared
                     .constants
                     .iter()
-                    .filter(|name| infix_symbol(name).is_some() && !is_given(name))
+                    .chain(&declared.variables)
+                    .filter(|name| {
+                        let is_redefinable = infix_symbol(name).is_some()
+                            || crate::lexer::builtin_operator_arity(name).is_some();
+                        is_redefinable && !is_given(name)
+                    })
                     .cloned()
                     .collect()
             })
@@ -4009,14 +4066,15 @@ impl InstanceResolver {
         writer: &str,
         instances: Vec<InstanceDecl>,
     ) -> Vec<InstanceDecl> {
-        let omitted = self.omitted_infix_constants(&instances);
+        let omitted = self.omitted_operators(&instances);
+        let replaced = self.replaced_for(writer);
         let Some(writer) = self.registry.get(writer) else {
             return instances;
         };
         instances
             .into_iter()
             .zip(&omitted)
-            .map(|(inst, omitted)| with_standard_operators(inst, omitted, writer))
+            .map(|(inst, omitted)| with_standard_operators(inst, omitted, writer, &replaced))
             .collect()
     }
 
@@ -4935,31 +4993,6 @@ fn shown_name(module: &str, name: &Arc<str>, hidden: &BTreeSet<Arc<str>>) -> Arc
     }
 }
 
-/// The expression a binary operator applied to two operands stands for.
-type BinaryOperator = fn(Box<Expr>, Box<Expr>) -> Expr;
-
-/// The infix operators of the standard modules, by their symbols, each with the
-/// standard module that defines it and the expression it stands for.
-const STANDARD_INFIX_OPERATORS: [(&str, &str, BinaryOperator); 17] = [
-    ("Naturals", "+", Expr::Add),
-    ("Naturals", "-", Expr::Sub),
-    ("Naturals", "*", Expr::Mul),
-    ("Naturals", "^", Expr::Exp),
-    ("Naturals", "<", Expr::Lt),
-    ("Naturals", ">", Expr::Gt),
-    ("Naturals", "leq", Expr::Le),
-    ("Naturals", "geq", Expr::Ge),
-    ("Naturals", "%", Expr::Mod),
-    ("Naturals", "div", Expr::Div),
-    ("Naturals", "..", Expr::SetRange),
-    ("Sequences", "o", Expr::Concat),
-    ("TLC", ":>", Expr::SingleFn),
-    ("TLC", "@@", Expr::FnMerge),
-    ("Bags", "oplus", Expr::BagAdd),
-    ("Bags", "ominus", Expr::BagSub),
-    ("Bags", "sqsubseteq", Expr::SqSubseteq),
-];
-
 /// Whether one of the standard `modules` defines `name`.
 fn is_standard(name: &str, modules: &BTreeSet<Arc<str>>) -> bool {
     match name {
@@ -4974,15 +5007,42 @@ fn is_standard(name: &str, modules: &BTreeSet<Arc<str>>) -> bool {
     }
 }
 
-/// The definitions of the infix operators of the standard `modules` that
-/// `definitions` does not hold under their keys: what `I!+(a, b)` applies when
-/// the module of `I` imports Naturals and does not define `+`.
-fn standard_infix_definitions(
+/// The definitions of the operators of the standard `modules` that `definitions` does not hold
+/// under their keys: what `I!+(a, b)` applies when the module of `I` imports Naturals and does
+/// not define `+`, and `I!Len(s)` when it imports Sequences. As in TLC, a replacement of the
+/// operator by the cfg of `registry` counts for them if it is scoped to a module. The operators
+/// of TLC can have an effect or change from one use to the next, which is asked of all that an
+/// instance holds, so only those that some module applies through an instance are there.
+fn standard_definitions(
     modules: &BTreeSet<Arc<str>>,
     definitions: &DefinitionMap,
+    registry: &ModuleRegistry,
     key: impl Fn(Arc<str>) -> Arc<str>,
 ) -> DefinitionMap {
     let params: [Arc<str>; 2] = ["lhs$".into(), "rhs$".into()];
+    let replaced = |name: &str, params: &[Arc<str>], body: Expr| {
+        let mut replacements = registry.overrides.get(name).into_iter().flatten();
+        let scoped = replacements.find(|r| r.home.is_none() && !r.names_for_root);
+        match scoped.map(|replacement| replacement.target.clone()) {
+            None => body,
+            Some(target) if params.is_empty() => Expr::Var(target),
+            Some(target) => Expr::FnCall(target, params.iter().cloned().map(Expr::Var).collect()),
+        }
+    };
+    let named = parser::standard_names()
+        .chain(["Nat", "Int"])
+        .filter(|name| {
+            crate::stdlib::defining_module(name).is_some_and(|module| {
+                modules.contains(module) && (module != "TLC" || registry.selects_operator(name))
+            })
+        })
+        .map(|name| (key(name.into()), name))
+        .filter(|(key, _)| !definitions.contains_key(key))
+        .filter_map(|(key, name)| {
+            let (params, body) = parser::builtin_definition(name)?;
+            let body = replaced(name, &params, body);
+            Some((key, (params, Arc::new(body))))
+        });
     STANDARD_INFIX_OPERATORS
         .iter()
         .filter(|(module, _, _)| modules.contains(*module))
@@ -4993,6 +5053,7 @@ fn standard_infix_definitions(
             let body = operator(operand(&params[0]), operand(&params[1]));
             (key, (params.to_vec(), Arc::new(body)))
         })
+        .chain(named)
         .collect()
 }
 
@@ -5355,10 +5416,9 @@ fn declared_substitutions(
         .collect()
 }
 
-/// A named instance of a user module, resolved per instance of the module that
-/// declares it; a standard module has no definitions to instance.
+/// A named instance, resolved per instance of the module that declares it.
 fn is_nested_instance(nested: &InstanceDecl) -> bool {
-    nested.alias.is_some() && !crate::stdlib::is_stdlib_module(&nested.module_name)
+    nested.alias.is_some()
 }
 
 /// The named instances `J == INSTANCE N WITH ...` declared in `module`, the
@@ -5573,16 +5633,28 @@ pub fn resolve_instance_list(
             None => &no_interface,
         };
 
-        if crate::stdlib::is_stdlib_module(&inst.module_name)
-            && inst.alias.is_some()
-            && inst.params.is_empty()
-        {
-            let standard = standard_infix_definitions(
+        if crate::stdlib::is_stdlib_module(&inst.module_name) && inst.alias.is_some() {
+            let has_params = !inst.params.is_empty();
+            let standard = standard_definitions(
                 &interface.standard_modules,
                 &Definitions::new(),
-                |name| name,
+                registry,
+                |name| match has_params {
+                    true => instance_key(&alias, &name),
+                    false => name,
+                },
             );
-            resolved.insert(alias, standard);
+            if has_params {
+                let instance = ParameterizedInstance {
+                    params: inst.params.clone(),
+                    module_defs: standard,
+                    substitutions: Vec::new(),
+                    abstraction: None,
+                };
+                parameterized.insert(alias, Arc::new(instance));
+            } else {
+                resolved.insert(alias, standard);
+            }
         } else if let Some(module) = registry.get(&inst.module_name) {
             let hidden = match inst.alias {
                 Some(_) => registry.hidden_definitions(&inst.module_name),
@@ -5658,10 +5730,12 @@ pub fn resolve_instance_list(
                     abstraction.as_ref(),
                     apply_shared_substitutions,
                 );
-                let standard =
-                    standard_infix_definitions(&interface.standard_modules, &substituted, |name| {
-                        name
-                    });
+                let standard = standard_definitions(
+                    &interface.standard_modules,
+                    &substituted,
+                    registry,
+                    |name| name,
+                );
                 substituted.extend(standard);
                 resolved.insert(alias.clone(), substituted);
                 instance_vars.insert(alias, module.vars.clone());
@@ -5676,10 +5750,12 @@ pub fn resolve_instance_list(
                 .into_iter()
                 .filter(|(name, _)| !module.definitions.contains_key(name))
                 .collect();
-                let standard =
-                    standard_infix_definitions(&interface.standard_modules, &module_defs, |name| {
-                        instance_key(&alias, &name)
-                    });
+                let standard = standard_definitions(
+                    &interface.standard_modules,
+                    &module_defs,
+                    registry,
+                    |name| instance_key(&alias, &name),
+                );
                 module_defs.extend(standard);
                 let declared = declared_names(module);
                 let own_paths: BTreeSet<&Arc<str>> = renames.iter().map(|(path, _)| path).collect();
