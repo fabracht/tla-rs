@@ -51,6 +51,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `integer_set.rs` | `IntegerSet`: the exact unions, intersections and differences of `Nat`, `Int` and finite sets |
 | `lazy_value.rs` | `LazySet` and `LazyFunction`: the other sets and functions built from an infinite set, held as their parts |
 | `substitution.rs` | `substitute_expr` (capture-avoiding, renames bound variables via `fresh_name`) `apply_substitutions` for `INSTANCE ... WITH`, and `prime_distribute`, which pushes a prime into an expression for the parser and for a primed instance substitution |
+| `standard_operators.rs` | What each infix operator of a standard module stands for, and what an instance of a standard module applies |
 | `stdlib.rs` | Built-in modules: `BOOLEAN`, `STRING`, `Nat`, `Int`; recognizes `Naturals`, `Integers`, `Sequences`, `FiniteSets`, `TLC`, `Bags`, `Bits` as standard modules (their operators are `Expr` variants handled by the parser and evaluator) |
 | `level.rs` | `LevelAnalysis`: constant/state/action/temporal level of an expression, as SANY (`exact`) and as TLC's coarser bound (`bound`) |
 | `liveness.rs` | `FairnessTable` (WF/SF enabledness and occurrence, Emerson–Lei `fair_components`, `witness_cycle`) and the legacy property-shape checks (`find_violation`) |
@@ -232,7 +233,7 @@ Other types in `ast.rs`: `Transition { state, action }`, `FairnessConstraint::{W
 
 ## Lexer
 
-`lexer.rs` turns source into tokens with spans. It handles decimal, `\b` binary, `\o` octal and `\h` hexadecimal integers, string escapes, line (`\*`) and block (`(* *)`) comments, separator lines (`----`, `====`), ASCII operators and their word-form aliases (`\land`, `\lor`, `\lnot`, …), and the TLA+ keywords. The operators of the standard modules (`Len`, `Cardinality`, `TLCGet`, …) are keywords for it too; `parser/standard_names.rs` makes them identifiers after `!`, in each module that defines, declares or binds the name, and in one that imports a definition of it (`modules::redefinable_names`). SANY refuses such a module when the standard operator is visible there as well.
+`lexer.rs` turns source into tokens with spans. It handles decimal, `\b` binary, `\o` octal and `\h` hexadecimal integers, string escapes, line (`\*`) and block (`(* *)`) comments, separator lines (`----`, `====`), ASCII operators and their word-form aliases (`\land`, `\lor`, `\lnot`, …), and the TLA+ keywords. The operators of the standard modules (`Len`, `Cardinality`, `TLCGet`, …) are keywords for it too; `parser/standard_names.rs` makes them identifiers after `!`, in each module that defines, declares or binds the name, and in one that imports a definition of it (`modules::redefinable_names`). SANY refuses such a module when the standard operator is visible there as well, unless the name is only a parameter or a bound name above an unnamed `INSTANCE` that brings the operator in; below that `INSTANCE` it is the operator. `Q!Len(s)`, with `Q` an instance of a standard module that the module itself declares, is parsed as the operator (`standard_operators::standard_application`); other uses, and those of an operator that the cfg replaces, stay a call of the instance, whose definitions `standard_definitions` gives.
 
 ## Parser
 

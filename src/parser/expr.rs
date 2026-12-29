@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::ast::{Expr, Quantifier, Value};
 use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 use crate::lexer::Token;
+use crate::standard_operators::standard_application;
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
@@ -968,7 +969,7 @@ impl Parser {
             Token::LParen => self.parse_call_arguments()?,
             _ => Vec::new(),
         };
-        Ok(Self::qualified_call(expr, op_name, args))
+        Ok(self.qualified_call(expr, op_name, args))
     }
 
     /// The arguments of a call in their parentheses.
@@ -986,8 +987,31 @@ impl Parser {
         Ok(args)
     }
 
+    /// What `prefix!operator(args)` is when `prefix` names an instance that the module declares of
+    /// a standard module: the operator itself, unless the cfg replaces it. One of FiniteSets stays
+    /// a call, which does not need that module to be extended.
+    fn standard_call(&self, prefix: &Expr, operator: &Arc<str>, args: &[Expr]) -> Option<Expr> {
+        let Expr::Var(alias) = prefix else {
+            return None;
+        };
+        let instance = self
+            .instances
+            .iter()
+            .find(|instance| instance.alias.as_ref() == Some(alias))?;
+        let is_standard = instance.params.is_empty()
+            && crate::stdlib::is_stdlib_module(&instance.module_name)
+            && instance.module_name.as_ref() != "FiniteSets"
+            && !self.operator_overrides.contains_key(operator);
+        is_standard
+            .then(|| standard_application(&instance.module_name, operator, args))
+            .flatten()
+    }
+
     /// `prefix!operator(args)`, where `prefix` names an instance, or one in an instance.
-    pub(super) fn qualified_call(prefix: Expr, operator: Arc<str>, args: Vec<Expr>) -> Expr {
+    pub(super) fn qualified_call(&self, prefix: Expr, operator: Arc<str>, args: Vec<Expr>) -> Expr {
+        if let Some(standard) = self.standard_call(&prefix, &operator, &args) {
+            return standard;
+        }
         let instance = match prefix {
             Expr::QualifiedCall(outer, nested, nested_args) => match *outer {
                 Expr::Var(outer) if nested_args.is_empty() => {

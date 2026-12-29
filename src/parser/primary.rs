@@ -1024,7 +1024,7 @@ impl Parser {
             self.advance();
             let operator = self.expect_ident()?;
             let args = self.parse_subscript_arguments(is_fairness)?;
-            subscript = Self::qualified_call(subscript, operator, args.unwrap_or_default());
+            subscript = self.qualified_call(subscript, operator, args.unwrap_or_default());
         }
         Ok(subscript)
     }

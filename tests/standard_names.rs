@@ -235,6 +235,107 @@ fn an_instance_shows_the_standard_operators() {
     assert_holds("standard", &modules, start, &conjuncts);
 }
 
+/// `Q!Len` in a module applies the `Q` that this module declares or imports, whatever `Q` the
+/// modules around it declare, and `M!Q!Len` that of the module of `M`.
+#[test]
+fn a_standard_instance_belongs_to_its_module() {
+    let modules = [
+        ("Other", "Len(s) == 42\na \\o b == 99\nCardinality(s) == 42"),
+        ("Base", "Q == INSTANCE Sequences\nF == INSTANCE FiniteSets"),
+        (
+            "Direct",
+            "EXTENDS Integers\nQ == INSTANCE Sequences\nF == INSTANCE FiniteSets\n\
+             Short(s) == Q!Len(s) < 3\nCat == Q!\\o(<<1>>, <<2>>)\nSize == F!Cardinality({7})\n\
+             InLet == LET L == INSTANCE Sequences IN L!Len(<<7>>)",
+        ),
+        (
+            "Imports",
+            "EXTENDS Base\nOne == Q!Len(<<7>>)\nSize == F!Cardinality({7})",
+        ),
+        ("Unnamed", "R == INSTANCE Sequences\nTwo == R!Len(<<7, 8>>)"),
+        (
+            "Takes",
+            "EXTENDS Integers\nCONSTANT k\nQ == INSTANCE Sequences\nMore == Q!Len(<<7>>) + k",
+        ),
+    ];
+    let start = "EXTENDS Integers\nVARIABLE x\nQ == INSTANCE Other\nF == INSTANCE Other\n\
+        D == INSTANCE Direct\nI == INSTANCE Imports\nINSTANCE Unnamed\nP(k) == INSTANCE Takes";
+    let conjuncts = [
+        "D!Short(<<1, x>>)",
+        "~D!Short(<<1, 1, x>>)",
+        "D!Cat = <<1, 2>>",
+        "D!Size = 1",
+        "D!InLet = 1",
+        "D!Q!Len(<<x>>) = 1",
+        "D!Q!\\o(<<1>>, <<x>>) = <<1, x>>",
+        "D!F!Cardinality({x}) = 1",
+        "I!One = 1",
+        "I!Size = 1",
+        "Two = 2",
+        "R!Len(<<x>>) = 1",
+        "P(x)!More = 1 + x",
+        "Q!Len(<<x>>) = 42",
+        "LET K == INSTANCE FiniteSets IN K!Cardinality({x}) = 1",
+    ]
+    .map(String::from);
+    assert_holds("own_instance", &modules, start, &conjuncts);
+}
+
+/// `C == T!RandomElement(S)` is one value, as `C == RandomElement(S)` is.
+#[test]
+fn a_random_constant_through_an_instance_is_one_value() {
+    let start = "EXTENDS Integers\nVARIABLE x\nT == INSTANCE TLC\n\
+        C == T!RandomElement(1..1000000)";
+    assert_holds("random", &[], start, &["C = C".into()]);
+}
+
+/// An operator of TLC that a module applies through its instance is there when the
+/// specification extends that module.
+#[test]
+fn an_extended_module_applies_an_operator_of_tlc() {
+    let modules = [
+        ("Base", "T == INSTANCE TLC"),
+        ("Direct", "S == INSTANCE TLC\nText == S!ToString(1)"),
+        ("Imports", "EXTENDS Base\nSame == T!ToString(2)"),
+    ];
+    let start = "EXTENDS Integers, Direct, Imports\nVARIABLE x";
+    let conjuncts = ["Text = \"1\"".into(), "Same = \"2\"".into()];
+    assert_holds("extended_tlc", &modules, start, &conjuncts);
+}
+
+/// A nested module sees only what is defined above it, so its own `EXTENDS` gives it the
+/// standard operator that a later definition of the module around it has the name of.
+#[test]
+fn a_later_definition_does_not_reach_a_nested_module() {
+    let start = "EXTENDS Integers\nVARIABLE x\n\
+        ---- MODULE Outer ----\n---- MODULE Inner ----\nEXTENDS Sequences\n\
+        Short(s) == Len(s) < 3\n====\n\
+        I == INSTANCE Inner\nLen(s) == 0\nBoth(s) == <<Len(s), I!Short(s)>>\n====\n\
+        O == INSTANCE Outer";
+    let conjuncts = [
+        "O!Both(<<x>>) = <<0, TRUE>>".into(),
+        "O!Both(<<x, x, x>>) = <<0, FALSE>>".into(),
+    ];
+    assert_holds("later", &[], start, &conjuncts);
+}
+
+/// A name can be a parameter or a bound name above the `INSTANCE` that brings in the standard
+/// operator, and is that operator below.
+#[test]
+fn a_name_is_the_operator_after_its_instance() {
+    let start = "EXTENDS Integers\nVARIABLE x\nMore(Len) == Len + 1\n\
+        Sum(Head) == LET Tail == x IN Head + Tail\nLOCAL INSTANCE Sequences";
+    let conjuncts = [
+        "More(1) = 2",
+        "Sum(4) = 4 + x",
+        "Len(<<1, x>>) = 2",
+        "Head(<<x, 2>>) = x",
+        "Tail(<<1, x>>) = <<x>>",
+    ]
+    .map(String::from);
+    assert_holds("below", &[], start, &conjuncts);
+}
+
 /// An instance takes a constant with the name of a standard operator from the `WITH`, or the
 /// operator itself where the `WITH` leaves it out.
 #[test]
@@ -297,13 +398,14 @@ fn a_scoped_replacement_reaches_an_instance() {
     assert_exit("plain", &[], &filled("1", "TRUE"), plain, 0);
 }
 
-/// A scenario step means the specification's definition of the name.
+/// A scenario step means the specification's definition of the name, and applies its instances.
 #[test]
 fn a_scenario_uses_the_own_definition() {
     let dir = std::env::temp_dir().join("tla_standard_names_scenario");
     std::fs::create_dir_all(&dir).unwrap();
     let text = format!(
-        "---- MODULE Spec ----\nEXTENDS Integers\nVARIABLE x\nLen(a) == a + x\n{BEHAVIOR}\n====\n"
+        "---- MODULE Spec ----\nEXTENDS Integers\nVARIABLE x\nLen(a) == a + x\n\
+         T == INSTANCE TLC\n{BEHAVIOR}\n====\n"
     );
     std::fs::write(dir.join("Spec.tla"), text).unwrap();
     let run = |step: &str| {
@@ -318,8 +420,15 @@ fn a_scenario_uses_the_own_definition() {
             String::from_utf8_lossy(&text).into_owned(),
         )
     };
-    let (holds, fails) = (run("step: Len(5) = 5"), run("step: Len(5) = 6"));
+    let steps = [
+        ("Len(5) = 5", true),
+        ("Len(5) = 6", false),
+        ("T!ToString(x) = \"0\"", true),
+        ("T!ToString(x) = \"1\"", false),
+    ];
+    let results = steps.map(|(step, _)| run(&format!("step: {step}")));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(holds.0, "{}", holds.1);
-    assert!(!fails.0, "{}", fails.1);
+    for ((step, expected), (holds, output)) in steps.into_iter().zip(results) {
+        assert_eq!(holds, expected, "{step}: {output}");
+    }
 }

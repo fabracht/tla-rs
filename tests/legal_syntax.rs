@@ -122,8 +122,8 @@ fn a_let_operator_takes_infix_operators() {
     }
 }
 
-/// The keyword of a built-in operator is a name only as a record field. As a parameter of a
-/// `LAMBDA` it would be the built-in in the body.
+/// A parameter of a `LAMBDA` that has the name of a standard operator is that parameter in the
+/// body.
 #[test]
 fn a_lambda_parameter_can_have_the_name_of_an_operator() {
     for (name, invariant, expected) in [

@@ -12,6 +12,7 @@ use crate::ast::{
 };
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
+use crate::standard_operators::STANDARD_INFIX_OPERATORS;
 use crate::substitution::{
     InstanceAbstraction, apply_instance_substitutions, apply_shared_substitutions, substitute_expr,
 };
@@ -627,6 +628,15 @@ impl ModuleRegistry {
                 .modules
                 .values()
                 .any(|module| module.selects_operator(name))
+    }
+
+    /// The [`crate::ast::selected_operator_key`]s of the modules loaded so far.
+    fn selected_operator_keys(&self) -> impl Iterator<Item = Arc<str>> {
+        self.modules
+            .values()
+            .flat_map(|module| &module.infix_symbols)
+            .filter(|symbol| symbol.starts_with('!'))
+            .cloned()
     }
 
     /// The module `name` of the text `content`, parsed with its uses of the
@@ -1938,6 +1948,8 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     }
     reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
     reject_wrong_substitutions(spec, source_path, &mut resolver)?;
+    spec.infix_symbols
+        .extend(resolver.registry.selected_operator_keys());
 
     let imported = imported_definitions(&imports, imports.links.iter(), &spec.definitions);
     for inst in spec
@@ -4384,31 +4396,6 @@ fn shown_name(module: &str, name: &Arc<str>, hidden: &BTreeSet<Arc<str>>) -> Arc
     }
 }
 
-/// The expression a binary operator applied to two operands stands for.
-type BinaryOperator = fn(Box<Expr>, Box<Expr>) -> Expr;
-
-/// The infix operators of the standard modules, by their symbols, each with the
-/// standard module that defines it and the expression it stands for.
-const STANDARD_INFIX_OPERATORS: [(&str, &str, BinaryOperator); 17] = [
-    ("Naturals", "+", Expr::Add),
-    ("Naturals", "-", Expr::Sub),
-    ("Naturals", "*", Expr::Mul),
-    ("Naturals", "^", Expr::Exp),
-    ("Naturals", "<", Expr::Lt),
-    ("Naturals", ">", Expr::Gt),
-    ("Naturals", "leq", Expr::Le),
-    ("Naturals", "geq", Expr::Ge),
-    ("Naturals", "%", Expr::Mod),
-    ("Naturals", "div", Expr::Div),
-    ("Naturals", "..", Expr::SetRange),
-    ("Sequences", "o", Expr::Concat),
-    ("TLC", ":>", Expr::SingleFn),
-    ("TLC", "@@", Expr::FnMerge),
-    ("Bags", "oplus", Expr::BagAdd),
-    ("Bags", "ominus", Expr::BagSub),
-    ("Bags", "sqsubseteq", Expr::SqSubseteq),
-];
-
 /// Whether one of the standard `modules` defines `name`.
 fn is_standard(name: &str, modules: &BTreeSet<Arc<str>>) -> bool {
     match name {
@@ -4823,10 +4810,9 @@ fn declared_substitutions(
         .collect()
 }
 
-/// A named instance of a user module, resolved per instance of the module that
-/// declares it; a standard module has no definitions to instance.
+/// A named instance, resolved per instance of the module that declares it.
 fn is_nested_instance(nested: &InstanceDecl) -> bool {
-    nested.alias.is_some() && !crate::stdlib::is_stdlib_module(&nested.module_name)
+    nested.alias.is_some()
 }
 
 /// The named instances `J == INSTANCE N WITH ...` declared in `module`, the
@@ -5011,17 +4997,28 @@ pub fn resolve_instance_list(
             None => &no_interface,
         };
 
-        if crate::stdlib::is_stdlib_module(&inst.module_name)
-            && inst.alias.is_some()
-            && inst.params.is_empty()
-        {
+        if crate::stdlib::is_stdlib_module(&inst.module_name) && inst.alias.is_some() {
+            let has_params = !inst.params.is_empty();
             let standard = standard_definitions(
                 &interface.standard_modules,
                 &Definitions::new(),
                 registry,
-                |name| name,
+                |name| match has_params {
+                    true => instance_key(&alias, &name),
+                    false => name,
+                },
             );
-            resolved.insert(alias, standard);
+            if has_params {
+                let instance = ParameterizedInstance {
+                    params: inst.params.clone(),
+                    module_defs: standard,
+                    substitutions: Vec::new(),
+                    abstraction: None,
+                };
+                parameterized.insert(alias, Arc::new(instance));
+            } else {
+                resolved.insert(alias, standard);
+            }
         } else if let Some(module) = registry.get(&inst.module_name) {
             let hidden = match inst.alias {
                 Some(_) => registry.hidden_definitions(&inst.module_name),

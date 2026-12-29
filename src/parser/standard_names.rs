@@ -30,27 +30,46 @@ pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) -> BTreeSet<Arc<str>
 /// Makes the name of a standard operator an identifier in each module of `tokens` that defines,
 /// declares or binds it, or sees it so from around it, and everywhere if it is among the
 /// `imported`, which other modules define. SANY refuses to give a name another meaning where the
-/// standard operator is visible, so such a module does not use that one. Returns the names that
-/// became identifiers.
+/// standard operator is visible, so such a module does not use that one, except after an unnamed
+/// `INSTANCE` that brings it in below a definition with a parameter or bound variable of the
+/// name. Returns the names that became identifiers.
 pub(super) fn name_own(
     tokens: &mut [Spanned<Token>],
     bounds: &[NestedModuleBound],
     imported: &BTreeSet<Arc<str>>,
 ) -> BTreeSet<Arc<str>> {
     let own = OwnNames::of(tokens);
+    let instanced = unnamed_instances(tokens);
     let modules = module_ranges(bounds);
     let innermost = |offset: u32| {
         let around = modules.iter().filter(|range| range.contains(&offset));
         around.min_by_key(|range| range.end - range.start)
     };
+    let is_instanced_between = |name: &str, from: u32, to: u32| {
+        instanced.iter().any(|(module, at)| {
+            (from..to).contains(at)
+                && innermost(*at) == innermost(to)
+                && crate::stdlib::definition_seen_through(module, name).is_some()
+        })
+    };
     let is_own = |name: &'static str, offset: u32| {
+        let is_here = |at: u32| innermost(at) == innermost(offset);
         let in_module = own
-            .anywhere
+            .of_module
             .iter()
-            .any(|(other, at)| *other == name && innermost(*at) == innermost(offset));
+            .any(|(other, at)| *other == name && is_here(*at))
+            || own.anywhere.iter().any(|(other, at)| {
+                *other == name && is_here(*at) && !is_instanced_between(name, *at, offset)
+            });
         let around = || {
             own.of_module.iter().any(|(other, at)| {
-                *other == name && innermost(*at).is_none_or(|range| range.contains(&offset))
+                let is_seen = modules
+                    .iter()
+                    .filter(|range| range.contains(&offset) && !range.contains(at))
+                    .all(|range| *at < range.start);
+                *other == name
+                    && is_seen
+                    && innermost(*at).is_none_or(|range| range.contains(&offset))
             })
         };
         imported.contains(name) || in_module || around()
@@ -65,6 +84,19 @@ pub(super) fn name_own(
         }
     }
     named
+}
+
+/// The modules that an `INSTANCE` without a name instances, each with the offset of that.
+fn unnamed_instances(tokens: &[Spanned<Token>]) -> Vec<(Arc<str>, u32)> {
+    tokens
+        .windows(2)
+        .enumerate()
+        .filter(|(at, _)| *at == 0 || tokens[at - 1].value != Token::EqEq)
+        .filter_map(|(_, pair)| match (&pair[0].value, &pair[1].value) {
+            (Token::Instance, Token::Ident(module)) => Some((module.clone(), pair[0].span.start)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn name_token(token: &mut Token) {

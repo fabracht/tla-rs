@@ -257,7 +257,12 @@ fn parse_as_written(
 }
 
 pub fn parse_expr(input: &str) -> Result<Expr> {
-    parse_expr_with(input, &OperatorOverrides::new(), BTreeSet::new())
+    parse_expr_with(
+        input,
+        &OperatorOverrides::new(),
+        BTreeSet::new(),
+        Vec::new(),
+    )
 }
 
 /// [`parse_expr`] for an expression about `spec`: an operator that the cfg replaces in the
@@ -273,16 +278,18 @@ pub(crate) fn parse_expr_about(input: &str, spec: &Spec) -> Result<Expr> {
                 .any(|own| **own == **name)
     };
     let own: BTreeSet<Arc<str>> = standard_names().filter(is_own).map(Arc::from).collect();
-    parse_expr_with(input, &spec.operator_overrides, own)
+    parse_expr_with(input, &spec.operator_overrides, own, spec.instances.clone())
 }
 
 fn parse_expr_with(
     input: &str,
     overrides: &OperatorOverrides,
     own: BTreeSet<Arc<str>>,
+    instances: Vec<crate::ast::InstanceDecl>,
 ) -> Result<Expr> {
     let module: Arc<str> = "expression".into();
     let mut parser = Parser::new(input)?;
+    parser.instances = instances;
     parser.user_infix_ops = own;
     parser.name_own_operators();
     parser.operator_overrides = overrides
