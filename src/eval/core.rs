@@ -2801,8 +2801,7 @@ fn diamond_action_value(
 }
 
 fn enabled_op_value(action: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let vars = enabled_state_vars()?;
-    let current = current_state(&vars, env, defs)?;
+    let (vars, current) = current_state(enabled_state_vars()?, env);
     action_enabled(action, &current, &vars, env, defs)
 }
 
@@ -2819,17 +2818,18 @@ fn enabled_state_vars() -> Result<Vec<Arc<str>>> {
     Ok(vars)
 }
 
-/// The values `env` gives `vars`.
-fn current_state(vars: &[Arc<str>], env: &Env, defs: &Definitions) -> Result<crate::ast::State> {
-    let values = vars
-        .iter()
-        .map(|var| {
-            env.get(var)
-                .cloned()
-                .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))
+/// Those of `vars` that have a value in `env`, and these values. A variable has none in the
+/// next state of an action that says nothing about it, which matters only to an `ENABLED` in a
+/// primed expression that reads it.
+fn current_state(vars: Vec<Arc<str>>, env: &Env) -> (Vec<Arc<str>>, crate::ast::State) {
+    let (vars, values) = vars
+        .into_iter()
+        .filter_map(|var| {
+            let value = env.get(&var)?.clone();
+            Some((var, value))
         })
-        .collect::<Result<Vec<Value>>>()?;
-    Ok(crate::ast::State { values })
+        .unzip();
+    (vars, crate::ast::State { values })
 }
 
 fn action_enabled(
@@ -2859,9 +2859,7 @@ fn instance_enabled_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let state_vars = enabled_state_vars()?;
-    let mut current = current_state(&state_vars, env, defs)?;
-    let mut vars = state_vars;
+    let (mut vars, mut current) = current_state(enabled_state_vars()?, env);
     for (name, value) in bindings {
         let value = eval(value, env, defs)?;
         match vars.iter().position(|var| var == name) {

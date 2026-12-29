@@ -110,6 +110,119 @@ fn enabled_in_the_with_of_a_nested_instance_is_about_its_module() {
     }
 }
 
+/// An instance reached through two `INSTANCE`s without a name keeps apart what `ENABLED` binds in
+/// each of the modules, also for an instance there that nothing uses.
+#[test]
+fn enabled_through_unnamed_instances_is_about_each_module() {
+    let unused = "VARIABLE y\nJ == INSTANCE Shows WITH z <- y\n\
+                  K == INSTANCE Shows WITH z <- ENABLED (y' = 1)";
+    let used =
+        "VARIABLE y\nJ == INSTANCE Shows WITH z <- IF ENABLED (y' = 1 /\\ y < 1) THEN 0 ELSE 1";
+    let plain = "VARIABLE y\nJ == INSTANCE Shows WITH z <- y";
+    let stepping = "VARIABLE y\nJ == INSTANCE Shows WITH z <- IF ENABLED (y' = 1) THEN y ELSE 0";
+    let own = "VARIABLE y\nJ == INSTANCE Shows WITH z <- y\nD == ENABLED (y' = 1)";
+    let current = "VARIABLE v\nINSTANCE Mid WITH y <- v\nR == ENABLED (v' = 1 /\\ J!Z = 1)";
+    let next = "VARIABLE v\nLOCAL INSTANCE Mid WITH y <- v + 1\n\
+                R == ENABLED (v' = 0 /\\ J!Z' = 1)";
+    let again = "VARIABLE v\nINSTANCE Between";
+    for (name, mid, between, body, value, holding) in [
+        (
+            "unused",
+            unused,
+            current,
+            "INSTANCE Between WITH v <- x",
+            "R",
+            "x = 1",
+        ),
+        (
+            "used",
+            used,
+            current,
+            "INSTANCE Between WITH v <- x",
+            "R",
+            "x >= 1",
+        ),
+        (
+            "own",
+            own,
+            current,
+            "INSTANCE Between WITH v <- x",
+            "R",
+            "x = 1",
+        ),
+        (
+            "named",
+            unused,
+            current,
+            "I == INSTANCE Again WITH v <- x + 0",
+            "I!R",
+            "x = 1",
+        ),
+        (
+            "primed",
+            plain,
+            next,
+            "I == INSTANCE Again WITH v <- x + 0",
+            "I!R",
+            "TRUE",
+        ),
+        (
+            "primed_used",
+            stepping,
+            next,
+            "I == INSTANCE Between WITH v <- x + 0",
+            "I!R",
+            "TRUE",
+        ),
+    ] {
+        let modules = [SHOWS, ("Mid", mid), ("Between", between), ("Again", again)];
+        let holds = format!("{body}\nInv == {value} <=> {holding}");
+        assert_exit(
+            &format!("copies_{name}"),
+            &modules,
+            &holds,
+            "INVARIANT Inv",
+            HOLDS,
+        );
+        let fails = format!("{body}\nInv == ~{value}");
+        let name = format!("copies_{name}_not");
+        assert_exit(&name, &modules, &fails, "INVARIANT Inv", INVARIANT_VIOLATED);
+    }
+}
+
+/// `UNCHANGED vs` and `[A]_vs` in the `ENABLED` of a `WITH`, where `vs` is a tuple of variables.
+#[test]
+fn enabled_in_a_with_sees_a_tuple_of_variables() {
+    for (name, enabled, holding) in [
+        ("unchanged", "UNCHANGED vs", "TRUE"),
+        ("guarded", "UNCHANGED vs /\\ y > 1", "x > 1"),
+        ("box", "[y' = 5 /\\ y > 1]_vs", "TRUE"),
+        ("angle", "<<y' = 2>>_vs", "x # 2"),
+    ] {
+        let mid =
+            format!("VARIABLE y\nvs == <<y>>\nJ == INSTANCE Shows WITH z <- ENABLED ({enabled})");
+        let modules = [SHOWS, ("Mid", mid.as_str())];
+        let body = format!("I == INSTANCE Mid WITH y <- x + 0\nInv == I!J!Z <=> {holding}");
+        assert_exit(
+            &format!("tuple_{name}"),
+            &modules,
+            &body,
+            "INVARIANT Inv",
+            HOLDS,
+        );
+    }
+}
+
+/// An `ENABLED` in a primed expression reads the next values of the variables it is about, and
+/// needs none of the others.
+#[test]
+fn a_primed_enabled_needs_only_its_variables() {
+    let mid = "VARIABLE v\nD == IF ENABLED (v' = 1) THEN v + 1 ELSE 0\n\
+               R(k) == ENABLED (v' = 0 /\\ D' = k)";
+    let body = "I == INSTANCE Mid WITH v <- x + 0\nInv == I!R(1) /\\ ~I!R(0)";
+    assert_exit("primed", &[("Mid", mid)], body, "INVARIANT Inv", HOLDS);
+}
+
 /// `ENABLED` in a definition used by the `WITH` of an extended module's instance (#716).
 #[test]
 fn enabled_through_an_extended_module_is_about_its_variables() {

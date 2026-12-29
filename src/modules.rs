@@ -13,7 +13,8 @@ use crate::ast::{
 use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
 use crate::parser;
 use crate::substitution::{
-    InstanceAbstraction, apply_instance_substitutions, apply_shared_substitutions, substitute_expr,
+    InstanceAbstraction, InstanceNames, apply_instance_substitutions, apply_shared_substitutions,
+    substitute_expr,
 };
 
 /// Standard modules that ship in tla2tools.jar as TLA+ text rather than as
@@ -3463,6 +3464,7 @@ struct InstanceResolver {
     deferred_modules: Vec<Arc<str>>,
     /// The [`MergeOf`] this resolver is for, and how many copies of modules it has made.
     merge: Arc<str>,
+    is_root: bool,
     copies: usize,
 }
 
@@ -3477,6 +3479,7 @@ impl InstanceResolver {
             spec_path: spec_path.to_path_buf(),
             deferred_modules: Vec::new(),
             merge: merge.mark(),
+            is_root: matches!(merge, MergeOf::Root | MergeOf::WrittenRoot),
             copies: 0,
         }
     }
@@ -3844,7 +3847,7 @@ impl InstanceResolver {
         &mut self,
         links: impl Iterator<Item = &'a Link>,
         instances: &[InstanceDecl],
-        alias_of: fn(&Arc<str>) -> Arc<str>,
+        alias_of: impl Fn(&Arc<str>) -> Arc<str>,
     ) -> Vec<(Arc<str>, Expr)> {
         let keys: BTreeMap<&Arc<str>, &Arc<str>> =
             links.map(|link| (&link.name, &link.key)).collect();
@@ -4033,10 +4036,6 @@ impl InstanceResolver {
                 inner.scopes.extend(instance.scopes);
             }
         }
-        let extended_paths = match scope_vars {
-            Some(_) => self.paths(&inner.instances),
-            None => Vec::new(),
-        };
         let importer = Importer {
             name,
             instances: &instances,
@@ -4052,8 +4051,18 @@ impl InstanceResolver {
         inner.links.extend(imports.links);
         inner.instances.extend(imports.instances);
         loading.pop();
+        let merged_paths = match scope_vars {
+            Some(_) => self.paths(&inner.instances),
+            None => Vec::new(),
+        };
 
         let copy = self.next_copy();
+        let names = InstanceNames::Copy {
+            module: name,
+            copy: &copy,
+            is_in_root: self.is_root && loading.is_empty(),
+        };
+        let abstract_key = |key: &str| names.abstract_key(key);
         let own_links: Vec<Link> = definitions
             .keys()
             .map(|op| Link {
@@ -4085,7 +4094,7 @@ impl InstanceResolver {
             key.clone()
         });
         let imported_twins = self.link_paths(in_scope.iter().copied(), &inner.instances, |key| {
-            InstanceAbstraction::abstract_key(key)
+            abstract_key(key)
         });
         let path_renamings = path_renames(
             &own_paths,
@@ -4129,7 +4138,7 @@ impl InstanceResolver {
             own_instances
                 .iter()
                 .find(|(_, nested)| nested.alias.as_ref() == Some(head))
-                .map(|(key, _)| InstanceAbstraction::abstract_key(key))
+                .map(|(key, _)| abstract_key(key))
         };
         let abstraction = scope_vars
             .and_then(|scope_vars| {
@@ -4138,7 +4147,7 @@ impl InstanceResolver {
                     &declared,
                     substitutions,
                     scope_vars,
-                    &format!("{name}#{copy}"),
+                    names,
                     in_scope
                         .iter()
                         .map(|link| {
@@ -4156,8 +4165,8 @@ impl InstanceResolver {
                         .into_iter()
                         .chain(imported_twins)
                         .chain(path_renames(
-                            &extended_paths,
-                            |alias| Some(InstanceAbstraction::abstract_key(alias)),
+                            &merged_paths,
+                            |alias| Some(abstract_key(alias)),
                             &[],
                         ))
                         .collect(),
@@ -4171,7 +4180,7 @@ impl InstanceResolver {
             })
             .map(|abstraction| match scope_vars {
                 Some(scope_vars)
-                    if is_nested && own_paths.is_empty() && extended_paths.is_empty() =>
+                    if is_nested && own_paths.is_empty() && merged_paths.is_empty() =>
                 {
                     let used = used_variables(
                         &module_vars,
@@ -4202,17 +4211,11 @@ impl InstanceResolver {
                 (params, Arc::new(body))
             };
             for (key, definition) in &inner.scoped {
-                scoped.insert(
-                    InstanceAbstraction::abstract_key(key),
-                    abstract_copy(definition),
-                );
+                scoped.insert(abstract_key(key), abstract_copy(definition));
             }
             for link in &own_links {
                 if let Some(definition) = definitions.get(&link.name) {
-                    scoped.insert(
-                        InstanceAbstraction::abstract_key(&link.key),
-                        abstract_copy(definition),
-                    );
+                    scoped.insert(abstract_key(&link.key), abstract_copy(definition));
                 }
             }
         }
@@ -4235,12 +4238,16 @@ impl InstanceResolver {
                         let twin_inherited =
                             abstraction.abstract_substitutions(&inherited_by(nested));
                         let twin = InstanceDecl {
-                            alias: Some(InstanceAbstraction::abstract_key(alias)),
+                            alias: Some(abstract_key(alias)),
                             ..nested.clone()
                         };
-                        (!InstanceAbstraction::is_abstract_key(alias)).then(|| {
-                            scoped_instance(twin, &[], &twin_renamings, &twin_inherited, None)
-                        })
+                        Some(scoped_instance(
+                            twin,
+                            &[],
+                            &twin_renamings,
+                            &twin_inherited,
+                            None,
+                        ))
                     })
                     .collect()
             }
@@ -4302,7 +4309,7 @@ fn definitions_abstraction(
         &module.constants,
         substitutions,
         scope_vars,
-        alias,
+        InstanceNames::Alias(alias),
         definitions
             .iter()
             .map(|(key, definition)| (key.clone(), key.clone(), zero_arity_body(definition))),
@@ -4927,6 +4934,17 @@ pub fn declared_instances(
             }),
             &declared,
         );
+        let variable_tuples: Vec<(Arc<str>, Arc<Expr>)> = module
+            .definitions
+            .iter()
+            .filter_map(|(name, definition)| Some((name.clone(), zero_arity_body(definition)?)))
+            .filter(|(_, body)| crate::substitution::is_variable_tuple(body))
+            .collect();
+        let abstract_definitions = crate::substitution::with_variable_tuples(
+            [fresh_vars.clone(), abstract_definitions].concat(),
+            &variable_tuples,
+        )
+        .split_off(fresh_vars.len());
         let abstraction = InstanceAbstraction::for_nested_instances(
             &module.vars,
             &inst.substitutions,

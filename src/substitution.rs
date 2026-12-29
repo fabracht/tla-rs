@@ -1525,7 +1525,7 @@ fn substitute_instance_enabled(
 }
 
 /// Whether `expr` is a name or a tuple of names, as the body of `vars == <<x, y>>`.
-fn is_variable_tuple(expr: &Expr) -> bool {
+pub(crate) fn is_variable_tuple(expr: &Expr) -> bool {
     match expr {
         Expr::Var(_) => true,
         Expr::TupleLit(items) => items.iter().all(is_variable_tuple),
@@ -1632,12 +1632,81 @@ fn maps_to_distinct_variables(
     targets.is_some_and(|targets| targets.len() == vars.len())
 }
 
+/// `renames` with the name of each of `tuples`, definitions whose body is a variable or a tuple
+/// of them ([`is_variable_tuple`]), renamed to that body with the other renames applied.
+pub(crate) fn with_variable_tuples(
+    renames: Vec<(Arc<str>, Expr)>,
+    tuples: &[(Arc<str>, Arc<Expr>)],
+) -> Vec<(Arc<str>, Expr)> {
+    let expand = |renames: &[(Arc<str>, Expr)]| -> Vec<(Arc<str>, Expr)> {
+        renames
+            .iter()
+            .map(|(name, replacement)| {
+                let tuple = tuples.iter().find(|(tuple, _)| tuple == name);
+                let replacement = tuple.map_or_else(
+                    || replacement.clone(),
+                    |(_, body)| substitute_expr(body, renames),
+                );
+                (name.clone(), replacement)
+            })
+            .collect()
+    };
+    let mut renames = renames;
+    for _ in 0..=tuples.len() {
+        let expanded = expand(&renames);
+        if expanded == renames {
+            break;
+        }
+        renames = expanded;
+    }
+    renames
+}
+
 /// Whether the `WITH` expression of one of `instances` mentions `ENABLED`.
 pub(crate) fn substitute_enabled(instances: &[InstanceDecl]) -> bool {
     instances
         .iter()
         .flat_map(|instance| &instance.substitutions)
         .any(|(_, with)| crate::eval::mentions_enabled(with))
+}
+
+/// What the names that an [`InstanceAbstraction`] makes are told from others by.
+#[derive(Clone, Copy)]
+pub enum InstanceNames<'a> {
+    /// The alias of a named instance.
+    Alias(&'a str),
+    /// The `copy` that an unnamed `INSTANCE` makes of `module`. What it copies can hold abstract
+    /// copies already, made for another unnamed `INSTANCE` in that module, and these are not the
+    /// same. A copy in a module that is not the root can be instanced again with a
+    /// substitution for a variable of that module, which must not reach the ones it binds.
+    Copy {
+        module: &'a str,
+        copy: &'a str,
+        is_in_root: bool,
+    },
+}
+
+impl InstanceNames<'_> {
+    pub fn abstract_key(self, key: &str) -> Arc<str> {
+        match self {
+            Self::Alias(_) => InstanceAbstraction::abstract_key(key),
+            Self::Copy { copy, .. } => InstanceAbstraction::abstract_key(&format!("{key}~{copy}")),
+        }
+    }
+
+    fn fresh_variable(self, var: &Arc<str>, scope_vars: &[Arc<str>]) -> Arc<str> {
+        match self {
+            Self::Alias(alias) => InstanceAbstraction::fresh_variable(alias, var, scope_vars),
+            Self::Copy {
+                module,
+                copy,
+                is_in_root,
+            } => {
+                let kept = if is_in_root { scope_vars } else { &[] };
+                InstanceAbstraction::fresh_variable(&format!("{module}#{copy}"), var, kept)
+            }
+        }
+    }
 }
 
 impl InstanceAbstraction {
@@ -1652,8 +1721,7 @@ impl InstanceAbstraction {
     /// or constant names that. A definition whose body is a variable or a tuple of them,
     /// as `vars == <<x, y>>`, is replaced by that body over the fresh
     /// variables, so `UNCHANGED vars` and the subscript `_vars` name variables.
-    /// The fresh variable names start with `prefix`
-    /// ([`InstanceAbstraction::fresh_variable`]). `instances` replaces each path
+    /// `names` gives the fresh variables and the keys of the abstract copies. `instances` replaces each path
     /// to a named instance the module declares by the path to its abstract
     /// twin, the same instance with the `WITH` expressions over the fresh
     /// variables and the abstract copies.
@@ -1662,7 +1730,7 @@ impl InstanceAbstraction {
         constants: &[Arc<str>],
         substitutions: &[(Arc<str>, Expr)],
         scope_vars: &[Arc<str>],
-        prefix: &str,
+        names: InstanceNames,
         definitions: impl IntoIterator<Item = AbstractedDefinition>,
         instances: Vec<(Arc<str>, Expr)>,
     ) -> Option<Self> {
@@ -1671,7 +1739,7 @@ impl InstanceAbstraction {
         }
         let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
             .iter()
-            .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
+            .map(|var| (var.clone(), names.fresh_variable(var, scope_vars)))
             .collect();
         let definitions: Vec<AbstractedDefinition> = definitions.into_iter().collect();
         let mut renames: Vec<(Arc<str>, Expr)> = fresh
@@ -1679,35 +1747,20 @@ impl InstanceAbstraction {
             .filter(|(var, name)| var != name)
             .map(|(var, name)| (var.clone(), Expr::Var(name.clone())))
             .collect();
-        let mut tuples: Vec<(usize, Arc<Expr>)> = Vec::new();
+        let mut tuples: Vec<(Arc<str>, Arc<Expr>)> = Vec::new();
         for (name, key, body) in &definitions {
             if module_vars.contains(name) || constants.contains(name) {
                 continue;
             }
             if let Some(body) = body.as_ref().filter(|body| is_variable_tuple(body)) {
-                tuples.push((renames.len(), body.clone()));
+                tuples.push((name.clone(), body.clone()));
             }
-            renames.push((name.clone(), Expr::Var(Self::abstract_key(key))));
+            renames.push((name.clone(), Expr::Var(names.abstract_key(key))));
         }
         renames.extend(instances);
-        for _ in 0..=tuples.len() {
-            let replaced: Vec<(usize, Expr)> = tuples
-                .iter()
-                .map(|(index, body)| (*index, substitute_expr(body, &renames)))
-                .collect();
-            let unchanged = replaced
-                .iter()
-                .all(|(index, replacement)| renames[*index].1 == *replacement);
-            for (index, replacement) in replaced {
-                renames[index].1 = replacement;
-            }
-            if unchanged {
-                break;
-            }
-        }
         Some(Self {
             fresh,
-            renames,
+            renames: with_variable_tuples(renames, &tuples),
             expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
             bound: Vec::new(),
             used_by_instances: false,
