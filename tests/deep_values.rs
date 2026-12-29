@@ -100,7 +100,12 @@ fn a_recursion_on_a_state_or_a_constant_ends() {
                  Step(n, k) == IF n = 0 THEN x' = (x + k) % 3\n\
                  \x20             ELSE Step(n - 1, IF n = 2 THEN k + 1 ELSE k)\n\
                  Init == x = 0\nNext == Step(60, 0)\nInv == x \\in 0..2";
+    let largest = "RECURSIVE Step(_, _)\nf == [i \\in 0..40 |-> i]\n\
+                   Step(n, m) == IF n = 0 THEN x' = m\n\
+                   \x20             ELSE Step(n - 1, IF f[n] > m /\\ ~(n \\in {41}) THEN f[n] ELSE m)\n\
+                   Init == x = 0\nNext == Step(40, 0)\nInv == x \\in {0, 40}";
     for (name, body, states) in [
+        ("largest", largest, "2 distinct states"),
         ("from_state", from_state, "1 distinct states"),
         ("from_constant", from_constant, "1 distinct states"),
         ("twice", twice, "3 distinct states"),
