@@ -37,6 +37,7 @@ mod scopes;
 mod shared_values;
 pub mod source;
 pub mod span;
+mod standard_operators;
 mod state_budget;
 pub mod stdlib;
 pub mod substitution;

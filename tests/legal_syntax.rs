@@ -3,6 +3,7 @@ use std::process::Command;
 const HOLDS: i32 = 0;
 const INVARIANT_VIOLATED: i32 = 12;
 const PROPERTY_VIOLATED: i32 = 13;
+const NOT_EVALUATED: i32 = 75;
 const DOES_NOT_PARSE: i32 = 150;
 
 /// The exit code and output of `tla` with `engine` for the module `M` of the text `module`.
@@ -121,27 +122,30 @@ fn a_let_operator_takes_infix_operators() {
     }
 }
 
-/// The keyword of a built-in operator is a name only as a record field. As a parameter of a
-/// `LAMBDA` it would be the built-in in the body.
+/// A parameter of a `LAMBDA` that has the name of a standard operator is that parameter in the
+/// body.
 #[test]
-fn a_lambda_parameter_is_no_record_field() {
-    for (name, invariant) in [
+fn a_lambda_parameter_can_have_the_name_of_an_operator() {
+    for (name, invariant, expected) in [
         (
             "in_call",
             "Ap(LAMBDA k, EmptyBag : EmptyBag # <<2>>, 1, <<x>>)",
+            INVARIANT_VIOLATED,
         ),
         (
             "in_brackets",
             "[f |-> Ap(LAMBDA k, EmptyBag : EmptyBag # <<2>>, 1, <<x>>)].f",
+            INVARIANT_VIOLATED,
         ),
         (
             "in_index",
             "[b \\in BOOLEAN |-> b][LAMBDA k, EmptyBag : TRUE]",
+            NOT_EVALUATED,
         ),
     ] {
         let module = counting(&format!("Ap(f(_, _), a, b) == f(a, b)\nInv == {invariant}"));
         let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv";
-        assert_exit(name, &module, cfg, DOES_NOT_PARSE);
+        assert_exit(name, &module, cfg, expected);
     }
 }
 
