@@ -240,6 +240,45 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
         .collect()
 }
 
+/// Whether a run of a sweep ended before it had checked every reachable state.
+fn ended_early(result: &CheckResult, config: &CheckerConfig) -> bool {
+    match result {
+        CheckResult::Ok(_)
+        | CheckResult::LivenessViolation(..)
+        | CheckResult::LivenessError(..)
+        | CheckResult::PostconditionFailure(..)
+        | CheckResult::PrepareError(_)
+        | CheckResult::NoInitialStates => false,
+        CheckResult::InvariantViolation(..)
+        | CheckResult::PropertyViolation(..)
+        | CheckResult::RefinementViolation(..) => !config.continue_on_violation,
+        CheckResult::Deadlock(..)
+        | CheckResult::MaxStatesExceeded { .. }
+        | CheckResult::MaxDepthExceeded { .. }
+        | CheckResult::MaxTimeExceeded(_)
+        | CheckResult::InitError(..)
+        | CheckResult::NextError(..)
+        | CheckResult::SuccessorError(..)
+        | CheckResult::InvariantError(..) => true,
+    }
+}
+
+/// The part of a row of a sweep's table with the counts of `prop_names`.
+fn counted_columns(stats: &CheckStats, prop_names: &[Arc<str>], width: usize) -> String {
+    let column = |name: &Arc<str>| {
+        let counted = stats.property_stats.iter().find(|p| p.name == *name);
+        let text = counted
+            .map(|p| (p.satisfied, p.satisfied + p.violated + p.errors))
+            .filter(|(_, total)| *total > 0)
+            .map_or("n/a".to_string(), |(satisfied, total)| {
+                let percent = satisfied as f64 / total as f64 * 100.0;
+                format!("{satisfied}/{total} ({percent:.1}%)")
+            });
+        format!(" | {text:>width$}")
+    };
+    prop_names.iter().map(column).collect()
+}
+
 fn print_more_states_hint(limit: usize, action: &str) {
     println!("To continue exploration:");
     println!("  --max-states {}   {action}", limit.saturating_mul(2));
@@ -320,39 +359,34 @@ fn run_sweep(
 
     let mut any_error = false;
     for (label, result) in &results {
+        let counted_stats = extract_stats(result).or(result.stats_before_error());
         if let Some(stats) = extract_stats(result) {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", stats.states_explored, w = col_width);
             print!(" | {:>w$}", stats.transitions, w = col_width);
             print!(" | {:>w$}", stats.max_depth_reached, w = col_width);
             print!(" | {:>w$.3}s", stats.elapsed_secs, w = col_width - 1);
-
-            for prop in &prop_names {
-                if let Some(p) = stats.property_stats.iter().find(|p| p.name == *prop) {
-                    let total = p.satisfied + p.violated + p.errors;
-                    if total > 0 {
-                        let pct = p.satisfied as f64 / total as f64 * 100.0;
-                        print!(
-                            " | {:>w$}",
-                            format!("{}/{} ({:.1}%)", p.satisfied, total, pct),
-                            w = col_width
-                        );
-                    } else {
-                        print!(" | {:>w$}", "n/a", w = col_width);
-                    }
-                } else {
-                    print!(" | {:>w$}", "n/a", w = col_width);
-                }
-            }
-            println!();
+            println!("{}", counted_columns(stats, &prop_names, col_width));
             any_error |= stats.violation_count > 0;
         } else {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", "ERROR", w = col_width);
+            if let Some(stats) = counted_stats {
+                let blank = format!(" | {:>w$}", "", w = col_width).repeat(3);
+                print!("{blank}{}", counted_columns(stats, &prop_names, col_width));
+            }
             println!();
             any_error = true;
         }
-        let counted = extract_stats(result).map_or(&[][..], |stats| &stats.property_stats);
+        if let Some(stats) = counted_stats
+            && ended_early(result, config)
+        {
+            println!(
+                "  The search ended early: the row is about the {} state(s) checked until then",
+                stats.states_explored
+            );
+        }
+        let counted = counted_stats.map_or(&[][..], |stats| &stats.property_stats);
         for property in counted {
             if let Some(errors) = property.error_summary() {
                 println!("  {}: {errors}", property.name);

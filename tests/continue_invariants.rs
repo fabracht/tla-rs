@@ -165,6 +165,34 @@ fn a_sweep_shows_the_counts_of_a_run_that_deadlocks() {
     }
 }
 
+/// A row about a run that ended early says so, and one about an error has its counts too.
+#[test]
+fn a_sweep_says_when_a_row_is_about_a_part_of_the_states() {
+    let early = "The search ended early: the row is about the";
+    let sweep = ["--sweep", "N=1;2", "--count-satisfying", "Even"];
+    let with = |mode, more: &[&'static str]| [&["-c", mode][..], &sweep, more].concat();
+    let ok = "Mode=\"ok\"";
+    for (name, args, is_early) in [
+        ("complete", with(ok, &["--allow-deadlock"]), false),
+        ("deadlock", with(ok, &[]), true),
+        (
+            "limit",
+            with(ok, &["--allow-deadlock", "--max-states", "1"]),
+            true,
+        ),
+    ] {
+        for outcome in run(&format!("early_{name}"), "", &args) {
+            assert_eq!(outcome.text.contains(early), is_early, "{}", outcome.text);
+        }
+    }
+    let failing = [&FAILING[2..], &sweep, &["--allow-deadlock"]].concat();
+    for outcome in run("early_error", "", &failing) {
+        outcome.assert_shows("ERROR");
+        outcome.assert_shows(early);
+        assert!(outcome.text.contains("%)"), "{}", outcome.text);
+    }
+}
+
 /// A state taken from the queue when a limit stops the search is not one it explored (#414).
 #[test]
 fn a_limit_does_not_count_the_state_it_stops_at() {
