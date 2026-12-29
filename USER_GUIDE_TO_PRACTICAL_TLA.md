@@ -313,7 +313,7 @@ tla bugs/spec_no_cas.tla \
 {"u1","u2","u3"} |            584 |           1590 |             12 |         0.022s | 548/584 (93.8%)
 ```
 
-Pass `--continue` when the counted property is also an invariant (an `Inv*` name is detected as one): without it, each run stops at the first violation and the count column reads `n/a`.
+Pass `--continue` when the counted property is also an invariant (an `Inv*` name is detected as one): without it, each run stops at the first violation, and a line below its row says that the count is of the states checked until then only.
 
 This answers questions like "at what team size does QA starvation become structural?" or "how does retry count affect the probability of double delivery?" Look for cliffs — parameter values where behavior changes sharply. If going from N=2 to N=3 drops safety from 100% to 62%, that's the threshold your implementation needs to handle. A threshold can also be a plateau: a cost parameter whose first increment changes the outcome sharply while later increments barely move it is a design decision worth knowing about.
 

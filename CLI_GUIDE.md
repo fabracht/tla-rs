@@ -195,13 +195,13 @@ Infinite stuttering is always considered, as in TLC, so an action that may stall
 
 These flags are for understanding *how* a protocol fails, not just *whether* it fails.
 
-Without `--continue`, the checker stops at the first violation. With it, all violations are collected and counted per-invariant across the full state space. When an evaluation error ends the search, the violations found before it are listed, then the error, and the exit status is the error's, as in TLC:
+Without `--continue`, the checker stops at the first violation. With it, violations are collected and counted per-invariant across the full state space: all of an initial state, and the first violated invariant of any other state, as in TLC. When an evaluation error ends the search, the violations found before it are listed, then the error, and the exit status is the error's, as in TLC:
 
 ```bash
 tla spec.tla --allow-deadlock --continue
 ```
 
-`--count-satisfying` measures what fraction of reachable states satisfy a predicate. Add `--verbose` to get per-depth breakdowns showing at which exploration depth violations start appearing. States in which the definition has no boolean value, because its evaluation fails, count as not satisfying it, and a line below the result says how many there are and why:
+`--count-satisfying` measures what fraction of reachable states satisfy a predicate, or of the states checked when the search ends early. Add `--verbose` to get per-depth breakdowns showing at which exploration depth violations start appearing. States in which the definition has no boolean value, because its evaluation fails, count as not satisfying it, and a line below the result says how many there are and why:
 
 ```bash
 tla spec.tla --allow-deadlock --continue \
