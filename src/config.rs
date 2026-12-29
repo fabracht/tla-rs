@@ -1168,7 +1168,10 @@ fn restore_named_definitions(
     written.operator_overrides = uses_only;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
-        Some(spec_path) => crate::modules::merge_extended_declarations(&mut written, spec_path)?,
+        Some(spec_path) => {
+            let merge = crate::modules::MergeOf::WrittenRoot;
+            crate::modules::merge_declarations_as(&mut written, merge, spec_path)?
+        }
         _ => crate::scopes::separate_names(&mut written),
     }
     for name in restored {

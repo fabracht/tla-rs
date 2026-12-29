@@ -988,7 +988,7 @@ impl ModuleRegistry {
         for selection in &self.selections {
             module.selections.entry(selection.clone()).or_insert((0, 0));
         }
-        merge_module_declarations(module, base_path, &source_path)?;
+        merge_module_declarations(module, MergeOf::Module(name), base_path, &source_path)?;
         crate::scopes::separate_names(module);
         self.record_written(name, base_path, &source_path)
     }
@@ -1036,7 +1036,12 @@ impl ModuleRegistry {
         self.link(&mut written, base_path);
         self.declare_enclosing_imports(&mut written, base_path);
         written.operator_overrides = uses_only;
-        merge_module_declarations(&mut written, base_path, source_path)?;
+        merge_module_declarations(
+            &mut written,
+            MergeOf::WrittenModule(name),
+            base_path,
+            source_path,
+        )?;
         crate::scopes::separate_names(&mut written);
         let mut modules = SpecModules::unlisted(base_path);
         let mut definitions = WrittenDefinitions::default();
@@ -1204,8 +1209,17 @@ impl Default for ModuleRegistry {
 /// instanced modules depend on, and those that cannot be found or read, are added
 /// to `spec.instances`, for [`crate::checker::prepare_spec`] to load or warn about.
 pub fn merge_extended_declarations(spec: &mut Spec, spec_path: &Path) -> Result<(), String> {
+    merge_declarations_as(spec, MergeOf::Root, spec_path)
+}
+
+/// [`merge_extended_declarations`] for the root module as `merge` says.
+pub(crate) fn merge_declarations_as(
+    spec: &mut Spec,
+    merge: MergeOf,
+    spec_path: &Path,
+) -> Result<(), String> {
     let own_names = named(spec);
-    merge_root_module(spec, spec_path).1?;
+    merge_root_module(spec, merge, spec_path).1?;
     if named(spec) != own_names {
         crate::primed_bindings::substitute_in_spec(spec);
     }
@@ -1367,7 +1381,7 @@ pub fn merge_root_declarations(
     warnings: Vec<crate::span::Spanned<String>>,
 ) -> (Vec<crate::span::Spanned<String>>, Result<(), String>) {
     let own_names = named(spec);
-    let (reparse_warnings, merged) = merge_root_module(spec, spec_path);
+    let (reparse_warnings, merged) = merge_root_module(spec, MergeOf::Root, spec_path);
     if merged.is_ok() {
         if named(spec) != own_names {
             crate::primed_bindings::substitute_in_spec(spec);
@@ -1755,19 +1769,45 @@ fn reject_slash_out_of_scope(
     Ok(())
 }
 
+/// The module whose imports are merged into it. What different merges copy from the modules
+/// they instance can come together in one specification, so the copies of each have names of
+/// their own.
+#[derive(Clone, Copy)]
+pub(crate) enum MergeOf<'a> {
+    Root,
+    /// The root module with the definitions that a cfg replaces as they are written.
+    WrittenRoot,
+    Module(&'a str),
+    /// [`MergeOf::Module`] with the definitions that a cfg replaces as they are written.
+    WrittenModule(&'a str),
+}
+
+impl MergeOf<'_> {
+    fn mark(self) -> Arc<str> {
+        let spaced = |module: &str| module.replace(['!', '.'], " ");
+        match self {
+            Self::Root => "".into(),
+            Self::WrittenRoot => " written".into(),
+            Self::Module(module) => format!(" of {}", spaced(module)).into(),
+            Self::WrittenModule(module) => format!(" written of {}", spaced(module)).into(),
+        }
+    }
+}
+
 fn merge_module_declarations(
     spec: &mut Spec,
+    merge: MergeOf,
     spec_path: &Path,
     source_path: &Path,
 ) -> Result<(), String> {
-    merge_reparsing(spec, spec_path, source_path).1
+    merge_reparsing(spec, merge, spec_path, source_path).1
 }
 
 /// [`merge_reparsing`] of the root `spec`, unless its files import each other in a circle.
-fn merge_root_module(spec: &mut Spec, spec_path: &Path) -> ReparsedMerge {
+fn merge_root_module(spec: &mut Spec, merge: MergeOf, spec_path: &Path) -> ReparsedMerge {
     sharing_module_parses(|| match file_circle(spec, spec_path) {
         Some(circle) => (None, Err(describe_circle(&circle))),
-        None => merge_reparsing(spec, spec_path, spec_path),
+        None => merge_reparsing(spec, merge, spec_path, spec_path),
     })
 }
 
@@ -1790,10 +1830,15 @@ type ReparsedMerge = (
 );
 
 /// [`merge_module_declarations`], with the warnings of the module's last parse.
-fn merge_reparsing(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> ReparsedMerge {
+fn merge_reparsing(
+    spec: &mut Spec,
+    merge: MergeOf,
+    spec_path: &Path,
+    source_path: &Path,
+) -> ReparsedMerge {
     let mut reparse_warnings = None;
     loop {
-        match merge_pass(spec, spec_path, source_path) {
+        match merge_pass(spec, merge, spec_path, source_path) {
             Ok(MergePass::Merged) => return (reparse_warnings, Ok(())),
             Ok(MergePass::Reparsed(warnings)) => reparse_warnings = Some(warnings),
             Ok(MergePass::Selected) => {}
@@ -1802,8 +1847,13 @@ fn merge_reparsing(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Rep
     }
 }
 
-fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<MergePass, String> {
-    let mut resolver = InstanceResolver::new(spec_path, ModuleRegistry::for_spec(spec));
+fn merge_pass(
+    spec: &mut Spec,
+    merge: MergeOf,
+    spec_path: &Path,
+    source_path: &Path,
+) -> Result<MergePass, String> {
+    let mut resolver = InstanceResolver::merging(merge, spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
     let omitted = resolver.omitted_infix_constants(&spec.instances);
     spec.instances = std::mem::take(&mut spec.instances)
@@ -3407,24 +3457,37 @@ fn captured_names(module: &Spec) -> BTreeSet<Arc<str>> {
         .unwrap_or_default()
 }
 
-/// The number of the next instantiated copy of a module, unique in the process,
-/// so the keys of two copies made by different merges (the root's and an
-/// instanced module's) never collide.
-static NEXT_COPY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 struct InstanceResolver {
     registry: ModuleRegistry,
     spec_path: PathBuf,
     deferred_modules: Vec<Arc<str>>,
+    /// The [`MergeOf`] this resolver is for, and how many copies of modules it has made.
+    merge: Arc<str>,
+    copies: usize,
 }
 
 impl InstanceResolver {
     fn new(spec_path: &Path, registry: ModuleRegistry) -> Self {
+        Self::merging(MergeOf::Root, spec_path, registry)
+    }
+
+    fn merging(merge: MergeOf, spec_path: &Path, registry: ModuleRegistry) -> Self {
         Self {
             registry,
             spec_path: spec_path.to_path_buf(),
             deferred_modules: Vec::new(),
+            merge: merge.mark(),
+            copies: 0,
         }
+    }
+
+    /// What tells the next copy of a module from the others. A merge that is repeated gives
+    /// its copies the same names, so a definition kept from one still finds what it uses in
+    /// another.
+    fn next_copy(&mut self) -> String {
+        let copy = format!("{}{}", self.copies, self.merge);
+        self.copies += 1;
+        copy
     }
 
     fn defer(&mut self, module: &Arc<str>) {
@@ -3990,7 +4053,7 @@ impl InstanceResolver {
         inner.instances.extend(imports.instances);
         loading.pop();
 
-        let copy = NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let copy = self.next_copy();
         let own_links: Vec<Link> = definitions
             .keys()
             .map(|op| Link {
@@ -4100,11 +4163,11 @@ impl InstanceResolver {
                         .collect(),
                 )
             })
+            .map(|abstraction| abstraction.with_instances(&nested_instances))
             .filter(|abstraction| {
-                definitions
-                    .values()
-                    .chain(inner.scoped.values())
-                    .any(|(_, body)| abstraction.applies_to(body))
+                let mut bodies = definitions.values().chain(inner.scoped.values());
+                abstraction.is_used_by_instances()
+                    || bodies.any(|(_, body)| abstraction.applies_to(body))
             })
             .map(|abstraction| match scope_vars {
                 Some(scope_vars)
@@ -4175,8 +4238,9 @@ impl InstanceResolver {
                             alias: Some(InstanceAbstraction::abstract_key(alias)),
                             ..nested.clone()
                         };
-                        (!InstanceAbstraction::is_abstract_key(alias))
-                            .then(|| scoped_instance(twin, &[], &twin_renamings, &twin_inherited))
+                        (!InstanceAbstraction::is_abstract_key(alias)).then(|| {
+                            scoped_instance(twin, &[], &twin_renamings, &twin_inherited, None)
+                        })
                     })
                     .collect()
             }
@@ -4186,7 +4250,7 @@ impl InstanceResolver {
             .into_iter()
             .map(|nested| {
                 let inherited = inherited_by(&nested);
-                scoped_instance(nested, &[], &renamings, &inherited)
+                scoped_instance(nested, &[], &renamings, &inherited, abstraction.as_ref())
             })
             .chain(twins)
             .collect();
@@ -4243,7 +4307,8 @@ fn definitions_abstraction(
             .iter()
             .map(|(key, definition)| (key.clone(), key.clone(), zero_arity_body(definition))),
         instances,
-    )?;
+    )?
+    .with_instances(&module.instances);
     Some(match used {
         Some(used) => abstraction.with_used_variables(&used, substitutions, scope_vars),
         None => abstraction,
@@ -4434,12 +4499,14 @@ fn declared_names(module: &Spec) -> Vec<Arc<str>> {
 /// the parameters `outer`, `nested` takes them before its own, so `Q(x)` in the
 /// module of `P(k)` becomes `P!Q(k, x)`; an own parameter that is one of
 /// `outer`, or a name `renamings` or `inherited` replace or use, is renamed to
-/// a fresh name, so that neither captures nor replaces it.
+/// a fresh name, so that neither captures nor replaces it. `ENABLED` in the `WITH`
+/// expressions is rewritten as `abstraction` defines.
 fn scoped_instance(
     nested: InstanceDecl,
     outer: &[Arc<str>],
     renamings: &[(Arc<str>, Expr)],
     inherited: &[(Arc<str>, Expr)],
+    abstraction: Option<&InstanceAbstraction>,
 ) -> InstanceDecl {
     let used = |name: &Arc<str>| {
         outer.contains(name)
@@ -4471,7 +4538,14 @@ fn scoped_instance(
     let written: Vec<(Arc<str>, Expr)> = nested
         .substitutions
         .iter()
-        .map(|(target, expr)| (target.clone(), substitute_expr(expr, &renamings)))
+        .map(|(target, expr)| {
+            let substitute = || substitute_expr(expr, &renamings);
+            let substituted = match abstraction {
+                Some(abstraction) => abstraction.substituting_under(&nested.params, substitute),
+                None => substitute(),
+            };
+            (target.clone(), substituted)
+        })
         .collect();
     let explicit: Vec<(Arc<str>, Expr)> = written
         .iter()
@@ -4813,10 +4887,11 @@ pub fn declared_instances(
         .cloned()
         .collect();
     let twins = (!module.vars.is_empty()
-        && module
-            .definitions
-            .values()
-            .any(|(_, body)| crate::eval::mentions_enabled(body)))
+        && (crate::substitution::substitute_enabled(&module.instances)
+            || module
+                .definitions
+                .values()
+                .any(|(_, body)| crate::eval::mentions_enabled(body))))
     .then(|| {
         let declared = declared_names(module);
         let kept_params: Vec<Arc<str>> = inst
@@ -4833,10 +4908,14 @@ pub fn declared_instances(
             .cloned()
             .collect();
         let scope_vars = instance_scope_vars(root_vars, &kept_params);
-        let fresh_vars = module.vars.iter().map(|var| {
-            let fresh = InstanceAbstraction::fresh_variable(outer, var, &scope_vars);
-            (var.clone(), Expr::Var(fresh))
-        });
+        let fresh_vars: Vec<(Arc<str>, Expr)> = module
+            .vars
+            .iter()
+            .map(|var| {
+                let fresh = InstanceAbstraction::fresh_variable(outer, var, &scope_vars);
+                (var.clone(), Expr::Var(fresh))
+            })
+            .collect();
         let abstract_definitions = definition_renamings(
             module.definitions.keys().map(|name| {
                 let qualified = Expr::QualifiedCall(
@@ -4848,17 +4927,29 @@ pub fn declared_instances(
             }),
             &declared,
         );
+        let abstraction = InstanceAbstraction::for_nested_instances(
+            &module.vars,
+            &inst.substitutions,
+            &scope_vars,
+            outer,
+            [&fresh_vars, &abstract_definitions, &twin_paths]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        );
         let constants = inherited
             .iter()
             .filter(|(target, _)| !module.vars.contains(target))
             .cloned();
         let twin_inherited: Vec<(Arc<str>, Expr)> = fresh_vars
+            .into_iter()
             .chain(constants)
             .chain(abstract_definitions)
             .collect();
         let twin_renamings: Vec<(Arc<str>, Expr)> =
             twin_inherited.iter().chain(&twin_paths).cloned().collect();
-        (twin_renamings, twin_inherited)
+        (twin_renamings, twin_inherited, abstraction)
     });
     let inherited: Vec<(Arc<str>, Expr)> = inherited.into_iter().chain(own_definitions).collect();
     module
@@ -4884,10 +4975,11 @@ pub fn declared_instances(
                     &inst.params,
                     &renamings,
                     &with_paths(&inherited, &own_paths),
+                    twins.as_ref().map(|(_, _, abstraction)| abstraction),
                 )
             });
             let scoped: Vec<InstanceDecl> = scoped.collect();
-            let twin = twins.as_ref().map(|(twin_renamings, twin_inherited)| {
+            let twin = twins.as_ref().map(|(twin_renamings, twin_inherited, _)| {
                 scoped_instance(
                     InstanceDecl {
                         alias: Some(twin_alias(outer, inner)),
@@ -4896,6 +4988,7 @@ pub fn declared_instances(
                     &inst.params,
                     twin_renamings,
                     &with_paths(twin_inherited, &twin_paths),
+                    None,
                 )
             });
             Some(scoped.into_iter().chain(twin))

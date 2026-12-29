@@ -1,0 +1,257 @@
+//! `ENABLED` and fairness reached through instances, temporal operators that a `LET` defines
+//! as infix, and what an extended module keeps to itself. All results are TLC's.
+
+use std::process::Command;
+
+const HOLDS: i32 = 0;
+const ASSUMPTION_FAILS: i32 = 10;
+const INVARIANT_VIOLATED: i32 = 12;
+const PROPERTY_VIOLATED: i32 = 13;
+
+/// Checks that `check`, a line of the cfg about the root module, a counter `x` from 0 to 3
+/// followed by `body`, gives the exit code `expected` on both engines.
+fn assert_exit(name: &str, modules: &[(&str, &str)], body: &str, check: &str, expected: i32) {
+    let root = format!(
+        "VARIABLE x\nInit == x = 0\nNext == x < 3 /\\ x' = x + 1\n\
+         Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\n{body}"
+    );
+    assert_root(name, modules, &root, check, expected);
+}
+
+fn assert_root(name: &str, modules: &[(&str, &str)], root: &str, check: &str, expected: i32) {
+    for engine in ["walker", "inference"] {
+        let dir = std::env::temp_dir().join(format!("tla_instance_enabled_{name}_{engine}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (module, text) in modules.iter().chain(&[("Root", root)]) {
+            let extends = match text.starts_with("EXTENDS") {
+                true => "",
+                false => "EXTENDS Naturals\n",
+            };
+            let text = format!("---- MODULE {module} ----\n{extends}{text}\n====\n");
+            std::fs::write(dir.join(format!("{module}.tla")), text).unwrap();
+        }
+        let cfg = format!("SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n{check}\n");
+        std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .arg("Root.tla")
+            .env("TLA_ENGINE", engine)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{name} {engine}: {text}"
+        );
+    }
+}
+
+const SHOWS: (&str, &str) = ("Shows", "VARIABLE z\nZ == z");
+
+/// `ENABLED` in the `WITH` of an instance that an instanced module declares is about that
+/// module's variables, whatever they are mapped to (#716).
+#[test]
+fn enabled_in_the_with_of_a_nested_instance_is_about_its_module() {
+    let step =
+        "VARIABLE y\nJ == INSTANCE Shows WITH z <- IF ENABLED (y' = y + 1 /\\ y < 2) THEN 1 ELSE 0";
+    let operator = "VARIABLE y\nUp(k) == y' = y + 1 /\\ y < k\n\
+                    J == INSTANCE Shows WITH z <- IF ENABLED Up(2) THEN 1 ELSE 0";
+    let parameter = "VARIABLE y\n\
+                     J(k) == INSTANCE Shows WITH z <- IF ENABLED (y' = y + k /\\ y < k) THEN 1 ELSE 0";
+    let between = (
+        "Between",
+        "VARIABLE v\nINSTANCE Mid WITH y <- v + 1\nR == J!Z",
+    );
+    for (name, mid, body, value, last) in [
+        (
+            "step",
+            step,
+            "I == INSTANCE Mid WITH y <- x + 0",
+            "I!J!Z",
+            1,
+        ),
+        (
+            "operator",
+            operator,
+            "I == INSTANCE Mid WITH y <- x * 2",
+            "I!J!Z",
+            0,
+        ),
+        (
+            "parameter",
+            parameter,
+            "I == INSTANCE Mid WITH y <- x + 1",
+            "I!J(2)!Z",
+            0,
+        ),
+        (
+            "parameterized",
+            step,
+            "I(y) == INSTANCE Mid",
+            "I(x + 1)!J!Z",
+            0,
+        ),
+        ("unnamed", step, "INSTANCE Mid WITH y <- x + 1", "J!Z", 0),
+        (
+            "between",
+            step,
+            "I == INSTANCE Between WITH v <- x",
+            "I!R",
+            0,
+        ),
+    ] {
+        let modules = [SHOWS, ("Mid", mid), between];
+        let holds = format!("{body}\nInv == {value} = IF x <= {last} THEN 1 ELSE 0");
+        assert_exit(name, &modules, &holds, "INVARIANT Inv", HOLDS);
+        let fails = format!("{body}\nInv == {value} = 0");
+        assert_exit(name, &modules, &fails, "INVARIANT Inv", INVARIANT_VIOLATED);
+    }
+}
+
+/// `ENABLED` in a definition used by the `WITH` of an extended module's instance (#716).
+#[test]
+fn enabled_through_an_extended_module_is_about_its_variables() {
+    let modules = [
+        (
+            "Base",
+            "VARIABLE z\nG == IF ENABLED (z' = z + 1 /\\ z < 4) THEN 1 ELSE 0",
+        ),
+        (
+            "Mid",
+            "EXTENDS Naturals, Base\nVARIABLE y\nD == IF ENABLED (y' = y + 1 /\\ y < G) THEN 1 ELSE 0",
+        ),
+        (
+            "Top",
+            "VARIABLES x, y\nT == x + 7\nINSTANCE Mid WITH z <- T",
+        ),
+    ];
+    let body = "I == INSTANCE Top WITH y <- x\nInv == I!D = 0\nBad == I!D = 1";
+    assert_exit("extended", &modules, body, "INVARIANT Inv", HOLDS);
+    assert_exit(
+        "extended_bad",
+        &modules,
+        body,
+        "INVARIANT Bad",
+        INVARIANT_VIOLATED,
+    );
+}
+
+/// The subscript of a fairness condition is found through an instance of a module that
+/// instances the one with the condition (#724), as are its other formulas.
+#[test]
+fn fairness_of_an_instance_in_an_instance_is_checked() {
+    let leaf = (
+        "Leaf",
+        "VARIABLES a, b\nvs == <<a, b>>\nFr == WF_vs(a' = a + 1 /\\ b' = b)\nLv == <>(vs = <<9, 0>>)",
+    );
+    let shown = ("Mid", "VARIABLE p\nINSTANCE Leaf WITH a <- p, b <- 0");
+    let hidden = (
+        "Mid",
+        "VARIABLE p\nLOCAL INSTANCE Leaf WITH a <- p, b <- 0\nFr2 == Fr\nLv2 == Lv",
+    );
+    for (name, mid, fair, live) in [
+        ("shown", shown, "I!Fr", "I!Lv"),
+        ("hidden", hidden, "I!Fr2", "I!Lv2"),
+    ] {
+        let body = format!("I == INSTANCE Mid WITH p <- x\nFair == ~{fair}\nLive == {live}");
+        let modules = [leaf, mid];
+        assert_exit(name, &modules, &body, "PROPERTY Fair", HOLDS);
+        assert_exit(name, &modules, &body, "PROPERTY Live", PROPERTY_VIOLATED);
+    }
+}
+
+/// A function that `ENABLED` applies in an instance reads the variables of its module (#725).
+#[test]
+fn a_function_under_enabled_reads_the_module_of_the_instance() {
+    let modules = [
+        (
+            "Leaf",
+            "VARIABLE v\nf[i \\in 0..1] == v + i\nEn == ENABLED (v' = f[1])",
+        ),
+        ("Mid", "VARIABLE w\nINSTANCE Leaf WITH v <- w"),
+    ];
+    let body = "I == INSTANCE Mid WITH w <- x\nInv == I!En";
+    assert_exit("function", &modules, body, "INVARIANT Inv", HOLDS);
+}
+
+/// A temporal operator of a `LET` is the one its body uses, whatever a quantifier binds or the
+/// module defines later under that name (#697).
+#[test]
+fn a_temporal_operator_of_a_let_is_the_one_its_body_uses() {
+    for (name, body, expected) in [
+        (
+            "bound",
+            "F == LET R(k) == <>(x = k) IN R(3)\nProp == \\A R \\in {1, 2} : F /\\ <>(x = R)",
+            HOLDS,
+        ),
+        (
+            "bound_fails",
+            "F == LET R(k) == <>(x = k) IN R(4)\nProp == \\A R \\in {1, 2} : F /\\ <>(x = R)",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "infix",
+            "F == LET a ++ b == <>(x = a + b) IN 1 ++ 2\na ++ b == 5\nProp == F",
+            HOLDS,
+        ),
+        (
+            "infix_fails",
+            "F == LET a ++ b == <>(x = a + b) IN 3 ++ 2\na ++ b == 5\nProp == F",
+            PROPERTY_VIOLATED,
+        ),
+    ] {
+        assert_exit(name, &[], body, "PROPERTY Prop", expected);
+    }
+}
+
+/// The assumptions of an extended module are checked, with what that module alone sees (#321).
+#[test]
+fn the_assumptions_of_an_extended_module_are_checked() {
+    let helper = ("Helper", "Double(a) == 2 * a");
+    let other = ("Other", "Double(a) == 9 * a");
+    let root = "EXTENDS Base\nVARIABLE x\nSpec == x = 0 /\\ [][UNCHANGED x]_x";
+    let named = format!("{root}\nH == INSTANCE Other");
+    for (name, base, root, expected) in [
+        ("plain", "ASSUME 1 = 2", root, ASSUMPTION_FAILS),
+        (
+            "local_instance",
+            "LOCAL INSTANCE Helper\nASSUME Double(2) = 4",
+            root,
+            HOLDS,
+        ),
+        (
+            "local_instance_fails",
+            "LOCAL INSTANCE Helper\nASSUME Double(2) = 5",
+            root,
+            ASSUMPTION_FAILS,
+        ),
+        (
+            "local_named_instance",
+            "LOCAL H == INSTANCE Helper\nASSUME H!Double(2) = 4",
+            named.as_str(),
+            HOLDS,
+        ),
+    ] {
+        assert_root(name, &[helper, other, ("Base", base)], root, "", expected);
+    }
+}
+
+/// A `LOCAL` named instance of an extended module stays its own when the root names another
+/// instance alike (#322).
+#[test]
+fn a_local_instance_is_not_replaced_by_one_of_the_root() {
+    let modules = [
+        ("Helper", "Double(a) == 2 * a"),
+        ("Other", "Double(a) == 1000 * a"),
+        (
+            "Base",
+            "CONSTANT N\nLOCAL H == INSTANCE Helper\nValue == H!Double(N)",
+        ),
+    ];
+    let root = "EXTENDS Base\nVARIABLE x\nH == INSTANCE Other\n\
+                Spec == x = 0 /\\ [][UNCHANGED x]_x\nSmall == Value < 100";
+    let check = "CONSTANT N = 5\nINVARIANT Small";
+    assert_root("same_alias", &modules, root, check, HOLDS);
+}

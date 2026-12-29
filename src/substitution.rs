@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::Expr;
+use crate::ast::{Expr, InstanceDecl};
 use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, mentions};
 
 /// A `$`-suffixed name derived from `base` that no `clashes` predicate rejects.
@@ -1484,6 +1484,7 @@ pub struct InstanceAbstraction {
     renames: Vec<(Arc<str>, Expr)>,
     expands_fairness: bool,
     bound: Vec<Arc<str>>,
+    used_by_instances: bool,
 }
 
 /// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
@@ -1631,6 +1632,14 @@ fn maps_to_distinct_variables(
     targets.is_some_and(|targets| targets.len() == vars.len())
 }
 
+/// Whether the `WITH` expression of one of `instances` mentions `ENABLED`.
+pub(crate) fn substitute_enabled(instances: &[InstanceDecl]) -> bool {
+    instances
+        .iter()
+        .flat_map(|instance| &instance.substitutions)
+        .any(|(_, with)| crate::eval::mentions_enabled(with))
+}
+
 impl InstanceAbstraction {
     /// The abstraction of the instance of a module with the variables
     /// `module_vars` and the constants `constants`, instanced with
@@ -1701,7 +1710,41 @@ impl InstanceAbstraction {
             renames,
             expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
             bound: Vec::new(),
+            used_by_instances: false,
         })
+    }
+
+    /// The abstraction [`InstanceAbstraction::new`] makes for the instance, for the
+    /// `WITH` expressions of the named instances its module declares, which are
+    /// evaluated outside the instance: `renames` give each variable of the module its
+    /// fresh name, and reach its abstract copies and twins from there.
+    pub fn for_nested_instances(
+        module_vars: &[Arc<str>],
+        substitutions: &[(Arc<str>, Expr)],
+        scope_vars: &[Arc<str>],
+        prefix: &str,
+        renames: Vec<(Arc<str>, Expr)>,
+    ) -> Self {
+        Self {
+            fresh: module_vars
+                .iter()
+                .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
+                .collect(),
+            renames,
+            expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
+            bound: Vec::new(),
+            used_by_instances: true,
+        }
+    }
+
+    /// This abstraction, whose abstract copies are needed whatever the module's
+    /// definitions mention when the `WITH` expression of one of `instances`, the ones
+    /// the module declares, mentions `ENABLED`.
+    pub fn with_instances(self, instances: &[InstanceDecl]) -> Self {
+        Self {
+            used_by_instances: substitute_enabled(instances),
+            ..self
+        }
     }
 
     /// This abstraction for a module nested in others, whose variables include
@@ -1735,9 +1778,16 @@ impl InstanceAbstraction {
     /// to expressions.
     pub fn applies_to(&self, body: &Expr) -> bool {
         match self.expands_fairness {
+            _ if self.used_by_instances => true,
             true => crate::eval::mentions_enabled(body),
             false => crate::eval::contains_enabled(body),
         }
+    }
+
+    /// Whether the `WITH` expression of an instance that the module declares mentions
+    /// `ENABLED`, so that it needs this abstraction even if no definition does.
+    pub fn is_used_by_instances(&self) -> bool {
+        self.used_by_instances
     }
 
     /// The key of the abstract copy of the definition with the key `key`, and
@@ -1811,6 +1861,12 @@ impl InstanceAbstraction {
     /// defines.
     pub fn substituting<T>(&self, substitute: impl FnOnce() -> T) -> T {
         with_abstraction_in_scope(Some(self.clone()), substitute)
+    }
+
+    /// [`InstanceAbstraction::substituting`] for an expression in the scope of the
+    /// parameters `names`.
+    pub fn substituting_under<T>(&self, names: &[Arc<str>], substitute: impl FnOnce() -> T) -> T {
+        self.substituting(|| with_bound(names, substitute))
     }
 
     /// The abstract copy of the operator `params` `body`: over the fresh
