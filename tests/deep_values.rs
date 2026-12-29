@@ -1,0 +1,171 @@
+//! Values and recursion too deep for the stack, intervals too large to list, and what a primed
+//! `TLCGet("level")` and a printed Boolean are, as in TLC.
+
+use std::process::Command;
+
+const HOLDS: i32 = 0;
+const INVARIANT_VIOLATED: i32 = 12;
+const EVALUATION_FAILS: i32 = 75;
+
+const ENGINES: [&str; 2] = ["walker", "inference"];
+
+/// Runs `body` on `engine` with `args` and gives the exit code and the output.
+fn run(name: &str, engine: &str, body: &str, args: &[&str]) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("tla_deep_values_{name}_{engine}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = format!(
+        "---- MODULE Root ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nVARIABLE x\n\
+         RECURSIVE Nest(_)\nNest(n) == IF n = 0 THEN 0 ELSE <<Nest(n - 1)>>\n{body}\n====\n"
+    );
+    std::fs::write(dir.join("Root.tla"), root).unwrap();
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg("Root.tla")
+        .args(args)
+        .env("TLA_ENGINE", engine)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    (output.status.code(), text)
+}
+
+fn start_of(text: &str) -> String {
+    text.chars().take(2_000).collect()
+}
+
+/// An error message, a trace and the JSON of either show a value of any depth (#370).
+#[test]
+fn a_deeply_nested_value_is_shown() {
+    let in_error = "Init == x = 0\nNext == LET v == Nest(20000) IN x' = v + 1\nInv == TRUE";
+    let in_state = "Init == x = 0\nNext == x' = Nest(20000)\nInv == Len(<<x>>) = 2";
+    let runs: [(&str, &str, &[&str], i32); 5] = [
+        ("error", in_error, &[], EVALUATION_FAILS),
+        ("error_json", in_error, &["--json"], EVALUATION_FAILS),
+        ("state", in_state, &["--continue"], INVARIANT_VIOLATED),
+        (
+            "state_json",
+            in_state,
+            &["--continue", "--json"],
+            INVARIANT_VIOLATED,
+        ),
+        (
+            "state_file",
+            in_state,
+            &["--continue", "--trace-json", "trace.json"],
+            INVARIANT_VIOLATED,
+        ),
+    ];
+    for (name, body, args, expected) in runs {
+        for engine in ENGINES {
+            let (code, text) = run(name, engine, body, args);
+            let shown = start_of(&text);
+            assert_eq!(code, Some(expected), "{name} {engine}: {shown}");
+        }
+    }
+}
+
+/// `n - 1` handed on 20,000 times is a number each time, not a sum of 20,000 terms (#480).
+#[test]
+fn a_deep_recursion_in_init_and_next_ends() {
+    let body = "RECURSIVE Down(_), Step(_)\nDown(n) == IF n = 0 THEN x >= 0 ELSE Down(n - 1)\n\
+                Step(n) == IF n = 0 THEN x' = (x + 1) % 3 ELSE Step(n - 1)\n\
+                Init == x \\in 0..2 /\\ Down(20000)\nNext == Step(20000)\nInv == x \\in 0..2";
+    let (code, text) = run("recursion", "walker", body, &[]);
+    assert_eq!(code, Some(HOLDS), "{}", start_of(&text));
+    assert!(text.contains("3 distinct states"), "{}", start_of(&text));
+}
+
+/// The size of an interval is known without its elements, and one too large to list is an
+/// error (#667).
+#[test]
+fn an_interval_too_large_to_list_is_an_error() {
+    let least = "(0 - 9223372036854775807)";
+    let behavior = "Init == x = 0\nNext == UNCHANGED x";
+    for (name, invariant, expected, shown) in [
+        (
+            "size",
+            "Cardinality(1..2000000000) = 2000000000 /\\ Cardinality(5..1) = 0".to_string(),
+            HOLDS,
+            "No errors found",
+        ),
+        (
+            "size_too_large",
+            format!("Cardinality({least}..9223372036854775807) > 0"),
+            EVALUATION_FAILS,
+            "is not a 64-bit integer",
+        ),
+        (
+            "listed",
+            format!("LET s == {least}..9223372036854775807 IN s # {{x}}"),
+            EVALUATION_FAILS,
+            "more than the 2147483647 that can be listed",
+        ),
+    ] {
+        let body = format!("{behavior}\nInv == {invariant}");
+        for engine in ENGINES {
+            let (code, text) = run(name, engine, &body, &[]);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+            assert!(text.contains(shown), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// Primed, `TLCGet("level")` is the level of the next state, also in a definition (#794).
+#[test]
+fn a_primed_level_is_that_of_the_next_state() {
+    let forms = [
+        ("definition", "D == TLCGet(\"level\")", "D'"),
+        ("written", "", "(TLCGet(\"level\"))'"),
+        ("operator", "D(k) == TLCGet(\"level\") + k", "D(0)'"),
+        (
+            "with_state",
+            "D == TLCGet(\"level\") + 0 * x",
+            "LET n == TLCGet(\"level\") IN n + 1",
+        ),
+    ];
+    for (name, definition, next) in forms {
+        let body = format!(
+            "{definition}\nInit == x = 0\nNext == x < 5 /\\ x' = {next}\n\
+             Inv == x # 1 /\\ (x # 0 => x = TLCGet(\"level\"))"
+        );
+        for engine in ENGINES {
+            let (code, text) = run(&format!("level_{name}"), engine, &body, &[]);
+            assert_eq!(code, Some(HOLDS), "{name} {engine}: {text}");
+            assert!(
+                text.contains("5 distinct states"),
+                "{name} {engine}: {text}"
+            );
+        }
+    }
+}
+
+/// A Boolean is written `TRUE` or `FALSE` (#633).
+#[test]
+fn a_boolean_is_printed_as_tla_writes_it() {
+    let body = "Init == x = TRUE /\\ PrintT(<<TRUE, FALSE, {TRUE}, [a |-> FALSE]>>)\n\
+                Next == UNCHANGED x\n\
+                Inv == ToString(<<x, FALSE>>) = \"<<TRUE, FALSE>>\"";
+    for engine in ENGINES {
+        let (code, text) = run("boolean", engine, body, &[]);
+        assert_eq!(code, Some(HOLDS), "{engine}: {text}");
+        let printed = "<<TRUE, FALSE, {TRUE}, [a |-> FALSE]>>";
+        assert!(text.contains(printed), "{engine}: {text}");
+    }
+}
+
+/// A primed set filter reads a definition of a named instance that has no state (#739).
+#[test]
+fn a_primed_filter_reads_a_constant_definition_of_an_instance() {
+    let body = "---- MODULE Part ----\nEXTENDS Integers\nCONSTANT C\nS == {s \\in C : s > 0}\n====\n\
+                I == INSTANCE Part WITH C <- {1, 3}\nInit == x = 0\n\
+                Next == x < 2 /\\ x' = x + 1 /\\ (1 \\in {v \\in Nat : v \\in I!S})'\n\
+                Inv == x \\in 0..2";
+    for engine in ENGINES {
+        let (code, text) = run("filter", engine, body, &[]);
+        assert_eq!(code, Some(HOLDS), "{engine}: {text}");
+        assert!(text.contains("3 distinct states"), "{engine}: {text}");
+    }
+}

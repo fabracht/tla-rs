@@ -5492,46 +5492,82 @@ fn is_tla_identifier(s: &str) -> bool {
 }
 
 pub fn format_value(val: &Value) -> String {
-    match val {
-        Value::Bool(b) => b.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Str(s) => crate::ast::quote_string(s),
-        Value::Model(m) => m.to_string(),
-        Value::IntSet(d) => d.name().to_string(),
-        Value::InfiniteSet(set) => set.to_string(),
-        Value::LazySet(set) => crate::lazy_value::one_level(|| set.to_string()),
-        Value::LazyFn(function) => function.to_string(),
-        Value::Set(s) => {
-            let elems: Vec<_> = s.iter().map(format_value).collect();
-            format!("{{{}}}", elems.join(", "))
-        }
-        Value::Fn(f) => {
-            let pairs: Vec<_> = f
-                .iter()
-                .map(|(k, v)| format!("{} :> {}", format_value(k), format_value(v)))
-                .collect();
-            format!("({})", pairs.join(" @@ "))
-        }
-        Value::Record(r) => {
-            if r.keys().all(|k| is_tla_identifier(k)) {
-                let fields: Vec<_> = r
-                    .iter()
-                    .map(|(k, v)| format!("{} |-> {}", k, format_value(v)))
-                    .collect();
-                format!("[{}]", fields.join(", "))
-            } else {
-                let pairs: Vec<_> = r
-                    .iter()
-                    .map(|(k, v)| format!("{} :> {}", crate::ast::quote_string(k), format_value(v)))
-                    .collect();
-                format!("({})", pairs.join(" @@ "))
+    ValueText(val).to_string()
+}
+
+/// A value written as TLA+.
+struct ValueText<'a>(&'a Value);
+
+impl std::fmt::Display for ValueText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        stacker::maybe_grow(
+            crate::eval::STACK_RED_ZONE,
+            crate::eval::STACK_GROWTH,
+            || self.write(f),
+        )
+    }
+}
+
+impl ValueText<'_> {
+    fn write(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Value::Bool(true) => f.write_str("TRUE"),
+            Value::Bool(false) => f.write_str("FALSE"),
+            Value::Int(i) => write!(f, "{i}"),
+            Value::Str(s) => f.write_str(&crate::ast::quote_string(s)),
+            Value::Model(m) => write!(f, "{m}"),
+            Value::IntSet(d) => f.write_str(d.name()),
+            Value::InfiniteSet(set) => write!(f, "{set}"),
+            Value::LazySet(set) => f.write_str(&crate::lazy_value::one_level(|| set.to_string())),
+            Value::LazyFn(function) => write!(f, "{function}"),
+            Value::Set(s) => {
+                f.write_str("{")?;
+                write_separated(f, ", ", s.iter(), |f, v| write!(f, "{}", ValueText(v)))?;
+                f.write_str("}")
+            }
+            Value::Fn(function) => {
+                f.write_str("(")?;
+                write_separated(f, " @@ ", function.iter(), |f, (k, v)| {
+                    write!(f, "{} :> {}", ValueText(k), ValueText(v))
+                })?;
+                f.write_str(")")
+            }
+            Value::Record(r) if r.keys().all(|k| is_tla_identifier(k)) => {
+                f.write_str("[")?;
+                write_separated(f, ", ", r.iter(), |f, (k, v)| {
+                    write!(f, "{k} |-> {}", ValueText(v))
+                })?;
+                f.write_str("]")
+            }
+            Value::Record(r) => {
+                f.write_str("(")?;
+                write_separated(f, " @@ ", r.iter(), |f, (k, v)| {
+                    write!(f, "{} :> {}", crate::ast::quote_string(k), ValueText(v))
+                })?;
+                f.write_str(")")
+            }
+            Value::Tuple(t) => {
+                f.write_str("<<")?;
+                write_separated(f, ", ", t.iter(), |f, v| write!(f, "{}", ValueText(v)))?;
+                f.write_str(">>")
             }
         }
-        Value::Tuple(t) => {
-            let elems: Vec<_> = t.iter().map(format_value).collect();
-            format!("<<{}>>", elems.join(", "))
-        }
     }
+}
+
+fn write_separated<T>(
+    f: &mut std::fmt::Formatter<'_>,
+    separator: &str,
+    items: impl Iterator<Item = T>,
+    write_item: impl Fn(&mut std::fmt::Formatter<'_>, T) -> std::fmt::Result,
+) -> std::fmt::Result {
+    for (index, item) in items.enumerate() {
+        if index > 0 {
+            f.write_str(separator)?;
+        }
+        write_item(f, item)?;
+    }
+    Ok(())
 }
 
 const VALUE_NOTE_CHARS: usize = 200;
@@ -5667,6 +5703,14 @@ fn json_string(s: &str) -> String {
 /// is not a list of elements has `"elements": null`, which the object for a record
 /// never has: no value is written as `null`.
 pub fn value_to_json(val: &Value) -> String {
+    stacker::maybe_grow(
+        crate::eval::STACK_RED_ZONE,
+        crate::eval::STACK_GROWTH,
+        || json_of_value(val),
+    )
+}
+
+fn json_of_value(val: &Value) -> String {
     match val {
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),

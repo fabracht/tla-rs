@@ -2043,6 +2043,12 @@ impl PrimeDistribution<'_> {
             Permutations(e) => Permutations(un(e, bound)),
             TLCToString(e) => TLCToString(un(e, bound)),
             RandomElement(e) => RandomElement(un(e, bound)),
+            TLCGet(e) if matches!(e.as_ref(), Lit(crate::ast::Value::Str(key)) if key.as_ref() == "level") => {
+                Add(
+                    Box::new(expr.clone()),
+                    Box::new(Lit(crate::ast::Value::Int(1))),
+                )
+            }
             TLCGet(e) => TLCGet(un(e, bound)),
             TLCExt(operator, args) => TLCExt(
                 *operator,

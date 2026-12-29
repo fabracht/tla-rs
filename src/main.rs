@@ -14,8 +14,8 @@ use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE,
     PostconditionFailure, PrepareSpecError, PropertyViolationKind, check, check_result_to_json,
     eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
-    format_trace_with_diffs, no_behavior_warning, prepare_spec, unchecked_predicate_warning,
-    write_trace_json,
+    format_trace_with_diffs, format_value, no_behavior_warning, prepare_spec,
+    unchecked_predicate_warning, write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
@@ -153,11 +153,7 @@ fn format_value_short(val: &Value) -> String {
             let elems: Vec<String> = s.iter().map(format_value_short).collect();
             format!("{{{}}}", elems.join(","))
         }
-        Value::Int(n) => n.to_string(),
-        Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        Value::Str(s) => tla_checker::ast::quote_string(s),
-        Value::Model(m) => m.to_string(),
-        other => format!("{:?}", other),
+        other => format_value(other),
     }
 }
 

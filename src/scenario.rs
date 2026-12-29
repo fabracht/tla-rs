@@ -507,8 +507,16 @@ pub(crate) fn compute_changes(current: &State, next: &State, vars: &[Arc<str>]) 
 }
 
 fn format_value_compact(v: &Value) -> String {
+    stacker::maybe_grow(
+        crate::eval::STACK_RED_ZONE,
+        crate::eval::STACK_GROWTH,
+        || compact_text(v),
+    )
+}
+
+fn compact_text(v: &Value) -> String {
     match v {
-        Value::Bool(b) => b.to_string(),
+        Value::Bool(_) => format_value(v),
         Value::Int(n) => n.to_string(),
         Value::Str(s) => crate::ast::quote_string(s),
         Value::Model(m) => m.to_string(),

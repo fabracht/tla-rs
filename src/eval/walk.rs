@@ -1733,7 +1733,8 @@ fn uses_local_operator(arg: &Expr, run: &Run<'_>) -> bool {
 /// the call replaced by its value when `name` calls itself: the call can be inside an
 /// earlier call of `name`, and the body defines the `LET` operator again, with other values
 /// of the names it reads. An argument whose parameter the body primes, or that has no value
-/// here, stays an expression.
+/// here, stays an expression. Of the other arguments, one that names nothing is replaced by
+/// its value, so that `n - 1` does not grow with the depth of the recursion.
 fn arguments_of_recursion<'a>(
     name: &Arc<str>,
     params: &[Arc<str>],
@@ -1747,7 +1748,17 @@ fn arguments_of_recursion<'a>(
     let is_recursive =
         args.iter().any(uses_local) && super::ast_utils::calls_itself(name, body, defs);
     if !is_recursive {
-        return arguments_of_call(params, body, args, env, (defs, defs));
+        let args = arguments_of_call(params, body, args, env, (defs, defs));
+        if !args.iter().any(names_nothing) {
+            return args;
+        }
+        let valued = args.iter().map(|arg| {
+            Some(arg)
+                .filter(|arg| names_nothing(arg))
+                .and_then(|arg| eval(arg, env, defs).ok())
+                .map_or_else(|| arg.clone(), Expr::Lit)
+        });
+        return Cow::Owned(valued.collect());
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {
         let is_expression = !uses_local(arg)
@@ -1760,6 +1771,21 @@ fn arguments_of_recursion<'a>(
         }
     });
     Cow::Owned(valued.collect())
+}
+
+/// Whether `arg` is an operation on numbers written out, so that it has one value wherever it
+/// is evaluated.
+fn names_nothing(arg: &Expr) -> bool {
+    fn is_closed(expr: &Expr) -> bool {
+        match expr {
+            Expr::Lit(_) => true,
+            Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) => is_closed(l) && is_closed(r),
+            Expr::Div(l, r) | Expr::Mod(l, r) => is_closed(l) && is_closed(r),
+            Expr::Neg(operand) | Expr::Tail(operand) => is_closed(operand),
+            _ => false,
+        }
+    }
+    !matches!(arg, Expr::Lit(_)) && is_closed(arg)
 }
 
 /// `args` of a call, each that uses an instance a `LET` declares replaced by its value
