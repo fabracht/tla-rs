@@ -88,10 +88,47 @@ pub(super) fn evaluated_once<'a>(
         return (args, places);
     }
     let given = args.iter().zip(once).map(|(arg, is_once)| match is_once {
-        true => in_new_place(arg),
+        true => once_in_parts(arg, defs),
         false => arg.clone(),
     });
     (Cow::Owned(given.collect()), places)
+}
+
+/// `arg` with a place for its value, or for the values of its parts where the whole is not
+/// evaluated at its first use, as in TLC: an interval has places for its bounds, and a function
+/// is applied to the points that are used, each evaluated at each use.
+fn once_in_parts(arg: &Expr, defs: &Definitions) -> Expr {
+    let pair = |build: fn(Box<Expr>, Box<Expr>) -> Expr, l: &Expr, r: &Expr| {
+        build(
+            Box::new(once_in_parts(l, defs)),
+            Box::new(once_in_parts(r, defs)),
+        )
+    };
+    match arg {
+        _ if !may_vary(arg, defs) => arg.clone(),
+        _ if !is_used_in_parts(arg) => in_new_place(arg),
+        Expr::SetRange(l, r) => pair(Expr::SetRange, l, r),
+        Expr::Union(l, r) => pair(Expr::Union, l, r),
+        Expr::Intersect(l, r) => pair(Expr::Intersect, l, r),
+        Expr::SetMinus(l, r) => pair(Expr::SetMinus, l, r),
+        Expr::If(condition, then_branch, else_branch) => Expr::If(
+            Box::new(once_in_parts(condition, defs)),
+            Box::new(once_in_parts(then_branch, defs)),
+            Box::new(once_in_parts(else_branch, defs)),
+        ),
+        _ => arg.clone(),
+    }
+}
+
+/// Whether the value of `arg` can be an interval or a function as written.
+fn is_used_in_parts(arg: &Expr) -> bool {
+    crate::lazy_value::one_level(|| match arg {
+        Expr::SetRange(..) | Expr::FnDef(..) => true,
+        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) | Expr::If(_, l, r) => {
+            is_used_in_parts(l) || is_used_in_parts(r)
+        }
+        _ => false,
+    })
 }
 
 fn in_new_place(arg: &Expr) -> Expr {

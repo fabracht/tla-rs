@@ -274,3 +274,31 @@ fn an_equality_that_gives_a_next_value_assigns_it() {
         }
     }
 }
+
+/// Only the points of a function that are used are evaluated, and an interval is not listed.
+#[test]
+fn an_argument_is_not_evaluated_whole_where_a_part_is_used() {
+    let bound = "RandomElement({1})";
+    for (name, go, argument) in [
+        (
+            "function",
+            "Go(f) == x = f[1]",
+            format!("[k \\in 1..3 |-> <<1, 2>>[k] * {bound}]"),
+        ),
+        (
+            "interval",
+            "Go(S) == 7 \\in S /\\ x = 1",
+            format!("1..(1000000000 + {bound})"),
+        ),
+        (
+            "chosen",
+            "Go(S) == 7 \\in S /\\ x = 1",
+            format!("IF {bound} = 1 THEN 1..(1000000000 + {bound}) ELSE {{}}"),
+        ),
+    ] {
+        let body = format!("VARIABLE x\n{go}\nInit == Go({argument})\nNext == UNCHANGED x");
+        let (code, text) = run(&format!("part_{name}"), "walker", &body, "");
+        assert_eq!(code, Some(HOLDS), "{name}: {text}");
+        assert!(text.contains("1 distinct states"), "{name}: {text}");
+    }
+}
