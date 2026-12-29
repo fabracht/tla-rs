@@ -5804,7 +5804,17 @@ fn is_boolean_shaped(expr: &Expr) -> bool {
 }
 
 fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
-    let uses = |e: &Expr| expr_references(e, name) || expr_contains(e, def_body);
+    let is_copy =
+        |other: &str, body: &Expr| crate::ast::is_local_key_of(other, name) && body == def_body;
+    let copies: Vec<&Arc<str>> = (spec.definitions.iter())
+        .filter(|(other, (_, body))| is_copy(other, body))
+        .map(|(other, _)| other)
+        .collect();
+    let uses = |e: &Expr| {
+        expr_references(e, name)
+            || copies.iter().any(|copy| expr_references(e, copy))
+            || expr_contains(e, def_body)
+    };
     if let Some(init) = &spec.init
         && uses(init)
     {
@@ -5836,7 +5846,7 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
     }
     spec.definitions
         .iter()
-        .any(|(other, (_, body))| other != name && uses(body))
+        .any(|(other, (_, body))| other != name && !copies.contains(&other) && uses(body))
 }
 
 /// Whether an `init` for which no state was found has none, so that every property
