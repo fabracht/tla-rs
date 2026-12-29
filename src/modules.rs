@@ -641,8 +641,7 @@ impl ModuleRegistry {
         let Some(scope) = &linked.nested else {
             return Ok(Some(module));
         };
-        let inherited =
-            inherited_infix_symbols(&scope.extends, None, &scope.instances, self, base_path);
+        let inherited = inherited_infix_symbols(&linked.extends, Some(scope), &[], self, base_path);
         if inherited.is_subset(&module.0.infix_symbols) {
             return Ok(Some(module));
         }
@@ -912,8 +911,15 @@ impl ModuleRegistry {
             self.symbols.insert(module.clone(), shown.clone());
             return shown;
         }
+        let shown = Arc::new(self.symbols_of_file(module, base_path));
+        self.symbols.insert(module.clone(), shown.clone());
+        shown
+    }
+
+    /// [`ModuleRegistry::shown_symbols`] of a module as its file writes it.
+    fn symbols_of_file(&mut self, module: &Arc<str>, base_path: &Path) -> ShownSymbols {
         let Ok(loaded) = self.load(module, base_path) else {
-            return Arc::default();
+            return ShownSymbols::default();
         };
         let own: BTreeMap<Arc<str>, bool> = redefinable_symbols()
             .filter(|key| loaded.definition_sites.contains_key(key))
@@ -928,33 +934,34 @@ impl ModuleRegistry {
             .filter(|(key, (_, is_shown))| *is_shown && !own.contains_key(key))
             .map(|(key, (source, _))| (key, source));
         let written = own.iter().filter(|(_, is_local)| !**is_local);
-        let shown: ShownSymbols = written
+        written
             .map(|(key, _)| (key.clone(), SymbolSource::Specification))
             .chain(passed_on)
-            .collect();
-        let shown = Arc::new(shown);
-        self.symbols.insert(module.clone(), shown.clone());
-        shown
+            .collect()
     }
 
     /// The [`redefinable_symbols`] that the standard module `module` shows. TLC loads a file of
-    /// this name next to the specification in its place, and its own implementations then count
-    /// for what the file defines.
+    /// this name next to the specification in its place. Its own implementations then count for
+    /// what the file shows, whether it defines or imports that.
     fn standard_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> ShownSymbols {
+        let implemented: BTreeSet<Arc<str>> = STANDARD_INFIX_OPERATORS
+            .iter()
+            .filter(|(writer, ..)| **writer == **module)
+            .map(|(_, symbol, _)| infix_key(symbol))
+            .collect();
         let is_replaced = base_path.with_file_name(format!("{module}.tla")).exists();
-        let file = is_replaced
-            .then(|| self.load(module, base_path).ok())
-            .flatten();
+        if is_replaced && self.load(module, base_path).is_ok() {
+            return self
+                .symbols_of_file(module, base_path)
+                .into_iter()
+                .filter(|(key, source)| {
+                    *source == SymbolSource::Standard || implemented.contains(key)
+                })
+                .map(|(key, _)| (key, SymbolSource::Standard))
+                .collect();
+        }
         redefinable_symbols()
-            .filter(|key| {
-                let defines = |(writer, symbol, _): &(&str, &str, BinaryOperator)| {
-                    **writer == **module && infix_key(symbol) == *key
-                };
-                STANDARD_INFIX_OPERATORS.iter().any(defines)
-                    && file.is_none_or(|file| {
-                        file.definition_sites.contains_key(key) && !file.defines_local(key)
-                    })
-            })
+            .filter(|key| implemented.contains(key))
             .map(|key| (key, SymbolSource::Standard))
             .collect()
     }

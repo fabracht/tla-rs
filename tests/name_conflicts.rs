@@ -396,6 +396,30 @@ fn a_file_replaces_a_standard_module() {
             "INSTANCE Sequences\nINSTANCE OneJoin",
             "<<3, 4>>",
         ),
+        (
+            "extending",
+            "EXTENDS TwoJoin",
+            "INSTANCE Sequences\nINSTANCE OneJoin",
+            "<<3, 4>>",
+        ),
+        (
+            "instancing",
+            "INSTANCE TwoJoin",
+            "INSTANCE Sequences\nINSTANCE OneJoin",
+            "<<3, 4>>",
+        ),
+        (
+            "instancing_locally",
+            "LOCAL INSTANCE TwoJoin",
+            "INSTANCE Sequences\nINSTANCE OneJoin",
+            "1",
+        ),
+        (
+            "hiding_extending",
+            "EXTENDS OneJoin",
+            "INSTANCE Hiding\nINSTANCE TwoJoin",
+            "2",
+        ),
     ] {
         let modules = [one, two, hiding, ("Sequences", file)];
         let imports = format!("VARIABLE out\n{imports}");
@@ -429,6 +453,18 @@ fn a_nested_module_sees_the_standard_module_around_it() {
         ),
         ("extending", "INSTANCE Sequences", "EXTENDS OneJoin", "1"),
         ("nothing", "", "INSTANCE OneJoin", "1"),
+        (
+            "standard_inside",
+            "EXTENDS OneJoin",
+            "EXTENDS Sequences",
+            "<<3, 4>>",
+        ),
+        (
+            "standard_inside_instance",
+            "INSTANCE OneJoin",
+            "EXTENDS Sequences",
+            "<<3, 4>>",
+        ),
     ] {
         let imports = format!(
             "{around}\nVARIABLE out\n---- MODULE Inner ----\n{inside}\n\
