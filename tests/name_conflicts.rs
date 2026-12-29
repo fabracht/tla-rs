@@ -363,6 +363,82 @@ fn a_standard_module_can_be_the_first() {
     }
 }
 
+/// A module file named like a standard module stands for it, so it brings in the operators that
+/// it defines and no others. All values are TLC's.
+#[test]
+fn a_file_replaces_a_standard_module() {
+    let one = ("OneJoin", "f \\o g == 1");
+    let two = ("TwoJoin", "f \\o g == 2");
+    let hiding = ("Hiding", "LOCAL INSTANCE Sequences\nINSTANCE OneJoin");
+    let value = "<<3>> \\o <<4>>";
+    for (name, file, imports, expected) in [
+        (
+            "without",
+            "Other == 3",
+            "INSTANCE Sequences\nINSTANCE OneJoin",
+            "1",
+        ),
+        (
+            "local",
+            "LOCAL f \\o g == 5",
+            "INSTANCE Sequences\nINSTANCE OneJoin",
+            "1",
+        ),
+        (
+            "hiding",
+            "Other == 3",
+            "INSTANCE Hiding\nINSTANCE TwoJoin",
+            "1",
+        ),
+        (
+            "with",
+            "f \\o g == 5",
+            "INSTANCE Sequences\nINSTANCE OneJoin",
+            "<<3, 4>>",
+        ),
+    ] {
+        let modules = [one, two, hiding, ("Sequences", file)];
+        let imports = format!("VARIABLE out\n{imports}");
+        assert_value(&format!("file_{name}"), &modules, &imports, value, expected);
+    }
+}
+
+/// What the modules around a nested module import comes before what it instances itself, and
+/// after what it extends. All values are TLC's.
+#[test]
+fn a_nested_module_sees_the_standard_module_around_it() {
+    let one = ("OneJoin", "f \\o g == 1");
+    for (name, around, inside, expected) in [
+        (
+            "extends",
+            "EXTENDS Sequences",
+            "INSTANCE OneJoin",
+            "<<3, 4>>",
+        ),
+        (
+            "instance",
+            "INSTANCE Sequences",
+            "INSTANCE OneJoin",
+            "<<3, 4>>",
+        ),
+        (
+            "local",
+            "EXTENDS Sequences",
+            "LOCAL INSTANCE OneJoin",
+            "<<3, 4>>",
+        ),
+        ("extending", "INSTANCE Sequences", "EXTENDS OneJoin", "1"),
+        ("nothing", "", "INSTANCE OneJoin", "1"),
+    ] {
+        let imports = format!(
+            "{around}\nVARIABLE out\n---- MODULE Inner ----\n{inside}\n\
+             Joined == <<3>> \\o <<4>>\n====\nInside == INSTANCE Inner"
+        );
+        let name = format!("around_{name}");
+        assert_value(&name, &[one], &imports, "Inside!Joined", expected);
+    }
+}
+
 /// The definitions kept for the imported modules are neither counted nor taken for a use of
 /// the predicate that the root sees.
 #[test]

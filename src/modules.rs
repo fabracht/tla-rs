@@ -595,9 +595,10 @@ impl ModuleRegistry {
     ) -> Result<(), ModuleError> {
         let module = self.load(name, base_path)?;
         let (extends, instances) = (module.extends.clone(), module.instances.clone());
+        let around = module.nested.clone();
         let known = module.infix_symbols.clone();
         let inherited: BTreeSet<Arc<str>> =
-            inherited_infix_symbols(&extends, &instances, self, base_path)
+            inherited_infix_symbols(&extends, around.as_deref(), &instances, self, base_path)
                 .difference(&known)
                 .cloned()
                 .collect();
@@ -640,7 +641,8 @@ impl ModuleRegistry {
         let Some(scope) = &linked.nested else {
             return Ok(Some(module));
         };
-        let inherited = inherited_infix_symbols(&scope.extends, &scope.instances, self, base_path);
+        let inherited =
+            inherited_infix_symbols(&scope.extends, None, &scope.instances, self, base_path);
         if inherited.is_subset(&module.0.infix_symbols) {
             return Ok(Some(module));
         }
@@ -868,21 +870,33 @@ impl ModuleRegistry {
     }
 
     /// The [`redefinable_symbols`] that a module sees through the modules it `extends` and its
-    /// unnamed `instances`, with whether a `LOCAL INSTANCE` brings the first definition in.
+    /// unnamed `instances`, with whether importers get the first definition from it: not when a
+    /// `LOCAL INSTANCE` brings it in, or when the modules `around` it do, which come between.
     fn imported_symbols(
         &mut self,
         extends: &[Arc<str>],
+        around: Option<&crate::ast::NestedScope>,
         instances: &[InstanceDecl],
         base_path: &Path,
     ) -> BTreeMap<Arc<str>, (SymbolSource, bool)> {
+        let around: Vec<Arc<str>> = around
+            .into_iter()
+            .flat_map(|scope| {
+                let unnamed = scope.instances.iter().filter(|inst| inst.alias.is_none());
+                let extended = scope.extends.iter();
+                extended.chain(unnamed.map(|inst| &inst.module_name))
+            })
+            .cloned()
+            .collect();
         let mut imported = BTreeMap::new();
-        let extended = extends.iter().map(|module| (module, false));
+        let extended = extends.iter().map(|module| (module, true));
         let unnamed = instances.iter().filter(|inst| inst.alias.is_none());
-        for (module, is_local) in
-            extended.chain(unnamed.map(|inst| (&inst.module_name, inst.local)))
+        for (module, is_shown) in extended
+            .chain(around.iter().map(|module| (module, false)))
+            .chain(unnamed.map(|inst| (&inst.module_name, !inst.local)))
         {
             for (key, source) in self.shown_symbols(module, base_path).iter() {
-                imported.entry(key.clone()).or_insert((*source, is_local));
+                imported.entry(key.clone()).or_insert((*source, is_shown));
             }
         }
         imported
@@ -894,7 +908,7 @@ impl ModuleRegistry {
             return known.clone();
         }
         if crate::stdlib::is_stdlib_module(module) {
-            let shown = Arc::new(standard_symbols(module));
+            let shown = Arc::new(self.standard_symbols(module, base_path));
             self.symbols.insert(module.clone(), shown.clone());
             return shown;
         }
@@ -906,11 +920,12 @@ impl ModuleRegistry {
             .map(|key| (key.clone(), loaded.defines_local(&key)))
             .collect();
         let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
+        let around = loaded.nested.clone();
         self.symbols.insert(module.clone(), Arc::default());
-        let imported = self.imported_symbols(&extends, &instances, base_path);
+        let imported = self.imported_symbols(&extends, around.as_deref(), &instances, base_path);
         let passed_on = imported
             .into_iter()
-            .filter(|(key, (_, is_local))| !is_local && !own.contains_key(key))
+            .filter(|(key, (_, is_shown))| *is_shown && !own.contains_key(key))
             .map(|(key, (source, _))| (key, source));
         let written = own.iter().filter(|(_, is_local)| !**is_local);
         let shown: ShownSymbols = written
@@ -920,6 +935,28 @@ impl ModuleRegistry {
         let shown = Arc::new(shown);
         self.symbols.insert(module.clone(), shown.clone());
         shown
+    }
+
+    /// The [`redefinable_symbols`] that the standard module `module` shows. TLC loads a file of
+    /// this name next to the specification in its place, and its own implementations then count
+    /// for what the file defines.
+    fn standard_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> ShownSymbols {
+        let is_replaced = base_path.with_file_name(format!("{module}.tla")).exists();
+        let file = is_replaced
+            .then(|| self.load(module, base_path).ok())
+            .flatten();
+        redefinable_symbols()
+            .filter(|key| {
+                let defines = |(writer, symbol, _): &(&str, &str, BinaryOperator)| {
+                    **writer == **module && infix_key(symbol) == *key
+                };
+                STANDARD_INFIX_OPERATORS.iter().any(defines)
+                    && file.is_none_or(|file| {
+                        file.definition_sites.contains_key(key) && !file.defines_local(key)
+                    })
+            })
+            .map(|key| (key, SymbolSource::Standard))
+            .collect()
     }
 
     /// Whether `module` can show a definition of `name` that a module of the specification
@@ -1830,8 +1867,14 @@ fn reject_slash_out_of_scope(
             continue;
         };
         let (extends, instances) = (module.extends.clone(), module.instances.clone());
-        let inherited =
-            inherited_infix_symbols(&extends, &instances, &mut resolver.registry, source_path);
+        let around = module.nested.clone();
+        let inherited = inherited_infix_symbols(
+            &extends,
+            around.as_deref(),
+            &instances,
+            &mut resolver.registry,
+            source_path,
+        );
         if inherited.contains(&infix_key("/")) {
             continue;
         }
@@ -1990,6 +2033,7 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     };
     let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
         &spec.extends,
+        spec.nested.as_deref(),
         &spec.instances,
         &mut resolver.registry,
         spec_path,
@@ -2991,29 +3035,17 @@ enum SymbolSource {
 /// The [`redefinable_symbols`] that a module shows, each with the first definition of it.
 type ShownSymbols = BTreeMap<Arc<str>, SymbolSource>;
 
-/// The [`redefinable_symbols`] that the standard module `module` defines.
-fn standard_symbols(module: &str) -> ShownSymbols {
-    redefinable_symbols()
-        .filter(|key| {
-            let defines = |(writer, symbol, _): &(&str, &str, BinaryOperator)| {
-                *writer == module && infix_key(symbol) == *key
-            };
-            STANDARD_INFIX_OPERATORS.iter().any(defines)
-        })
-        .map(|key| (key, SymbolSource::Standard))
-        .collect()
-}
-
 /// The [`redefinable_symbols`] that a module with these imports does not use as built in: the
 /// ones whose first definition among what it imports is not that of a standard module, and
 /// those that are constants of what it extends. An `INSTANCE` shows no constants.
 fn inherited_infix_symbols(
     extends: &[Arc<str>],
+    around: Option<&crate::ast::NestedScope>,
     instances: &[InstanceDecl],
     registry: &mut ModuleRegistry,
     spec_path: &Path,
 ) -> BTreeSet<Arc<str>> {
-    let imported = registry.imported_symbols(extends, instances, spec_path);
+    let imported = registry.imported_symbols(extends, around, instances, spec_path);
     let mut symbols: BTreeSet<Arc<str>> = imported
         .into_iter()
         .filter(|(_, (source, _))| *source == SymbolSource::Specification)
@@ -3231,6 +3263,7 @@ fn collect_declarations(
             .collect()
     };
     let (vars, constants) = (declared(&module.vars), declared(&module.constants));
+    let around = module.nested.clone();
     let (extends, instances, theorem_names, infix_symbols) = (
         module.extends.clone(),
         module.instances.clone(),
@@ -3250,6 +3283,7 @@ fn collect_declarations(
     let chooses_at_random = resolver.registry.has_random_choice();
     let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
         &extends,
+        around.as_deref(),
         &instances,
         &mut resolver.registry,
         &resolver.spec_path,
@@ -4267,7 +4301,8 @@ impl InstanceResolver {
                 return Ok(None);
             }
         };
-        let is_nested = module.nested.is_some();
+        let around = module.nested.clone();
+        let is_nested = around.is_some();
         let local_definitions: BTreeSet<Arc<str>> = module
             .definitions
             .keys()
@@ -4282,11 +4317,16 @@ impl InstanceResolver {
             module.theorem_names.clone(),
             module.infix_symbols.clone(),
         );
-        let inherited: BTreeSet<Arc<str>> =
-            inherited_infix_symbols(&extends, &instances, &mut self.registry, &self.spec_path)
-                .difference(&infix_symbols)
-                .cloned()
-                .collect();
+        let inherited: BTreeSet<Arc<str>> = inherited_infix_symbols(
+            &extends,
+            around.as_deref(),
+            &instances,
+            &mut self.registry,
+            &self.spec_path,
+        )
+        .difference(&infix_symbols)
+        .cloned()
+        .collect();
         let (definitions, instances) = match inherited.is_empty() {
             true => (definitions, instances),
             false => {
