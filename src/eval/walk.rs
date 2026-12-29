@@ -751,7 +751,7 @@ fn walk_inner(
 
         Expr::Let(name, binding, body) => {
             if let Some(place) = super::once::place_of(name, binding) {
-                return match super::once::is_known(place) {
+                return match super::once::is_known(place, env) {
                     true => walk_bool(node, cont, env, ctx, run),
                     false => walk(body, cont, env, ctx, run),
                 };

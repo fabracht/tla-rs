@@ -63,6 +63,21 @@ fn a_random_argument_is_chosen_once() {
              Next == n' = n + 1 /\\ Go(RandomElement(R))",
         ),
         (
+            "function",
+            "Go(r) == x' = [i \\in 0..3 |-> r][n % 4] /\\ y' = r\n\
+             Next == n' = n + 1 /\\ Go(RandomElement(R))",
+        ),
+        (
+            "function_after_use",
+            "Go(r) == r > 0 /\\ x' = [i \\in 0..3 |-> r][n % 4] /\\ y' = r\n\
+             Next == n' = n + 1 /\\ Go(RandomElement(R))",
+        ),
+        (
+            "with_a_primed_variable",
+            "Go(r) == r = r /\\ x' = r /\\ y' = r\n\
+             Next == n' = n + 1 /\\ Go(n' + RandomElement(R))",
+        ),
+        (
             "handed_on",
             "In(q) == y' = q /\\ q = q\nGo(r) == x' = r /\\ In(r)\n\
              Next == n' = n + 1 /\\ Go(RandomElement(R))",
@@ -100,6 +115,52 @@ fn a_random_argument_is_chosen_once() {
                      Go(r, k) == IF k = 0 THEN x' = r /\\ y' = r ELSE Go(r, k - 1)\n\
                      Next == n' = n + 1 /\\ Go(RandomElement(R), 2)";
     assert_equal_choices("recursive", &["walker"], ZERO, recursive, HOLDS);
+}
+
+#[test]
+fn a_random_argument_is_the_set_that_its_element_is_in() {
+    let body = "VARIABLE x\nInit == x = 0\nGo(S) == \\E v \\in S : v \\in S /\\ x' = v\n\
+                Next == x = 0 /\\ Go({RandomElement(1..1000000)})";
+    for engine in ENGINES {
+        let (code, text) = run("element", engine, body, "");
+        assert_eq!(code, Some(HOLDS), "{engine}: {text}");
+        assert!(text.contains("2 distinct states"), "{engine}: {text}");
+    }
+}
+
+/// The value counts for the branches after it, but one evaluated in a branch that has assigned
+/// a variable does not count for the next branch.
+#[test]
+fn an_argument_is_evaluated_again_in_a_branch_that_assigned_a_variable() {
+    let fresh = "Fresh == IF TLCSet(1, TLCGet(1) + 1) THEN TLCGet(1) ELSE 0";
+    for (name, send, highest) in [
+        ("element", "x' \\in 1..3 /\\ y' = v", 3),
+        ("witness", "\\E k \\in 1..3 : x' = k /\\ y' = v", 3),
+        (
+            "disjuncts",
+            "(x' = 1 /\\ y' = v) \\/ (x' = 2 /\\ y' = v)",
+            2,
+        ),
+        ("value_first", "\\E k \\in 1..3 : y' = v /\\ x' = k", 1),
+        (
+            "used_before",
+            "v > 0 /\\ \\E k \\in 1..3 : x' = k /\\ y' = v",
+            1,
+        ),
+    ] {
+        let body = format!(
+            "VARIABLES x, y\nInit == x = 0 /\\ y = 0 /\\ TLCSet(1, 0)\n{fresh}\n\
+             Send(v) == {send}\nNext == x = 0 /\\ Send(Fresh)\n\
+             Below == y < {highest}\nWithin == y <= {highest}"
+        );
+        for engine in ENGINES {
+            let name = format!("branch_{name}");
+            let (code, text) = run(&name, engine, &body, "INVARIANT Within");
+            assert_eq!(code, Some(HOLDS), "{name} {engine}: {text}");
+            let (code, text) = run(&name, engine, &body, "INVARIANT Below");
+            assert_eq!(code, Some(INVARIANT_VIOLATED), "{name} {engine}: {text}");
+        }
+    }
 }
 
 #[test]

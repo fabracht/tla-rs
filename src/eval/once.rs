@@ -3,7 +3,7 @@
 //! would do so at each use. An argument that is a step of the action, such as `p` in
 //! `Op(p) == p /\ x' = 1`, is walked as the action it is, unless an earlier use gave its value.
 
-use super::ast_utils::{holds_prime, is_operator_reference, reaches_primed};
+use super::ast_utils::{is_operator_reference, reaches_primed};
 use super::search_reads::varies_within_step;
 use super::{Definitions, Env};
 use crate::ast::{Expr, Value};
@@ -15,7 +15,33 @@ use std::sync::Arc;
 const ONCE: &str = "$once";
 
 thread_local! {
-    static VALUES: RefCell<Vec<Option<Value>>> = const { RefCell::new(Vec::new()) };
+    static VALUES: RefCell<Vec<Option<Kept>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The value of an argument, and the values that the variables had when it was evaluated. As in
+/// TLC, a value is of no use where one of them has another value or none: the choice made in one
+/// branch of an action, after an assignment, is not that of the next branch.
+#[derive(Clone)]
+struct Kept {
+    value: Value,
+    assigned: Vec<(Arc<str>, Value)>,
+}
+
+impl Kept {
+    fn is_for(&self, env: &Env) -> bool {
+        self.assigned
+            .iter()
+            .all(|(name, value)| env.get(name) == Some(value))
+    }
+}
+
+fn assigned_in(env: &Env) -> Vec<(Arc<str>, Value)> {
+    super::global_state::state_vars_in_scope()
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|var| [crate::intern::primed_name(&var), var])
+        .filter_map(|name| env.get(&name).cloned().map(|value| (name, value)))
+        .collect()
 }
 
 /// The places of the arguments of one call, given back when it is dropped.
@@ -40,7 +66,7 @@ pub(super) fn may_vary(arg: &Expr, defs: &Definitions) -> bool {
 }
 
 /// `args` of a call of `body`, each that [`may_vary`] made one that is evaluated once, unless it
-/// is an operator, primes a variable or belongs to a parameter that `body` primes. The arguments
+/// is an operator or belongs to a parameter that `body` primes. The arguments
 /// are read with the first definitions and `body` with the second.
 pub(super) fn evaluated_once<'a>(
     params: &[Arc<str>],
@@ -55,7 +81,6 @@ pub(super) fn evaluated_once<'a>(
     let is_once = |(param, arg): (&Arc<str>, &Expr)| {
         may_vary(arg, defs)
             && !is_operator_reference(arg, env, defs)
-            && !holds_prime(arg, defs)
             && !reaches_primed(body, std::slice::from_ref(param), body_defs)
     };
     let once: Vec<bool> = params.iter().zip(args.iter()).map(is_once).collect();
@@ -88,24 +113,36 @@ pub(super) fn place_of(name: &Arc<str>, binding: &Expr) -> Option<usize> {
     }
 }
 
-/// Whether an earlier use of the argument gave the value in `place`.
-pub(super) fn is_known(place: usize) -> bool {
-    VALUES.with(|values| matches!(values.borrow().get(place), Some(Some(_))))
+/// Whether an earlier use of the argument gave the value in `place`, which counts in `env`.
+pub(super) fn is_known(place: usize, env: &Env) -> bool {
+    known_in(place, env).is_some()
+}
+
+fn known_in(place: usize, env: &Env) -> Option<Value> {
+    VALUES.with(|values| {
+        let values = values.borrow();
+        let kept = values.get(place)?.as_ref()?;
+        kept.is_for(env).then(|| kept.value.clone())
+    })
 }
 
 /// The value in `place`, which is that of `evaluate` the first time.
 pub(super) fn value_in<E>(
     place: usize,
-    evaluate: impl FnOnce() -> Result<Value, E>,
+    env: &mut Env,
+    evaluate: impl FnOnce(&mut Env) -> Result<Value, E>,
 ) -> Result<Value, E> {
-    let known = VALUES.with(|values| values.borrow().get(place).cloned().flatten());
-    if let Some(value) = known {
+    if let Some(value) = known_in(place, env) {
         return Ok(value);
     }
-    let value = evaluate()?;
+    let value = evaluate(env)?;
+    let kept = Kept {
+        value: value.clone(),
+        assigned: assigned_in(env),
+    };
     VALUES.with(|values| {
-        if let Some(kept) = values.borrow_mut().get_mut(place) {
-            *kept = Some(value.clone());
+        if let Some(place) = values.borrow_mut().get_mut(place) {
+            *place = Some(kept);
         }
     });
     Ok(value)

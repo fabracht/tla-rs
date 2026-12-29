@@ -2682,7 +2682,7 @@ fn let_value(
     defs: &Definitions,
 ) -> Result<Value> {
     if let Some(place) = super::once::place_of(var, binding) {
-        return super::once::value_in(place, || eval(body, env, defs));
+        return super::once::value_in(place, env, |env| eval(body, env, defs));
     }
     if let Some((params, op_body)) = super::ast_utils::parameterized_let_op(binding) {
         let mut local_defs = defs.clone();

@@ -930,6 +930,7 @@ fn in_let_set(
 ) -> Option<Result<bool>> {
     if super::ast_utils::parameterized_let_op(binding).is_some()
         || matches!(binding, Expr::FnDef(..))
+        || super::once::place_of(var, binding).is_some()
         || super::ast_utils::is_operator_reference(binding, env, defs)
     {
         return None;
