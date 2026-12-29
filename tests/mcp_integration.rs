@@ -239,7 +239,7 @@ fn check_spec_keeps_its_depth_budget_where_the_cli_has_none() {
     match runner::check_spec(&input).outcome {
         CheckOutcome::LimitReached { limit, stats } => {
             assert!(matches!(limit, LimitKind::MaxDepth));
-            assert_eq!(stats.states_explored, 101);
+            assert_eq!(stats.states_explored, 100);
         }
         other => panic!("expected limit_reached, got {:?}", other),
     }

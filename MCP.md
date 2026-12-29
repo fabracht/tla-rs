@@ -116,7 +116,7 @@ The boolean toggles `allow_deadlock` and `check_liveness` are `Option<bool>` —
 
 ### Outputs
 
-`check_spec` returns `stats` with `states_explored`, `transitions`, `max_depth_reached`, `elapsed_secs` and `actions` (per-action transition counts, `{name, transitions}`), plus `property_stats`, `violations` and `violation_count` when the options above produce them. An `error` outcome carries `partial_stats` when the state search had run, as for phase `liveness`, or when `continue_on_violation` counted violations before the error. The top-level `advisories` array flags budgets that are usually a mistake (`max_depth` over 100, `max_states` over 1,000,000) before the run. `validate_spec` returns `spec` with `vars`, `constants` (each with its resolved value), `invariants`, `has_init`, `has_next` and `definition_count`.
+`check_spec` returns `stats` with `states_explored`, `transitions`, `max_depth_reached`, `elapsed_secs` and `actions` (per-action transition counts, `{name, transitions}`), plus `property_stats`, `violations` and `violation_count` when the options above produce them. An `error` outcome carries `partial_stats` when the state search had run, as for phase `liveness`, or when `continue_on_violation` or `count_satisfying` counted something before the error. The top-level `advisories` array flags budgets that are usually a mistake (`max_depth` over 100, `max_states` over 1,000,000) before the run. `validate_spec` returns `spec` with `vars`, `constants` (each with its resolved value), `invariants`, `has_init`, `has_next` and `definition_count`.
 
 ## Counterexample format
 

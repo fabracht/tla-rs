@@ -529,7 +529,7 @@ fn error_phase_for(kind: &super::schema::ErrorKind) -> ErrorPhase {
 }
 
 fn map_check_result(result: CheckResult, spec: &Spec, source: &Source) -> CheckOutcome {
-    let partial_stats = result.violations_before_error().map(summarize_stats);
+    let partial_stats = result.stats_before_error().map(summarize_stats);
     match result {
         CheckResult::Ok(mut stats) => {
             if let Some(cex) = stats.violation_traces.first() {
