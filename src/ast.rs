@@ -967,6 +967,12 @@ pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
     format!("{name}{RANDOM_KEY}").into()
 }
 
+/// The key in [`Spec::infix_symbols`] of the standard operator `name`, which the module applies
+/// through an instance, as in `I!PrintT(x)`.
+pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
+    format!("!{name}").into()
+}
+
 /// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
 /// two named instances of a module choose apart from one another, as in TLC.
 pub(crate) const INSTANCE_NAME: &str = "$instance";
@@ -1137,8 +1143,8 @@ pub struct Spec {
     /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
     /// modules around it import too. The constants of other modules that it was parsed as using
     /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
-    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`] and the definitions of the module named by a
-    /// [`random_constant_key`].
+    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`], the definitions of the module named by a
+    /// [`random_constant_key`] and the operators named by a [`selected_operator_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1300,6 +1306,11 @@ impl Spec {
     /// Whether the module is known to make a random choice.
     pub(crate) fn chooses_at_random(&self) -> bool {
         self.infix_symbols.contains(RANDOM_KEY)
+    }
+
+    /// Whether the module applies the standard operator `name` through an instance.
+    pub(crate) fn selects_operator(&self, name: &str) -> bool {
+        self.infix_symbols.contains(&selected_operator_key(name))
     }
 
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name

@@ -634,6 +634,11 @@ impl Parser {
                         .then(|| crate::ast::RANDOM_KEY.into()),
                 )
                 .chain(
+                    self.selected_operators
+                        .iter()
+                        .map(|name| crate::ast::selected_operator_key(name)),
+                )
+                .chain(
                     self.random_constants
                         .iter()
                         .map(|name| crate::ast::random_constant_key(name)),

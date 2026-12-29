@@ -12,7 +12,7 @@ pub(super) fn eval_repl(
     env: &Env,
     defs: &Definitions,
 ) -> String {
-    let expr = match crate::parser::parse_expr(input) {
+    let expr = match crate::parser::parse_expr_about(input, spec) {
         Ok(e) => e,
         Err(e) => return format!("Parse error: {}", e.message),
     };
@@ -38,7 +38,7 @@ pub(super) fn test_hypothesis(
     env: &Env,
     defs: &Definitions,
 ) -> String {
-    let expr = match crate::parser::parse_expr(guard_expr) {
+    let expr = match crate::parser::parse_expr_about(guard_expr, spec) {
         Ok(e) => e,
         Err(e) => return format!("Parse error: {}", e.message),
     };
