@@ -401,15 +401,76 @@ fn a_local_instance_is_not_replaced_by_one_of_the_root() {
     assert_root("same_alias", &modules, root, check, HOLDS);
 }
 
-/// A constant cannot be replaced by a definition that uses `ENABLED`, which is about a state.
+/// A definition that uses `ENABLED` can replace a constant when it needs no value of a variable,
+/// as in TLC.
 #[test]
-fn a_constant_is_not_replaced_by_an_enabled() {
-    let body = "CONSTANT c\nE == ENABLED (1 = 1)\nInv == c";
-    assert_exit(
-        "constant",
-        &[],
-        body,
-        "CONSTANT c <- E\nINVARIANT Inv",
-        CONSTANT_REPLACEMENT_FAILS,
-    );
+fn a_constant_is_replaced_by_what_needs_no_state() {
+    let cfg = "CONSTANT c <- E\nINVARIANT Inv";
+    for (name, definition, exit_code) in [
+        ("closed", "ENABLED (1 = 1)", HOLDS),
+        ("next", "ENABLED (x' = 1)", HOLDS),
+        ("unused", "LET Q == ENABLED (x' = x) IN TRUE", HOLDS),
+        (
+            "other_branch",
+            "IF TRUE THEN TRUE ELSE ENABLED (x' = x)",
+            HOLDS,
+        ),
+        (
+            "reads",
+            "ENABLED (x' = x /\\ x = 0)",
+            CONSTANT_REPLACEMENT_FAILS,
+        ),
+    ] {
+        let body = format!("CONSTANT c\nE == {definition}\nInv == c");
+        assert_exit(&format!("constant_{name}"), &[], &body, cfg, exit_code);
+    }
+}
+
+/// `Mid` takes `D` from an unnamed instance and defines a tuple of its variables. An `ENABLED`
+/// around its own still finds what `D` reads.
+#[test]
+fn enabled_through_two_unnamed_instances_reads_its_own_variables() {
+    let top = "VARIABLE a\nINSTANCE Mid WITH a <- a + 1\nT == ENABLED (a' = 1 /\\ E)";
+    let instance = "I == INSTANCE Top WITH a <- x + 0";
+    for (name, leaf, enabled, value) in [
+        ("defined", "F == b < 2\nD == F", "a' = 1 /\\ D", "x = 0"),
+        ("applied", "F(k) == k\nD == F(b)", "D < 2", "x = 0"),
+        ("holds", "F == b >= 0\nD == F", "a' = 1 /\\ D", "TRUE"),
+    ] {
+        let leaf = format!("VARIABLE b\n{leaf}");
+        let mid = format!(
+            "VARIABLE a\nINSTANCE Leaf WITH b <- a\nvars == <<a>>\nE == ENABLED ({enabled})"
+        );
+        let modules = [("Leaf", &*leaf), ("Mid", &*mid), ("Top", top)];
+        let body = format!("{instance}\nInv == I!T = ({value})");
+        assert_exit(
+            &format!("unnamed_{name}"),
+            &modules,
+            &body,
+            "INVARIANT Inv",
+            HOLDS,
+        );
+    }
+}
+
+/// What a copy made for one unnamed instance reads is not copied for the next one again.
+#[test]
+fn a_chain_of_unnamed_instances_takes_no_exponential_time() {
+    let shows = "VARIABLE z\nZ == z";
+    let first = "VARIABLE v0\nJ == INSTANCE Shows WITH z <- v0\n\
+                 D == ENABLED (v0' = 1 /\\ J!Z < 2)";
+    let chain: Vec<(String, String)> = (1..=12)
+        .map(|level| {
+            let below = level - 1;
+            let text =
+                format!("VARIABLE v{level}\nINSTANCE M{below} WITH v{below} <- v{level} + 0");
+            (format!("M{level}"), text)
+        })
+        .collect();
+    let mut modules = vec![("Shows", shows), ("M0", first)];
+    modules.extend(chain.iter().map(|(name, text)| (&**name, &**text)));
+    let body = "INSTANCE M12 WITH v12 <- x\nInv == D = (x < 2)";
+    let start = std::time::Instant::now();
+    assert_exit("chain", &modules, body, "INVARIANT Inv", HOLDS);
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
 }

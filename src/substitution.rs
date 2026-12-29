@@ -723,6 +723,22 @@ pub(crate) fn instance_without_renames(alias: &str) -> &str {
     alias.split_once(RENAMED).map_or(alias, |(base, _)| base)
 }
 
+/// The names `expr` reads, a copy of a `LET` instance also the names it is given.
+pub(crate) fn names_read_by(expr: &Expr) -> BTreeSet<Arc<str>> {
+    crate::eval::used_names(expr)
+        .into_iter()
+        .flat_map(|name| {
+            let given = names_given_to_instance(&name).map(Arc::from);
+            let written = instance_without_renames(&name);
+            let written: Arc<str> = written.into();
+            given
+                .chain([written])
+                .chain([name.clone()])
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// The alias of the instance a `LET` declares that the path `alias` starts from in the text
 /// of its own module: `L` of `L!J`, without what tells a copy apart.
 pub(crate) fn declared_instance(alias: &str) -> &str {
@@ -1489,7 +1505,8 @@ pub struct InstanceAbstraction {
 
 /// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
 /// `bindings` in `action`: a substitution of one of them does not reach the
-/// action, and one whose replacement uses one of them renames it first.
+/// action, and one that the action uses and whose replacement uses one of them renames it
+/// first. The definitions the action uses read these names too, so nothing else renames them.
 fn substitute_instance_enabled(
     bindings: &[(Arc<str>, Expr)],
     action: &Expr,
@@ -1500,10 +1517,15 @@ fn substitute_instance_enabled(
         .filter(|(target, _)| !bindings.iter().any(|(name, _)| name == target))
         .cloned()
         .collect();
+    let read = names_read_by(action);
+    let captured = |name: &Arc<str>| {
+        free.iter()
+            .any(|(target, repl)| read.contains(target) && mentions(repl, name))
+    };
     let mut action = action.clone();
     let mut names = Vec::with_capacity(bindings.len());
     for (name, _) in bindings {
-        if !free.iter().any(|(_, repl)| mentions(repl, name)) {
+        if !captured(name) {
             names.push(name.clone());
             continue;
         }
@@ -1638,26 +1660,31 @@ pub(crate) fn with_variable_tuples(
     renames: Vec<(Arc<str>, Expr)>,
     tuples: &[(Arc<str>, Arc<Expr>)],
 ) -> Vec<(Arc<str>, Expr)> {
-    let expand = |renames: &[(Arc<str>, Expr)]| -> Vec<(Arc<str>, Expr)> {
-        renames
-            .iter()
-            .map(|(name, replacement)| {
-                let tuple = tuples.iter().find(|(tuple, _)| tuple == name);
-                let replacement = tuple.map_or_else(
-                    || replacement.clone(),
-                    |(_, body)| substitute_expr(body, renames),
-                );
-                (name.clone(), replacement)
-            })
-            .collect()
-    };
+    let bodies: BTreeMap<&Arc<str>, &Arc<Expr>> = tuples
+        .iter()
+        .rev()
+        .map(|(name, body)| (name, body))
+        .collect();
     let mut renames = renames;
+    let expanded: Vec<(usize, &Arc<Expr>)> = renames
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (name, _))| Some((index, *bodies.get(name)?)))
+        .collect();
     for _ in 0..=tuples.len() {
-        let expanded = expand(&renames);
-        if expanded == renames {
+        let replaced: Vec<(usize, Expr)> = expanded
+            .iter()
+            .map(|(index, body)| (*index, substitute_expr(body, &renames)))
+            .collect();
+        let unchanged = replaced
+            .iter()
+            .all(|(index, replacement)| renames[*index].1 == *replacement);
+        for (index, replacement) in replaced {
+            renames[index].1 = replacement;
+        }
+        if unchanged {
             break;
         }
-        renames = expanded;
     }
     renames
 }

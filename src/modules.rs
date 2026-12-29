@@ -4374,6 +4374,28 @@ impl InstanceResolver {
         declared
     }
 
+    /// The names of the module declaring `nested` that this named instance reads: in the
+    /// expressions that replace what its module declares, and what the module declares and
+    /// nothing replaces. A nested module can read any name of the ones around it.
+    fn names_read_by_instance(&mut self, nested: &InstanceDecl) -> BTreeSet<Arc<str>> {
+        let declared =
+            self.declared_with_extends(&nested.module_name, declared_names, &mut Vec::new());
+        let is_nested = self
+            .registry
+            .get(&nested.module_name)
+            .is_none_or(|module| module.nested.is_some());
+        let mut replaced = BTreeSet::new();
+        let mut reads = BTreeSet::new();
+        for (target, with) in &nested.substitutions {
+            if replaced.insert(target) && (is_nested || declared.contains(target)) {
+                reads.extend(crate::substitution::names_read_by(with));
+            }
+        }
+        let implicit = declared.iter().filter(|name| !replaced.contains(name));
+        reads.extend(implicit.cloned());
+        reads
+    }
+
     /// Module `name` instanced with `substitutions`: the names it exports, linked
     /// to its definitions under fresh keys, together with the definitions of the
     /// modules it extends and instances, all rewritten so that every name refers
@@ -4559,6 +4581,45 @@ impl InstanceResolver {
                 .find(|(_, nested)| nested.alias.as_ref() == Some(head))
                 .map(|(key, _)| abstract_key(key))
         };
+        let varying = match scope_vars {
+            Some(_) => {
+                let own = own_links.iter().filter_map(|link| {
+                    let (_, body) = definitions.get(&link.name)?;
+                    Some(NamedPart {
+                        names: vec![&link.name, &link.key],
+                        reads: crate::substitution::names_read_by(body),
+                    })
+                });
+                let copied = inner.scoped.iter().map(|(key, (_, body))| NamedPart {
+                    names: vec![key],
+                    reads: crate::substitution::names_read_by(body),
+                });
+                let imported = in_scope.iter().map(|link| NamedPart {
+                    names: vec![&link.name],
+                    reads: BTreeSet::from([link.key.clone()]),
+                });
+                let named = nested_instances.iter().filter_map(|nested| {
+                    let key = nested.alias.as_ref()?;
+                    let own = own_instances.iter().find(|(own, _)| own == key);
+                    let written = own.and_then(|(_, nested)| nested.alias.as_ref());
+                    Some(NamedPart {
+                        names: written.into_iter().chain([key]).collect(),
+                        reads: self.names_read_by_instance(nested),
+                    })
+                });
+                varying_names(
+                    &module_vars,
+                    own.chain(copied).chain(imported).chain(named).collect(),
+                )
+            }
+            None => BTreeSet::new(),
+        };
+        let starts_varying = |path: &Arc<str>| {
+            varying.contains(path)
+                || path
+                    .match_indices('!')
+                    .any(|(end, _)| varying.contains(&path[..end]))
+        };
         let abstraction = scope_vars
             .and_then(|scope_vars| {
                 InstanceAbstraction::new(
@@ -4579,7 +4640,8 @@ impl InstanceResolver {
                         })
                         .chain(inner.scoped.iter().map(|(key, definition)| {
                             (key.clone(), key.clone(), zero_arity_body(definition))
-                        })),
+                        }))
+                        .filter(|(name, ..)| varying.contains(name)),
                     path_renames(&own_paths, own_twin, &[])
                         .into_iter()
                         .chain(imported_twins)
@@ -4588,6 +4650,7 @@ impl InstanceResolver {
                             |alias| Some(abstract_key(alias)),
                             &[],
                         ))
+                        .filter(|(path, _)| starts_varying(path))
                         .collect(),
                 )
             })
@@ -4630,9 +4693,11 @@ impl InstanceResolver {
                 (params, Arc::new(body))
             };
             for (key, definition) in &inner.scoped {
-                scoped.insert(abstract_key(key), abstract_copy(definition));
+                if varying.contains(key) {
+                    scoped.insert(abstract_key(key), abstract_copy(definition));
+                }
             }
-            for link in &own_links {
+            for link in own_links.iter().filter(|link| varying.contains(&link.key)) {
                 if let Some(definition) = definitions.get(&link.name) {
                     scoped.insert(abstract_key(&link.key), abstract_copy(definition));
                 }
@@ -4653,7 +4718,10 @@ impl InstanceResolver {
                 nested_instances
                     .iter()
                     .filter_map(|nested| {
-                        let alias = nested.alias.as_ref()?;
+                        let alias = nested
+                            .alias
+                            .as_ref()
+                            .filter(|alias| varying.contains(*alias))?;
                         let twin_inherited =
                             abstraction.abstract_substitutions(&inherited_by(nested));
                         let twin = InstanceDecl {
@@ -4706,6 +4774,33 @@ impl InstanceResolver {
             scopes: inner.scopes,
         }))
     }
+}
+
+/// A definition or a named instance of a module: the names it is known by there, and the
+/// names it reads.
+struct NamedPart<'a> {
+    names: Vec<&'a Arc<str>>,
+    reads: BTreeSet<Arc<str>>,
+}
+
+/// `vars` and the names of the `parts` that depend on them, through others or not.
+fn varying_names(vars: &[Arc<str>], parts: Vec<NamedPart>) -> BTreeSet<Arc<str>> {
+    let mut readers: BTreeMap<&Arc<str>, Vec<&Arc<str>>> = BTreeMap::new();
+    for part in &parts {
+        for read in &part.reads {
+            readers.entry(read).or_default().extend(&part.names);
+        }
+    }
+    let mut varying: BTreeSet<Arc<str>> = vars.iter().cloned().collect();
+    let mut pending: Vec<&Arc<str>> = vars.iter().collect();
+    while let Some(name) = pending.pop() {
+        for reader in readers.get(name).into_iter().flatten() {
+            if varying.insert(Arc::clone(reader)) {
+                pending.push(reader);
+            }
+        }
+    }
+    varying
 }
 
 fn zero_arity_body((params, body): &(Vec<Arc<str>>, Arc<Expr>)) -> Option<Arc<Expr>> {

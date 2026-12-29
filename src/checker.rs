@@ -1097,17 +1097,10 @@ fn substituted_value(
             return Ok(value);
         }
     }
-    let (_, body) = substituted_definition(name, target, 0, defs)?;
-    let varies = |reason: &dyn std::fmt::Display| {
-        format!(
-            "substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {reason}"
-        )
-    };
-    let is_enabled = |part: &Expr| matches!(part, Expr::EnabledOp(_) | Expr::InstanceEnabled(..));
-    if crate::eval::refers_through_definitions(body, defs, &is_enabled) {
-        return Err(varies(&"it uses ENABLED, which depends on the state"));
-    }
-    eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| varies(&e))
+    substituted_definition(name, target, 0, defs)?;
+    eval(&Expr::Var(target.clone()), domains, defs).map_err(|e| {
+        format!("substitution '{name} <- {target}': '{target}' does not evaluate to a constant value: {e}")
+    })
 }
 
 /// Binds each cfg `Name <- Definition` the caller left unassigned (a `--constant` or a sweep
