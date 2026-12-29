@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- `--continue` recorded only the first violated invariant of an initial state, where TLC's `-continue` reports each and an error of a later one after them (#469). On other states TLC stops at the first violated one, and so does tla-rs. The counts of `--count-satisfying` were dropped when the search ended at a deadlock, a limit, a violation or an error, and a `--sweep` showed `n/a` for such a run; they are now reported in the text, in `--json` and through MCP (#410). `states_explored` counted the state at which a limit stops the search, which was not checked (#414).
 - A cfg replacement of an operator, `CONSTANT Op <- Def`, also replaced it in a module nested two levels deep whose enclosing module extends or instances another definition of `Op` (#777).
 - With a cfg replacement scoped to a module, `CONSTANT E <- [M0] Def`, an operator `E` of another module that the root instances without a name was the error "instance not found" when it uses an instance of its own, `E == LET Z == INSTANCE M0 IN Z!G` (#718).
 - A definition that the cfg replaces by a disjunction with a `TLCSet`, `CONSTANT E <- D` with `D == TRUE \/ TLCSet(1, 2)`, lost successors in `Next`. As in TLC, each disjunct is now taken where the definition was replaced (#812).

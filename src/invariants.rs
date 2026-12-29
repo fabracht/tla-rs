@@ -15,6 +15,14 @@ pub(crate) struct Invariants<'a> {
     parts: Vec<Option<Condition>>,
 }
 
+/// The invariants a state violates, of those checked, in declaration order, and the error that
+/// ended the check.
+#[derive(Default)]
+pub(crate) struct Verdict {
+    pub(crate) violated: Vec<usize>,
+    pub(crate) error: Option<EvalError>,
+}
+
 impl<'a> Invariants<'a> {
     /// Those of `spec`, evaluated with the constants `constants`.
     pub(crate) fn new(spec: &'a Spec, constants: &Env, defs: &'a Definitions) -> Self {
@@ -33,12 +41,14 @@ impl<'a> Invariants<'a> {
         }
     }
 
-    /// The first invariant a state violates, in declaration order. TLC checks a state's
-    /// invariants when the state is generated: a new state once, a state outside the
-    /// `CONSTRAINT` every time, and reports only the first one it violates.
-    pub(crate) fn first_violated(&self, state: &State) -> Result<Option<usize>, EvalError> {
+    /// The verdict on a state. TLC checks a state's invariants when the state is generated: a
+    /// new state once, a state outside the `CONSTRAINT` every time. It stops at the first one
+    /// violated, but on an initial state it goes on when the search continues after a
+    /// violation, which is `checks_all`.
+    pub(crate) fn verdict(&self, state: &State, checks_all: bool) -> Verdict {
+        let mut verdict = Verdict::default();
         if self.spec.invariants.is_empty() {
-            return Ok(None);
+            return verdict;
         }
         let mut env = self.env.borrow_mut();
         bind_state(&mut env, &self.spec.vars, state);
@@ -51,18 +61,21 @@ impl<'a> Invariants<'a> {
             if value == Some(Value::Bool(true)) {
                 continue;
             }
-            match eval_with_context(invariant, &mut env, self.defs, &self.context)? {
-                Value::Bool(true) => {}
-                Value::Bool(false) => return Ok(Some(index)),
-                other => {
-                    return Err(EvalError::type_mismatch_ctx(
-                        "Bool",
-                        other,
-                        "invariant evaluation",
-                    ));
+            let error = match eval_with_context(invariant, &mut env, self.defs, &self.context) {
+                Ok(Value::Bool(true)) => continue,
+                Ok(Value::Bool(false)) => {
+                    verdict.violated.push(index);
+                    if checks_all {
+                        continue;
+                    }
+                    return verdict;
                 }
-            }
+                Ok(other) => EvalError::type_mismatch_ctx("Bool", other, "invariant evaluation"),
+                Err(error) => error,
+            };
+            verdict.error = Some(error);
+            return verdict;
         }
-        Ok(None)
+        verdict
     }
 }
