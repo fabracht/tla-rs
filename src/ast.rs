@@ -1736,9 +1736,10 @@ fn selects_only_fairness(
             scope.insert(name.clone(), (params, Arc::new(bound.clone())));
             selects_only_fairness(body, vars, &scope, entered)
         }
-        Expr::Var(name) | Expr::FnCall(name, _) => {
+        Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
             let has_constant_arguments = match expr {
                 Expr::FnCall(_, args) => args.iter().all(is_constant),
+                Expr::CustomOp(_, l, r) => is_constant(l) && is_constant(r),
                 _ => true,
             };
             has_constant_arguments
@@ -2102,7 +2103,9 @@ impl Normalizer<'_> {
     /// and its instances are built only where they are needed.
     fn has_deferred_call(&self, expr: &Expr, scope: &DefinitionMap) -> bool {
         crate::eval::refers_through_definitions(expr, &DefinitionMap::new(), &|e| match e {
-            Expr::Var(_) | Expr::FnCall(..) => crate::eval::defines_temporal(e, scope),
+            Expr::Var(_) | Expr::FnCall(..) | Expr::CustomOp(..) => {
+                crate::eval::defines_temporal(e, scope)
+            }
             Expr::Let(_, binding, _) => crate::eval::parameterized_let_op(binding)
                 .is_some_and(|(_, body)| crate::eval::reaches_temporal(body, scope)),
             Expr::QualifiedCall(instance, op, _) => self
@@ -2348,6 +2351,10 @@ impl Normalizer<'_> {
             }
             Expr::Var(name) => self.inline(expr, name, &[], scope, level, depth),
             Expr::FnCall(name, args) => self.inline(expr, name, args, scope, level, depth),
+            Expr::CustomOp(name, l, r) => {
+                let args = [l.as_ref().clone(), r.as_ref().clone()];
+                self.inline(expr, name, &args, scope, level, depth)
+            }
             Expr::QualifiedCall(..) => self.inline_qualified(expr, scope, level, depth),
             _ => expr.clone(),
         }

@@ -5929,7 +5929,7 @@ pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Optio
         .filter_map(|(name, (params, body))| {
             let body: &Expr = body;
             let looks_unchecked = params.is_empty()
-                && !crate::ast::is_local_key(name)
+                && crate::ast::definition_display(name) == **name
                 && !spec.theorem_names.contains(name)
                 && is_boolean_shaped(body)
                 && spec.vars.iter().any(|v| expr_references(body, v))
