@@ -234,6 +234,9 @@ fn parse_as_written(
             parser.has_side_effect = true;
         } else if **symbol == *crate::ast::RANDOM_KEY {
             parser.chooses_at_random = true;
+        } else if let Some((path, name, is_standard)) = crate::ast::extended_name(symbol) {
+            let extended = parser.extended_names.entry(path.into()).or_default();
+            extended.insert(name.into(), is_standard);
         } else if let Some(name) = symbol.strip_prefix('!') {
             parser.selected_operators.insert(name.into());
         } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {

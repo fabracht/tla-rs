@@ -958,6 +958,21 @@ pub(crate) fn imported_candidate_key(name: &str) -> Arc<str> {
     format!("{name}(?)").into()
 }
 
+/// The key among the symbols a module is parsed with that tells that the nested module `path`
+/// has `name` from a module that it extends, which comes before what the modules around it
+/// define. `is_standard` is whether it is the operator of a standard module.
+pub(crate) fn extended_key(path: &str, name: &str, is_standard: bool) -> Arc<str> {
+    let source = if is_standard { "standard" } else { "extended" };
+    format!("{path} {source} {name}").into()
+}
+
+/// The path, the name and whether it is standard of an [`extended_key`].
+pub(crate) fn extended_name(key: &str) -> Option<(&str, &str, bool)> {
+    let (path, rest) = key.split_once(' ')?;
+    let (source, name) = rest.split_once(' ')?;
+    Some((path, name, source == "standard"))
+}
+
 /// The key in [`Spec::infix_symbols`] that tells that a module makes a random choice.
 pub(crate) const RANDOM_KEY: &str = "(random)";
 
@@ -1080,7 +1095,8 @@ pub struct NestedScope {
     /// The path of the module, `M!N` for a module `N` nested in `M`: the name an
     /// [`InstanceDecl`] or [`Spec::extends`] refers to it by.
     pub path: Arc<str>,
-    /// The modules that those around it extend.
+    /// The modules that those around it extend, those of the innermost first, which is the
+    /// order in which they give a name.
     pub extends: Vec<Arc<str>>,
     /// The instances that those around it declare before it.
     pub instances: Vec<InstanceDecl>,

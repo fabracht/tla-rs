@@ -658,6 +658,7 @@ impl ModuleRegistry {
             .then(|| crate::ast::SIDE_EFFECT_KEY.into());
         let symbols: BTreeSet<Arc<str>> = symbols.iter().cloned().chain(side_effect).collect();
         let parsed = parse_module_source(content, &self.overrides, &symbols, &self.selections)?;
+        let outermost = parsed.0.clone();
         let Some(module) = nested_module(parsed, name) else {
             return Ok(None);
         };
@@ -670,12 +671,51 @@ impl ModuleRegistry {
             return Ok(Some(module));
         };
         let inherited = inherited_infix_symbols(&linked.extends, Some(scope), &[], self, base_path);
-        if inherited.is_subset(&module.0.infix_symbols) {
+        let extended = self.names_extended_in(name, &outermost, base_path);
+        if extended.is_empty() && inherited.is_subset(&module.0.infix_symbols) {
             return Ok(Some(module));
         }
-        let symbols = symbols.union(&inherited).cloned().collect();
+        let symbols = symbols
+            .iter()
+            .cloned()
+            .chain(inherited)
+            .chain(extended)
+            .collect();
         parse_module_source(content, &self.overrides, &symbols, &self.selections)
             .map(|parsed| nested_module(parsed, name))
+    }
+
+    /// The [`crate::ast::extended_key`]s of the nested module `path` of `outermost` and of those
+    /// it is nested in: the names that one sees both around it and through what it extends.
+    fn names_extended_in(
+        &mut self,
+        path: &str,
+        outermost: &Spec,
+        base_path: &Path,
+    ) -> BTreeSet<Arc<str>> {
+        let ends = path.match_indices('!').map(|(end, _)| end).skip(1);
+        let paths: Vec<&str> = ends.chain([path.len()]).map(|end| &path[..end]).collect();
+        let mut keys = BTreeSet::new();
+        for path in paths {
+            let Some((mut nested, _)) = nested_module((outermost.clone(), Vec::new()), path) else {
+                continue;
+            };
+            self.link(&mut nested, base_path);
+            let Some(scope) = &nested.nested else {
+                continue;
+            };
+            let symbols = self.imported_symbols(&nested.extends, None, &[], base_path);
+            let names = self.imported_names(&nested.extends, &[], base_path);
+            keys.extend(scope.captured.iter().filter_map(|name| {
+                let is_standard = match symbols.get(name) {
+                    Some((source, _)) => *source == SymbolSource::Standard,
+                    None if names.definitions.contains(name) => false,
+                    None => return None,
+                };
+                Some(crate::ast::extended_key(path, name, is_standard))
+            }));
+        }
+        keys
     }
 
     /// Points each `EXTENDS` and `INSTANCE` in `spec`, and in what `spec` sees of
@@ -776,6 +816,7 @@ impl ModuleRegistry {
         };
         let around = self.imported_names(&scope.extends, &scope.instances, base_path);
         let extended = self.imported_names(&spec.extends, &[], base_path);
+        let extended_symbols = self.imported_symbols(&spec.extends, None, &[], base_path);
         let instances: Vec<InstanceDecl> = scope
             .instances
             .iter()
@@ -792,6 +833,7 @@ impl ModuleRegistry {
                 || spec.vars.contains(name)
                 || spec.constants.contains(name)
                 || extended.contains(name)
+                || extended_symbols.contains_key(name)
         };
         let mut captured = scope.captured;
         for var in around.variables {
@@ -803,6 +845,7 @@ impl ModuleRegistry {
         let imported = around.constants.iter().chain(&around.definitions);
         let infix = imported
             .filter(|name| infix_symbol(name).is_some())
+            .filter(|name| !extended_symbols.contains_key(*name))
             .cloned();
         spec.infix_symbols.extend(infix);
         for name in around
@@ -2045,6 +2088,7 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
         captured: &captured,
         scopes: &declarations.scopes,
         own: &own,
+        is_seen: &|name| spec.definitions.contains_key(name),
         conflicts: &declarations.conflicts,
         merged: true,
     };
@@ -2290,7 +2334,10 @@ impl SpecModules {
             return;
         }
         let used = match crate::stdlib::is_stdlib_module(&module) {
-            true => Vec::new(),
+            true => crate::stdlib::modules_used_by(&module)
+                .iter()
+                .map(|used| Arc::from(*used))
+                .collect(),
             false => self
                 .registry
                 .load(&module, &self.spec_path)
@@ -3386,6 +3433,7 @@ fn collect_declarations(
                 captured: &captured,
                 scopes: &declarations.scopes,
                 own: &[],
+                is_seen: &|name| written.0.contains_key(name),
                 conflicts: &declarations.conflicts,
                 merged: true,
             };
@@ -3456,6 +3504,11 @@ fn collect_declarations(
         .chain(extended.iter().filter(is_definition).map(Link::renaming))
         .chain(resolver.link_paths(extended.iter(), &declarations.instances, |key| key.clone()))
         .collect();
+    let is_seen = |name: &Arc<str>| {
+        is_own(name)
+            || declares_instance(&instances, name)
+            || extended.iter().any(|link| link.name == *name)
+    };
     let importer = Importer {
         name,
         instances: &instances,
@@ -3463,16 +3516,12 @@ fn collect_declarations(
         captured: &captured,
         scopes: &declarations.scopes,
         own: &own,
+        is_seen: &is_seen,
         conflicts: &declarations.conflicts,
         merged: true,
     };
     let imports = resolver.imports(&importer, &mut Vec::new())?;
     resolver.reject_early_uses_in(name, &imports.links)?;
-    let is_seen = |name: &Arc<str>| {
-        is_own(name)
-            || declares_instance(&instances, name)
-            || extended.iter().any(|link| link.name == *name)
-    };
     let is_kept = |link: &&Link| link.local || declarations.conflicts.contains(&link.name);
     let kept_links = first_links(imports.links.iter().filter(is_kept), is_seen);
     let local_links = || kept_links.iter();
@@ -3730,6 +3779,9 @@ struct Importer<'a> {
     /// What replaces its own names that the modules it instances see, nested in it or
     /// by an implicit substitution, and the root does not see under the same name.
     own: &'a [(Arc<str>, Expr)],
+    /// Whether the module has a name by itself or from what it extends, which come before
+    /// what its instances bring in.
+    is_seen: &'a dyn Fn(&Arc<str>) -> bool,
     /// The [`Declarations::conflicts`]: such a name is replaced by the key of what the module
     /// sees, also when the root sees another.
     conflicts: &'a BTreeSet<Arc<str>>,
@@ -3920,6 +3972,7 @@ impl InstanceResolver {
                         .filter(|link| {
                             importer.merged
                                 && (link.local || importer.conflicts.contains(&link.name))
+                                && !(importer.is_seen)(&link.name)
                         })
                         .filter(|link| imports.scoped.contains_key(&link.key))
                         .map(Link::renaming),
@@ -4457,6 +4510,7 @@ impl InstanceResolver {
             captured: &captured,
             scopes: &inner.scopes,
             own: &[],
+            is_seen: &|_| false,
             conflicts: &BTreeSet::new(),
             merged: false,
         };

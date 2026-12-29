@@ -158,10 +158,9 @@ impl Parser {
                 .cloned()
                 .collect(),
             extends: self
-                .enclosing
                 .extends
                 .iter()
-                .chain(&self.extends)
+                .chain(&self.enclosing.extends)
                 .cloned()
                 .collect(),
             instances: self
@@ -185,7 +184,8 @@ impl Parser {
                 .cloned()
                 .collect(),
         };
-        Parser {
+        let extended = self.extended_names.get(&path).cloned().unwrap_or_default();
+        let mut nested = Parser {
             tokens,
             module_name: Some(path),
             nested_module_bounds: self.nested_module_bounds[bounds].to_vec(),
@@ -202,6 +202,37 @@ impl Parser {
             definition_sites: BTreeMap::new(),
             written_names: Default::default(),
             ..self.clone()
+        };
+        for (name, is_standard) in extended {
+            nested.forget_from_around(&name, is_standard);
+        }
+        nested
+    }
+
+    /// Leaves out what the modules around this nested one define or declare as `name`, which it
+    /// has from a module that it extends.
+    fn forget_from_around(&mut self, name: &Arc<str>, is_standard: bool) {
+        self.definitions.remove(name);
+        self.fn_definitions.remove(name);
+        self.operator_arities.remove(name);
+        self.written_conjuncts.remove(name);
+        self.definition_bodies.remove(name);
+        self.constant_operators.remove(name);
+        self.recursive_names.remove(name);
+        self.function_names.remove(name);
+        self.constant_definitions.remove(name);
+        self.undecided_definitions.remove(name);
+        self.named_definitions.remove(name);
+        self.theorem_names.remove(name);
+        self.variables.retain(|other| other != name);
+        self.constants.retain(|other| other != name);
+        self.enclosing.definitions.remove(name);
+        self.enclosing.theorem_names.remove(name);
+        self.enclosing.declared.remove(name);
+        if is_standard {
+            self.user_infix_ops.remove(name);
+        } else if crate::ast::infix_symbol(name).is_some() || super::builtin_arity(name).is_some() {
+            self.user_infix_ops.insert(name.clone());
         }
     }
 

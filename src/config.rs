@@ -1254,8 +1254,8 @@ struct ScopedDirective {
 /// [`crate::parser::scoped_replacement_in`]). Of the directives that
 /// replace the same definition, a `<-` wins over a `=`, then the one whose `M`
 /// TLC processes last, as TLC applies them module by module, a module after
-/// those it extends or instances, then the last in the cfg. An unknown `M`, or a `name` `M` does not define, is an error for
-/// `<-` and ignored for `=`, as in TLC.
+/// those it extends or instances, then the last in the cfg. An unknown `M`, or a `name` `M`
+/// does not define, is an error for `<-` and ignored for `=`, as in TLC.
 fn add_module_scoped(
     cfg: &TlcConfig,
     spec: &Spec,
@@ -1561,6 +1561,7 @@ impl<'a> ModuleView<'a> {
         let mut capturing = nested_capturing(self.root, name);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(modules) = self.modules.as_mut() {
+            capturing.retain(|module| !modules.contains(module));
             capturing.extend(modules.capturing(name));
         }
         capturing.sort_by_key(|module| module.matches('!').count());

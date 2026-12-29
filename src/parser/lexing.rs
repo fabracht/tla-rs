@@ -145,6 +145,8 @@ pub struct Parser {
     /// declares or imports. A use of such a symbol resolves to that operator instead of
     /// the built-in one, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
+    /// The extended names of each nested module, by its path.
+    pub(super) extended_names: BTreeMap<Arc<str>, super::standard_names::ExtendedNames>,
     /// The names of standard operators that a module of the text gives another meaning.
     pub(super) own_standard_names: BTreeSet<Arc<str>>,
     /// The names of standard operators that the text applies through an instance.
@@ -271,6 +273,7 @@ impl Parser {
             &mut self.tokens,
             &self.nested_module_bounds,
             &self.user_infix_ops,
+            &self.extended_names,
         );
     }
 
@@ -295,6 +298,7 @@ impl Parser {
         Ok(Self {
             selected_operators,
             own_standard_names: BTreeSet::new(),
+            extended_names: BTreeMap::new(),
             has_side_effect,
             chooses_at_random,
             random_constants: BTreeSet::new(),
