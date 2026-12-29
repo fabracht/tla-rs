@@ -904,8 +904,8 @@ fn kept_body(
         {
             return None;
         }
-        let subs: Vec<(Arc<str>, Expr)> =
-            params.iter().cloned().zip(args.iter().cloned()).collect();
+        let args = args.iter().map(|arg| number_or_written(arg, defs.0));
+        let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args).collect();
         Some(Expansion::Body(Rc::new(substitute_expr(body, &subs))))
     };
     match part.expansion(expand)? {
@@ -1753,12 +1753,7 @@ fn arguments_of_recursion<'a>(
         if !args.iter().any(names_nothing) {
             return args;
         }
-        let valued = args.iter().map(|arg| {
-            Some(arg)
-                .filter(|arg| names_nothing(arg))
-                .and_then(|arg| eval(arg, env, defs).ok())
-                .map_or_else(|| arg.clone(), Expr::Lit)
-        });
+        let valued = args.iter().map(|arg| number_or_written(arg, defs));
         return Cow::Owned(valued.collect());
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {
@@ -1772,6 +1767,14 @@ fn arguments_of_recursion<'a>(
         }
     });
     Cow::Owned(valued.collect())
+}
+
+/// The value of an `arg` that names nothing, any other as it is written.
+fn number_or_written(arg: &Expr, defs: &Definitions) -> Expr {
+    Some(arg)
+        .filter(|arg| names_nothing(arg))
+        .and_then(|arg| eval(arg, &mut Env::new(), defs).ok())
+        .map_or_else(|| arg.clone(), Expr::Lit)
 }
 
 /// Whether `arg` is an operation on numbers written out, so that it has one value wherever it

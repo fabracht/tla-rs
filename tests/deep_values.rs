@@ -36,11 +36,19 @@ fn start_of(text: &str) -> String {
     text.chars().take(2_000).collect()
 }
 
-/// An error message, a trace and the JSON of either show a value of any depth (#370).
+/// An error message, a trace and the JSON of either show a deeply nested value (#370). The frames
+/// of a debug build are larger, and freeing a value takes the stack that they need (#873).
 #[test]
 fn a_deeply_nested_value_is_shown() {
-    let in_error = "Init == x = 0\nNext == LET v == Nest(20000) IN x' = v + 1\nInv == TRUE";
-    let in_state = "Init == x = 0\nNext == x' = Nest(20000)\nInv == Len(<<x>>) = 2";
+    let depth = if cfg!(debug_assertions) {
+        8_000
+    } else {
+        20_000
+    };
+    let in_error =
+        format!("Init == x = 0\nNext == LET v == Nest({depth}) IN x' = v + 1\nInv == TRUE");
+    let in_state = format!("Init == x = 0\nNext == x' = Nest({depth})\nInv == Len(<<x>>) = 2");
+    let (in_error, in_state) = (in_error.as_str(), in_state.as_str());
     let runs: [(&str, &str, &[&str], i32); 5] = [
         ("error", in_error, &[], EVALUATION_FAILS),
         ("error_json", in_error, &["--json"], EVALUATION_FAILS),

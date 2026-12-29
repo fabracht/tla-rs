@@ -28,7 +28,7 @@
 
 ### Fixed
 
-- A value nested deeper than the stack allows, some 20,000 levels, stopped tla with a stack overflow when it was part of an error message, a trace, `PrintT` or JSON (#370). It is now shown.
+- A value nested deeper than the stack allows, some 20,000 levels, stopped tla with a stack overflow when it was part of an error message, a trace, `PrintT` or JSON (#370). It is now shown; freeing a value of some 200,000 levels still overflows the stack (#873).
 - A `RECURSIVE` operator that counts down in `Init` or `Next`, `Check(n - 1)`, handed on the sum of all steps, `((n - 1) - 1) - 1`, so 5,000 levels took more than 2 GB (#480). An argument made of numbers only is now computed at each call.
 - `Cardinality(lo..hi)` listed the interval, and one with more elements than memory can hold ended in a panic (#667). The size is now computed from the bounds, and an interval of more than 2,147,483,647 elements that has to be listed is an error.
 - `D'` with `D == TLCGet("level")`, and `(TLCGet("level"))'`, had the level of the current state (#794). As in TLC, it is that of the next state.
