@@ -274,7 +274,7 @@ impl Parser {
                     "" => self.parse_subscript()?,
                     "TRUE" => Expr::Lit(Value::Bool(true)),
                     "FALSE" => Expr::Lit(Value::Bool(false)),
-                    _ => self.qualified_subscript(named)?,
+                    _ => self.qualified_subscript(named, true)?,
                 };
                 self.expect(Token::LParen)?;
                 let action = self.parse_expr()?;
@@ -1029,28 +1029,47 @@ impl Parser {
         match self.peek() {
             Token::Ident(_) => {
                 let name = self.expect_ident()?;
-                self.qualified_subscript(name)
+                self.qualified_subscript(name, false)
             }
             _ => self.parse_primary(),
         }
     }
 
-    fn qualified_subscript(&mut self, name: Arc<str>) -> Result<Expr> {
-        if *self.peek() != Token::Bang {
-            return Ok(Expr::Var(name));
-        }
-        let mut instance = self.let_instance_alias(&name).unwrap_or(name);
-        loop {
-            self.expect(Token::Bang)?;
-            let op = self.expect_ident()?;
-            if *self.peek() != Token::Bang {
-                return Ok(Expr::QualifiedCall(
-                    Box::new(Expr::Var(instance)),
-                    op,
-                    Vec::new(),
-                ));
+    /// The subscript that starts with `name`: a name, or an operator of an instance, which can
+    /// take arguments, `I(1)!G`. In a fairness formula, `WF_Op(1)(A)`, the parentheses before
+    /// those of the action hold the arguments of the subscript.
+    fn qualified_subscript(&mut self, name: Arc<str>, is_fairness: bool) -> Result<Expr> {
+        let args = self.parse_subscript_arguments(is_fairness)?;
+        let mut subscript = match (*self.peek() == Token::Bang, args) {
+            (false, None) => return Ok(Expr::Var(name)),
+            (false, Some(args)) => return self.apply_operator(name, args),
+            (true, args) => {
+                let instance = self.let_instance_alias(&name).unwrap_or(name);
+                match args {
+                    None => Expr::Var(instance),
+                    Some(args) => Expr::FnCall(instance, args),
+                }
             }
-            instance = format!("{instance}!{op}").into();
+        };
+        while *self.peek() == Token::Bang {
+            self.advance();
+            let operator = self.expect_ident()?;
+            let args = self.parse_subscript_arguments(is_fairness)?;
+            subscript = self.qualified_call(subscript, operator, args.unwrap_or_default());
+        }
+        Ok(subscript)
+    }
+
+    /// The arguments of the name before in a subscript, if the parentheses here hold some.
+    fn parse_subscript_arguments(&mut self, is_fairness: bool) -> Result<Option<Vec<Expr>>> {
+        if *self.peek() != Token::LParen {
+            return Ok(None);
+        }
+        let end = super::standard_names::after_group(&self.tokens, self.pos);
+        match self.tokens.get(end).map(|token| &token.value) {
+            Some(Token::Bang) => self.parse_call_arguments().map(Some),
+            Some(Token::LParen) if is_fairness => self.parse_call_arguments().map(Some),
+            _ => Ok(None),
         }
     }
 

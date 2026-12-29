@@ -201,6 +201,13 @@ pub(crate) fn builtin_operator(token: &Token) -> Option<(&'static str, usize)> {
         .map(|(_, name, arity)| (*name, *arity))
 }
 
+/// The names and argument counts of the keyword built-in operators.
+pub(crate) fn builtin_operators() -> impl Iterator<Item = (&'static str, usize)> {
+    BUILTIN_OPERATORS
+        .iter()
+        .map(|(_, name, arity)| (*name, *arity))
+}
+
 /// The argument count of the keyword built-in operator called `name`.
 pub(crate) fn builtin_operator_arity(name: &str) -> Option<usize> {
     BUILTIN_OPERATORS

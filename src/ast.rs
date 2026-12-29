@@ -879,6 +879,12 @@ pub(crate) fn is_local_key(name: &str) -> bool {
     name.contains(LOCAL_MARK)
 }
 
+/// Whether `key` is the [`local_key`] of `name` in some module.
+pub(crate) fn is_local_key_of(key: &str, name: &str) -> bool {
+    key.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with(LOCAL_MARK))
+}
+
 /// `name` with each [`local_key`] in it, such as the instance of an
 /// [`instance_key`], as its module writes it.
 fn without_local_mark(name: &str) -> Cow<'_, str> {
@@ -959,6 +965,12 @@ pub(crate) const RANDOM_KEY: &str = "(random)";
 /// through what other definitions choose and is a constant.
 pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
     format!("{name}{RANDOM_KEY}").into()
+}
+
+/// The key in [`Spec::infix_symbols`] of the standard operator `name`, which the module applies
+/// through an instance, as in `I!PrintT(x)`.
+pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
+    format!("!{name}").into()
 }
 
 /// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
@@ -1131,8 +1143,8 @@ pub struct Spec {
     /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
     /// modules around it import too. The constants of other modules that it was parsed as using
     /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
-    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`] and the definitions of the module named by a
-    /// [`random_constant_key`].
+    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`], the definitions of the module named by a
+    /// [`random_constant_key`] and the operators named by a [`selected_operator_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1296,6 +1308,11 @@ impl Spec {
         self.infix_symbols.contains(RANDOM_KEY)
     }
 
+    /// Whether the module applies the standard operator `name` through an instance.
+    pub(crate) fn selects_operator(&self, name: &str) -> bool {
+        self.infix_symbols.contains(&selected_operator_key(name))
+    }
+
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
     /// (`Op!1`) of such a definition: the modules importing it do not see it.
     pub(crate) fn defines_local(&self, name: &str) -> bool {
@@ -1304,6 +1321,18 @@ impl Spec {
             || name
                 .split_once('!')
                 .is_some_and(|(base, _)| !base.is_empty() && is_local(base))
+    }
+
+    /// The definitions and named instances that this module declares `LOCAL`. They hide what
+    /// an unnamed `INSTANCE` brings in under the same names, also from those importing it.
+    pub(crate) fn local_names(&self) -> BTreeSet<Arc<str>> {
+        let definitions = self.definitions.keys();
+        let instances = self.instances.iter().filter(|inst| inst.local);
+        definitions
+            .filter(|name| self.defines_local(name))
+            .chain(instances.filter_map(|inst| inst.alias.as_ref()))
+            .cloned()
+            .collect()
     }
 
     /// The definitions that the unnamed instances without substitutions of modules

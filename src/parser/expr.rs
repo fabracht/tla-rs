@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::ast::{Expr, Quantifier, Value};
 use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 use crate::lexer::Token;
+use crate::standard_operators::standard_application;
 
 use super::error::{ParseError, Result};
 use super::lexing::Parser;
@@ -964,19 +965,54 @@ impl Parser {
             }
             None => self.expect_ident()?,
         };
+        let args = match self.peek() {
+            Token::LParen => self.parse_call_arguments()?,
+            _ => Vec::new(),
+        };
+        Ok(self.qualified_call(expr, op_name, args))
+    }
+
+    /// The arguments of a call in their parentheses.
+    pub(super) fn parse_call_arguments(&mut self) -> Result<Vec<Expr>> {
         let mut args = Vec::new();
-        if *self.peek() == Token::LParen {
-            self.advance();
-            if *self.peek() != Token::RParen {
+        self.expect(Token::LParen)?;
+        if *self.peek() != Token::RParen {
+            args.push(self.parse_argument()?);
+            while *self.peek() == Token::Comma {
+                self.advance();
                 args.push(self.parse_argument()?);
-                while *self.peek() == Token::Comma {
-                    self.advance();
-                    args.push(self.parse_argument()?);
-                }
             }
-            self.expect(Token::RParen)?;
         }
-        let instance = match expr {
+        self.expect(Token::RParen)?;
+        Ok(args)
+    }
+
+    /// What `prefix!operator(args)` is when `prefix` names an instance that the module declares of
+    /// a standard module: the operator itself, unless the cfg replaces it. One of FiniteSets stays
+    /// a call, which does not need that module to be extended.
+    fn standard_call(&self, prefix: &Expr, operator: &Arc<str>, args: &[Expr]) -> Option<Expr> {
+        let Expr::Var(alias) = prefix else {
+            return None;
+        };
+        let instance = self
+            .instances
+            .iter()
+            .find(|instance| instance.alias.as_ref() == Some(alias))?;
+        let is_standard = instance.params.is_empty()
+            && crate::stdlib::is_stdlib_module(&instance.module_name)
+            && instance.module_name.as_ref() != "FiniteSets"
+            && !self.operator_overrides.contains_key(operator);
+        is_standard
+            .then(|| standard_application(&instance.module_name, operator, args))
+            .flatten()
+    }
+
+    /// `prefix!operator(args)`, where `prefix` names an instance, or one in an instance.
+    pub(super) fn qualified_call(&self, prefix: Expr, operator: Arc<str>, args: Vec<Expr>) -> Expr {
+        if let Some(standard) = self.standard_call(&prefix, &operator, &args) {
+            return standard;
+        }
+        let instance = match prefix {
             Expr::QualifiedCall(outer, nested, nested_args) => match *outer {
                 Expr::Var(outer) if nested_args.is_empty() => {
                     Expr::Var(format!("{outer}!{nested}").into())
@@ -990,7 +1026,7 @@ impl Parser {
             },
             other => other,
         };
-        Ok(Expr::QualifiedCall(Box::new(instance), op_name, args))
+        Expr::QualifiedCall(Box::new(instance), operator, args)
     }
 }
 
@@ -1071,7 +1107,8 @@ impl Parser {
         if self.definitions.contains_key(name) {
             return Ok(Some(0));
         }
-        if let Some(arity) = super::builtin_arity(name) {
+        if let Some(arity) = super::builtin_arity(name).filter(|_| self.is_standard_operator(name))
+        {
             return Ok(Some(arity));
         }
         let declared = self.variables.contains(name) || self.constants.contains(name);
