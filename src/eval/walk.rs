@@ -432,7 +432,7 @@ pub(crate) fn walk_action_enabled(
 
 /// Every successor of `action` from the current state, the successors
 /// `ENABLED <<A>>_v` evaluates `v` on, each with the indices of the variables it
-/// leaves unassigned (which keep their values in the state).
+/// leaves unassigned (which keep their values in the state, and are FALSE there without one).
 pub(crate) fn walk_action_successors(
     action: &Expr,
     env: &mut Env,
@@ -1274,8 +1274,9 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
 
     if ctx.phase == Phase::Next && (ctx.partial_successors || allow_unassigned_stutter()) {
         for &i in &missing {
-            if let Some(current) = env.get(&ctx.vars[i]).cloned() {
-                env.insert(ctx.state_keys[i].clone(), current);
+            let without_value = ctx.partial_successors.then_some(Value::Bool(false));
+            if let Some(kept) = env.get(&ctx.vars[i]).cloned().or(without_value) {
+                env.insert(ctx.state_keys[i].clone(), kept);
             }
         }
         if ctx.state_keys.iter().all(|k| env.get(k).is_some()) {
