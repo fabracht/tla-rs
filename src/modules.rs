@@ -710,7 +710,7 @@ impl ModuleRegistry {
             keys.extend(scope.captured.iter().filter_map(|name| {
                 let is_standard = match symbols.get(name) {
                     Some((source, _)) => *source == SymbolSource::Standard,
-                    None if names.definitions.contains(name) => false,
+                    None if names.contains(name) => false,
                     None => return None,
                 };
                 Some(crate::ast::extended_key(path, name, is_standard))

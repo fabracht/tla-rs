@@ -352,6 +352,132 @@ fn a_nested_module_takes_what_it_extends_first() {
     }
 }
 
+/// A definition around a nested module reads the names of its own module, also when the nested
+/// module that uses it extends one with the same name.
+#[test]
+fn a_definition_around_keeps_its_names_in_a_nested_module() {
+    let extended = [(
+        "Own",
+        "EXTENDS Integers\nc == 1\nf == [n \\in 0..5 |-> 100]\nRECURSIVE Down(_)\n\
+         Down(n) == IF n = 0 THEN 1 ELSE Down(n - 1)\na ++ b == a + b",
+    )];
+    let nested = |around: &str, shown: &str, instance: &str| {
+        format!(
+            "EXTENDS Integers\nVARIABLE x\n{around}\n---- MODULE Inside ----\nEXTENDS Own\n\
+             Shown == {shown}\n====\nI == INSTANCE Inside{instance}"
+        )
+    };
+    for (name, around, shown, conjunct) in [
+        (
+            "constant",
+            "CONSTANT c\nUses(n) == n * c",
+            "<<Uses(3), c>>",
+            "<<21, 1>>",
+        ),
+        (
+            "function",
+            "f[n \\in 0..5] == n * 2\nUses == f[3]",
+            "<<Uses, f[3]>>",
+            "<<6, 100>>",
+        ),
+        (
+            "recursive",
+            "RECURSIVE Down(_)\nDown(n) == IF n = 0 THEN 100 ELSE Down(n - 1)\n\
+             Uses(n) == Down(n)",
+            "<<Uses(3), Down(1)>>",
+            "<<100, 1>>",
+        ),
+        (
+            "infix",
+            "a ++ b == a * b\nUses(n) == n ++ 6",
+            "<<Uses(3), 3 ++ 6>>",
+            "<<18, 9>>",
+        ),
+        (
+            "twice",
+            "f[n \\in 0..5] == n * 2\nUses == f[3]\nMore == Uses + 1",
+            "<<More, f[3]>>",
+            "<<7, 100>>",
+        ),
+    ] {
+        let definitions = format!("{}\nInv == I!Shown = {conjunct}", nested(around, shown, ""));
+        let constant = if name == "constant" {
+            "CONSTANT c = 7"
+        } else {
+            ""
+        };
+        let cfg = format!("INVARIANT Inv\n{constant}");
+        assert_exit(&format!("around_{name}"), &extended, &definitions, &cfg, 0);
+    }
+    let variable = "EXTENDS Integers\nVARIABLES x, c\nSmall == c < 3\nMore == c < 3 /\\ c' = c + 1\n\
+                    ---- MODULE Inside ----\nEXTENDS Own\nSafe == Small\nStep == More\n====\n\
+                    I == INSTANCE Inside\nInit == x = 0 /\\ c = 0\nNext == I!Step /\\ UNCHANGED x\n\
+                    Inv == I!Safe";
+    let cfg = "INVARIANT Inv";
+    let variable = format!("{variable}\nSpec == Init /\\ [][Next]_<<x, c>>");
+    assert_module("around_variable", &extended, &variable, cfg, 12);
+}
+
+/// A constant or a variable of the module that a nested one extends comes before a definition
+/// around it, so a `WITH` gives its value, and a definition before an instance of that name.
+#[test]
+fn an_extended_constant_comes_before_a_definition_around() {
+    let modules = [
+        ("Constant", "CONSTANT c"),
+        ("Variable", "VARIABLE c"),
+        ("Value", "V == 1\nc == 9"),
+        ("Instance", "c == INSTANCE Value"),
+    ];
+    for (name, around, extended, shown, instance) in [
+        (
+            "constant",
+            "c == 3",
+            "Constant",
+            "c",
+            "I == INSTANCE Inside WITH c <- 9",
+        ),
+        (
+            "variable",
+            "c == 3",
+            "Variable",
+            "c",
+            "I == INSTANCE Inside WITH c <- 9",
+        ),
+        (
+            "parameter",
+            "c == 3",
+            "Constant",
+            "c",
+            "P(q) == INSTANCE Inside WITH c <- q\nInv == P(9)!Shown = 9",
+        ),
+        (
+            "instance",
+            "c == 3",
+            "Instance",
+            "c!V + 8",
+            "I == INSTANCE Inside",
+        ),
+        (
+            "definition",
+            "c == INSTANCE Value",
+            "Value",
+            "c",
+            "I == INSTANCE Inside",
+        ),
+    ] {
+        let invariant = match name {
+            "parameter" => "",
+            _ => "\nInv == I!Shown = 9",
+        };
+        let definitions = format!(
+            "EXTENDS Integers\nVARIABLE x\n{around}\n---- MODULE Inside ----\n\
+             EXTENDS Integers, {extended}\nShown == {shown}\n====\n{instance}{invariant}"
+        );
+        let name = format!("extended_before_{name}");
+        assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
+    }
+}
+
 /// Of the modules around a nested one, the innermost comes first with all that it has: its own
 /// definitions, then what it extends, then what it instances. A module that extends a standard
 /// module keeps its operator where the cfg replaces another definition of the name.

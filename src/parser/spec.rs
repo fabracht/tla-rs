@@ -174,6 +174,7 @@ impl Parser {
                 .definitions
                 .keys()
                 .chain(self.fn_definitions.keys())
+                .chain(&self.enclosing.definitions)
                 .cloned()
                 .collect(),
             theorem_names: self.theorem_names.clone(),
@@ -203,10 +204,44 @@ impl Parser {
             written_names: Default::default(),
             ..self.clone()
         };
+        nested.refer_to_users_around(extended.keys().cloned().collect());
         for (name, is_standard) in extended {
             nested.forget_from_around(&name, is_standard);
         }
         nested
+    }
+
+    /// Leaves out the bodies of what the modules around this nested one define with one of
+    /// `names`, which mean something else in it. A use of such a definition stays a reference to
+    /// it, for an instance of the module to resolve where it is declared.
+    fn refer_to_users_around(&mut self, mut names: BTreeSet<Arc<str>>) {
+        loop {
+            let uses = |body: &Expr| {
+                crate::eval::visit_subexpressions(body, &|part| match part {
+                    Expr::Var(name) | Expr::Prime(name) => names.contains(name),
+                    Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => names.contains(name),
+                    Expr::Unchanged(unchanged) => unchanged.iter().any(|name| names.contains(name)),
+                    _ => false,
+                })
+            };
+            let constants = self.definitions.iter().filter(|(_, body)| uses(body));
+            let operators = self
+                .fn_definitions
+                .iter()
+                .filter(|(_, (_, body))| uses(body));
+            let users: BTreeSet<Arc<str>> = constants
+                .map(|(name, _)| name.clone())
+                .chain(operators.map(|(name, _)| name.clone()))
+                .collect();
+            if users.is_empty() {
+                return;
+            }
+            for user in &users {
+                self.definitions.remove(user);
+                self.fn_definitions.remove(user);
+            }
+            names = users;
+        }
     }
 
     /// Leaves out what the modules around this nested one define or declare as `name`, which it
@@ -229,6 +264,9 @@ impl Parser {
         self.enclosing.definitions.remove(name);
         self.enclosing.theorem_names.remove(name);
         self.enclosing.declared.remove(name);
+        self.enclosing
+            .instances
+            .retain(|instance| instance.alias.as_ref() != Some(name));
         if is_standard {
             self.user_infix_ops.remove(name);
         } else if crate::ast::infix_symbol(name).is_some() || super::builtin_arity(name).is_some() {
