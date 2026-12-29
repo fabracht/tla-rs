@@ -100,6 +100,12 @@ impl Parser {
             ))
             .with_span(self.current_span()));
         }
+        if self.nested_modules.contains_key(&name) {
+            return Err(
+                ParseError::new(format!("multiple definitions of the module `{name}`"))
+                    .with_span(self.current_span()),
+            );
+        }
         let first = self.passed_module_bounds + 1;
         let mut depth = 1usize;
         let close = self.nested_module_bounds[first..]
@@ -289,6 +295,7 @@ impl Parser {
                     let assumed = self.advance() == Token::Assume;
                     let named = match self.peek().clone() {
                         Token::Ident(name) if *self.peek_n(1) == Token::EqEq => {
+                            self.check_theorem_name(&name)?;
                             self.advance();
                             self.advance();
                             Some(name)
@@ -322,6 +329,7 @@ impl Parser {
                         && !self.constants.contains(&name)
                         && !self.variables.contains(&name)
                     {
+                        self.check_theorem_name(&name)?;
                         self.advance();
                         self.advance();
                         let start = self.pos;
@@ -354,6 +362,12 @@ impl Parser {
                 Token::Recursive => {
                     self.advance();
                     for (name, _, span) in self.parse_recursive_declaration()? {
+                        self.check_defined_once(&name, span)?;
+                        if self.written_names.declarations.contains_key(&name) {
+                            let shown = name_shown(&name);
+                            let message = format!("multiple declarations of `{shown}`");
+                            return Err(ParseError::new(message).with_span(span));
+                        }
                         self.record_declaration(&name, span);
                     }
                 }
@@ -427,9 +441,6 @@ impl Parser {
                         Definition::Infix { symbol, .. } => symbol,
                         _ => &name,
                     };
-                    if self.theorem_names.remove(defined) {
-                        self.definitions.remove(defined);
-                    }
                     if self.enclosing.definitions.contains(defined)
                         && !self.enclosing.theorem_names.contains(defined)
                     {
@@ -439,8 +450,8 @@ impl Parser {
                         ))
                         .with_span(name_span));
                     }
-                    if let Definition::Infix { symbol, .. } = &definition {
-                        self.check_defined_once(symbol, name_span)?;
+                    if !self.repeats_an_instance(&definition) {
+                        self.check_defined_once(defined, name_span)?;
                     }
                     self.definition_sites
                         .insert(defined.clone(), self.source.line_char_col(name_span.start));
@@ -699,8 +710,32 @@ impl Parser {
         }
     }
 
-    /// The error of a second definition of the infix operator `name`, or of one of a
-    /// constant, by the symbol it was first written with or by a synonym of it. After a
+    /// Whether `definition` is an `INSTANCE` of the module that an earlier one of the same name
+    /// instances, both without parameters and a `WITH`, which SANY accepts.
+    fn repeats_an_instance(&self, definition: &Definition) -> bool {
+        let Definition::Instance(repeated) = definition else {
+            return false;
+        };
+        self.instances.iter().any(|instance| {
+            instance.alias == repeated.alias
+                && instance.module_name == repeated.module_name
+                && [instance, repeated]
+                    .iter()
+                    .all(|instance| instance.params.is_empty() && instance.substitutions.is_empty())
+        })
+    }
+
+    /// The error of a theorem or an assumption with the name of a definition of the module,
+    /// the one the parser is at. Two theorems can have one name.
+    fn check_theorem_name(&self, name: &Arc<str>) -> Result<()> {
+        match self.definition_sites.contains_key(name) {
+            true => self.check_defined_once(name, self.current_span()),
+            false => Ok(()),
+        }
+    }
+
+    /// The error of a definition of `name` when the module has defined or declared it, an
+    /// infix operator by the symbol it was first written with or by a synonym of it. After a
     /// definition that did not parse, what looks like one of the module can belong to a `LET`
     /// of the failed one, so a second one is no error there and replaces the first.
     fn check_defined_once(&self, name: &Arc<str>, span: Span) -> Result<()> {
@@ -708,6 +743,8 @@ impl Parser {
             Some(_) if self.first_definition_error.is_some() => return Ok(()),
             Some((line, column)) => format!("defined at line {line}, column {column}"),
             None if self.constants.contains(name) => "declared as a constant".to_string(),
+            None if self.variables.contains(name) => "declared as a variable".to_string(),
+            None if self.theorem_names.contains(name) => "the name of a theorem".to_string(),
             None => return Ok(()),
         };
         let shown = name_shown(name);
@@ -1417,6 +1454,9 @@ impl Parser {
                     name
                 }
             };
+            if self.definition_sites.contains_key(&name) {
+                self.check_defined_once(&name, span)?;
+            }
             let (same_kind, other_kind) = if variables {
                 (
                     self.variables.contains(&name),
