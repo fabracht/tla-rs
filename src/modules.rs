@@ -1782,20 +1782,28 @@ fn is_given_to(name: &Arc<str>, inst: &InstanceDecl, written: Option<&Vec<Arc<st
     inst.params.contains(name) || written.is_some_and(|written| written.contains(name))
 }
 
-/// `inst`, written in `writer`, with each of the constants `omitted` by its `WITH` that
-/// is there an operator of a standard module given that operator, as `\o <- \o` would: it is
-/// no definition that could give it later, as those of `writer` do. One that a `LET` or a
-/// parameter binds around `inst` is left to that binder.
+/// `inst`, written in `writer`, with each of the names `omitted` by its `WITH` that
+/// is there an operator of a standard module given that operator, or what `replaced` has for it,
+/// as `\o <- \o` would: it is no definition that could give it later, as those of `writer` do.
+/// One that a `LET` or a parameter binds around `inst` is left to that binder.
 fn with_standard_operators(
     inst: InstanceDecl,
     omitted: &[Arc<str>],
     writer: &Spec,
+    replaced: &[(Arc<str>, Expr)],
 ) -> InstanceDecl {
     let bound = writer.written_names.bound.get(&inst.site);
     let given = omitted
         .iter()
         .filter(|key| !bound.is_some_and(|bound| bound.contains(*key)))
-        .filter_map(|key| Some((key.clone(), standard_operator(key, writer)?)));
+        .filter_map(|key| {
+            let operator = standard_operator(key, writer)?;
+            let replacement = replaced.iter().find(|(name, _)| name == key);
+            Some((
+                key.clone(),
+                replacement.map_or(operator, |(_, by)| by.clone()),
+            ))
+        });
     InstanceDecl {
         substitutions: inst.substitutions.iter().cloned().chain(given).collect(),
         ..inst
@@ -1991,10 +1999,14 @@ fn merge_pass(spec: &mut Spec, spec_path: &Path, source_path: &Path) -> Result<M
     let mut resolver = InstanceResolver::new(spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
     let omitted = resolver.omitted_operators(&spec.instances);
+    let replaced = source_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map_or_else(Vec::new, |root| resolver.replaced_for(root));
     spec.instances = std::mem::take(&mut spec.instances)
         .into_iter()
         .zip(&omitted)
-        .map(|(inst, omitted)| with_standard_operators(inst, omitted, spec))
+        .map(|(inst, omitted)| with_standard_operators(inst, omitted, spec, &replaced))
         .collect();
     let mut visited = Vec::new();
     let mut declarations = Declarations {
@@ -2595,7 +2607,7 @@ impl SpecModules {
                 continue;
             }
             let reached = if crate::stdlib::is_stdlib_module(imported) {
-                match crate::parser::builtin_arity(name) {
+                match crate::stdlib::definition_seen_through(imported, name) {
                     Some(_) => vec![None],
                     None => Vec::new(),
                 }
@@ -2638,9 +2650,7 @@ impl SpecModules {
                     reached
                 }
             };
-            let known = &chain.definitions;
-            let is_known = !known.is_empty() && known.last() != Some(&None);
-            if !is_known && !reached.is_empty() {
+            if chain.definitions.is_empty() && !reached.is_empty() {
                 chain = ImportedChain {
                     definitions: reached,
                     is_local: instance == Some(true),
@@ -3956,7 +3966,7 @@ impl InstanceResolver {
         Ok(imports)
     }
 
-    /// The constants that each of `instances` has to substitute and leaves out, of those with the
+    /// The constants and variables that each of `instances` has to substitute and leaves out, of those with the
     /// name of an infix operator or of a standard one.
     fn omitted_operators(&mut self, instances: &[InstanceDecl]) -> Vec<Vec<Arc<str>>> {
         instances
@@ -3972,6 +3982,7 @@ impl InstanceResolver {
                 declared
                     .constants
                     .iter()
+                    .chain(&declared.variables)
                     .filter(|name| {
                         let is_redefinable = infix_symbol(name).is_some()
                             || crate::lexer::builtin_operator_arity(name).is_some();
@@ -3990,13 +4001,14 @@ impl InstanceResolver {
         instances: Vec<InstanceDecl>,
     ) -> Vec<InstanceDecl> {
         let omitted = self.omitted_operators(&instances);
+        let replaced = self.replaced_for(writer);
         let Some(writer) = self.registry.get(writer) else {
             return instances;
         };
         instances
             .into_iter()
             .zip(&omitted)
-            .map(|(inst, omitted)| with_standard_operators(inst, omitted, writer))
+            .map(|(inst, omitted)| with_standard_operators(inst, omitted, writer, &replaced))
             .collect()
     }
 

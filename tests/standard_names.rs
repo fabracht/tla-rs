@@ -502,6 +502,71 @@ fn a_scoped_replacement_reaches_an_instance() {
     assert_exit("plain", &[], &filled("1", "TRUE"), plain, 0);
 }
 
+/// A scoped replacement changes the definition of the module it names, so a module sees it
+/// when that definition is the first that it imports.
+#[test]
+fn a_scoped_replacement_changes_the_definition_it_names() {
+    let own = [("Own", "Len(s) == 101\nNat == {101}")];
+    let between = [
+        own[0],
+        ("Between", "EXTENDS Sequences, Naturals\nINSTANCE Own"),
+    ];
+    let len =
+        |head: &str, value: &str| format!("{head}\nMine(s) == 888\nInv == Len(<<1, 2>>) = {value}");
+    let scope = |module: &str| format!("INVARIANT Inv\nCONSTANT Len <- [{module}] Mine");
+    let extended = "EXTENDS Integers, Sequences, Own\nVARIABLE x";
+    let instanced = "EXTENDS Integers, Sequences\nVARIABLE x\nINSTANCE Own";
+    let through = "EXTENDS Integers, Between\nVARIABLE x";
+    let own_first = "EXTENDS Integers, Own, Sequences\nVARIABLE x";
+    for (name, modules, head, module, value) in [
+        ("first_extended", &own[..], extended, "Sequences", "888"),
+        ("later_extended", &own, extended, "Own", "2"),
+        ("first_beside_instance", &own, instanced, "Sequences", "888"),
+        ("later_instance", &own, instanced, "Own", "2"),
+        ("first_through", &between, through, "Sequences", "888"),
+        ("later_through", &between, through, "Own", "2"),
+        ("own_first", &own, own_first, "Own", "888"),
+        ("own_first_kept", &own, own_first, "Sequences", "101"),
+    ] {
+        assert_exit(name, modules, &len(head, value), &scope(module), 0);
+    }
+    for (name, module, value) in [("nat", "Naturals", "FALSE"), ("own_nat", "Own", "TRUE")] {
+        let cfg = format!("INVARIANT Inv\nCONSTANT Nat <- [{module}] Few");
+        let head = "EXTENDS Naturals\nVARIABLE x\nINSTANCE Own\nFew == 0..3";
+        let definitions = format!("{head}\nInv == (7 \\in Nat) = {value}");
+        assert_exit(name, &own, &definitions, &cfg, 0);
+    }
+}
+
+/// A constant or a variable that an instance leaves out is the operator of its name where the
+/// `INSTANCE` is written, also when the cfg replaces that operator.
+#[test]
+fn an_instance_takes_the_operator_for_a_name_it_leaves_out() {
+    let constant = ("Given", "CONSTANT EmptyBag\nShown == EmptyBag");
+    let variable = ("Given", "VARIABLE EmptyBag\nShown == EmptyBag");
+    let middle = (
+        "Middle",
+        "EXTENDS Bags\nI == INSTANCE Given\nMid == I!Shown",
+    );
+    let start = "EXTENDS Integers, Bags\nVARIABLE x\nMine == 888";
+    let replaced = "INVARIANT Inv\nCONSTANT EmptyBag <- Mine";
+    for (kind, given) in [("constant", constant), ("variable", variable)] {
+        for (form, instance) in [
+            ("named", "I == INSTANCE Given\nInv == I!Shown = @"),
+            ("unnamed", "INSTANCE Given\nInv == Shown = @"),
+        ] {
+            let filled = |value: &str| format!("{start}\n{}", instance.replace('@', value));
+            let name = format!("left_out_{kind}_{form}");
+            assert_exit(&name, &[given], &filled("SetToBag({})"), "INVARIANT Inv", 0);
+            let name = format!("{name}_replaced");
+            assert_exit(&name, &[given], &filled("888"), replaced, 0);
+        }
+        let through = format!("{start}\nM == INSTANCE Middle\nInv == M!Mid = SetToBag({{}})");
+        let name = format!("left_out_{kind}_between");
+        assert_exit(&name, &[given, middle], &through, "INVARIANT Inv", 0);
+    }
+}
+
 /// A scenario step means the specification's definition of the name, and applies its instances.
 #[test]
 fn a_scenario_uses_the_own_definition() {
