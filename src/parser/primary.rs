@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, TuplePattern, Unmatched, Value};
@@ -478,7 +480,8 @@ impl Parser {
 
     /// `name(args)`: the operator's body with the arguments inlined when it is a
     /// non-recursive operator defined earlier and not shadowed by a `LET`, a call
-    /// resolved at evaluation otherwise.
+    /// resolved at evaluation otherwise, also when an argument can have another value at
+    /// its next use: the call evaluates it once, and a `LET` in an action at each use.
     pub(super) fn apply_operator(&self, name: Arc<str>, args: Vec<Expr>) -> Result<Expr> {
         let inlined = (!self.recursive_names.contains(&name) && !self.let_scope.contains(&name))
             .then(|| self.fn_definitions.get(&name))
@@ -491,9 +494,37 @@ impl Parser {
                 args.len()
             )
             .into()),
-            Some((params, body)) => Ok(self.inline_call(params, body, args)),
+            Some((params, body)) => {
+                let is_operator = |arg: &Expr| self.operator_argument(arg, body).is_some();
+                let is_called = args.iter().any(|arg| self.varies_within_step(arg))
+                    && !args.iter().any(is_operator);
+                Ok(match is_called {
+                    true => Expr::FnCall(name, args),
+                    false => self.inline_call(params, body, args),
+                })
+            }
             None => Ok(Expr::FnCall(name, args)),
         }
+    }
+
+    /// Whether `expr`, or a definition it uses, makes a random choice, runs a side effect or
+    /// reads what one changes.
+    fn varies_within_step(&self, expr: &Expr) -> bool {
+        let seen = RefCell::new(BTreeSet::new());
+        self.varies_through_definitions(expr, &seen)
+    }
+
+    fn varies_through_definitions(&self, expr: &Expr, seen: &RefCell<BTreeSet<Arc<str>>>) -> bool {
+        crate::eval::visit_subexpressions(expr, &|part| {
+            let name = match part {
+                Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => name,
+                _ => return crate::eval::varies_itself_within_step(part),
+            };
+            self.fn_definitions.get(name).is_some_and(|(_, body)| {
+                let is_new = seen.borrow_mut().insert(name.clone());
+                is_new && self.varies_through_definitions(body, seen)
+            })
+        })
     }
 
     /// `body` with `params` bound to `args`, as a call of the operator they belong

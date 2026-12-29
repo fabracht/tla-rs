@@ -2681,6 +2681,9 @@ fn let_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
+    if let Some(place) = super::once::place_of(var, binding) {
+        return super::once::value_in(place, || eval(body, env, defs));
+    }
     if let Some((params, op_body)) = super::ast_utils::parameterized_let_op(binding) {
         let mut local_defs = defs.clone();
         local_defs.insert(var.clone(), (params, Arc::new(op_body.clone())));

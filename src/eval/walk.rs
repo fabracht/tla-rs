@@ -629,6 +629,7 @@ fn walk_inner(
                     let call = Expr::FnCall(name.clone(), variables.args.clone());
                     return variables.inside(env, |env| walk(&call, cont, env, ctx, run));
                 }
+                let (args, _places) = super::once::evaluated_once(params, body, args, env, defs);
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
                 let bound = match params.iter().any(|param| is_read_by_instance(param, body))
@@ -746,6 +747,10 @@ fn walk_inner(
                 }
             }
             Err(EvalError::domain_error("CASE: no matching branch"))
+        }
+
+        Expr::Let(name, binding, _) if super::once::place_of(name, binding).is_some() => {
+            walk_bool(node, cont, env, ctx, run)
         }
 
         Expr::Let(name, binding, body) => {
@@ -901,6 +906,7 @@ fn kept_body(
     let expand = || {
         if !is_free_of_let_instances(params, body, args)
             || ArgumentVariables::are_possible(params, body, args, defs)
+            || args.iter().any(|arg| super::once::may_vary(arg, defs.0))
         {
             return None;
         }
@@ -1675,6 +1681,7 @@ fn walk_qualified_call(
             walk_qualified_call((instance_expr, op, &args), None, cont, env, ctx, run)
         });
     }
+    let (args, _places) = super::once::evaluated_once(&params, &body, args, env, defs);
     let args = args.as_ref();
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let carries_names = args.iter().any(|arg| {

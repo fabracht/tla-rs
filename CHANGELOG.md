@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- An argument of an operator that makes a random choice or has a side effect was evaluated at each use of its parameter in `Init` and `Next`, so `Go(r) == x' = r /\ y' = r` with `Go(RandomElement(S))` gave `x` and `y` different values: violations and deadlocks that do not exist, and lost successors. The same happened to any argument that is used beside a call of an instance operator, `T(e) == I!Go(e) /\ e = e` (#796). It is now evaluated once for each call, at its first use, as in TLC. A `LET` in an action still chooses at each use, as TLC does.
 - A cfg replacement of an operator, `CONSTANT Op <- Def`, also replaced it in a module nested two levels deep whose enclosing module extends or instances another definition of `Op` (#777).
 - With a cfg replacement scoped to a module, `CONSTANT E <- [M0] Def`, an operator `E` of another module that the root instances without a name was the error "instance not found" when it uses an instance of its own, `E == LET Z == INSTANCE M0 IN Z!G` (#718).
 - A definition that the cfg replaces by a disjunction with a `TLCSet`, `CONSTANT E <- D` with `D == TRUE \/ TLCSet(1, 2)`, lost successors in `Next`. As in TLC, each disjunct is now taken where the definition was replaced (#812).
