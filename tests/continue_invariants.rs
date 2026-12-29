@@ -7,7 +7,11 @@ const COUNTER: &str = "---- MODULE Counter ----\nEXTENDS Integers, TLC\nCONSTANT
     Next == \\/ x < N /\\ x' = x + 1\n        \\/ Mode = \"error\" /\\ x = N /\\ x' = x + \"a\"\n\
     NotSeven == x # 7 /\\ x # 1\nSmall == x < 1\nLast == x # 2 /\\ x < 7\n\
     Failing == x # 7 \\/ x + \"a\" = 1\nRemembers == TLCSet(1, x)\n\
-    Remembered == TLCGet(1) < 7\nBelowTwo == x # 2\nEven == x % 2 = 0\n====\n";
+    Remembered == TLCGet(1) < 7\nBelowTwo == x # 2\nEven == x % 2 = 0\n\
+    Same == INSTANCE Abstract\n====\n";
+
+const ABSTRACT: &str = "---- MODULE Abstract ----\nEXTENDS Integers\nVARIABLE x\n\
+    Init == x \\in {0, 7}\nNext == x < 1 /\\ x' = x + 1\nSpec == Init /\\ [][Next]_x\n====\n";
 
 struct Outcome {
     code: Option<i32>,
@@ -25,6 +29,7 @@ fn run(name: &str, invariants: &str, args: &[&str]) -> [Outcome; 2] {
         let dir = std::env::temp_dir().join(format!("tla_continue_{name}_{engine}"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Counter.tla"), COUNTER).unwrap();
+        std::fs::write(dir.join("Abstract.tla"), ABSTRACT).unwrap();
         let cfg = format!("INIT Init\nNEXT Next\n{invariants}\n");
         std::fs::write(dir.join("Counter.cfg"), cfg).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_tla"))
@@ -182,6 +187,17 @@ fn a_sweep_says_when_a_row_is_about_a_part_of_the_states() {
         ),
     ] {
         for outcome in run(&format!("early_{name}"), "", &args) {
+            assert_eq!(outcome.text.contains(early), is_early, "{}", outcome.text);
+        }
+    }
+    let going_on = with(ok, &["--allow-deadlock", "--continue"]);
+    let refining = [&going_on[..], &["--check-refinement", "Same"]].concat();
+    for (name, checked, args, is_early) in [
+        ("continued", "INVARIANT NotSeven", &going_on, false),
+        ("initial", "PROPERTY Small", &going_on, true),
+        ("refinement", "INVARIANT NotSeven", &refining, true),
+    ] {
+        for outcome in run(&format!("early_{name}"), checked, args) {
             assert_eq!(outcome.text.contains(early), is_early, "{}", outcome.text);
         }
     }

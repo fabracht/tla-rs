@@ -240,8 +240,9 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
         .collect()
 }
 
-/// Whether a run of a sweep ended before it had checked every reachable state.
-fn ended_early(result: &CheckResult, config: &CheckerConfig) -> bool {
+/// Whether a run of a sweep ended before it had checked every reachable state. A violation that
+/// `--continue` goes on after is not its result.
+fn ended_early(result: &CheckResult) -> bool {
     match result {
         CheckResult::Ok(_)
         | CheckResult::LivenessViolation(..)
@@ -251,8 +252,8 @@ fn ended_early(result: &CheckResult, config: &CheckerConfig) -> bool {
         | CheckResult::NoInitialStates => false,
         CheckResult::InvariantViolation(..)
         | CheckResult::PropertyViolation(..)
-        | CheckResult::RefinementViolation(..) => !config.continue_on_violation,
-        CheckResult::Deadlock(..)
+        | CheckResult::RefinementViolation(..)
+        | CheckResult::Deadlock(..)
         | CheckResult::MaxStatesExceeded { .. }
         | CheckResult::MaxDepthExceeded { .. }
         | CheckResult::MaxTimeExceeded(_)
@@ -379,7 +380,7 @@ fn run_sweep(
             any_error = true;
         }
         if let Some(stats) = counted_stats
-            && ended_early(result, config)
+            && ended_early(result)
         {
             println!(
                 "  The search ended early: the row is about the {} state(s) checked until then",
