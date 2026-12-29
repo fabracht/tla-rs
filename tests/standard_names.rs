@@ -121,6 +121,30 @@ fn a_module_gives_the_names_its_own_meaning() {
     assert_holds("infix", &[], left, &["3 ++ 1 = 2".into()]);
 }
 
+/// A name is bound where the expression or the set beside it has a `LET`, a `CHOOSE` or a
+/// quantifier of its own.
+#[test]
+fn a_name_is_bound_beside_a_let_or_a_choose() {
+    let conjuncts = for_each_name(|name| {
+        let expressions = [
+            format!("{{LET n == {name} * 2 IN n + 1 : {name} \\in {{1, 2}}}} = {{3, 5}}"),
+            format!("{{CHOOSE z \\in 1..5 : z = {name} : {name} \\in 1..2}} = {{1, 2}}"),
+            format!("{{\\A q \\in 1..2 : q < {name} : {name} \\in 2..3}} = {{TRUE, FALSE}}"),
+            format!("{{LET y == 3 IN y + {name} + z : <<{name}, z>> \\in {{<<1, 2>>}}}} = {{6}}"),
+            format!("{{w + {name} : w \\in LET Q == 1..2 IN Q, {name} \\in 5..6}} = {{6, 7, 8}}"),
+            format!("[w \\in LET Q == 1..2 IN Q, {name} \\in 1..2 |-> w + {name}][1, 2] = 3"),
+            format!("\\E w \\in CHOOSE U \\in {{1..2}} : TRUE, {name} \\in 5..6 : w + {name} = 8"),
+        ];
+        expressions.join("\n  /\\ ")
+    });
+    assert_holds(
+        "beside_let",
+        &[],
+        "EXTENDS Integers\nVARIABLE x",
+        &conjuncts,
+    );
+}
+
 /// They can be declared as well, as constants, constant operators and variables.
 #[test]
 fn the_names_can_be_declared() {

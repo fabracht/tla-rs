@@ -243,59 +243,58 @@ fn defined_at(tokens: &[Spanned<Token>], at: usize) -> Option<Vec<usize>> {
     })
 }
 
+/// The tokens from `from` on, each with its place, up to the end of the group or definition they
+/// are in, leaving out those in a group or a `LET` and the colon of each quantifier, `CHOOSE` or
+/// `LAMBDA`.
+fn outside_groups(tokens: &[Spanned<Token>], from: usize) -> impl Iterator<Item = (usize, &Token)> {
+    let mut depth = 0usize;
+    let mut open_binders = 0usize;
+    tokens
+        .iter()
+        .enumerate()
+        .skip(from)
+        .map_while(move |(place, token)| {
+            match token.value {
+                Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle | Token::Let => {
+                    depth += 1;
+                }
+                Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle | Token::Def => {
+                    depth = depth.checked_sub(1)?;
+                }
+                _ if depth > 0 => {}
+                Token::EqEq => return None,
+                Token::Exists | Token::Forall | Token::Choose | Token::Lambda => open_binders += 1,
+                Token::Colon if open_binders > 0 => open_binders -= 1,
+                _ => return Some(Some((place, &token.value))),
+            }
+            Some(None)
+        })
+        .flatten()
+}
+
 /// The places of the names that the set whose brace is at `at` binds: `x` in `{x \in S : P}` and
 /// in `{e : x \in S}`.
 fn bound_by_set(tokens: &[Spanned<Token>], at: usize) -> Vec<usize> {
-    let mut depth = 0usize;
-    for (place, token) in tokens.iter().enumerate().skip(at + 1) {
-        match token.value {
-            Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
-            Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
-                let Some(around) = depth.checked_sub(1) else {
-                    return Vec::new();
-                };
-                depth = around;
-            }
-            Token::Exists | Token::Forall | Token::Choose | Token::Lambda if depth == 0 => {
-                return Vec::new();
-            }
-            Token::EqEq => return Vec::new(),
-            Token::Colon if depth == 0 => {
-                let first = bound_names(tokens, at + 1);
-                let is_filter = first
-                    .last()
-                    .is_some_and(|last| *value_at(tokens, last + 1) == Token::In);
-                return match is_filter {
-                    true => first,
-                    false => bound_names(tokens, place + 1),
-                };
-            }
-            _ => {}
-        }
+    let colon = outside_groups(tokens, at + 1).find(|(_, token)| **token == Token::Colon);
+    let Some((colon, _)) = colon else {
+        return Vec::new();
+    };
+    let first = bound_names(tokens, at + 1);
+    let is_filter = first
+        .last()
+        .is_some_and(|last| *value_at(tokens, last + 1) == Token::In);
+    match is_filter {
+        true => first,
+        false => bound_names(tokens, colon + 1),
     }
-    Vec::new()
 }
 
 /// Whether the bracket at `at` opens a function, `[x, y \in S |-> e]`.
 fn opens_function(tokens: &[Spanned<Token>], at: usize) -> bool {
-    let mut depth = 0usize;
-    let mut has_bound = false;
-    for token in tokens.iter().skip(at + 1) {
-        match token.value {
-            Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
-            Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
-                let Some(around) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = around;
-            }
-            Token::In => has_bound |= depth == 0,
-            Token::MapsTo if depth == 0 => return has_bound,
-            Token::EqEq => return false,
-            _ => {}
-        }
-    }
-    false
+    outside_groups(tokens, at + 1)
+        .take_while(|(_, token)| **token != Token::MapsTo)
+        .any(|(_, token)| *token == Token::In)
+        && outside_groups(tokens, at + 1).any(|(_, token)| *token == Token::MapsTo)
 }
 
 /// The places of the names that a declaration lists from `at` on, `Op(_, _)` and `_ ++ _` among
@@ -342,19 +341,9 @@ fn bound_names(tokens: &[Spanned<Token>], mut at: usize) -> Vec<usize> {
 
 /// The place after the comma that ends the set at `at`, if another bound follows it.
 fn next_bound(tokens: &[Spanned<Token>], at: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (at, token) in tokens.iter().enumerate().skip(at) {
-        match token.value {
-            Token::LParen | Token::LBrace | Token::LBracket | Token::LAngle => depth += 1,
-            Token::RParen | Token::RBrace | Token::RBracket | Token::RAngle => {
-                depth = depth.checked_sub(1)?;
-            }
-            Token::Comma if depth == 0 => return Some(at + 1),
-            Token::Colon | Token::MapsTo | Token::EqEq if depth == 0 => return None,
-            _ => {}
-        }
-    }
-    None
+    let (end, token) = outside_groups(tokens, at)
+        .find(|(_, token)| matches!(token, Token::Comma | Token::Colon | Token::MapsTo))?;
+    (*token == Token::Comma).then_some(end + 1)
 }
 
 /// Whether the name at `at` is the left parameter in the definition of an infix operator,
