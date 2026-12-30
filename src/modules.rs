@@ -1095,7 +1095,9 @@ impl ModuleRegistry {
                 return Some(format!("module {}: {unknown}", path.join(" in ")));
             }
         }
-        let imported = self.imported_names(&spec.extends, &spec.instances, spec_path);
+        let written = spec.instances.iter().filter(|inst| inst.is_written());
+        let written: Vec<InstanceDecl> = written.cloned().collect();
+        let imported = self.imported_names(&spec.extends, &written, spec_path);
         self.unknown_in(spec, &imported, spec_path)
     }
 
@@ -1170,7 +1172,15 @@ impl ModuleRegistry {
             return known.clone();
         }
         if crate::stdlib::is_stdlib_module(module) {
-            return Arc::default();
+            let mut names = ScopeNames {
+                definitions: crate::stdlib::plain_operators(module)
+                    .iter()
+                    .map(|name| Arc::from(*name))
+                    .collect(),
+                ..ScopeNames::default()
+            };
+            names.originate_in(module);
+            return Arc::new(names);
         }
         let Ok(loaded) = self.load_with_imported_symbols(module, base_path) else {
             return Arc::default();

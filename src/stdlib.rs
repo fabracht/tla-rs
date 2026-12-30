@@ -45,6 +45,23 @@ pub(crate) fn defining_module(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The operators of the standard module `module` that the parser reads as ordinary names.
+pub(crate) fn plain_operators(module: &str) -> &'static [&'static str] {
+    match module {
+        "Bits" => &[
+            "BitAnd",
+            "BitOr",
+            "BitXor",
+            "BitNot",
+            "ShiftLeft",
+            "LeftShift",
+            "ShiftRight",
+            "RightShift",
+        ],
+        _ => &[],
+    }
+}
+
 /// The module whose definition of `name` the standard module `module` gives to a
 /// module that extends it: `Integers` extends `Naturals`, and the others import
 /// what they use with a `LOCAL INSTANCE`.

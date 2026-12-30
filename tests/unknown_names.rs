@@ -77,6 +77,30 @@ fn an_importer_does_not_see_local_names() {
     }
 }
 
+/// The operators of `Bits`, a module of tla-rs, are known to a module that imports it, directly
+/// or through another one, and to no other.
+#[test]
+fn the_operators_of_bits_have_to_be_imported() {
+    let used = "BitAnd(6, 3) = 2 /\\ BitOr(4, 1) = 5 /\\ BitXor(6, 3) = 5\n\
+                Shifted == ShiftLeft(1, 3) = 8 /\\ ShiftRight(8, 3) = 1 /\\ BitNot(0) = -1";
+    for (name, import, expected) in [
+        ("extended", "EXTENDS Integers, Bits", ACCEPTED),
+        ("instanced", "EXTENDS Integers\nINSTANCE Bits", ACCEPTED),
+        ("through", "EXTENDS Integers, Masks", ACCEPTED),
+        ("hidden", "EXTENDS Integers, Hidden", REFUSED),
+        ("missing", "EXTENDS Integers", REFUSED),
+    ] {
+        let modules = [
+            ("Masks", "EXTENDS Bits\nMask == BitAnd(6, 3)"),
+            ("Hidden", "LOCAL INSTANCE Bits\nMask == BitAnd(6, 3)"),
+        ];
+        let root = format!("{import}\nVARIABLE x\n{STILL}\nInv == {used}");
+        let cfg = "INVARIANTS Inv Shifted";
+        let (code, text) = check(&format!("bits_{name}"), &modules, &root, cfg);
+        assert_eq!(code, Some(expected), "{name}: {text}");
+    }
+}
+
 /// A misspelled name is found where nothing evaluates it (#327), and a name is unknown before its
 /// definition (#335).
 #[test]
