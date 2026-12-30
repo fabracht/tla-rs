@@ -535,6 +535,7 @@ fn walk_inner(
     if let Expr::Let(name, binding, argument) = node
         && let Some(place) = super::once::place_of(name, binding)
         && !super::once::is_known(place, env)
+        && !every_variable_assigned(env, ctx)
     {
         return walk(argument, cont, env, ctx, run);
     }
@@ -554,11 +555,14 @@ fn walk_inner(
             Some(part) => part.primes(|| contains_prime_ref(node, ctx.defs)),
             None => contains_prime_ref(node, ctx.defs),
         };
-    let holds_argument = ctx.phase == Phase::Next
-        && super::once::any_place()
-        && has_argument_as_step(node, ctx.defs);
+    let is_branching = matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _));
+    let holds_effect = ctx.phase == Phase::Next
+        && (primeless || is_branching)
+        && ctx.side_effects.get()
+        && !every_variable_assigned(env, ctx)
+        && has_effect_as_step(node, ctx.defs);
     let walks_primeless = primeless
-        && (holds_argument
+        && (holds_effect
             || (ctx.side_effects.get()
                 && branches_as_action(node, ctx.defs, &mut Vec::new())
                 && branch_runs_side_effect(node, cont, ctx)));
@@ -572,8 +576,7 @@ fn walk_inner(
             Ok(())
         };
     }
-    if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
-        && !holds_argument
+    if is_branching
         && every_variable_assigned(env, ctx)
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
@@ -1190,19 +1193,29 @@ fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>)
     reaches_as_action(node, &branches, defs, seen)
 }
 
-/// Whether walking `node` reaches an argument that is evaluated once, whose value TLC does not
-/// keep there.
-fn has_argument_as_step(node: &Expr, defs: &Definitions) -> bool {
-    let is_argument = |part: &Expr| {
-        matches!(part, Expr::Let(name, binding, _)
-            if super::once::place_of(name, binding).is_some())
+/// Whether walking `node` reaches a side effect, or an argument that can have one, as a step:
+/// TLC runs it there each time and keeps no value.
+fn has_effect_as_step(node: &Expr, defs: &Definitions) -> bool {
+    let is_effect = |part: &Expr| {
+        runs_effect(part)
+            || matches!(part, Expr::Let(name, binding, _)
+                if super::once::place_of(name, binding).is_some())
     };
-    reaches_as_action(node, &is_argument, defs, &mut Vec::new())
+    reaches_as_action(node, &is_effect, defs, &mut Vec::new())
+}
+
+/// Whether walking `body` reaches a use of its parameter or `LET` definition `name` as a step.
+fn uses_as_step(name: &Arc<str>, body: &Expr, defs: &Definitions) -> bool {
+    let is_use = |part: &Expr| match part {
+        Expr::Var(used) | Expr::FnCall(used, _) | Expr::CustomOp(used, ..) => used == name,
+        _ => false,
+    };
+    reaches_as_action(body, &is_use, defs, &mut Vec::new())
 }
 
 /// Whether `is_found` holds for a part of `node` in action position: reached through
 /// conjunctions, disjunctions, quantifiers, the branches of `IF`/`CASE`, the conclusion of
-/// `=>`, `LET`, labels and operator calls.
+/// `=>`, `LET`, labels and operator calls, of an argument only where the operator has it so.
 fn reaches_as_action(
     node: &Expr,
     is_found: &dyn Fn(&Expr) -> bool,
@@ -1214,8 +1227,9 @@ fn reaches_as_action(
     }
     let mut reaches = |part: &Expr| reaches_as_action(part, is_found, defs, seen);
     match node {
-        Expr::And(l, r) | Expr::Or(l, r) | Expr::Let(_, l, r) | Expr::If(_, l, r) => {
-            reaches(l) || reaches(r)
+        Expr::And(l, r) | Expr::Or(l, r) | Expr::If(_, l, r) => reaches(l) || reaches(r),
+        Expr::Let(name, binding, body) => {
+            reaches(body) || (reaches(binding) && uses_as_step(name, body, defs))
         }
         Expr::Case(branches) => branches.iter().any(|(_, body)| reaches(body)),
         Expr::Forall(_, _, body)
@@ -1226,7 +1240,15 @@ fn reaches_as_action(
         | Expr::DiamondAction(body, _) => reaches(body),
         Expr::Var(name) => definition_reaches(name, is_found, defs, seen),
         Expr::FnCall(name, args) => {
-            args.iter().any(&mut reaches) || definition_reaches(name, is_found, defs, seen)
+            let is_step = |place: usize| {
+                defs.get(name).is_none_or(|(params, body)| {
+                    params
+                        .get(place)
+                        .is_none_or(|param| uses_as_step(param, body, defs))
+                })
+            };
+            (args.iter().enumerate()).any(|(place, arg)| reaches(arg) && is_step(place))
+                || definition_reaches(name, is_found, defs, seen)
         }
         Expr::CustomOp(name, left, right) => {
             reaches(left) || reaches(right) || definition_reaches(name, is_found, defs, seen)

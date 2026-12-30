@@ -2,7 +2,8 @@
 //! an argument out for its parameter, so one that makes a random choice or runs a side effect
 //! would do so at each use. An argument that is a step of the action, such as `p` in
 //! `Op(p) == p /\ x' = 1`, is walked as the action it is, unless an earlier use gave its value,
-//! and its value there is not kept.
+//! and its value there is not kept. Once every variable has a value, the rest of the action is a
+//! condition and the argument's value is kept there too.
 
 use super::ast_utils::{is_operator_reference, reaches_primed};
 use super::search_reads::varies_within_step;
@@ -158,11 +159,6 @@ pub(super) fn place_of(name: &Arc<str>, binding: &Expr) -> Option<usize> {
         Expr::Lit(Value::Int(place)) if name.as_ref() == ONCE => usize::try_from(*place).ok(),
         _ => None,
     }
-}
-
-/// Whether an argument that is evaluated once has a place now.
-pub(super) fn any_place() -> bool {
-    VALUES.with(|values| !values.borrow().is_empty())
 }
 
 /// Whether an earlier use of the argument gave the value in `place`, which counts in `env`.

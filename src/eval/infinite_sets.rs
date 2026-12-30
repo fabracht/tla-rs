@@ -39,10 +39,6 @@ use crate::lazy_value::{
 /// machine, and is held by its parts like an infinite one.
 const MAX_LISTED_FUNCTIONS: usize = 1 << 24;
 
-/// The most tuples `S \X T` and records `[a : S]` lists when it is evaluated: a larger set is held
-/// by its parts, and listed where all its elements are asked for.
-const MAX_LISTED_PRODUCT: usize = 1 << 20;
-
 /// About how many elements a set lists as witnesses at most.
 const MAX_WITNESSES: usize = 20_000;
 
@@ -397,17 +393,11 @@ pub(crate) fn product(sets: Vec<Value>) -> Result<Value> {
     if sets.iter().any(is_empty) {
         return Ok(Value::set(BTreeSet::new()));
     }
-    if sets.iter().any(is_infinite) || is_large_product(&mut sets.iter()) {
+    if sets.iter().any(is_infinite) {
         return Ok(LazySet::Product(sets).into_value());
     }
     let listed = sets.into_iter().map(listed).collect::<Result<Vec<_>>>()?;
     Ok(Value::set(tuples(&listed)))
-}
-
-fn is_large_product(sets: &mut dyn Iterator<Item = &Value>) -> bool {
-    sets.map(size)
-        .try_fold(1usize, |product, size| product.checked_mul(size?))
-        .is_none_or(|count| count > MAX_LISTED_PRODUCT)
 }
 
 fn tuples(sets: &[BTreeSet<Value>]) -> BTreeSet<Value> {
@@ -440,7 +430,7 @@ pub(crate) fn records(fields: Vec<(Arc<str>, Value)>) -> Result<Value> {
     if any(is_empty) {
         return Ok(Value::set(BTreeSet::new()));
     }
-    if any(is_infinite) || is_large_product(&mut fields.iter().map(|(_, set)| set)) {
+    if any(is_infinite) {
         return Ok(LazySet::Records(fields.into_iter().collect()).into_value());
     }
     let listed = fields

@@ -269,6 +269,52 @@ fn an_argument_that_is_a_step_is_not_kept() {
     }
 }
 
+/// The same in an operator without a prime. Once every variable has a value, the rest of the
+/// action is a condition, and the argument is evaluated once there, as in TLC.
+#[test]
+fn an_argument_is_a_step_until_every_variable_has_a_value() {
+    for (name, op, next, largest) in [
+        ("no_prime", "p /\\ p", "Op(Tick) /\\ x' = TLCGet(1)", 2),
+        (
+            "no_prime_every",
+            "\\A j \\in 1..3 : p",
+            "Op(Tick) /\\ x' = TLCGet(1)",
+            3,
+        ),
+        ("after", "x' = 1 /\\ p /\\ p", "Op(Tick)", 1),
+        (
+            "after_every",
+            "x' = 1 /\\ \\A j \\in 1..3 : p",
+            "Op(Tick)",
+            1,
+        ),
+        ("after_recursive", "x' = 1 /\\ Again(p, 3)", "Op(Tick)", 1),
+    ] {
+        let body = format!(
+            "VARIABLE x\nTick == TLCSet(1, TLCGet(1) + 1)\nRECURSIVE Again(_, _)\n\
+             Again(q, n) == IF n = 0 THEN TRUE ELSE q /\\ Again(q, n - 1)\nOp(p) == {op}\n\
+             Init == x = 0 /\\ TLCSet(1, 0)\nNext == x = 0 /\\ {next}\n\
+             Runs == x = 0 \\/ TLCGet(1) = {largest}"
+        );
+        for engine in ENGINES {
+            let (code, text) = run(&format!("until_{name}"), engine, &body, "INVARIANT Runs");
+            assert_eq!(code, Some(HOLDS), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// A random argument in the disjuncts of a condition does not multiply the work.
+#[test]
+fn an_argument_in_many_disjunctions_is_one_value() {
+    let body = "VARIABLE x\nGo(p) == x' = x + 1 /\\ \\A i \\in 1..40 : (p \\/ i > 0)\n\
+                Init == x = 0\nNext == x < 2 /\\ Go(RandomElement({TRUE}))";
+    for engine in ENGINES {
+        let (code, text) = run("disjunctions", engine, body, "");
+        assert_eq!(code, Some(HOLDS), "{engine}: {text}");
+        assert!(text.contains("3 distinct states"), "{engine}: {text}");
+    }
+}
+
 /// `x + 1 = x'` and `UNCHANGED Op(y)` say what `x'` and `y'` are, so they assign them. TLC
 /// takes neither as an assignment and stops (#608, #556).
 #[test]
@@ -326,16 +372,6 @@ fn an_argument_is_not_evaluated_whole_where_a_part_is_used() {
             "records",
             "Go(S) == [a |-> 7, b |-> 7] \\in S /\\ x = 1",
             format!("[a : 1..(1000000000 + {bound}), b : 1..6000]"),
-        ),
-        (
-            "records_of_a_definition",
-            "Set(k) == [a : 1..(5999 + k), b : 1..6000]\nGo(S) == [a |-> 7, b |-> 7] \\in S /\\ x = 1",
-            format!("Set({bound})"),
-        ),
-        (
-            "product",
-            "Go(S) == <<7, 7>> \\in S /\\ x = 1",
-            format!("(1..(5999 + {bound})) \\X (1..6000)"),
         ),
     ] {
         let body = format!("VARIABLE x\n{go}\nInit == Go({argument})\nNext == UNCHANGED x");

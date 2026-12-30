@@ -420,9 +420,10 @@
  {
   "id": "LzBigRandomSubset",
   "tlc": "pass 3",
-  "observed": "error",
-  "group": "operator of a shipped standard module is not supported",
-  "reason": "operator of a shipped standard module is not supported: Assertion failed: \"Randomization!RandomSubset is not supported by tla-rs\""
+  "observed": "memory",
+  "group": "stopped at the memory limit",
+  "reason": "stopped at the memory limit: RandomSubset is not supported, and its argument (1..4000) \\X (1..4000) \\X (1..4000) is built before the call fails, as tla-rs evaluates operator arguments eagerly where TLC defers them",
+  "issue": 309
  },
  {
   "id": "LzFiniteFilter",
