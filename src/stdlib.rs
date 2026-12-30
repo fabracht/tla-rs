@@ -45,10 +45,41 @@ pub(crate) fn defining_module(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The operators of the standard module `module` that the parser reads as ordinary names.
+pub(crate) fn plain_operators(module: &str) -> &'static [&'static str] {
+    match module {
+        "Bits" => &[
+            "BitAnd",
+            "BitOr",
+            "BitXor",
+            "BitNot",
+            "ShiftLeft",
+            "LeftShift",
+            "ShiftRight",
+            "RightShift",
+        ],
+        _ => &[],
+    }
+}
+
 /// The module whose definition of `name` the standard module `module` gives to a
 /// module that extends it: `Integers` extends `Naturals`, and the others import
 /// what they use with a `LOCAL INSTANCE`.
 pub(crate) fn definition_seen_through(module: &str, name: &str) -> Option<&'static str> {
     defining_module(name)
         .filter(|writer| *writer == module || (*writer == "Naturals" && module == "Integers"))
+}
+
+/// Why `module` cannot use an operator of a standard module that it uses, if no module it imports
+/// gives it, as `is_imported` tells.
+pub(crate) fn unimported_operator(
+    module: &crate::ast::Spec,
+    mut is_imported: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    let name = crate::parser::standard_names()
+        .find(|name| module.uses_standard(name) && !is_imported(name))?;
+    let writer = defining_module(name)?;
+    Some(format!(
+        "Unknown operator `{name}`: it is defined in the standard module {writer}, which is not imported (add {writer} to EXTENDS)"
+    ))
 }

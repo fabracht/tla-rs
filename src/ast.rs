@@ -1010,13 +1010,13 @@ pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
     format!("!{name}").into()
 }
 
-/// The ending of a [`used_set_key`].
-pub(crate) const USED_SET_ENDING: &str = "(set)";
+/// The ending of a [`used_standard_key`].
+pub(crate) const USED_STANDARD_ENDING: &str = "(set)";
 
-/// The key in [`Spec::infix_symbols`] of `Nat` or `Int`, which the module uses as the set of a
-/// standard module and not through an instance.
-pub(crate) fn used_set_key(name: &str) -> Arc<str> {
-    format!("{name}{USED_SET_ENDING}").into()
+/// The key in [`Spec::infix_symbols`] of the operator `name` of a standard module, which
+/// the module uses and not through an instance.
+pub(crate) fn used_standard_key(name: &str) -> Arc<str> {
+    format!("{name}{USED_STANDARD_ENDING}").into()
 }
 
 /// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
@@ -1118,6 +1118,10 @@ pub struct WrittenNames {
     /// The operator in whose definition the `INSTANCE` at each [`InstanceDecl::site`] is
     /// written. It is not defined there yet, unlike a function.
     pub within: BTreeMap<(usize, usize), Arc<str>>,
+    /// Where each named theorem whose statement is a definition begins.
+    pub theorems: BTreeMap<Arc<str>, (usize, usize)>,
+    /// The definitions of functions, `f[x \in S] == e`, which can use their own names.
+    pub functions: BTreeSet<Arc<str>>,
     /// The instances left out because the module has one of the same module under the name.
     pub repeated: Vec<InstanceDecl>,
 }
@@ -1194,7 +1198,7 @@ pub struct Spec {
     /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
     /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`], the definitions of the module named by a
     /// [`random_constant_key`], the operators named by a [`selected_operator_key`] and the sets
-    /// named by a [`used_set_key`].
+    /// named by a [`used_standard_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1363,9 +1367,9 @@ impl Spec {
         self.infix_symbols.contains(&selected_operator_key(name))
     }
 
-    /// Whether the module uses `name`, `Nat` or `Int`, as the set of a standard module.
-    pub(crate) fn uses_set(&self, name: &str) -> bool {
-        self.infix_symbols.contains(&used_set_key(name))
+    /// Whether the module uses `name` as the operator of a standard module.
+    pub(crate) fn uses_standard(&self, name: &str) -> bool {
+        self.infix_symbols.contains(&used_standard_key(name))
     }
 
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name

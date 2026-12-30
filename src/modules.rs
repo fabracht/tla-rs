@@ -195,6 +195,9 @@ struct ScopeNames {
     /// The module that writes each name or has it from an unnamed `INSTANCE`, for those that
     /// `EXTENDS` brings.
     origins: BTreeMap<Arc<str>, Arc<str>>,
+    /// Whether there can be more: a module is not found, or a file next to the spec that is not
+    /// read has the name of a standard module.
+    is_partial: bool,
 }
 
 impl ScopeNames {
@@ -245,6 +248,7 @@ impl ScopeNames {
     /// Adds the definitions of `other`, named instances among them, without its
     /// variables and constants.
     fn include_definitions(&mut self, other: &ScopeNames) {
+        self.is_partial |= other.is_partial;
         self.definitions.extend(other.definitions.iter().cloned());
         for inst in &other.instances {
             if !self.instances.iter().any(|own| own.alias == inst.alias) {
@@ -259,6 +263,18 @@ impl ScopeNames {
 struct DeclaredNames {
     variables: BTreeSet<Arc<str>>,
     constants: BTreeSet<Arc<str>>,
+}
+
+fn is_identifier(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `symbol` is that of an infix operator as a module writes it, `##` or `preceq`, and not
+/// a name that the parser made of one.
+fn is_written_infix(symbol: &str) -> bool {
+    let is_letter = |c: char| c.is_ascii_alphabetic();
+    symbol.chars().all(is_letter)
+        || !symbol.contains(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether one of `instances` is named `name`.
@@ -813,7 +829,14 @@ impl ModuleRegistry {
         let mut kept = Vec::new();
         for inst in std::mem::take(&mut spec.instances) {
             let Some(alias) = &inst.alias else {
-                before.include_definitions(&self.exported_names(&inst.module_name, base_path));
+                let shown = self.exported_names(&inst.module_name, base_path);
+                let origins = shown.origins.iter();
+                let new: Vec<(Arc<str>, Arc<str>)> = origins
+                    .filter(|(name, _)| !before.contains(name))
+                    .map(|(name, module)| (name.clone(), module.clone()))
+                    .collect();
+                before.include_definitions(&shown);
+                before.origins.extend(new);
                 kept.push(inst);
                 continue;
             };
@@ -1063,6 +1086,157 @@ impl ModuleRegistry {
         names
     }
 
+    /// [`crate::checker::unknown_operator`] for `spec`, read from `spec_path`.
+    pub(crate) fn unknown_operator(&mut self, spec: &Spec, spec_path: &Path) -> Option<String> {
+        let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
+        let mut pending = modules_of(spec, spec_path);
+        while let Some(name) = pending.pop() {
+            if crate::stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
+                continue;
+            }
+            let Ok(module) = self.load(&name, spec_path).cloned() else {
+                continue;
+            };
+            pending.extend(modules_of(&module, Path::new(&*name)));
+            let mut imported = self.imported_names(&module.extends, &module.instances, spec_path);
+            if let Some(scope) = &module.nested {
+                imported.include(&self.imported_names(&scope.extends, &scope.instances, spec_path));
+                let around = scope.instances.iter();
+                imported
+                    .instances
+                    .extend(around.filter(|inst| inst.alias.is_some()).cloned());
+            }
+            if let Some(unknown) = self.unknown_in(&module, &imported, spec_path) {
+                let path: Vec<&str> = name.rsplit('!').collect();
+                return Some(format!("module {}: {unknown}", path.join(" in ")));
+            }
+        }
+        let written = spec.instances.iter().filter(|inst| inst.is_written());
+        let written: Vec<InstanceDecl> = written.cloned().collect();
+        let imported = self.imported_names(&spec.extends, &written, spec_path);
+        self.unknown_in(spec, &imported, spec_path)
+    }
+
+    fn unknown_in(
+        &mut self,
+        module: &Spec,
+        imported: &ScopeNames,
+        spec_path: &Path,
+    ) -> Option<String> {
+        crate::stdlib::unimported_operator(module, |name| self.imports(module, name, spec_path))
+            .or_else(|| self.undeclared_in(module, imported))
+            .or_else(|| self.not_in_instance(module, imported, spec_path))
+    }
+
+    /// The first name that a definition, an assumption or an instance of `module`, which imports
+    /// `imported`, uses though nothing declares it there, or does so only later.
+    fn undeclared_in(&self, module: &Spec, imported: &ScopeNames) -> Option<String> {
+        let targets: BTreeSet<&Arc<str>> = self
+            .overrides
+            .values()
+            .flatten()
+            .map(|replaced| &replaced.target)
+            .collect();
+        let sites = own_sites(module);
+        let is_known = |name: &Arc<str>| {
+            module.vars.contains(name)
+                || module.constants.contains(name)
+                || module.definitions.contains_key(name)
+                || module.theorem_names.contains(name)
+                || declares_instance(&module.instances, name)
+                || imported.contains(name)
+                || matches!(&**name, "BOOLEAN" | "STRING")
+        };
+        let is_standard = |infix: &str| {
+            let mut standard = STANDARD_INFIX_OPERATORS.iter();
+            standard.any(|(_, symbol, _)| *symbol == infix)
+        };
+        let is_written = |name: &Arc<str>| {
+            !targets.contains(name)
+                && match crate::ast::infix_symbol(name) {
+                    Some(infix) => is_written_infix(infix) && !is_standard(infix),
+                    None => is_identifier(name),
+                }
+        };
+        let unknown = |used: &WrittenExpr| {
+            let names = crate::eval::free_names(used.expr, &used.bound);
+            names.into_iter().filter(is_written).find_map(|name| {
+                let line = used.site.0;
+                let shown = crate::ast::written_name(&name);
+                let is_recursive = module.written_names.declarations.contains_key(&name);
+                if used.defines == Some(&name) && !is_recursive && !imported.contains(&name) {
+                    let hint = match declares_instance(&module.instances, &name) {
+                        true => "",
+                        false => ", which needs a RECURSIVE declaration",
+                    };
+                    return Some(format!(
+                        "Unknown operator `{shown}` (line {line}): it is used in its own definition{hint}"
+                    ));
+                }
+                match sites.get(&name) {
+                    Some(site) if *site > used.site && !imported.contains(&name) => Some(format!(
+                        "Unknown operator `{shown}` (line {line}): it is defined later, on line {}",
+                        site.0
+                    )),
+                    Some(_) => None,
+                    None => (!is_known(&name) && !imported.is_partial).then(|| {
+                        format!("Unknown operator `{shown}` (line {line})")
+                    }),
+                }
+            })
+        };
+        let mut written = written_exprs(module);
+        written.sort_by_key(|used| used.site);
+        written.iter().find_map(unknown)
+    }
+
+    /// The first `I!Op` in `module`, which imports `imported`, for which no module of a named
+    /// instance `I` has an `Op`. Instances of the same name and different modules can come from
+    /// several imports, and then SANY takes the operators of all of them.
+    fn not_in_instance(
+        &mut self,
+        module: &Spec,
+        imported: &ScopeNames,
+        spec_path: &Path,
+    ) -> Option<String> {
+        let mut used: Vec<(Arc<str>, Arc<str>, usize)> = Vec::new();
+        for written in written_exprs(module) {
+            let mut pending = vec![written.expr];
+            while let Some(expr) = pending.pop() {
+                if let Expr::QualifiedCall(instance, operator, _) = expr
+                    && let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref()
+                    && is_identifier(operator)
+                {
+                    used.push((alias.clone(), operator.clone(), written.site.0));
+                }
+                crate::eval::for_each_part(expr, &mut |part| pending.push(part));
+            }
+        }
+        used.into_iter().find_map(|(alias, operator, line)| {
+            let is_of_alias = |inst: &&InstanceDecl| inst.alias.as_ref() == Some(&alias);
+            let mut visible = module.instances.iter().chain(&imported.instances);
+            visible.find(is_of_alias)?;
+            let elsewhere = self.modules.values().flat_map(|loaded| &loaded.instances);
+            let candidates: BTreeSet<Arc<str>> = module
+                .instances
+                .iter()
+                .chain(&imported.instances)
+                .chain(elsewhere)
+                .filter(is_of_alias)
+                .map(|inst| inst.module_name.clone())
+                .collect();
+            let is_shown = parser::standard_names().any(|name| *name == *operator)
+                || candidates.iter().any(|candidate| {
+                    let shown = self.exported_names(candidate, spec_path);
+                    shown.is_partial || shown.contains(&operator)
+                });
+            (!is_shown).then(|| {
+                let instance = crate::ast::instance_display(&alias);
+                format!("operator {operator} not found in instance {instance} (line {line})")
+            })
+        })
+    }
+
     /// The names a module extending `module` sees of it: what `module` declares and
     /// defines and what it imports in turn, without what it writes `LOCAL` and what
     /// it sees only because a module around it does. Empty for a standard module
@@ -1072,10 +1246,22 @@ impl ModuleRegistry {
             return known.clone();
         }
         if crate::stdlib::is_stdlib_module(module) {
-            return Arc::default();
+            let mut names = ScopeNames {
+                definitions: crate::stdlib::plain_operators(module)
+                    .iter()
+                    .map(|name| Arc::from(*name))
+                    .collect(),
+                is_partial: base_path.with_file_name(format!("{module}.tla")).exists(),
+                ..ScopeNames::default()
+            };
+            names.originate_in(module);
+            return Arc::new(names);
         }
         let Ok(loaded) = self.load_with_imported_symbols(module, base_path) else {
-            return Arc::default();
+            return Arc::new(ScopeNames {
+                is_partial: true,
+                ..ScopeNames::default()
+            });
         };
         let own = |name: &&Arc<str>| {
             loaded
@@ -1100,6 +1286,7 @@ impl ModuleRegistry {
                 .cloned()
                 .collect(),
             origins: BTreeMap::new(),
+            is_partial: false,
         };
         names.originate_in(module);
         let extends = loaded.extends.clone();
@@ -2550,7 +2737,10 @@ fn merge_pass(
     spec.theorem_names.extend(declarations.theorem_names);
     for inst in declarations.instances {
         if !spec.instances.iter().any(|own| own.alias == inst.alias) {
-            spec.instances.push(inst);
+            spec.instances.push(InstanceDecl {
+                site: (0, 0),
+                ..inst
+            });
         }
     }
     for module in resolver.deferred_modules {
@@ -4103,6 +4293,78 @@ fn early_use_in<'a>(
         .chain(in_assumes)
         .chain(in_instances)
         .min_by_key(|(user, _)| user.site)
+}
+
+/// An expression that a module writes, the names bound around it and the line and column it is
+/// at.
+struct WrittenExpr<'a> {
+    expr: &'a Expr,
+    bound: Vec<Arc<str>>,
+    site: (usize, usize),
+    /// The name it is given to and cannot use: a function can use its own.
+    defines: Option<&'a Arc<str>>,
+}
+
+/// The bodies of the definitions and named theorems that `module` writes, its assumptions and what its instances
+/// substitute.
+fn written_exprs(module: &Spec) -> Vec<WrittenExpr<'_>> {
+    let sites = module.definition_sites.iter();
+    let named = sites.chain(&module.written_names.theorems);
+    let definitions = named.filter_map(|(name, site)| {
+        let (params, body) = module.definitions.get(name)?;
+        Some(WrittenExpr {
+            expr: body,
+            bound: params.clone(),
+            site: *site,
+            defines: Some(name).filter(|name| !module.written_names.functions.contains(*name)),
+        })
+    });
+    let assumptions = module
+        .assumes
+        .iter()
+        .zip(&module.assume_sites)
+        .map(|(assume, written)| WrittenExpr {
+            expr: assume,
+            bound: Vec::new(),
+            site: (written.line, written.column),
+            defines: None,
+        });
+    let counted = module.instances.iter().filter(|inst| inst.is_written());
+    let repeated = module.written_names.repeated.iter();
+    let given = counted
+        .map(|inst| (inst, inst.alias.as_ref()))
+        .chain(repeated.map(|inst| (inst, None)))
+        .flat_map(|(inst, defines)| {
+            let around = module.written_names.bound.get(&inst.site);
+            let bound = around.into_iter().flatten().chain(&inst.params);
+            let bound: Vec<Arc<str>> = bound.cloned().collect();
+            inst.substitutions.iter().map(move |(_, expr)| WrittenExpr {
+                expr,
+                bound: bound.clone(),
+                site: inst.site,
+                defines,
+            })
+        });
+    definitions.chain(assumptions).chain(given).collect()
+}
+
+/// Where `module` first defines or declares each name of its own.
+fn own_sites(module: &Spec) -> BTreeMap<&Arc<str>, (usize, usize)> {
+    let instances = module.instances.iter().filter(|inst| inst.is_written());
+    let named = instances.filter_map(|inst| Some((inst.alias.as_ref()?, inst.site)));
+    let mut sites = BTreeMap::new();
+    let definitions = module.definition_sites.iter();
+    let written = &module.written_names;
+    for (name, site) in definitions
+        .chain(&written.declarations)
+        .chain(&written.theorems)
+        .map(|(name, site)| (name, *site))
+        .chain(named)
+    {
+        let first = sites.entry(name).or_insert(site);
+        *first = site.min(*first);
+    }
+    sites
 }
 
 /// What a module's unnamed `INSTANCE`s bring in: the names it sees, and the

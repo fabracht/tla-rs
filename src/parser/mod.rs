@@ -236,7 +236,7 @@ fn parse_as_written(
             parser.selected_operators.insert(name.into());
         } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {
             parser.random_constants.insert(name.into());
-        } else if symbol.ends_with(crate::ast::USED_SET_ENDING) {
+        } else if symbol.ends_with(crate::ast::USED_STANDARD_ENDING) {
             continue;
         } else if let Some(candidate) = symbol.strip_suffix("(?)") {
             parser.imported_candidates.insert(candidate.into());

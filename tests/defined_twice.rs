@@ -301,6 +301,12 @@ fn another_instance_of_an_imported_name_is_refused() {
             "in module Holder",
         ),
         (
+            "unnamed",
+            "Integers",
+            "INSTANCE Holder\nFoo == INSTANCE Other WITH c <- 2",
+            "in module Holder",
+        ),
+        (
             "parameters",
             "Holder",
             "Foo(k) == INSTANCE Given WITH c <- k",

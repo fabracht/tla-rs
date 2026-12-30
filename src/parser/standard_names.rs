@@ -130,22 +130,19 @@ pub(super) fn name_own(
     named
 }
 
-/// `Nat` and `Int`, if the module around all nested ones uses them as the standard sets.
-pub(super) fn used_sets(
+/// The standard operators that the module around all nested ones uses.
+pub(super) fn used_standard(
     tokens: &[Spanned<Token>],
     bounds: &[NestedModuleBound],
 ) -> Vec<&'static str> {
     let nested = module_ranges(bounds);
-    let is_used = |set: &Token| {
-        tokens.iter().any(|token| {
-            token.value == *set && !nested.iter().any(|range| range.contains(&token.span.start))
-        })
-    };
-    [Token::Nat, Token::Integers]
+    let used: BTreeSet<&'static str> = tokens
         .iter()
-        .filter(|set| is_used(set))
-        .filter_map(|set| builtin_operator(set).map(|(name, _)| name))
-        .collect()
+        .filter_map(|token| Some((builtin_operator(&token.value)?.0, token.span.start)))
+        .filter(|(_, at)| !nested.iter().any(|range| range.contains(at)))
+        .map(|(name, _)| name)
+        .collect();
+    used.into_iter().collect()
 }
 
 /// The offset of each `INSTANCE` without a name.

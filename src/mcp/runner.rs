@@ -284,11 +284,7 @@ fn validate_spec_of_one_check(input: &ValidateSpecInput) -> ValidateSpecOutput {
                     .collect();
             let warnings: Vec<ParseWarning> =
                 loaded.warnings.into_iter().chain(module_warnings).collect();
-            match crate::checker::unimported_standard_operator(
-                &loaded.spec,
-                &loaded.spec.definitions,
-                Some(spec_path),
-            ) {
+            match crate::checker::unknown_operator(&loaded.spec, Some(spec_path)) {
                 Some(message) => ValidateSpecOutput::error(StructuredError::parse(message, None))
                     .with_warnings(warnings),
                 None => match crate::checker::liveness_property_error(
