@@ -165,11 +165,13 @@ fn capture(param: &Arc<str>, body: &Expr, env: &Env, defs: &Definitions) -> Clos
         ),
         None => (env.clone(), defs.clone()),
     };
+    let level = super::search_reads::reads_level(body, &defs).then(super::global_state::level_read);
     Closure {
         param: param.clone(),
         body: Arc::new(body.clone()),
         env,
         defs,
+        level,
     }
 }
 
@@ -183,7 +185,7 @@ fn each_applied<T>(
     let mut env = closure.env.clone();
     for value in values {
         env.insert(closure.param.clone(), argument(&value));
-        let result = eval(&closure.body, &mut env, &closure.defs)?;
+        let result = body_value(closure, &mut env)?;
         receive(value, result)?;
     }
     Ok(())
@@ -192,7 +194,16 @@ fn each_applied<T>(
 fn applied(closure: &Closure, argument: Value) -> Result<Value> {
     let mut env = closure.env.clone();
     env.insert(closure.param.clone(), argument);
-    eval(&closure.body, &mut env, &closure.defs)
+    body_value(closure, &mut env)
+}
+
+/// The value of the expression of `closure` in `env`, at the level the closure was made at.
+fn body_value(closure: &Closure, env: &mut Env) -> Result<Value> {
+    let mut evaluate = || eval(&closure.body, env, &closure.defs);
+    match closure.level {
+        Some(read) => super::global_state::at_level_read(read, &mut evaluate),
+        None => evaluate(),
+    }
 }
 
 fn holds(closure: &Closure, argument: Value) -> Result<bool> {
@@ -247,6 +258,7 @@ fn constant_function(domain: Value, value: Value) -> Value {
         body: Arc::new(Expr::Lit(value)),
         env: Env::new(),
         defs: Definitions::new(),
+        level: None,
     };
     LazyFunction {
         domain,
@@ -826,13 +838,9 @@ pub(crate) fn every_image(
 /// The value of `function` at every element of its domain that `EXCEPT` did not
 /// change, when its expression does not depend on the element.
 fn constant_image(function: &LazyFunction) -> Option<Result<Value>> {
-    let Closure {
-        param,
-        body,
-        env,
-        defs,
-    } = &function.values;
-    (!expr_references(body, param)).then(|| eval(body, &mut env.clone(), defs))
+    let closure = &function.values;
+    (!expr_references(&closure.body, &closure.param))
+        .then(|| body_value(closure, &mut closure.env.clone()))
 }
 
 /// Whether the domain of `function` certainly has an element that `EXCEPT` did not

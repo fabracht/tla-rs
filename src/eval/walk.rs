@@ -685,6 +685,9 @@ fn walk_inner(
             walk(&infix_call(name, left, right), cont, env, ctx, run)
         }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
+        Expr::ReplacedConstant(..) if super::global_state::is_in_next_state() => {
+            walk_bool(node, cont, env, ctx, run)
+        }
         Expr::ReplacedConstant(name, definition) => {
             let cont = Cont::AfterReplacement(name, cont);
             within_replacement(name, definition, || {
