@@ -3556,7 +3556,8 @@ impl ActionProperties {
         {
             let mut is_unchanged = |env: &mut Env| -> Result<bool, EvalError> {
                 let before = eval(subscript, env, defs)?;
-                let after = crate::eval::at_next_level(|| eval(subscript, successor_env, defs))?;
+                let after =
+                    crate::eval::after_step_from(env, || eval(subscript, successor_env, defs))?;
                 crate::eval::values_equal(&before, &after)
             };
             if !self.vary && matches!(is_unchanged(env), Ok(true)) {

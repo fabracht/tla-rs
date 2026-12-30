@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
-    Definitions, EvalError, at_next_level, eval, resolved_instance_def_names,
+    Definitions, EvalError, after_step_from, eval, resolved_instance_def_names,
     resolved_instance_vars,
 };
 use crate::intern::primed_name;
@@ -205,7 +205,7 @@ impl RefinementSpec {
         let mut undecided = None;
         for (_abstract_var, mapping) in &self.mapping {
             let before = eval(mapping, &mut env, defs)?;
-            let after = at_next_level(|| eval(mapping, &mut successor_env, defs))?;
+            let after = after_step_from(&env, || eval(mapping, &mut successor_env, defs))?;
             match crate::eval::values_equal(&before, &after) {
                 Ok(true) => {}
                 Ok(false) => return Ok(false),
