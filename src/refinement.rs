@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
-    Definitions, EvalError, at_next_level, eval, has_variable, resolved_instance_def_names,
+    Definitions, EvalError, at_next_level, eval, has_name, resolved_instance_def_names,
     resolved_instance_vars,
 };
 use crate::intern::primed_name;
@@ -35,24 +35,29 @@ fn is_next_name(name: &str) -> bool {
 }
 
 /// The variables whose values an abstract `module` with these `definitions` observes: its own,
-/// and of those that a module around it declares the ones that occur in its `Init` or `Next`.
+/// and of those that a module around it declares the ones that its `Init` or `Next` can read. A
+/// name from around the module whose definition is not known here can read any of them.
 pub(crate) fn observed_variables(module: &Spec, definitions: &Definitions) -> Vec<Arc<str>> {
-    let is_around = |var: &Arc<str>| {
-        module
-            .nested
-            .as_ref()
-            .is_some_and(|scope| scope.captured.contains(var))
+    let Some(scope) = &module.nested else {
+        return module.vars.clone();
     };
-    let occurs = |var: &Arc<str>| {
+    let is_unknown = |name: &Arc<str>| {
+        scope.captured.contains(name)
+            && !module.vars.contains(name)
+            && !definitions.contains_key(name)
+    };
+    let can_read = |var: &Arc<str>| {
         definitions
             .iter()
             .filter(|(name, _)| is_init_name(name) || is_next_name(name))
-            .any(|(_, (_, body))| has_variable(body, var, definitions))
+            .any(|(_, (_, body))| {
+                has_name(body, &|name| name == var || is_unknown(name), definitions)
+            })
     };
     module
         .vars
         .iter()
-        .filter(|var| !is_around(var) || occurs(var))
+        .filter(|var| !scope.captured.contains(*var) || can_read(var))
         .cloned()
         .collect()
 }

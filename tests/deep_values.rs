@@ -323,13 +323,41 @@ fn a_nested_abstract_module_has_the_variables_it_uses() {
             "1",
             PROPERTY_VIOLATED,
         ),
+        (
+            "unchanged",
+            "v == <<x, y>>\nw == <<v>>\nNext == y' = y /\\ UNCHANGED w",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "around",
+            "Next == y' = y /\\ f[1] = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "extended",
+            "Next == y' = y /\\ Far = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "replaced",
+            "Next == y' = y /\\ Given = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
     ] {
         let body = format!(
-            "---- MODULE Counter ----\n{own}{module}\n====\nI == INSTANCE Counter WITH y <- {with}\n\
+            "f[a \\in 0..3] == a + x\nGiven == 1\nMine == x + 5\n---- MODULE Shift ----\nEXTENDS Naturals\n\
+             VARIABLE v\nFar == v + 5\n====\nLOCAL INSTANCE Shift WITH v <- x\n\
+             ---- MODULE Counter ----\n{own}{module}\n====\nI == INSTANCE Counter WITH y <- {with}\n\
              Init == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE"
         );
         let args = ["--check-refinement", "I"];
-        let (code, text) = run(&format!("nested_{name}"), "walker", &body, &args);
+        let name = format!("nested_{name}");
+        let cfg = "CONSTANT Given <- Mine";
+        let (code, text) = run_with(cfg, &name, "walker", &body, &args);
         assert_eq!(code, Some(expected), "{name}: {text}");
     }
     for (by, expected) in [(1, HOLDS), (2, PROPERTY_VIOLATED)] {
