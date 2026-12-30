@@ -239,6 +239,10 @@ impl Parser {
     /// those of these definitions.
     fn refer_to_users_around(&mut self, mut names: BTreeSet<Arc<str>>) -> BTreeSet<Arc<str>> {
         let mut all = names.clone();
+        let extended = names.clone();
+        for definition in self.enclosing.referred.values_mut() {
+            definition.other_names.extend(extended.iter().cloned());
+        }
         loop {
             let uses = |body: &Expr| uses_one_of(body, &names);
             let constants = self.definitions.iter().filter(|(_, body)| uses(body));
@@ -255,7 +259,7 @@ impl Parser {
             }
             all.extend(users.iter().cloned());
             for user in &users {
-                self.note_referred(user);
+                self.note_referred(user, &extended);
             }
             for user in &users {
                 self.definitions.remove(user);
@@ -266,8 +270,8 @@ impl Parser {
     }
 
     /// Notes the definition `name` around this nested module, with those that it uses, among
-    /// what the module refers to by name.
-    fn note_referred(&mut self, name: &Arc<str>) {
+    /// what the module refers to by name. The module has the names `extended` from elsewhere.
+    fn note_referred(&mut self, name: &Arc<str>, extended: &BTreeSet<Arc<str>>) {
         let mut pending = vec![name.clone()];
         while let Some(name) = pending.pop() {
             if self.enclosing.referred.contains_key(&name) {
@@ -283,9 +287,12 @@ impl Parser {
                 (None, None) => continue,
             };
             pending.extend(crate::substitution::names_read_by(&body));
-            self.enclosing
-                .referred
-                .insert(name, (params, Arc::new(body)));
+            let definition = crate::ast::ReferredDefinition {
+                params,
+                body: Arc::new(body),
+                other_names: extended.clone(),
+            };
+            self.enclosing.referred.insert(name, definition);
         }
     }
 

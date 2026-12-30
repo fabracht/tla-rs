@@ -1152,6 +1152,17 @@ fn a_with_replaces_a_shared_name_in_a_definition_around() {
     }
 }
 
+/// A `WITH` for a constant of the nested module leaves a definition around alone that uses
+/// another definition of that name.
+#[test]
+fn a_with_leaves_another_definition_of_the_name_around() {
+    let modules = [("Value", "c == 1"), ("Constant", "CONSTANT c")];
+    let definitions = "EXTENDS Integers, Value\nVARIABLE x\nBar == c\nMore(p) == Bar + c + p\n\
+         ---- MODULE Inside ----\nEXTENDS Constant\nShown == <<c, Bar, More(c)>>\n====\n\
+         I == INSTANCE Inside WITH c <- 9\nInv == I!Shown = <<9, 1, 11>>";
+    assert_exit("other_constant", &modules, definitions, "INVARIANT Inv", 0);
+}
+
 /// The definitions around for which [`a_with_replaces_a_shared_name_in_a_definition_around`]
 /// is not supported are an error instead of a wrong value.
 #[test]

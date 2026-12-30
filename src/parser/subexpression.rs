@@ -319,9 +319,12 @@ impl Parser {
         self.refer_to_selection_around(selection.clone());
         let is_referred = super::spec::uses_one_of(&selected, &self.enclosing.clashing);
         if is_referred {
-            let definition = self.rename_overridden(&params, &selected);
-            let (params, body) = definition;
-            let definition = (params, std::sync::Arc::new(body));
+            let (params, body) = self.rename_overridden(&params, &selected);
+            let definition = crate::ast::ReferredDefinition {
+                params,
+                body: std::sync::Arc::new(body),
+                other_names: self.enclosing.clashing.clone(),
+            };
             self.enclosing.referred.insert(name.clone(), definition);
         }
         let selected = match (is_referred, params.is_empty()) {

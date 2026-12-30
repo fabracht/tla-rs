@@ -5567,13 +5567,30 @@ fn is_nested_around(spec: &Spec, path: &str) -> bool {
             .any(|scope| &*scope.path == path)
 }
 
-/// A definition, with the names it uses besides its parameters.
+/// A definition around a nested module, with the names it uses besides its parameters.
 #[derive(Clone)]
-struct ReferredDefinition<'a> {
+struct DefinitionAround<'a> {
     name: &'a Arc<str>,
-    params: &'a [Arc<str>],
-    body: &'a Expr,
+    definition: &'a crate::ast::ReferredDefinition,
     used: BTreeSet<Arc<str>>,
+}
+
+impl DefinitionAround<'_> {
+    /// What of `written` replaces a name in the definition: one that the nested module has from
+    /// elsewhere is another name there.
+    fn substituted_by<'w>(
+        &self,
+        written: &'w [(Arc<str>, Expr)],
+    ) -> impl Iterator<Item = &'w (Arc<str>, Expr)> {
+        let others = &self.definition.other_names;
+        written
+            .iter()
+            .filter(move |(target, _)| !others.contains(target))
+    }
+
+    fn uses_one_of(&self, names: &BTreeSet<Arc<str>>) -> bool {
+        !self.used.is_disjoint(names)
+    }
 }
 
 /// Whether `module` or one nested in it names what `is_named` holds for.
@@ -5610,75 +5627,75 @@ fn substituted_definitions(
     else {
         return Ok(Vec::new());
     };
-    let mut replaced: BTreeSet<Arc<str>> =
-        written.iter().map(|(target, _)| target.clone()).collect();
-    let mut others: Vec<ReferredDefinition> = scope
-        .referred
-        .iter()
-        .filter(|(name, _)| !replaced.contains(*name))
-        .map(|(name, (params, body))| {
-            let mut used = crate::substitution::names_read_by(body);
-            used.retain(|name| !params.contains(name));
-            ReferredDefinition {
-                name,
-                params,
-                body,
-                used,
-            }
-        })
-        .collect();
+    let around = scope.referred.iter().map(|(name, definition)| {
+        let mut used = crate::substitution::names_read_by(&definition.body);
+        used.retain(|name| !definition.params.contains(name));
+        DefinitionAround {
+            name,
+            definition,
+            used,
+        }
+    });
+    let is_replaced_in = |around: &DefinitionAround| {
+        let mut targets = around.substituted_by(written);
+        targets.any(|(target, _)| around.used.contains(target))
+    };
+    let (mut affected, mut others): (Vec<_>, Vec<_>) = around.partition(is_replaced_in);
+    let mut names: BTreeSet<Arc<str>> = affected.iter().map(|around| around.name.clone()).collect();
+    loop {
+        let (using, rest): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|around: &DefinitionAround| around.uses_one_of(&names));
+        if using.is_empty() {
+            break;
+        }
+        names.extend(using.iter().map(|around| around.name.clone()));
+        affected.extend(using);
+        others = rest;
+    }
     let is_out_of_reach = |name: &Arc<str>| {
         let own = writer.nested.as_ref();
         own.is_some_and(|own| own.referred.contains_key(name))
     };
-    let mut affected = Vec::new();
-    loop {
-        let (using, rest): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|definition| !definition.used.is_disjoint(&replaced));
-        if using.is_empty() {
-            break;
-        }
-        replaced.extend(using.iter().map(|definition| definition.name.clone()));
-        affected.extend(using);
-        others = rest;
-    }
     let standard: BTreeMap<Arc<str>, Expr> = affected
         .iter()
-        .flat_map(|definition| &definition.used)
-        .filter(|name| !replaced.contains(*name))
+        .flat_map(|around| &around.used)
+        .filter(|name| !names.contains(*name))
         .filter_map(|name| Some((name.clone(), standard_operator(name, writer)?)))
         .collect();
-    let known = written.len() + standard.len();
-    let mut substitutions: Vec<(Arc<str>, Expr)> =
-        written.iter().cloned().chain(standard).collect();
+    let mut done: Vec<(Arc<str>, Expr)> = Vec::new();
     while !affected.is_empty() {
-        let pending: BTreeSet<Arc<str>> = affected
-            .iter()
-            .map(|definition| definition.name.clone())
-            .collect();
-        let (waiting, ready): (Vec<_>, Vec<_>) = affected.iter().cloned().partition(|definition| {
-            is_out_of_reach(definition.name) || !definition.used.is_disjoint(&pending)
-        });
+        let pending: BTreeSet<Arc<str>> =
+            affected.iter().map(|around| around.name.clone()).collect();
+        let (waiting, ready): (Vec<_>, Vec<_>) = affected
+            .into_iter()
+            .partition(|around| is_out_of_reach(around.name) || around.uses_one_of(&pending));
+        affected = waiting;
         if ready.is_empty() {
             break;
         }
-        let done: Vec<(Arc<str>, Expr)> = ready
+        let substituted: Vec<(Arc<str>, Expr)> = ready
             .into_iter()
-            .map(
-                |ReferredDefinition {
-                     name, params, body, ..
-                 }| {
-                    let operator = match params.is_empty() {
-                        true => body.clone(),
-                        false => Expr::Lambda(params.to_vec(), Box::new(body.clone())),
-                    };
-                    (name.clone(), substitute_expr(&operator, &substitutions))
-                },
-            )
+            .map(|around| {
+                let params = around.definition.params.clone();
+                let body = around.definition.body.as_ref().clone();
+                let operator = match params.is_empty() {
+                    true => body,
+                    false => Expr::Lambda(params, Box::new(body)),
+                };
+                let substitutions: Vec<(Arc<str>, Expr)> = around
+                    .substituted_by(written)
+                    .cloned()
+                    .chain(standard.clone())
+                    .chain(done.iter().cloned())
+                    .collect();
+                (
+                    around.name.clone(),
+                    substitute_expr(&operator, &substitutions),
+                )
+            })
             .collect();
-        substitutions.extend(done);
-        affected = waiting;
+        done.extend(substituted);
     }
     let left = affected
         .iter()
@@ -5686,9 +5703,8 @@ fn substituted_definitions(
     if let Some(left) = left {
         return Err(left.name.clone());
     }
-    Ok(substitutions
+    Ok(done
         .into_iter()
-        .skip(known)
         .filter(|(name, _)| scope.captured.contains(name))
         .collect())
 }

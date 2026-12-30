@@ -31,7 +31,7 @@ pub(super) struct Enclosing {
     /// them from a module that it extends, and of the definitions around it that use these.
     pub(super) clashing: BTreeSet<Arc<str>>,
     /// What [`crate::ast::NestedScope::referred`] says.
-    pub(super) referred: crate::ast::DefinitionMap,
+    pub(super) referred: BTreeMap<Arc<str>, crate::ast::ReferredDefinition>,
     /// The parser of the module around it, if the nested module or one around it has such names:
     /// the text of a definition around it is read there.
     pub(super) parser: Option<std::rc::Rc<Parser>>,

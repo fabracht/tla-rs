@@ -1106,7 +1106,17 @@ pub struct NestedScope {
     pub captured: BTreeSet<Arc<str>>,
     /// The definitions around the module that it refers to by name, because they use a name
     /// that means something else in it, and those that these use.
-    pub referred: DefinitionMap,
+    pub referred: BTreeMap<Arc<str>, ReferredDefinition>,
+}
+
+/// A definition around a nested module, as [`NestedScope::referred`] has it.
+#[derive(Debug, Clone)]
+pub struct ReferredDefinition {
+    pub params: Vec<Arc<str>>,
+    pub body: Arc<Expr>,
+    /// The names that the nested module has from what it extends and that mean something else
+    /// where the definition is written.
+    pub other_names: BTreeSet<Arc<str>>,
 }
 
 /// How a conjunct of a definition is written.
