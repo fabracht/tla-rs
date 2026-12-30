@@ -34,8 +34,18 @@ pub struct LevelRead {
     pub ahead: i64,
 }
 
+/// The state that `Trace` ends with where an expression is evaluated, apart from the values that
+/// the state has: the stored state the search is at, whether the state is a successor of that
+/// one, and the states left on the way to a next state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TracePosition {
+    pub current: Option<usize>,
+    pub at_successor: bool,
+    pub left_for_next_state: Vec<Vec<Value>>,
+}
+
 /// An expression with one name left open, and the values and definitions the rest
-/// of it reads. `level` is the one it was made at, if it reads that.
+/// of it reads. `level` and `trace` are those it was made at, if it reads them.
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub param: Arc<str>,
@@ -43,6 +53,7 @@ pub struct Closure {
     pub env: Env,
     pub defs: DefinitionMap,
     pub level: Option<LevelRead>,
+    pub trace: Option<TracePosition>,
 }
 
 impl PartialEq for Closure {
@@ -52,6 +63,7 @@ impl PartialEq for Closure {
             && self.env.iter().eq(other.env.iter())
             && self.defs == other.defs
             && self.level == other.level
+            && self.trace == other.trace
     }
 }
 

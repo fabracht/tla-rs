@@ -315,6 +315,26 @@ fn a_step_adds_a_state_to_the_trace_in_a_subscript() {
             PROPERTY_VIOLATED,
         ),
         ("level", "[][FALSE]_(Len(Trace) - TLCGet(\"level\"))", HOLDS),
+        (
+            "infinite",
+            "[][FALSE]_[n \\in Nat |-> Len(Trace)]",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "infinite_in_tuple",
+            "[][FALSE]_<<[n \\in Nat |-> Len(Trace)], 1>>",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "infinite_first",
+            "[][FALSE]_[n \\in Nat |-> Trace[1].x]",
+            HOLDS,
+        ),
+        (
+            "infinite_point",
+            "[][FALSE]_([n \\in Nat |-> n + Len(Trace)][1])",
+            PROPERTY_VIOLATED,
+        ),
     ] {
         let body = format!(
             "LOCAL INSTANCE TLCExt\nInit == x = 1\n\
@@ -336,6 +356,8 @@ fn a_step_adds_a_state_to_the_trace_in_a_refinement() {
         ("length", "Len(Trace)", 1, HOLDS),
         ("length_by_two", "Len(Trace)", 2, PROPERTY_VIOLATED),
         ("first", "Trace[1].x", 1, HOLDS),
+        ("infinite", "[n \\in Nat |-> Len(Trace)][0]", 1, HOLDS),
+        ("infinite_first", "[n \\in Nat |-> Trace[1].x][0]", 1, HOLDS),
     ] {
         let body = format!(
             "LOCAL INSTANCE TLCExt\nI == INSTANCE Counter WITH y <- {given}\nInit == x = 1\n\

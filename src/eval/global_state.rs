@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
 use crate::ast::{Env, Expr, State, TlcExtOperator, Value};
 use crate::eval::EvalError;
-use crate::lazy_value::LevelRead;
+use crate::lazy_value::{LevelRead, TracePosition};
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -1003,17 +1003,16 @@ struct TracePath {
     vars: Vec<Arc<str>>,
     states: Vec<State>,
     parents: Vec<Option<usize>>,
-    current: Option<usize>,
-    at_successor: bool,
-    left_for_next_state: Vec<Vec<Value>>,
+    position: TracePosition,
     symmetric: bool,
 }
 
 impl TracePath {
     fn last_before_current(&self) -> Option<usize> {
-        match self.at_successor {
-            true => self.current,
+        match self.position.at_successor {
+            true => self.position.current,
             false => self
+                .position
                 .current
                 .and_then(|current| self.parents.get(current).copied().flatten()),
         }
@@ -1064,7 +1063,7 @@ impl TraceTracking {
     /// Evaluates `Trace` at a successor of the current state when
     /// `at_successor`, at the current state itself otherwise.
     pub(crate) fn at_successor(&self, at_successor: bool) {
-        update_trace_path(|trace| trace.at_successor = at_successor);
+        update_trace_path(|trace| trace.position.at_successor = at_successor);
     }
 }
 
@@ -1078,8 +1077,8 @@ impl Drop for TraceTracking {
 /// Evaluates `Trace` at the stored state `index`, when `Trace` is tracked.
 pub(crate) fn evaluate_trace_at(index: usize) {
     update_trace_path(|trace| {
-        trace.current = Some(index);
-        trace.at_successor = false;
+        trace.position.current = Some(index);
+        trace.position.at_successor = false;
     });
 }
 
@@ -1092,9 +1091,7 @@ pub(crate) fn track_trace(vars: &[Arc<str>], symmetric: bool) -> TraceTracking {
         vars: vars.to_vec(),
         states: Vec::new(),
         parents: Vec::new(),
-        current: None,
-        at_successor: false,
-        left_for_next_state: Vec::new(),
+        position: TracePosition::default(),
         symmetric,
     };
     TraceTracking(TRACE_PATH.with(|cell| cell.borrow_mut().replace(trace)))
@@ -1153,14 +1150,14 @@ pub(crate) fn enter_next_state(env: &Env) {
             .iter()
             .filter_map(|var| env.get(var).cloned())
             .collect();
-        trace.left_for_next_state.push(left);
+        trace.position.left_for_next_state.push(left);
     });
 }
 
 /// Returns from the next state [`enter_next_state`] entered.
 pub(crate) fn leave_next_state() {
     update_trace_path(|trace| {
-        trace.left_for_next_state.pop();
+        trace.position.left_for_next_state.pop();
     });
 }
 
@@ -1170,6 +1167,22 @@ pub(crate) fn after_step_from<T>(env: &Env, evaluate: impl FnOnce() -> T) -> T {
     enter_next_state(env);
     let result = at_next_level(evaluate);
     leave_next_state();
+    result
+}
+
+/// Where `Trace` ends here, if it is tracked.
+pub(super) fn trace_position() -> Option<TracePosition> {
+    TRACE_PATH.with(|cell| Some(cell.borrow().as_ref()?.position.clone()))
+}
+
+/// `evaluate` with `Trace` ending where it did at `position`.
+pub(super) fn at_trace_position<T>(position: &TracePosition, evaluate: impl FnOnce() -> T) -> T {
+    let outside = trace_position();
+    update_trace_path(|trace| trace.position = position.clone());
+    let result = evaluate();
+    if let Some(outside) = outside {
+        update_trace_path(|trace| trace.position = outside);
+    }
     result
 }
 
@@ -1217,6 +1230,7 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
             .map(|state| state_record(&trace.vars, &state.values))
             .chain(
                 trace
+                    .position
                     .left_for_next_state
                     .iter()
                     .map(|values| state_record(&trace.vars, values)),
