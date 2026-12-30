@@ -1259,6 +1259,72 @@ fn an_instance_has_the_number_sets_it_imports() {
     }
 }
 
+/// A standard operator without parameters can be the subscript of an action or a fairness formula,
+/// and has the meaning there that it has elsewhere in the module.
+#[test]
+fn a_standard_operator_can_be_a_subscript() {
+    let through = [(
+        "User",
+        "EXTENDS Naturals\nD == [][FALSE]_Nat /\\ WF_Nat(TRUE)",
+    )];
+    for (name, modules, unit, cfg, code) in [
+        (
+            "action",
+            &[] as &[_],
+            "EXTENDS Naturals\nD == [][FALSE]_Nat",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "fairness",
+            &[],
+            "EXTENDS Integers\nD == WF_Int(TRUE) /\\ SF_Nat(TRUE)",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "bag",
+            &[],
+            "EXTENDS Bags\nD == [][FALSE]_EmptyBag /\\ WF_EmptyBag(TRUE)",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "through_instance",
+            &through,
+            "I == INSTANCE User\nD == I!D",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "own",
+            &[],
+            "VARIABLE y\nNat == y\nD == WF_Nat(y' = ~y)",
+            "PROPERTY D",
+            13,
+        ),
+        (
+            "replaced",
+            &[],
+            "EXTENDS Naturals\nFew == {1}\nD == [][FALSE]_Nat",
+            "PROPERTY D\nCONSTANT Nat <- Few",
+            0,
+        ),
+        ("unimported", &[], "Unused == WF_Nat(TRUE)", "", 150),
+    ] {
+        let step = match unit.contains("VARIABLE y") {
+            true => {
+                "Init == x = 0 /\\ y = TRUE\nNext == UNCHANGED <<x, y>>\n\
+                 Spec == Init /\\ [][Next]_<<x, y>>"
+            }
+            false => STILL,
+        };
+        let root = format!("{unit}\nVARIABLE x\n{step}");
+        let name = format!("standard_subscript_{name}");
+        assert_module(&name, modules, &root, cfg, code);
+    }
+}
+
 /// The first module imported that has `Nat` gives it, and a constant `Nat` is not the set that a
 /// named instance of `Naturals` has (#868).
 #[test]

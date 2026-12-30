@@ -470,7 +470,7 @@ impl Parser {
         Ok(apply(Box::new(operand)))
     }
 
-    fn parse_unary(&mut self) -> Result<Expr> {
+    pub(super) fn parse_unary(&mut self) -> Result<Expr> {
         if let Some((name, arity)) = crate::lexer::builtin_operator(self.peek())
             && self.overrides_here(name)
         {
@@ -807,7 +807,7 @@ impl Parser {
                     let action = self.parse_expr()?;
                     self.expect(Token::RBracket)?;
                     self.expect(Token::Underscore)?;
-                    let subscript = self.parse_subscript()?;
+                    let subscript = self.parse_subscript(false)?;
                     return Ok(Expr::BoxAction(Box::new(action), Box::new(subscript)));
                 }
                 if let Some(box_action) = self.parse_parenthesized_box_action() {
@@ -855,7 +855,7 @@ impl Parser {
         let action = self.parse_expr()?;
         self.expect(Token::RBracket)?;
         self.expect(Token::Underscore)?;
-        let subscript = self.parse_subscript()?;
+        let subscript = self.parse_subscript(false)?;
         for _ in 0..opened {
             self.expect(Token::RParen)?;
         }

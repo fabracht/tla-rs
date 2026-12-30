@@ -145,6 +145,22 @@ fn the_state_constraint_has_the_names_of_the_spec() {
     }
 }
 
+/// The error for a `state_constraint` that the cfg makes FALSE names it as the spec does, and a
+/// comment beside the name is not part of it.
+#[test]
+fn an_error_names_the_state_constraint_as_the_spec_does() {
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT Limit = FALSE";
+    let path = write_spec("constraint_error", "Limit == x < 2", cfg);
+    for constraint in ["Limit", "(Limit) \\* a comment"] {
+        let output = check_spec(&path, Some(constraint));
+        let text = format!("{:?}", output.outcome);
+        assert!(
+            text.contains("the constraint Limit is equal to FALSE"),
+            "{text}"
+        );
+    }
+}
+
 /// The warning about the invariants detected by their names leaves the `state_constraint`
 /// out also when a `PROPERTY` adds an invariant of its own, and is absent when none is left.
 #[test]

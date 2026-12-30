@@ -205,7 +205,9 @@ fn configure(
         if let Some(Expr::Var(name)) = &constraint
             && names_a_definition(&spec, name)
         {
-            cfg_parsed.constraints.push(name.clone());
+            cfg_parsed
+                .constraints
+                .push(crate::ast::written_name(name).as_ref().into());
             constraint = None;
         }
         warnings = apply_config(
