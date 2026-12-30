@@ -24,11 +24,16 @@ pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) -> BTreeSet<Arc<str>
         if is_qualified && let Some((name, _)) = builtin_operator(&tokens[at].value) {
             qualified.insert(name.into());
         }
-        if is_qualified || is_substituted || names_module(tokens, at) {
+        if is_qualified || is_substituted || names_module(tokens, at) || is_label(tokens, at) {
             name_token(&mut tokens[at].value);
         }
     }
     qualified
+}
+
+/// Whether the name at `at` is a label, `Len :: e` or `Len(i) :: e`.
+fn is_label(tokens: &[Spanned<Token>], at: usize) -> bool {
+    is_name(&tokens[at].value) && *value_at(tokens, after_group(tokens, at + 1)) == Token::LabelSep
 }
 
 /// Whether the standard operator's name at `at` is that of a module, in its header or where it is
@@ -125,22 +130,19 @@ pub(super) fn name_own(
     named
 }
 
-/// `Nat` and `Int`, if the module around all nested ones uses them as the standard sets.
-pub(super) fn used_sets(
+/// The standard operators that the module around all nested ones uses.
+pub(super) fn used_standard(
     tokens: &[Spanned<Token>],
     bounds: &[NestedModuleBound],
 ) -> Vec<&'static str> {
     let nested = module_ranges(bounds);
-    let is_used = |set: &Token| {
-        tokens.iter().any(|token| {
-            token.value == *set && !nested.iter().any(|range| range.contains(&token.span.start))
-        })
-    };
-    [Token::Nat, Token::Integers]
+    let used: BTreeSet<&'static str> = tokens
         .iter()
-        .filter(|set| is_used(set))
-        .filter_map(|set| builtin_operator(set).map(|(name, _)| name))
-        .collect()
+        .filter_map(|token| Some((builtin_operator(&token.value)?.0, token.span.start)))
+        .filter(|(_, at)| !nested.iter().any(|range| range.contains(at)))
+        .map(|(name, _)| name)
+        .collect();
+    used.into_iter().collect()
 }
 
 /// The offset of each `INSTANCE` without a name.
@@ -229,6 +231,14 @@ impl OwnNames {
                 }
                 Token::Exists | Token::Forall | Token::Choose | Token::Lambda => {
                     own.add(tokens, bound_names(tokens, at + 1), false);
+                }
+                Token::New => own.add(tokens, assumed_name(tokens, at), false),
+                Token::By => {
+                    let taken = bound_names(tokens, at + 1);
+                    let is_take = taken
+                        .last()
+                        .is_some_and(|last| *value_at(tokens, last + 1) == Token::In);
+                    own.add(tokens, taken.into_iter().filter(|_| is_take), false);
                 }
                 Token::LBracket if opens_function(tokens, at) => {
                     own.add(tokens, bound_names(tokens, at + 1), false);
@@ -385,6 +395,17 @@ fn declared_names(tokens: &[Spanned<Token>], mut at: usize) -> Vec<usize> {
         }
         at += 1;
     }
+}
+
+/// The place of the name that the `NEW` at `at` declares, after the kind it may give, as in
+/// `NEW STATE p`.
+fn assumed_name(tokens: &[Spanned<Token>], at: usize) -> Option<usize> {
+    let is_kind = matches!(
+        value_at(tokens, at + 1),
+        Token::Constants | Token::Variables
+    ) || matches!(value_at(tokens, at + 1), Token::Ident(kind) if matches!(&**kind, "STATE" | "ACTION" | "TEMPORAL"));
+    let place = at + 1 + usize::from(is_kind);
+    is_name(value_at(tokens, place)).then_some(place)
 }
 
 /// The places of the names that a quantifier, `CHOOSE` or `LAMBDA` binds from `at` on, up to its

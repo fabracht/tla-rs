@@ -118,7 +118,7 @@ pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
-    ReadRegisters, calls_instance, is_changing, is_random_constant, reads_search_data,
+    ReadRegisters, calls_instance, free_names, is_changing, is_random_constant, reads_search_data,
     uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_itself_within_step,
     varies_within_step,
 };

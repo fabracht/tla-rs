@@ -446,8 +446,8 @@ fn one_does_not_define_the_other() {
         ),
         (
             spec("only_infix", "a \\preceq b == a + b", "preceq(1, 2)"),
-            NOT_EVALUATED,
-            "undefined variable `preceq`",
+            REFUSED,
+            "Unknown operator `preceq`",
         ),
         (
             spec("only_infix_of_instance", "I == INSTANCE M", "I!o(1, 2)")

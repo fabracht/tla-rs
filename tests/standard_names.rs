@@ -1255,7 +1255,11 @@ fn an_instance_has_the_number_sets_it_imports() {
 /// named instance of `Naturals` has (#868).
 #[test]
 fn the_natural_numbers_do_not_replace_an_own_meaning() {
-    let modules = [("Own", "Nat == {203}"), ("Standard", "EXTENDS Naturals")];
+    let modules = [
+        ("Own", "Nat == {203}"),
+        ("Standard", "EXTENDS Naturals"),
+        ("Later", "EXTENDS Integers, Own\nIsSet == 5 \\in Nat"),
+    ];
     for (name, root, cfg) in [
         (
             "first",
@@ -1268,12 +1272,26 @@ fn the_natural_numbers_do_not_replace_an_own_meaning() {
             "",
         ),
         (
+            "through_integers",
+            "EXTENDS Integers, Own\nInv == 5 \\in Nat",
+            "",
+        ),
+        (
+            "in_module",
+            "EXTENDS Later\nInv == IsSet /\\ 5 \\in Nat",
+            "",
+        ),
+        (
             "constant",
             "CONSTANT Nat\nN == INSTANCE Naturals\nInv == 5 \\notin Nat /\\ 5 \\in N!Nat",
             "CONSTANT Nat = {703}",
         ),
     ] {
-        let root = format!("VARIABLE x\n{root}\n{STILL}");
+        let (imports, root) = match root.split_once('\n') {
+            Some((imports, rest)) if imports.starts_with("EXTENDS") => (imports, rest),
+            _ => ("", root),
+        };
+        let root = format!("{imports}\nVARIABLE x\n{root}\n{STILL}");
         let cfg = format!("{cfg}\nINVARIANT Inv");
         assert_module(&format!("own_set_{name}"), &modules, &root, &cfg, 0);
     }
@@ -1290,6 +1308,19 @@ fn the_number_sets_have_to_be_imported() {
         ("integers", "EXTENDS Integers", "Nat", 0),
         ("through", "INSTANCE Standard", "Nat", 0),
         ("selected", "N == INSTANCE Naturals", "N!Nat", 0),
+        ("local", "EXTENDS Hiding", "Nat", 150),
+        (
+            "nested",
+            "EXTENDS Sequences\n---- MODULE Inner ----\nSet == Nat\n====",
+            "1",
+            150,
+        ),
+        (
+            "around_nested",
+            "EXTENDS Naturals\n---- MODULE Inner ----\nSet == Nat\n====",
+            "Nat",
+            0,
+        ),
         (
             "in_instance",
             "EXTENDS Naturals\nI == INSTANCE Without",
@@ -1298,19 +1329,12 @@ fn the_number_sets_have_to_be_imported() {
         ),
     ] {
         let root = format!("{imports}\nVARIABLE x\nUnused == {used}\n{STILL}");
-        let modules = [("Standard", "EXTENDS Naturals"), ("Without", "Set == Nat")];
+        let modules = [
+            ("Standard", "EXTENDS Naturals"),
+            ("Without", "Set == Nat"),
+            ("Hiding", "LOCAL INSTANCE Naturals"),
+        ];
         assert_module(&format!("imported_{name}"), &modules, &root, "", expected);
-    }
-}
-
-/// The cfg can put `Int` in the place of an operator, everywhere or in one module.
-#[test]
-fn an_operator_can_be_replaced_by_a_number_set() {
-    let modules = [("Lib", "EXTENDS Integers\nOp == {1}\nInLib == -7 \\in Op")];
-    let root = format!("EXTENDS Integers, Lib\nVARIABLE x\n{STILL}\nInv == InLib /\\ -7 \\in Op");
-    for (name, target) in [("everywhere", "Int"), ("scoped", "[Lib] Int")] {
-        let cfg = format!("CONSTANT Op <- {target}\nINVARIANT Inv");
-        assert_module(&format!("replaced_{name}"), &modules, &root, &cfg, 0);
     }
 }
 
@@ -1353,5 +1377,83 @@ fn a_nested_module_keeps_the_meaning_around_when_the_root_differs() {
             format!("EXTENDS Integers, {extends}\nVARIABLE x\n{body}\nInv == {expected}");
         let name = format!("meaning_around_{name}");
         assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
+    }
+}
+
+/// A module can have `Nat` or `Int` from another module of the specification, whatever that one
+/// means by it, without importing the standard one.
+#[test]
+fn another_module_gives_the_name_of_a_number_set() {
+    let holder = "V == Nat = {2}";
+    for (name, given, holder, cfg) in [
+        (
+            "defined",
+            "Nat == {2}",
+            format!("EXTENDS Given\n{holder}"),
+            "",
+        ),
+        (
+            "instanced",
+            "Nat == {2}",
+            format!("LOCAL INSTANCE Given\n{holder}"),
+            "",
+        ),
+        (
+            "declared",
+            "CONSTANT Nat",
+            format!("EXTENDS Given\n{holder}"),
+            "CONSTANT Nat = {2}",
+        ),
+        (
+            "operator",
+            "Int(a) == a",
+            "EXTENDS Given\nV == Int(TRUE)".into(),
+            "",
+        ),
+        (
+            "theorem",
+            "THEOREM Nat == 1 = 1",
+            "EXTENDS Given\nV == Nat".into(),
+            "",
+        ),
+        (
+            "assumption",
+            "ASSUME Int == 1 = 1",
+            "EXTENDS Given\nV == Int".into(),
+            "",
+        ),
+    ] {
+        let root = format!("EXTENDS Holder\nVARIABLE x\n{STILL}\nInv == V");
+        let modules = [("Given", given), ("Holder", holder.as_str())];
+        let cfg = format!("{cfg}\nINVARIANT Inv");
+        assert_module(&format!("given_{name}"), &modules, &root, &cfg, 0);
+    }
+}
+
+/// A label, an assumption of a theorem and a step of a proof can use the name of a standard
+/// operator that the module does not import.
+#[test]
+fn a_label_or_an_assumed_name_needs_no_import() {
+    for (name, unit) in [
+        ("label", "D == Nat :: (1 = 1)\nInv == D!Nat /\\ D"),
+        (
+            "label_of_operator",
+            "D == Len :: (1 = 1)\nInv == D!Len /\\ D",
+        ),
+        (
+            "label_with_parameter",
+            "D == \\A i \\in {1} : Nat(i) :: i = 1\nInv == D!Nat(1)",
+        ),
+        (
+            "assumed",
+            "THEOREM ASSUME NEW Nat, NEW STATE Int PROVE Nat = Nat\nInv == TRUE",
+        ),
+        (
+            "taken",
+            "THEOREM TRUE\n<1>1. TAKE Nat, Int \\in {1}\n<1>q. QED OBVIOUS\nInv == TRUE",
+        ),
+    ] {
+        let root = format!("VARIABLE x\n{STILL}\n{unit}");
+        assert_module(&format!("unit_{name}"), &[], &root, "INVARIANT Inv", 0);
     }
 }

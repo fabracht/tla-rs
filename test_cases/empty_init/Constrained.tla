@@ -1,5 +1,5 @@
 ---- MODULE Constrained ----
-EXTENDS Integers, FiniteSets, TLC
+EXTENDS Integers, FiniteSets, Sequences, TLC
 CONSTANT N
 VARIABLE x
 Init == x = 0

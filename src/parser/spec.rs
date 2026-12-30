@@ -225,6 +225,10 @@ impl Parser {
             written_names: Default::default(),
             ..self.clone()
         };
+        nested.used_standard = super::standard_names::used_standard(
+            &nested.tokens[nested.pos..],
+            &nested.nested_module_bounds,
+        );
         nested.keep_meanings_around();
         for (name, is_standard) in extended {
             nested.forget_from_around(&name, is_standard);
@@ -450,6 +454,7 @@ impl Parser {
                         && !self.variables.contains(&name)
                     {
                         self.check_theorem_name(&name)?;
+                        let site = self.source.line_char_col(self.current_span().start);
                         self.advance();
                         self.advance();
                         let start = self.pos;
@@ -463,6 +468,7 @@ impl Parser {
                             {
                                 let (_, expr) = self.own_scopes(Vec::new(), expr, declared);
                                 self.theorem_names.insert(name.clone());
+                                self.written_names.theorems.insert(name.clone(), site);
                                 self.definitions.insert(name, expr);
                                 if !self.at_unit_start() {
                                     self.skip_to_next_definition();
@@ -601,6 +607,7 @@ impl Parser {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
                             let body = self.with_one_choice(&name, body);
                             self.function_names.insert(name.clone());
+                            self.written_names.functions.insert(name.clone());
                             self.classify_definition(&name, None, &body);
                             self.definitions.insert(name, body);
                         }
@@ -777,9 +784,9 @@ impl Parser {
                         .map(|name| crate::ast::selected_operator_key(name)),
                 )
                 .chain(
-                    self.used_sets
+                    self.used_standard
                         .iter()
-                        .map(|name| crate::ast::used_set_key(name)),
+                        .map(|name| crate::ast::used_standard_key(name)),
                 )
                 .chain(
                     self.random_constants

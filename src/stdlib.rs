@@ -52,3 +52,17 @@ pub(crate) fn definition_seen_through(module: &str, name: &str) -> Option<&'stat
     defining_module(name)
         .filter(|writer| *writer == module || (*writer == "Naturals" && module == "Integers"))
 }
+
+/// Why `module` cannot use an operator of a standard module that it uses, if no module it imports
+/// gives it, as `is_imported` tells.
+pub(crate) fn unimported_operator(
+    module: &crate::ast::Spec,
+    mut is_imported: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    let name = crate::parser::standard_names()
+        .find(|name| module.uses_standard(name) && !is_imported(name))?;
+    let writer = defining_module(name)?;
+    Some(format!(
+        "Unknown operator `{name}`: it is defined in the standard module {writer}, which is not imported (add {writer} to EXTENDS)"
+    ))
+}

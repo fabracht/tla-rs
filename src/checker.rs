@@ -872,142 +872,28 @@ fn check_constant_module(
     }
 }
 
-/// The modules that `spec` imports, those that they import included.
-fn imported_modules(
+/// Why the spec cannot use a name that it uses, as SANY reports it: an operator of a standard
+/// module that is not imported, by `EXTENDS` (directly or through the user modules it extends) or
+/// by an unnamed `INSTANCE`, or a name that nothing declares, defines or imports. That holds for
+/// each module that the spec reaches or that is nested in one, and without a `spec_path` for the
+/// standard operators of the spec itself.
+pub fn unknown_operator(
     spec: &Spec,
-    #[cfg(not(target_arch = "wasm32"))] registry: &mut ModuleRegistry,
-    #[cfg(not(target_arch = "wasm32"))] spec_path: Option<&std::path::Path>,
-) -> BTreeSet<Arc<str>> {
-    let instanced = spec.instances.iter().filter(|inst| inst.alias.is_none());
-    let mut imported: BTreeSet<Arc<str>> = BTreeSet::new();
-    let mut pending: Vec<Arc<str>> = instanced
-        .map(|inst| inst.module_name.clone())
-        .chain(spec.extends.iter().cloned())
-        .collect();
-    while let Some(module) = pending.pop() {
-        if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
-            continue;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(spec_path) = spec_path
-            && let Ok(loaded) = registry.load(&module, spec_path)
-        {
-            pending.extend(loaded.extends.iter().cloned());
-            pending.extend(
-                loaded
-                    .instances
-                    .iter()
-                    .filter(|inst| inst.alias.is_none())
-                    .map(|inst| inst.module_name.clone()),
-            );
-        }
-    }
-    imported
-}
-
-/// `Nat` or `Int`, with the module that defines it, if `spec` uses it and `imported` has no
-/// module that gives it.
-fn unimported_set(
-    spec: &Spec,
-    imported: &BTreeSet<Arc<str>>,
-) -> Option<(&'static str, &'static str)> {
-    let has_integers = imported.contains("Integers");
-    let has_naturals = has_integers || imported.contains("Naturals");
-    if spec.uses_set("Nat") && !has_naturals {
-        return Some(("Nat", "Naturals"));
-    }
-    (spec.uses_set("Int") && !has_integers).then_some(("Int", "Integers"))
-}
-
-/// [`unimported_set`] for the modules that `spec` reaches, with the name of the module. A
-/// nested one sees what the modules around it import, and is left out.
-#[cfg(not(target_arch = "wasm32"))]
-fn unimported_set_in_modules(
-    spec: &Spec,
-    registry: &mut ModuleRegistry,
-    spec_path: &std::path::Path,
-) -> Option<(Arc<str>, &'static str, &'static str)> {
-    let reached_from = |spec: &Spec| -> Vec<Arc<str>> {
-        let instanced = spec.instances.iter().map(|inst| inst.module_name.clone());
-        spec.extends.iter().cloned().chain(instanced).collect()
-    };
-    let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
-    let mut pending = reached_from(spec);
-    while let Some(name) = pending.pop() {
-        if stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
-            continue;
-        }
-        let Ok(module) = registry.load(&name, spec_path).cloned() else {
-            continue;
-        };
-        pending.extend(reached_from(&module));
-        if module.nested.is_none()
-            && let Some((set, writer)) = unimported_set(
-                &module,
-                &imported_modules(&module, registry, Some(spec_path)),
-            )
-        {
-            return Some((name, set, writer));
-        }
-    }
-    None
-}
-
-/// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
-/// `IsFiniteSet`) in its behavior, assumptions, properties or definitions
-/// (`defs`), or `Nat` or `Int`: the module that defines it is not imported, by `EXTENDS`
-/// (directly or through the user modules it extends) or by an unnamed `INSTANCE`, as SANY
-/// reports it. For `Nat` and `Int` that holds for each module that the spec reaches.
-pub fn unimported_standard_operator(
-    spec: &Spec,
-    defs: &Definitions,
     #[cfg(not(target_arch = "wasm32"))] spec_path: Option<&std::path::Path>,
 ) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
-    let mut registry = ModuleRegistry::for_spec(spec);
-    let imported = imported_modules(
-        spec,
-        #[cfg(not(target_arch = "wasm32"))]
-        &mut registry,
-        #[cfg(not(target_arch = "wasm32"))]
-        spec_path,
-    );
-    let exprs: Vec<&Expr> = spec
-        .init
-        .iter()
-        .chain(spec.next.iter())
-        .chain(spec.invariants.iter())
-        .chain(spec.assumes.iter())
-        .chain(spec.temporal_assumptions.iter())
-        .chain(defs.values().map(|(_, body)| body.as_ref()))
-        .collect();
-    let uses = |leaf: &dyn Fn(&Expr) -> bool| {
-        exprs
-            .iter()
-            .any(|expr| crate::eval::refers_through_definitions(expr, defs, leaf))
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some((user, set, module)) =
-        spec_path.and_then(|path| unimported_set_in_modules(spec, &mut registry, path))
-    {
-        return Some(format!(
-            "Unknown operator `{set}` in module {user}: it is defined in the standard module {module}, which {user} does not extend (add {module} to its EXTENDS)"
-        ));
+    if let Some(path) = spec_path {
+        return ModuleRegistry::for_spec(spec).unknown_operator(spec, path);
     }
-    let (operator, module) = if let Some(set) = unimported_set(spec, &imported) {
-        set
-    } else if imported.contains("FiniteSets") {
-        return None;
-    } else if uses(&|node| matches!(node, Expr::Cardinality(_))) {
-        ("Cardinality", "FiniteSets")
-    } else if uses(&|node| matches!(node, Expr::IsFiniteSet(_))) {
-        ("IsFiniteSet", "FiniteSets")
-    } else {
-        return None;
-    };
-    Some(format!(
-        "Unknown operator `{operator}`: it is defined in the standard module {module}, which the spec does not extend (add {module} to EXTENDS)"
-    ))
+    let unnamed = spec.instances.iter().filter(|inst| inst.alias.is_none());
+    let imported: Vec<&Arc<str>> = unnamed
+        .map(|inst| &inst.module_name)
+        .chain(&spec.extends)
+        .collect();
+    stdlib::unimported_operator(spec, |name| {
+        let gives = |module: &&Arc<str>| stdlib::definition_seen_through(module, name).is_some();
+        imported.iter().any(gives)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1459,9 +1345,9 @@ pub fn prepare_spec(
     crate::config::bind_model_value_names(&mut domains, spec, &defs);
 
     #[cfg(not(target_arch = "wasm32"))]
-    let unimported = unimported_standard_operator(spec, &defs, spec_path.map(|p| p.as_path()));
+    let unimported = unknown_operator(spec, spec_path.map(|p| p.as_path()));
     #[cfg(target_arch = "wasm32")]
-    let unimported = unimported_standard_operator(spec, &defs);
+    let unimported = unknown_operator(spec);
     if let Some(message) = unimported {
         return Err(PrepareSpecError::ModuleParse(message));
     }
