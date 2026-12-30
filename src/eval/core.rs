@@ -748,7 +748,9 @@ fn in_next_state(
             }
         }
     }
-    let result = super::recursive::without_active_functions(|| evaluate(env));
+    let result = super::global_state::at_next_level(|| {
+        super::recursive::without_active_functions(|| evaluate(env))
+    });
     super::global_state::leave_next_state();
     for (key, value) in saved {
         match value {
@@ -1507,10 +1509,24 @@ fn set_enum_value(elems: &[Expr], env: &mut Env, defs: &Definitions) -> Result<V
 }
 
 fn set_range_value(lo: &Expr, hi: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let l = eval_int(lo, env, defs)?;
-    let h = eval_int(hi, env, defs)?;
-    let set: BTreeSet<Value> = (l..=h).map(Value::Int).collect();
+    let (low, high) = (eval_int(lo, env, defs)?, eval_int(hi, env, defs)?);
+    let size = interval_size(low, high);
+    if size > MAX_INTERVAL_SIZE {
+        return Err(EvalError::domain_error(format!(
+            "the set {low}..{high} has {size} elements, more than the {MAX_INTERVAL_SIZE} that \
+             can be listed"
+        )));
+    }
+    let set: BTreeSet<Value> = (low..=high).map(Value::Int).collect();
     Ok(Value::set(set))
+}
+
+/// The most elements of an interval that is listed, as many as the largest one of TLC's
+/// integers from 1 has.
+const MAX_INTERVAL_SIZE: i128 = i32::MAX as i128;
+
+fn interval_size(low: i64, high: i64) -> i128 {
+    (i128::from(high) - i128::from(low) + 1).max(0)
 }
 
 fn set_filter_value(
@@ -1737,6 +1753,16 @@ fn powerset_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> 
 }
 
 fn cardinality_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Expr::SetRange(lo, hi) = e {
+        let (low, high) = (eval_int(lo, env, defs)?, eval_int(hi, env, defs)?);
+        return i64::try_from(interval_size(low, high))
+            .map(Value::Int)
+            .map_err(|_| {
+                EvalError::domain_error(format!(
+                    "the number of elements of {low}..{high} is not a 64-bit integer"
+                ))
+            });
+    }
     infinite_sets::cardinality(&eval(e, env, defs)?)
 }
 

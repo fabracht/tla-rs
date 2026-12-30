@@ -659,10 +659,10 @@ fn a_nested_module_sees_the_natural_numbers_of_the_module_around_it() {
         );
         std::fs::write(dir.join(format!("Root{name}.tla")), root).unwrap();
         for (scoped, seen) in [
-            (String::new(), "<<true, true>>"),
+            (String::new(), "<<TRUE, TRUE>>"),
             (
                 format!("CONSTANT Nat <- [{name}] Four\n"),
-                "<<true, false>>",
+                "<<TRUE, FALSE>>",
             ),
         ] {
             let directives =

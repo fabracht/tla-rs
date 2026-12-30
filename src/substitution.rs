@@ -2179,7 +2179,30 @@ impl PrimeDistribution<'_> {
             Permutations(e) => Permutations(un(e, bound)),
             TLCToString(e) => TLCToString(un(e, bound)),
             RandomElement(e) => RandomElement(un(e, bound)),
-            TLCGet(e) => TLCGet(un(e, bound)),
+            TLCGet(e) if matches!(e.as_ref(), Lit(crate::ast::Value::Str(key)) if key.as_ref() == "level") => {
+                Add(
+                    Box::new(expr.clone()),
+                    Box::new(Lit(crate::ast::Value::Int(1))),
+                )
+            }
+            TLCGet(e) if matches!(e.as_ref(), Lit(_)) => TLCGet(un(e, bound)),
+            TLCGet(e) => {
+                let key = un(e, bound);
+                let text = |text: &str| Lit(crate::ast::Value::Str(text.into()));
+                let is_level = Eq(
+                    Box::new(TLCToString(key.clone())),
+                    Box::new(text("\"level\"")),
+                );
+                let next_level = Add(
+                    Box::new(TLCGet(Box::new(text("level")))),
+                    Box::new(Lit(crate::ast::Value::Int(1))),
+                );
+                If(
+                    Box::new(is_level),
+                    Box::new(next_level),
+                    Box::new(TLCGet(key)),
+                )
+            }
             TLCExt(operator, args) => TLCExt(
                 *operator,
                 args.iter().map(|arg| self.distribute(arg, bound)).collect(),

@@ -643,6 +643,12 @@ pub(crate) fn at_level<T>(level: i64, evaluate: impl FnOnce() -> T) -> T {
     result
 }
 
+/// `evaluate` in the next state, whose level `TLCGet("level")` is there.
+pub(super) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
+    let level = CHECKER_STATS.with(|stats| stats.borrow().level);
+    at_level(level + 1, evaluate)
+}
+
 pub fn set_resolved_instances(instances: ResolvedInstances) {
     super::constant_expressions::forget_constant_expressions();
     super::operator_calls::forget_calls();
