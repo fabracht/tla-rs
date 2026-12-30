@@ -185,6 +185,15 @@ fn a_name_that_sany_accepts_again_is_accepted() {
              ASSUME I!Foo + I!Hoo = 7",
         ),
         (
+            "local_in_unparsed_let",
+            "Bar ==\n  LET LOCAL Foo == 1\n      Goo == 2\n  IN Foo + Goo\nFoo == 3\nASSUME Foo = 3",
+        ),
+        (
+            "local_later_in_unparsed_let",
+            "Bar ==\n  LET Goo == 2\n      LOCAL Foo == 1 IN TRUE -+-> TRUE\nFoo == 3\n\
+             ASSUME Foo = 3",
+        ),
+        (
             "instances_after_unparsed_let",
             "LOCAL Bar == LET\n    Zoo == 1\n    Hoo == 2 IN TRUE -+-> TRUE\n\
              Foo == INSTANCE Given WITH c <- 7\nFoo == INSTANCE Given WITH c <- 1\n\

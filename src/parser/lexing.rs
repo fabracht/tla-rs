@@ -620,8 +620,7 @@ impl Parser {
                 | Token::Assume
                 | Token::Axiom
                 | Token::Theorem
-                | Token::Lemma
-                | Token::Local => return None,
+                | Token::Lemma => return None,
                 _ => {}
             }
             if open_lets == 0 {
