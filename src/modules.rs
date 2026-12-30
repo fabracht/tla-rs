@@ -599,6 +599,8 @@ impl ModuleRegistry {
             .0;
         self.link(&mut spec, base_path);
         self.declare_enclosing_imports(&mut spec, base_path);
+        self.substitute_in_referred(&mut spec, base_path)
+            .map_err(|error| ModuleError::ParseError(format!("{file}: {error}")))?;
         locate_unparsed(&mut spec, &file);
         Ok(spec)
     }
@@ -909,6 +911,32 @@ impl ModuleRegistry {
         if let Some(scope) = &mut spec.nested {
             scope.captured = captured;
         }
+    }
+
+    /// Gives each instance in `spec` of a module nested in it, or in a module around it, the
+    /// definitions around that module that it refers to by name
+    /// ([`crate::ast::NestedScope::referred`]) with the `WITH` of the instance applied to them:
+    /// a name that both have from the same declaration is replaced in these too.
+    fn substitute_in_referred(&mut self, spec: &mut Spec, base_path: &Path) -> Result<(), String> {
+        let mut instances = std::mem::take(&mut spec.instances);
+        for inst in &mut instances {
+            if inst.substitutions.is_empty() || !is_nested_around(spec, &inst.module_name) {
+                continue;
+            }
+            let Ok(module) = self.load(&inst.module_name, base_path) else {
+                continue;
+            };
+            let substituted = substituted_definitions(module, &inst.substitutions, spec)
+                .map_err(|name| {
+                    format!(
+                        "the `INSTANCE` of `{}` at line {} replaces a name that the definition `{name}` around that module uses, which tla-rs does not support for this definition",
+                        inst.module_name, inst.site.0
+                    )
+                })?;
+            inst.substitutions.extend(substituted);
+        }
+        spec.instances = instances;
+        Ok(())
     }
 
     /// The names a module sees through the modules it `extends` and its unnamed
@@ -1296,6 +1324,7 @@ impl ModuleRegistry {
             .0;
         self.link(&mut written, base_path);
         self.declare_enclosing_imports(&mut written, base_path);
+        self.substitute_in_referred(&mut written, base_path)?;
         written.operator_overrides = uses_only;
         merge_module_declarations(
             &mut written,
@@ -1691,6 +1720,9 @@ fn reparse_with_infix_symbols(
         .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(&name))?;
     registry.link(&mut reparsed, spec_path);
     registry.declare_enclosing_imports(&mut reparsed, spec_path);
+    registry
+        .substitute_in_referred(&mut reparsed, spec_path)
+        .map_err(|e| format!("{file}: {e}"))?;
     reparsed.operator_overrides = spec.operator_overrides.clone();
     for (selection, site) in &spec.selections {
         reparsed
@@ -2141,6 +2173,10 @@ fn merge_pass(
 ) -> Result<MergePass, String> {
     let mut resolver = InstanceResolver::merging(merge, spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
+    resolver
+        .registry
+        .substitute_in_referred(spec, spec_path)
+        .map_err(|error| format!("{}: {error}", source_path.display()))?;
     let omitted = resolver.omitted_operators(&spec.instances);
     let replaced = source_path
         .file_stem()
@@ -5513,6 +5549,148 @@ fn parameters_apart(
         .filter(|(param, _)| !written.iter().any(|(target, _)| target == param))
         .collect();
     (renamed, written.into_iter().chain(implicit).collect())
+}
+
+/// Whether the module at `path` is nested in `spec` or in a module around it.
+fn is_nested_around(spec: &Spec, path: &str) -> bool {
+    let is_around = |scope: &crate::ast::NestedScope| {
+        path.rsplit_once('!').is_some_and(|(parent, _)| {
+            let inside = scope.path.strip_prefix(parent);
+            inside.is_some_and(|rest| rest.starts_with('!'))
+        })
+    };
+    spec.nested.as_deref().is_some_and(is_around)
+        || spec
+            .nested_modules
+            .values()
+            .filter_map(|module| module.nested.as_ref())
+            .any(|scope| &*scope.path == path)
+}
+
+/// A definition, with the names it uses besides its parameters.
+#[derive(Clone)]
+struct ReferredDefinition<'a> {
+    name: &'a Arc<str>,
+    params: &'a [Arc<str>],
+    body: &'a Expr,
+    used: BTreeSet<Arc<str>>,
+}
+
+/// Whether `module` or one nested in it names what `is_named` holds for.
+fn names_any(module: &Spec, is_named: &dyn Fn(&Arc<str>) -> bool) -> bool {
+    let bodies = module.definitions.values().map(|(_, body)| body.as_ref());
+    let given = module.instances.iter().flat_map(|inst| &inst.substitutions);
+    bodies
+        .chain(&module.assumes)
+        .chain(given.map(|(_, expr)| expr))
+        .any(|expr| {
+            crate::substitution::names_read_by(expr)
+                .iter()
+                .any(is_named)
+        })
+        || module
+            .nested_modules
+            .values()
+            .any(|nested| names_any(nested, is_named))
+}
+
+/// The definitions that the nested `module` refers to by name and that use what `written`
+/// replaces, directly or through others, with `written` applied, as the module `writer` of the
+/// instance reads them. The error is the name of one that is recursive or that `writer` refers
+/// to by name too.
+fn substituted_definitions(
+    module: &Spec,
+    written: &[(Arc<str>, Expr)],
+    writer: &Spec,
+) -> Result<Vec<(Arc<str>, Expr)>, Arc<str>> {
+    let Some(scope) = module
+        .nested
+        .as_deref()
+        .filter(|scope| !scope.referred.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut replaced: BTreeSet<Arc<str>> =
+        written.iter().map(|(target, _)| target.clone()).collect();
+    let mut others: Vec<ReferredDefinition> = scope
+        .referred
+        .iter()
+        .filter(|(name, _)| !replaced.contains(*name))
+        .map(|(name, (params, body))| {
+            let mut used = crate::substitution::names_read_by(body);
+            used.retain(|name| !params.contains(name));
+            ReferredDefinition {
+                name,
+                params,
+                body,
+                used,
+            }
+        })
+        .collect();
+    let is_out_of_reach = |name: &Arc<str>| {
+        let own = writer.nested.as_ref();
+        own.is_some_and(|own| own.referred.contains_key(name))
+    };
+    let mut affected = Vec::new();
+    loop {
+        let (using, rest): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|definition| !definition.used.is_disjoint(&replaced));
+        if using.is_empty() {
+            break;
+        }
+        replaced.extend(using.iter().map(|definition| definition.name.clone()));
+        affected.extend(using);
+        others = rest;
+    }
+    let standard: BTreeMap<Arc<str>, Expr> = affected
+        .iter()
+        .flat_map(|definition| &definition.used)
+        .filter(|name| !replaced.contains(*name))
+        .filter_map(|name| Some((name.clone(), standard_operator(name, writer)?)))
+        .collect();
+    let known = written.len() + standard.len();
+    let mut substitutions: Vec<(Arc<str>, Expr)> =
+        written.iter().cloned().chain(standard).collect();
+    while !affected.is_empty() {
+        let pending: BTreeSet<Arc<str>> = affected
+            .iter()
+            .map(|definition| definition.name.clone())
+            .collect();
+        let (waiting, ready): (Vec<_>, Vec<_>) = affected.iter().cloned().partition(|definition| {
+            is_out_of_reach(definition.name) || !definition.used.is_disjoint(&pending)
+        });
+        if ready.is_empty() {
+            break;
+        }
+        let done: Vec<(Arc<str>, Expr)> = ready
+            .into_iter()
+            .map(
+                |ReferredDefinition {
+                     name, params, body, ..
+                 }| {
+                    let operator = match params.is_empty() {
+                        true => body.clone(),
+                        false => Expr::Lambda(params.to_vec(), Box::new(body.clone())),
+                    };
+                    (name.clone(), substitute_expr(&operator, &substitutions))
+                },
+            )
+            .collect();
+        substitutions.extend(done);
+        affected = waiting;
+    }
+    let left = affected
+        .iter()
+        .find(|left| names_any(module, &|name| name == left.name));
+    if let Some(left) = left {
+        return Err(left.name.clone());
+    }
+    Ok(substitutions
+        .into_iter()
+        .skip(known)
+        .filter(|(name, _)| scope.captured.contains(name))
+        .collect())
 }
 
 /// The substitutions of `substitutions` for names in `declared`.

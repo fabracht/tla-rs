@@ -669,6 +669,7 @@ fn an_extended_constant_comes_before_a_definition_around() {
 fn the_innermost_module_around_comes_first() {
     let modules = [
         ("Own", "Foo == 1\ns \\o t == 101\na ++ b == 102"),
+        ("Counting", "Cardinality(S) == 5"),
         ("Extending", "EXTENDS Bags\nSeen == EmptyBag"),
     ];
     let start = "EXTENDS Integers\nVARIABLE x";
@@ -687,6 +688,13 @@ fn the_innermost_module_around_comes_first() {
              J == INSTANCE Inner\nMid == <<J!Shown, <<1>> \\o <<2>>>>\n====\n\
              I == INSTANCE Middle",
             "I!Mid = <<101, <<1, 2>>>>",
+        ),
+        (
+            "standard_between",
+            "LOCAL INSTANCE Counting\n---- MODULE Middle ----\nEXTENDS FiniteSets\n\
+             ---- MODULE Inner ----\nEXTENDS Counting\nShown == Cardinality({1})\n====\n\
+             J == INSTANCE Inner\nMid == J!Shown\n====\nI == INSTANCE Middle",
+            "I!Mid = 5",
         ),
         (
             "infix_beside_local_instance",
@@ -1077,5 +1085,92 @@ fn a_scenario_uses_the_own_definition() {
     let _ = std::fs::remove_dir_all(&dir);
     for ((step, expected), (holds, output)) in steps.into_iter().zip(results) {
         assert_eq!(holds, expected, "{step}: {output}");
+    }
+}
+
+/// A variable or constant that a nested module and the one around it have from the same module
+/// is replaced by the `WITH` of an instance also in the definitions around that the nested
+/// module uses, when these keep a name of their own.
+#[test]
+fn a_with_replaces_a_shared_name_in_a_definition_around() {
+    let modules = [("Own", "Len(s) == 1"), ("Shared", "CONSTANT c")];
+    let instance = "I == INSTANCE Inside WITH c <- 50";
+    for (name, around, shown, instance, expected) in [
+        ("value", "Bar == <<c, LEN>>", "Bar", instance, "<<50, 3>>"),
+        (
+            "selected",
+            "Bar == <<<<c, LEN>>, 1>>",
+            "<<Bar!1, Bar!1!1>>",
+            instance,
+            "<<<<50, 3>>, 50>>",
+        ),
+        (
+            "operator",
+            "Bar(p) == <<c, p, LEN>>",
+            "Bar(c)",
+            instance,
+            "<<50, 50, 3>>",
+        ),
+        (
+            "function",
+            "Bar[i \\in 1..2] == <<c, i, LEN>>",
+            "Bar[2]",
+            instance,
+            "<<50, 2, 3>>",
+        ),
+        (
+            "through_others",
+            "G(p) == c + p\nH(p) == G(p) + G(c) + LEN\nBar == H(1)",
+            "Bar",
+            instance,
+            "154",
+        ),
+        (
+            "bound_name",
+            "Bar(p) == {<<c, p, q, LEN>> : q \\in {c}}",
+            "Bar(c)",
+            "P(q) == INSTANCE Inside WITH c <- q + 1\nI == INSTANCE Inside",
+            "{<<7, 7, 7, 3>>} /\\ P(49)!Shown = {<<50, 50, 50, 3>>}",
+        ),
+        (
+            "unused_recursive",
+            "RECURSIVE Rec(_)\nRec(n) == IF n = 0 THEN c + LEN ELSE Rec(n - 1)\nBar == <<c, LEN>>",
+            "Bar",
+            instance,
+            "<<50, 3>>",
+        ),
+    ] {
+        let around = around.replace("LEN", "Len(<<1, 1, 1>>)");
+        let definitions = format!(
+            "EXTENDS Integers, Sequences, Shared\nVARIABLE x\n{around}\n\
+             ---- MODULE Inside ----\nEXTENDS Shared, Own\nShown == {shown}\n====\n{instance}\n\
+             Inv == I!Shown = {expected}"
+        );
+        let name = format!("shared_{name}");
+        let cfg = "INVARIANT Inv\nCONSTANT c = 7";
+        assert_exit(&name, &modules, &definitions, cfg, 0);
+    }
+}
+
+/// The definitions around for which [`a_with_replaces_a_shared_name_in_a_definition_around`]
+/// is not supported are an error instead of a wrong value.
+#[test]
+fn a_with_that_cannot_replace_a_shared_name_around_is_an_error() {
+    let modules = [("Own", "Len(s) == 1"), ("Shared", "CONSTANT c")];
+    let inside = "---- MODULE Inside ----\nEXTENDS Shared, Own";
+    let recursive = format!(
+        "RECURSIVE Bar(_)\nBar(n) == IF n = 0 THEN c + Len(<<>>) ELSE Bar(n - 1)\n\
+         {inside}\nShown == Bar(1)\n====\nI == INSTANCE Inside WITH c <- 50"
+    );
+    let deeper = format!(
+        "Bar == <<c, Len(<<>>)>>\n{inside}\n---- MODULE Deep ----\nEXTENDS Shared\nPart == Bar\n\
+         ====\nJ == INSTANCE Deep WITH c <- 50\nShown == J!Part\n====\nI == INSTANCE Inside"
+    );
+    for (name, body) in [("recursive", recursive), ("deeper", deeper)] {
+        let definitions =
+            format!("EXTENDS Integers, Sequences, Shared\nVARIABLE x\n{body}\nInv == I!Shown # 0");
+        let name = format!("shared_{name}");
+        let cfg = "INVARIANT Inv\nCONSTANT c = 7";
+        assert_exit(&name, &modules, &definitions, cfg, 150);
     }
 }

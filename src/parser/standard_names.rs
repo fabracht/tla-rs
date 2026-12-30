@@ -106,7 +106,10 @@ pub(super) fn name_own(
         let is_standard = || {
             extending
                 .iter()
-                .any(|(range, names)| range.contains(&offset) && names.get(name) == Some(&true))
+                .filter(|(range, _)| range.contains(&offset))
+                .filter_map(|(range, names)| Some((range.end - range.start, names.get(name)?)))
+                .min_by_key(|(length, _)| *length)
+                .is_some_and(|(_, is_standard)| *is_standard)
         };
         in_module || around() || (imported.contains(name) && !is_standard())
     };

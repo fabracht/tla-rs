@@ -53,7 +53,7 @@ struct BehaviorConjuncts {
 }
 
 /// Whether `body`, as written, uses one of `names`, that of an instance among them.
-fn uses_one_of(body: &Expr, names: &BTreeSet<Arc<str>>) -> bool {
+pub(super) fn uses_one_of(body: &Expr, names: &BTreeSet<Arc<str>>) -> bool {
     let is_used = |name: &Arc<str>| {
         let first = name.split('!').next().unwrap_or(name);
         names.contains(name) || names.contains(first)
@@ -201,7 +201,10 @@ impl Parser {
                 .cloned()
                 .collect(),
             until: self.pos,
-            rereads_differ: self.enclosing.rereads_differ || !extended.is_empty(),
+            clashing: BTreeSet::new(),
+            referred: self.enclosing.referred.clone(),
+            parser: (self.enclosing.parser.is_some() || !extended.is_empty())
+                .then(|| std::rc::Rc::new(self.clone())),
         };
         let mut nested = Parser {
             tokens,
@@ -222,7 +225,8 @@ impl Parser {
             written_names: Default::default(),
             ..self.clone()
         };
-        nested.refer_to_users_around(extended.keys().cloned().collect());
+        nested.enclosing.clashing =
+            nested.refer_to_users_around(extended.keys().cloned().collect());
         for (name, is_standard) in extended {
             nested.forget_from_around(&name, is_standard);
         }
@@ -231,8 +235,10 @@ impl Parser {
 
     /// Leaves out the bodies of what the modules around this nested one define with one of
     /// `names`, which mean something else in it. A use of such a definition stays a reference to
-    /// it, for an instance of the module to resolve where it is declared.
-    fn refer_to_users_around(&mut self, mut names: BTreeSet<Arc<str>>) {
+    /// it, for an instance of the module to resolve where it is declared. Returns `names` and
+    /// those of these definitions.
+    fn refer_to_users_around(&mut self, mut names: BTreeSet<Arc<str>>) -> BTreeSet<Arc<str>> {
+        let mut all = names.clone();
         loop {
             let uses = |body: &Expr| uses_one_of(body, &names);
             let constants = self.definitions.iter().filter(|(_, body)| uses(body));
@@ -245,13 +251,41 @@ impl Parser {
                 .chain(operators.map(|(name, _)| name.clone()))
                 .collect();
             if users.is_empty() {
-                return;
+                return all;
+            }
+            all.extend(users.iter().cloned());
+            for user in &users {
+                self.note_referred(user);
             }
             for user in &users {
                 self.definitions.remove(user);
                 self.fn_definitions.remove(user);
             }
             names = users;
+        }
+    }
+
+    /// Notes the definition `name` around this nested module, with those that it uses, among
+    /// what the module refers to by name.
+    fn note_referred(&mut self, name: &Arc<str>) {
+        let mut pending = vec![name.clone()];
+        while let Some(name) = pending.pop() {
+            if self.enclosing.referred.contains_key(&name) {
+                continue;
+            }
+            let (params, body) = match (self.definitions.get(&name), self.fn_definitions.get(&name))
+            {
+                (Some(body), _) => {
+                    let body = self.rename_overridden_in_definition(&name, body);
+                    (Vec::new(), body)
+                }
+                (None, Some((params, body))) => self.rename_overridden(params, body),
+                (None, None) => continue,
+            };
+            pending.extend(crate::substitution::names_read_by(&body));
+            self.enclosing
+                .referred
+                .insert(name, (params, Arc::new(body)));
         }
     }
 
@@ -665,6 +699,7 @@ impl Parser {
                     extends: self.enclosing.extends.clone(),
                     instances: self.enclosing.instances.clone(),
                     captured,
+                    referred: self.enclosing.referred.clone(),
                 })
             });
 

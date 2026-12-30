@@ -27,9 +27,14 @@ pub(super) struct Enclosing {
     pub(super) declared: BTreeSet<Arc<str>>,
     /// The first token of the module nested in them: what they define is written before it.
     pub(super) until: usize,
-    /// Whether the module or one around it has [`super::standard_names::ExtendedNames`], so the
-    /// text of a definition around it can mean something else in it.
-    pub(super) rereads_differ: bool,
+    /// The names of what they define that mean something else in the nested module, which has
+    /// them from a module that it extends, and of the definitions around it that use these.
+    pub(super) clashing: BTreeSet<Arc<str>>,
+    /// What [`crate::ast::NestedScope::referred`] says.
+    pub(super) referred: crate::ast::DefinitionMap,
+    /// The parser of the module around it, if the nested module or one around it has such names:
+    /// the text of a definition around it is read there.
+    pub(super) parser: Option<std::rc::Rc<Parser>>,
 }
 
 /// The new value of an `EXCEPT` update that is being parsed.

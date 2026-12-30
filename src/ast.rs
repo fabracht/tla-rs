@@ -1104,6 +1104,9 @@ pub struct NestedScope {
     /// declare but sees of the modules around it. A module that imports it gets
     /// none of them from it.
     pub captured: BTreeSet<Arc<str>>,
+    /// The definitions around the module that it refers to by name, because they use a name
+    /// that means something else in it, and those that these use.
+    pub referred: DefinitionMap,
 }
 
 /// How a conjunct of a definition is written.

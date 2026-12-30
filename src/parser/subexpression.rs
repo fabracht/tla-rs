@@ -227,9 +227,9 @@ impl Parser {
     /// definition [`Selection::name`], which that module adds when it is parsed
     /// with the selection requested.
     ///
-    /// One of a module around this nested one is read here too, unless its text can mean
-    /// something else here. That module defines the selection in either case, because it does
-    /// not know how the nested one is parsed when an instance of it is made.
+    /// One of a module around this nested one is read as it is there. That module defines the
+    /// selection too, because it does not know whether the nested one refers to it when an
+    /// instance of it is made.
     pub(super) fn select_subexpression(
         &mut self,
         name: Arc<str>,
@@ -282,29 +282,20 @@ impl Parser {
             ))
             .with_span(name_span));
         }
-        if in_let.is_none() && self.is_defined_around(&name) {
-            let selection = Selection {
-                base: name.clone(),
-                selectors: selectors.clone(),
+        let is_around = in_let.is_none() && self.is_defined_around(&name);
+        let selected = if is_around {
+            self.select_around(&Selection {
+                base: name,
+                selectors,
                 qualified: false,
-            };
-            let selected = selection.name();
-            self.refer_to_selection_around(selection);
-            if self.enclosing.rereads_differ {
-                let arguments: Vec<Expr> =
-                    arguments.into_iter().chain(selector_arguments).collect();
-                return Ok(match arguments.is_empty() {
-                    true => Expr::Var(selected),
-                    false => Expr::FnCall(selected, arguments),
-                });
-            }
-        }
-        let (params, selected) = self
-            .selected_definition(&body, &selectors, in_let.is_none())
-            .map_err(|error| match error.span {
-                Some(_) => error,
-                None => error.with_span(name_span),
-            })?;
+            })
+        } else {
+            self.selected_definition(&body, &selectors, in_let.is_none())
+        };
+        let (params, selected) = selected.map_err(|error| match error.span {
+            Some(_) => error,
+            None => error.with_span(name_span),
+        })?;
         let arguments: Vec<Expr> = arguments.into_iter().chain(selector_arguments).collect();
         Ok(match params.is_empty() {
             true => selected,
@@ -317,6 +308,55 @@ impl Parser {
         self.definition_bodies
             .get(name)
             .is_some_and(|body| body.start < self.enclosing.until)
+    }
+
+    /// `selection` of a definition that a module around this nested one writes, as that module
+    /// reads it. It stays a reference to the definition [`Selection::name`] there if it uses a
+    /// name that means something else here.
+    fn select_around(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
+        let (params, selected) = self.read_around(selection)?;
+        let name = selection.name();
+        self.refer_to_selection_around(selection.clone());
+        let is_referred = super::spec::uses_one_of(&selected, &self.enclosing.clashing);
+        if is_referred {
+            let definition = self.rename_overridden(&params, &selected);
+            let (params, body) = definition;
+            let definition = (params, std::sync::Arc::new(body));
+            self.enclosing.referred.insert(name.clone(), definition);
+        }
+        let selected = match (is_referred, params.is_empty()) {
+            (false, _) => selected,
+            (true, true) => Expr::Var(name),
+            (true, false) => Expr::FnCall(name, params.iter().cloned().map(Expr::Var).collect()),
+        };
+        Ok((params, selected))
+    }
+
+    fn read_around(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
+        let Some(around) = self.enclosing.parser.clone() else {
+            return self.read_selection(selection);
+        };
+        let mut around = Parser::clone(&around);
+        around.fresh_counter = self.fresh_counter;
+        around.owned_names = self.owned_names;
+        let declared = around.instances.len();
+        let read = match around.is_defined_around(&selection.base) {
+            true => around.select_around(selection),
+            false => around.read_selection(selection),
+        };
+        self.fresh_counter = around.fresh_counter;
+        self.owned_names = around.owned_names;
+        self.instances.extend(around.instances.drain(declared..));
+        read
+    }
+
+    fn read_selection(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
+        self.selection_definition(selection).unwrap_or_else(|| {
+            let shown = name_shown(&selection.base);
+            Err(ParseError::new(format!(
+                "cannot take subexpression of `{shown}`"
+            )))
+        })
     }
 
     /// Declares `selection`, whose base a module around this nested one defines, as a definition
