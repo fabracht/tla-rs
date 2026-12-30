@@ -1313,3 +1313,45 @@ fn an_operator_can_be_replaced_by_a_number_set() {
         assert_module(&format!("replaced_{name}"), &modules, &root, &cfg, 0);
     }
 }
+
+/// A module nested in one that the root extends has the names of the module around it as that one
+/// means them, whatever the root or a module between the two calls by the same name.
+#[test]
+fn a_nested_module_keeps_the_meaning_around_when_the_root_differs() {
+    let around = |import: &str, bar: &str, own: &str| {
+        format!(
+            "EXTENDS Integers\nLOCAL INSTANCE {import}\nBar == {bar}\n\
+             ---- MODULE Inside ----\nEXTENDS {own}\nShown == Bar\n===="
+        )
+    };
+    let one = around("One", "Foo", "One");
+    let two = around("Two", "Foo", "One");
+    let counting = around("FiniteSets", "Cardinality({1, 2})", "Counting");
+    let direct = "I == INSTANCE Inside";
+    let between = "---- MODULE Oth ----\nLOCAL INSTANCE Inside\nBoth == <<Shown, Bar>>\n====\n\
+                   I == INSTANCE Oth";
+    let deeper = "Bar == Foo\n---- MODULE Inside ----\nEXTENDS One\nShown == Bar\n====\n\
+                  ---- MODULE Oth ----\n---- MODULE Deep ----\nEXTENDS One\n\
+                  J == INSTANCE Inside\nPart == J!Shown\n====\nK == INSTANCE Deep\n\
+                  Shown == K!Part\n====\nI == INSTANCE Oth";
+    let own_name = format!("Foo == 5\n{direct}");
+    let own_standard = format!("Cardinality(s) == 55\n{direct}");
+    for (name, module, extends, body, expected) in [
+        ("own", &one, "M", own_name.as_str(), "I!Shown = 1"),
+        ("standard", &counting, "M", &own_standard, "I!Shown = 2"),
+        ("extended", &two, "One, M", direct, "I!Shown = 2"),
+        ("between", &two, "M", between, "I!Both = <<2, 2>>"),
+        ("deeper", &two, "Two", deeper, "I!Shown = 2"),
+    ] {
+        let modules = [
+            ("One", "Foo == 1"),
+            ("Two", "Foo == 2"),
+            ("Counting", "Cardinality(s) == 9"),
+            ("M", module.as_str()),
+        ];
+        let definitions =
+            format!("EXTENDS Integers, {extends}\nVARIABLE x\n{body}\nInv == {expected}");
+        let name = format!("meaning_around_{name}");
+        assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
+    }
+}
