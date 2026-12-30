@@ -795,11 +795,8 @@ fn test_should_violate_invariant_identifier() {
 fn test_should_error_symbol_infix_undefined() {
     let path = Path::new("test_cases/should_error/symbol_infix_undefined.tla");
     match check_spec_file(path) {
-        CheckResult::NextError(e, ..) => {
-            assert!(
-                e.to_string().contains("undefined custom operator: --"),
-                "got: {e}"
-            )
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(message.contains("Unknown operator `--`"), "got: {message}")
         }
         other => panic!("symbol_infix_undefined.tla must fail on `--`, got: {other:?}"),
     }
@@ -974,9 +971,9 @@ fn test_should_error_let_infix_out_of_scope() {
             ..Default::default()
         };
         match check_loaded(path, config) {
-            CheckResult::InvariantError(e, ..) => assert!(
-                e.to_string().contains("undefined custom operator: \\succ"),
-                "got: {e}"
+            CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => assert!(
+                message.contains("Unknown operator `\\succ`"),
+                "got: {message}"
             ),
             other => panic!(
                 "let_infix_out_of_scope.tla (inference: {use_inference_engine}) must fail on `\\succ`, got: {other:?}"
@@ -4005,8 +4002,7 @@ fn test_should_error_let_instance_unknown_operator_on_both_engines() {
         };
         let result = format!("{:?}", check_loaded(path, config));
         assert!(
-            result.contains("operator Nope not found in instance M\"")
-                || result.contains("operator Nope not found in instance M)"),
+            result.contains("operator Nope not found in instance M (line 5)"),
             "inference: {use_inference_engine}: {result}"
         );
     }
@@ -4915,9 +4911,9 @@ fn test_subset_symbols_are_user_defined() {
     );
     let undefined = Path::new("test_cases/should_error/undefined_subset/UndefinedSubset.tla");
     match check_spec_file(undefined) {
-        CheckResult::InvariantError(error, ..) => assert!(
-            error.to_string().contains(r"\subset"),
-            "the error names the operator, got: {error}"
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => assert!(
+            message.contains(r"\subset"),
+            "the error names the operator, got: {message}"
         ),
         other => panic!("an undefined operator is an error, got: {other:?}"),
     }
@@ -9716,7 +9712,7 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
     for (name, expected) in [
         (
             "EnabledMissingOperator",
-            "operator Missing not found in instance I!J",
+            "module MidM: operator Missing not found in instance J",
         ),
         (
             "EnabledMissingPrimedOperator",
@@ -9725,14 +9721,15 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
         ),
     ] {
         let path = format!("test_cases/should_error/instance_enabled_missing_operator/{name}.tla");
-        match check_spec_file(Path::new(&path)) {
+        let message = match check_spec_file(Path::new(&path)) {
             CheckResult::InvariantError(error, ..) => {
-                let message = tla_checker::checker::format_eval_error(&error);
-                assert!(message.contains(expected), "{name}: {message}");
-                assert!(!message.contains('$'), "{name}: {message}");
+                tla_checker::checker::format_eval_error(&error)
             }
+            CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
             other => panic!("{name}: TLC reports an error, got: {other:?}"),
-        }
+        };
+        assert!(message.contains(expected), "{name}: {message}");
+        assert!(!message.contains('$'), "{name}: {message}");
     }
 }
 

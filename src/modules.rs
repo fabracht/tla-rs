@@ -195,6 +195,9 @@ struct ScopeNames {
     /// The module that writes each name or has it from an unnamed `INSTANCE`, for those that
     /// `EXTENDS` brings.
     origins: BTreeMap<Arc<str>, Arc<str>>,
+    /// Whether there can be more: a module is not found, or a file next to the spec that is not
+    /// read has the name of a standard module.
+    is_partial: bool,
 }
 
 impl ScopeNames {
@@ -245,6 +248,7 @@ impl ScopeNames {
     /// Adds the definitions of `other`, named instances among them, without its
     /// variables and constants.
     fn include_definitions(&mut self, other: &ScopeNames) {
+        self.is_partial |= other.is_partial;
         self.definitions.extend(other.definitions.iter().cloned());
         for inst in &other.instances {
             if !self.instances.iter().any(|own| own.alias == inst.alias) {
@@ -259,6 +263,18 @@ impl ScopeNames {
 struct DeclaredNames {
     variables: BTreeSet<Arc<str>>,
     constants: BTreeSet<Arc<str>>,
+}
+
+fn is_identifier(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `symbol` is that of an infix operator as a module writes it, `##` or `preceq`, and not
+/// a name that the parser made of one.
+fn is_written_infix(symbol: &str) -> bool {
+    let is_letter = |c: char| c.is_ascii_alphabetic();
+    symbol.chars().all(is_letter)
+        || !symbol.contains(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether one of `instances` is named `name`.
@@ -1109,6 +1125,7 @@ impl ModuleRegistry {
     ) -> Option<String> {
         crate::stdlib::unimported_operator(module, |name| self.imports(module, name, spec_path))
             .or_else(|| self.undeclared_in(module, imported))
+            .or_else(|| self.not_in_instance(module, imported, spec_path))
     }
 
     /// The first name that a definition, an assumption or an instance of `module`, which imports
@@ -1130,13 +1147,22 @@ impl ModuleRegistry {
                 || imported.contains(name)
                 || matches!(&**name, "BOOLEAN" | "STRING")
         };
+        let is_standard = |infix: &str| {
+            let mut standard = STANDARD_INFIX_OPERATORS.iter();
+            standard.any(|(_, symbol, _)| *symbol == infix)
+        };
         let is_written = |name: &Arc<str>| {
-            name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !targets.contains(name)
+            !targets.contains(name)
+                && match crate::ast::infix_symbol(name) {
+                    Some(infix) => is_written_infix(infix) && !is_standard(infix),
+                    None => is_identifier(name),
+                }
         };
         let unknown = |used: &WrittenExpr| {
             let names = crate::eval::free_names(used.expr, &used.bound);
             names.into_iter().filter(is_written).find_map(|name| {
                 let line = used.site.0;
+                let shown = crate::ast::written_name(&name);
                 let is_recursive = module.written_names.declarations.contains_key(&name);
                 if used.defines == Some(&name) && !is_recursive && !imported.contains(&name) {
                     let hint = match declares_instance(&module.instances, &name) {
@@ -1144,23 +1170,71 @@ impl ModuleRegistry {
                         false => ", which needs a RECURSIVE declaration",
                     };
                     return Some(format!(
-                        "Unknown operator `{name}` (line {line}): it is used in its own definition{hint}"
+                        "Unknown operator `{shown}` (line {line}): it is used in its own definition{hint}"
                     ));
                 }
                 match sites.get(&name) {
                     Some(site) if *site > used.site && !imported.contains(&name) => Some(format!(
-                        "Unknown operator `{name}` (line {line}): it is defined later, on line {}",
+                        "Unknown operator `{shown}` (line {line}): it is defined later, on line {}",
                         site.0
                     )),
                     Some(_) => None,
-                    None => (!is_known(&name))
-                        .then(|| format!("Unknown operator `{name}` (line {line})")),
+                    None => (!is_known(&name) && !imported.is_partial).then(|| {
+                        format!("Unknown operator `{shown}` (line {line})")
+                    }),
                 }
             })
         };
         let mut written = written_exprs(module);
         written.sort_by_key(|used| used.site);
         written.iter().find_map(unknown)
+    }
+
+    /// The first `I!Op` in `module`, which imports `imported`, for which no module of a named
+    /// instance `I` has an `Op`. Instances of the same name and different modules can come from
+    /// several imports, and then SANY takes the operators of all of them.
+    fn not_in_instance(
+        &mut self,
+        module: &Spec,
+        imported: &ScopeNames,
+        spec_path: &Path,
+    ) -> Option<String> {
+        let mut used: Vec<(Arc<str>, Arc<str>, usize)> = Vec::new();
+        for written in written_exprs(module) {
+            let mut pending = vec![written.expr];
+            while let Some(expr) = pending.pop() {
+                if let Expr::QualifiedCall(instance, operator, _) = expr
+                    && let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref()
+                    && is_identifier(operator)
+                {
+                    used.push((alias.clone(), operator.clone(), written.site.0));
+                }
+                crate::eval::for_each_part(expr, &mut |part| pending.push(part));
+            }
+        }
+        used.into_iter().find_map(|(alias, operator, line)| {
+            let is_of_alias = |inst: &&InstanceDecl| inst.alias.as_ref() == Some(&alias);
+            let mut visible = module.instances.iter().chain(&imported.instances);
+            visible.find(is_of_alias)?;
+            let elsewhere = self.modules.values().flat_map(|loaded| &loaded.instances);
+            let candidates: BTreeSet<Arc<str>> = module
+                .instances
+                .iter()
+                .chain(&imported.instances)
+                .chain(elsewhere)
+                .filter(is_of_alias)
+                .map(|inst| inst.module_name.clone())
+                .collect();
+            let is_shown = parser::standard_names().any(|name| *name == *operator)
+                || candidates.iter().any(|candidate| {
+                    let shown = self.exported_names(candidate, spec_path);
+                    shown.is_partial || shown.contains(&operator)
+                });
+            (!is_shown).then(|| {
+                let instance = crate::ast::instance_display(&alias);
+                format!("operator {operator} not found in instance {instance} (line {line})")
+            })
+        })
     }
 
     /// The names a module extending `module` sees of it: what `module` declares and
@@ -1177,13 +1251,17 @@ impl ModuleRegistry {
                     .iter()
                     .map(|name| Arc::from(*name))
                     .collect(),
+                is_partial: base_path.with_file_name(format!("{module}.tla")).exists(),
                 ..ScopeNames::default()
             };
             names.originate_in(module);
             return Arc::new(names);
         }
         let Ok(loaded) = self.load_with_imported_symbols(module, base_path) else {
-            return Arc::default();
+            return Arc::new(ScopeNames {
+                is_partial: true,
+                ..ScopeNames::default()
+            });
         };
         let own = |name: &&Arc<str>| {
             loaded
@@ -1208,6 +1286,7 @@ impl ModuleRegistry {
                 .cloned()
                 .collect(),
             origins: BTreeMap::new(),
+            is_partial: false,
         };
         names.originate_in(module);
         let extends = loaded.extends.clone();

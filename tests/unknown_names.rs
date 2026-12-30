@@ -37,6 +37,7 @@ fn a_module_does_not_see_the_names_of_its_importer() {
         ("primed", "V == x' = 0"),
         ("instance", "V == I!Value"),
         ("standard", "V == Len(<<1>>)"),
+        ("infix_of_importer", "V == 1 ## 2"),
         ("assumption", "ASSUME K = 4\nV == 4"),
         ("substitution", "J == INSTANCE Given WITH c <- K\nV == 4"),
     ] {
@@ -45,7 +46,7 @@ fn a_module_does_not_see_the_names_of_its_importer() {
             ("EXTENDS Integers, Sequences\nU == INSTANCE User", "U!V"),
         ] {
             let root = format!(
-                "{import}\nVARIABLE x\nK == 4\nF(a) == a\nI == INSTANCE Given WITH c <- 1\n\
+                "{import}\nVARIABLE x\nK == 4\nF(a) == a\na ## b == a\nI == INSTANCE Given WITH c <- 1\n\
                  {STILL}\nInv == {uses} = {uses}"
             );
             let modules = [("User", used), ("Given", "CONSTANT c\nValue == c")];
@@ -123,6 +124,21 @@ fn an_unknown_name_is_found_before_the_run() {
         ("assumption", "ASSUME TRUE \\/ mising", "`mising` (line 6)"),
         ("alias", "Bad == Nope!Value", "`Nope` (line 6)"),
         (
+            "of_instance",
+            "J == INSTANCE Given WITH c <- 1\nBad == x = 0 \\/ J!Valu = 1",
+            "operator Valu not found in instance J (line 7)",
+        ),
+        (
+            "infix_unknown",
+            "Bad == x = 0 \\/ 1 ## 2 = 3",
+            "`##` (line 6)",
+        ),
+        (
+            "infix_later",
+            "Bad == 1 ## 2\na ## b == a",
+            "`##` (line 6): it is defined later, on line 7",
+        ),
+        (
             "substitution",
             "J == INSTANCE Given WITH c <- mising",
             "`mising` (line 6)",
@@ -195,6 +211,13 @@ fn names_known_where_they_stand_are_accepted() {
             "Holder",
             "EXTENDS Integers\nCONSTANT C\nVARIABLE y\nH == INSTANCE Given WITH c <- C\nTHEOREM Known == TRUE",
         ),
+        ("OneOf", "One == 1"),
+        ("TwoOf", "Two == 2"),
+        ("First", "Same == INSTANCE OneOf"),
+        ("Second", "Same == INSTANCE TwoOf"),
+        ("Bags", "BagSum(b) == b"),
+        ("Totals", "EXTENDS Bags\nTotal(b) == BagSum(b)"),
+        ("Order", "CONSTANT _ ## _\nPair == <<1 ## 2, 2 ## 1>>"),
     ];
     for (name, unit, cfg) in [
         (
@@ -247,6 +270,28 @@ fn names_known_where_they_stand_are_accepted() {
             "replaced",
             "Lim == 1\nUses == Lim + 1\nMine == 5\nASSUME Uses = 6",
             "CONSTANT Lim <- Mine",
+        ),
+        (
+            "of_either_instance",
+            "INSTANCE First\nINSTANCE Second\nUnused == Same!Two\nASSUME Same!One = 1",
+            "",
+        ),
+        (
+            "recursive_infix",
+            "RECURSIVE _%%_\na %% b == IF b = 0 THEN 0 ELSE a + (a %% (b - 1))\nASSUME 2 %% 3 = 6",
+            "",
+        ),
+        (
+            "beside_standard",
+            "INSTANCE Totals\nTwice(b) == Total(b) + Total(b)",
+            "",
+        ),
+        ("not_found", "INSTANCE Missing\nHelped == Help(1)", ""),
+        (
+            "infix_given",
+            "a ## b == a\nASSUME 1 ## 2 = 1\n\
+             ASSUME LET a %% b == b IN LET O == INSTANCE Order WITH ## <- %% IN O!Pair = <<2, 1>>",
+            "",
         ),
         (
             "imported",
