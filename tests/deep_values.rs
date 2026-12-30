@@ -225,10 +225,19 @@ fn a_step_changes_the_level_in_a_subscript() {
             "[][TRUE]_(IF D > 3 THEN Head(<<>>) ELSE x)",
             HOLDS,
         ),
+        ("infinite_unread", "[][TRUE]_{n \\in Nat : n < x}", HOLDS),
+        ("infinite_point", "[][FALSE]_(F[1])", PROPERTY_VIOLATED),
+        ("infinite", "[][FALSE]_F", PROPERTY_VIOLATED),
+        ("infinite_same", "[][FALSE]_[n \\in Nat |-> n]", HOLDS),
+        (
+            "after_violation",
+            "[][FALSE]_x /\\ [][FALSE]_(Head(<<>>))",
+            PROPERTY_VIOLATED,
+        ),
     ] {
         let body = format!(
-            "D == TLCGet(\"level\")\nInit == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\n\
-             Inv == TRUE\nP == {property}"
+            "D == TLCGet(\"level\")\nF == [n \\in Nat |-> n + D]\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == {property}"
         );
         for engine in ENGINES {
             let name = format!("subscript_{name}");
@@ -251,15 +260,17 @@ fn a_replaced_constant_is_the_same_in_a_subscript() {
         ("kept", "[][UNCHANGED <<c, E>>]_x", HOLDS),
         ("given", "[][FALSE]_(k(1))", HOLDS),
         ("walked", "[][FALSE]_(ENABLED (b /\\ x' = 1))", HOLDS),
+        ("infinite", "[][FALSE]_<<f, f[1]>>", HOLDS),
+        ("in_infinite", "[][FALSE]_[n \\in Nat |-> n + c]", HOLDS),
     ] {
         let body = format!(
-            "CONSTANTS c, k(_), b\nPlus(n) == n + TLCGet(\"level\")\n\
+            "CONSTANTS c, k(_), b, f\nFn == [n \\in Nat |-> n + TLCGet(\"level\")]\nPlus(n) == n + TLCGet(\"level\")\n\
              Early == PrintT(1) /\\ TLCGet(\"level\") < 2\nD == TLCGet(\"level\")\nLevel == TLCGet(\"level\")\nE == c + 0\nInit == x = 1\n\
              Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == {property}"
         );
         for engine in ENGINES {
             let name = format!("constant_{name}");
-            let cfg = "CONSTANTS c <- Level k <- Plus b <- Early\nPROPERTY P";
+            let cfg = "CONSTANTS c <- Level k <- Plus b <- Early f <- Fn\nPROPERTY P";
             let (code, text) = run_with(cfg, &name, engine, &body, &[]);
             assert_eq!(code, Some(expected), "{name} {engine}: {text}");
         }

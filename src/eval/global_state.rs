@@ -6,6 +6,7 @@ use std::time::Instant;
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
 use crate::ast::{Env, Expr, State, TlcExtOperator, Value};
 use crate::eval::EvalError;
+use crate::lazy_value::LevelRead;
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -651,6 +652,22 @@ pub(crate) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
     let ahead = LEVELS_AHEAD.get();
     LEVELS_AHEAD.set(ahead + 1);
     let result = at_level(level + 1, evaluate);
+    LEVELS_AHEAD.set(ahead);
+    result
+}
+
+/// The level that `TLCGet("level")` has here.
+pub(super) fn level_read() -> LevelRead {
+    LevelRead {
+        level: CHECKER_STATS.with(|stats| stats.borrow().level),
+        ahead: LEVELS_AHEAD.get(),
+    }
+}
+
+/// `evaluate` with the level that [`level_read`] gave.
+pub(super) fn at_level_read<T>(read: LevelRead, evaluate: impl FnOnce() -> T) -> T {
+    let ahead = LEVELS_AHEAD.replace(read.ahead);
+    let result = at_level(read.level, evaluate);
     LEVELS_AHEAD.set(ahead);
     result
 }

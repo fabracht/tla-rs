@@ -98,6 +98,7 @@ pub(crate) use self::ast_utils::{
     reaches_temporal, reads_variables, references_state, references_state_through,
     refers_through_definitions, used_names, visit_names, visit_subexpressions,
 };
+pub(crate) use self::compare::values_equal;
 pub(crate) use self::constant_expressions::{
     collection_address, is_known_same, keep_constant_expressions, know_expressions, members_with,
     weak_collection,

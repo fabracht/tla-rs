@@ -3475,7 +3475,8 @@ impl ActionProperties {
     ///
     /// TLC evaluates `A` first, also for a step that does not change `v`, and nothing after
     /// the first violation. That is only done here when the properties vary within a step,
-    /// where `A` can set a register. An error in `v` counts only when `A` is FALSE.
+    /// where `A` can set a register. An error in `v` counts only when `A` is FALSE, and one in
+    /// a property after a violated one only with `--continue`.
     fn violated(
         &self,
         env: &mut Env,
@@ -3497,21 +3498,27 @@ impl ActionProperties {
             let mut is_unchanged = |env: &mut Env| -> Result<bool, EvalError> {
                 let before = eval(subscript, env, defs)?;
                 let after = crate::eval::at_next_level(|| eval(subscript, successor_env, defs))?;
-                Ok(before == after)
+                crate::eval::values_equal(&before, &after)
             };
             if !self.vary && matches!(is_unchanged(env), Ok(true)) {
                 continue;
             }
-            match eval_with_context(action, env, defs, ctx)? {
-                Value::Bool(true) => {}
-                Value::Bool(false) if is_unchanged(env)? => {}
-                Value::Bool(false) => {
+            let holds = match eval_with_context(action, env, defs, ctx) {
+                Ok(Value::Bool(true)) => Ok(true),
+                Ok(Value::Bool(false)) => is_unchanged(env),
+                Ok(other) => Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
+                Err(error) => Err(error),
+            };
+            match holds {
+                Ok(true) => {}
+                Ok(false) => {
                     violated.push(name.clone());
                     if self.vary && !self.continue_on_violation {
                         break;
                     }
                 }
-                other => return Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
+                Err(_) if !violated.is_empty() && !self.continue_on_violation => break,
+                Err(error) => return Err(error),
             }
         }
         Ok(violated)
