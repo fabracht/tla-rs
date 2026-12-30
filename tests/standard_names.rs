@@ -1310,7 +1310,44 @@ fn a_standard_operator_can_be_a_subscript() {
             "PROPERTY D\nCONSTANT Nat <- Few",
             0,
         ),
+        (
+            "selected",
+            &[],
+            "EXTENDS Naturals, Bags\nE == WF_Nat(x' = 1)\nF == TRUE /\\ SF_EmptyBag((x' = 1))\n\
+             ASSUME 3 \\in E!1 /\\ F!2!1 = EmptyBag\nD == [][~E!2 /\\ ~F!2!2]_x",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "selected_after_space",
+            &[],
+            "EXTENDS Naturals\nPair(a) == <<a, x>>\nE == WF_ Pair(1)(x' = 1)\n\
+             G == WF_ x(x' = 1)\nD == [][~E!2 /\\ ~G!2]_x",
+            "PROPERTY D",
+            0,
+        ),
         ("unimported", &[], "Unused == WF_Nat(TRUE)", "", 150),
+        (
+            "primed",
+            &[],
+            "EXTENDS Naturals\nD == WF_Nat'(TRUE)",
+            "PROPERTY D",
+            150,
+        ),
+        (
+            "applied",
+            &[],
+            "EXTENDS Bags\nD == [][FALSE]_EmptyBag[1]",
+            "PROPERTY D",
+            150,
+        ),
+        (
+            "field",
+            &[],
+            "EXTENDS Bags\nD == WF_EmptyBag.f(TRUE)",
+            "PROPERTY D",
+            150,
+        ),
     ] {
         let step = match unit.contains("VARIABLE y") {
             true => {
@@ -1319,7 +1356,13 @@ fn a_standard_operator_can_be_a_subscript() {
             }
             false => STILL,
         };
-        let root = format!("{unit}\nVARIABLE x\n{step}");
+        let root = match unit
+            .strip_prefix("EXTENDS")
+            .and_then(|rest| rest.split_once('\n'))
+        {
+            Some((imports, rest)) => format!("EXTENDS{imports}\nVARIABLE x\n{rest}\n{step}"),
+            None => format!("VARIABLE x\n{unit}\n{step}"),
+        };
         let name = format!("standard_subscript_{name}");
         assert_module(&name, modules, &root, cfg, code);
     }

@@ -1038,7 +1038,12 @@ impl Parser {
                 self.qualified_subscript(name, is_fairness)
             }
             token if builtin_operator(token).is_some_and(|(_, arity)| arity == 0) => {
-                self.parse_unary()
+                match self.peek_n(1) {
+                    Token::Prime | Token::LBracket | Token::Dot => Err(ParseError::new(
+                        "a subscript that is more than a name needs parentheses",
+                    )),
+                    _ => self.parse_unary(),
+                }
             }
             _ => self.parse_primary(),
         }
