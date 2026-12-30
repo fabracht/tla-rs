@@ -70,6 +70,9 @@ fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
 pub struct Parser {
     pub(super) unclosed_module: Option<ParseError>,
     pub(super) first_definition_error: Option<ParseError>,
+    /// Whether a definition that did not parse was left with a `LET` open, so that what follows
+    /// can belong to it.
+    pub(super) left_let_open: bool,
     pub(super) tokens: Vec<Spanned<Token>>,
     pub(super) pos: usize,
     pub(super) definitions: BTreeMap<Arc<str>, Expr>,
@@ -171,6 +174,8 @@ pub struct Parser {
     /// renamed to `Def` once the module is parsed, where it is not bound.
     pub(super) operator_overrides: super::OperatorOverrides,
     pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
+    /// The names of the theorems whose statement did not parse, as `ASSUME ... PROVE` does not.
+    pub(super) unread_theorems: BTreeSet<Arc<str>>,
     /// The name in the module's `MODULE` header, with the path to it when it is
     /// nested in another ([`Spec::nested`]).
     pub(super) module_name: Option<Arc<str>>,
@@ -316,6 +321,7 @@ impl Parser {
             random_constants: BTreeSet::new(),
             unclosed_module: lexer.unclosed_module().map(ParseError::from),
             first_definition_error: None,
+            left_let_open: false,
             tokens,
             pos: 0,
             source: Source::new("", input),
@@ -361,6 +367,7 @@ impl Parser {
             constant_operators: BTreeMap::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
+            unread_theorems: BTreeSet::new(),
             module_name: super::module_name(input),
             operator_segments: Vec::new(),
             operator_arities: BTreeMap::new(),
@@ -546,9 +553,9 @@ impl Parser {
 
     /// Skips a theorem or proof up to the next unit. An `ASSUME ... PROVE` in it is
     /// part of the proof, not a module `ASSUME`, and a definition in a `LET` it
-    /// opened, after a proof step's `DEFINE` or right after a step label
-    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is an
-    /// `INSTANCE` there and a `CONSTANT` or `VARIABLE` declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
+    /// opened, after a proof step's `DEFINE` or a step label
+    /// (`<1> P(b) == ...  R == ...`, also on the label's next lines) is local to it, as is an
+    /// `INSTANCE` or `RECURSIVE` there and a `CONSTANT` or `VARIABLE` declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
     pub(super) fn skip_to_next_definition(&mut self) {
         let mut open_lets = 0usize;
         let mut defining = false;
@@ -557,8 +564,10 @@ impl Parser {
                 .pos
                 .checked_sub(1)
                 .is_some_and(|label| self.is_step_label(label));
+            defining |=
+                after_step && matches!(self.peek(), Token::Ident(_)) && self.at_unit_start();
             let proof_local = ((open_lets > 0 || defining || after_step)
-                && matches!(self.peek(), Token::Ident(_)))
+                && matches!(self.peek(), Token::Ident(_) | Token::Recursive))
                 || (after_step && *self.peek() == Token::Instance)
                 || self.at_instance_body();
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
@@ -600,6 +609,7 @@ impl Parser {
             let belongs_to_body =
                 open_lets > 0 && self.column_of(self.current_span().start) > column;
             if *self.peek() == Token::Eof || (self.at_unit_start() && !belongs_to_body) {
+                self.left_let_open |= open_lets > 0;
                 return;
             }
             match self.advance() {
