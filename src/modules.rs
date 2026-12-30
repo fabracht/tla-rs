@@ -6362,6 +6362,8 @@ pub fn resolve_instance_list(
                     () if !registry.has_random_choice() => None,
                     () => Some(Expr::Lit(crate::ast::Value::Str(alias.clone()))),
                 };
+                let observed =
+                    crate::refinement::observed_variables(module, &scoped, &inst.substitutions);
                 substitutions
                     .extend(own_choices.map(|place| (crate::ast::INSTANCE_NAME.into(), place)));
                 let mut substituted = apply_instance_substitutions(
@@ -6378,7 +6380,7 @@ pub fn resolve_instance_list(
                 );
                 substituted.extend(standard);
                 resolved.insert(alias.clone(), substituted);
-                instance_vars.insert(alias, module.vars.clone());
+                instance_vars.insert(alias, observed);
             } else {
                 let mut module_defs: Definitions = scope_definitions(
                     &alias,

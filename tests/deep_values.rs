@@ -408,6 +408,110 @@ fn a_step_adds_a_state_to_the_trace_in_a_refinement() {
     }
 }
 
+/// The state of a nested abstract module has a variable of the module around it only when it
+/// occurs in the abstract `Init` or `Next` (#895).
+#[test]
+fn a_nested_abstract_module_has_the_variables_it_uses() {
+    let own = "VARIABLE y\nInit == y = 1\n";
+    for (name, module, with, expected) in [
+        ("own", "Next == y' = 2", "1", HOLDS),
+        ("given", "Next == y' = y + 1", "x \\div 3 + 1", HOLDS),
+        ("aside", "Even == x % 2 = 0\nNext == y' = 2", "1", HOLDS),
+        ("standard", "Next == y' = Len(<<y, y>>)", "1", HOLDS),
+        ("changes", "Next == y' = 5", "x", PROPERTY_VIOLATED),
+        (
+            "kept",
+            "Next == y' = 2 /\\ UNCHANGED x",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "primed",
+            "Next == y' = y /\\ x' = x + 2",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "through",
+            "Two == x + 2\nNext == y' = y /\\ x' = Two",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "unchanged",
+            "v == <<x, y>>\nw == <<v>>\nNext == y' = y /\\ UNCHANGED w",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "around",
+            "Next == y' = y /\\ f[1] = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "extended",
+            "Next == y' = y /\\ Far = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "replaced",
+            "Next == y' = y /\\ Given = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "replaced_later",
+            "Next == y' = y /\\ Early = 7",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "primed_function",
+            "g[a \\in 0..2] == a + x\nNext == y' = y /\\ g'[1] = 99",
+            "1",
+            PROPERTY_VIOLATED,
+        ),
+    ] {
+        let body = format!(
+            "f[a \\in 0..3] == a + x\nGiven == 1\nEarly == 1\nMine == x + 5\n---- MODULE Shift ----\nEXTENDS Naturals\n\
+             VARIABLE v\nFar == v + 5\n====\nLOCAL INSTANCE Shift WITH v <- x\n\
+             ---- MODULE Counter ----\n{own}{module}\n====\nI == INSTANCE Counter WITH y <- {with}\n\
+             Late == x + 5\nInit == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE"
+        );
+        let args = ["--check-refinement", "I"];
+        let name = format!("nested_{name}");
+        let cfg = "CONSTANTS Given <- Mine Early <- Late";
+        let (code, text) = run_with(cfg, &name, "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{name}: {text}");
+    }
+    for (given, expected) in [
+        (" WITH c <- 1", HOLDS),
+        (" WITH c <- x", PROPERTY_VIOLATED),
+        (" WITH c <- TLCGet(\"level\")", PROPERTY_VIOLATED),
+        ("", PROPERTY_VIOLATED),
+    ] {
+        let body = format!(
+            "---- MODULE Counter ----\nCONSTANT c\nInit == c = 1\nNext == c = 7\n====\n\
+             c == x\nI == INSTANCE Counter{given}\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run("nested_constant", "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{given}: {text}");
+    }
+    for (by, expected) in [(1, HOLDS), (2, PROPERTY_VIOLATED)] {
+        let body = format!(
+            "---- MODULE Counter ----\nInit == x = 1\nNext == x' = x + {by}\n====\n\
+             I == INSTANCE Counter\nInit == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run(&format!("nested_by_{by}"), "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{by}: {text}");
+    }
+}
+
 /// A step whose values cannot be compared is an error, with `[A]_v` as with `--check-refinement`,
 /// and a value that denotes the same at each level does not change.
 #[test]

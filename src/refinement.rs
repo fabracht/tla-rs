@@ -11,12 +11,13 @@
 //! leave the abstract image unchanged (a stutter step the abstract spec cannot
 //! observe).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
-    Definitions, EvalError, after_step_from, eval, resolved_instance_def_names,
-    resolved_instance_vars,
+    Definitions, EvalError, after_step_from, eval, free_names, resolved_instance_def_names,
+    resolved_instance_vars, uses_run_dependent_builtin,
 };
 use crate::intern::primed_name;
 
@@ -32,6 +33,58 @@ fn is_init_name(name: &str) -> bool {
 
 fn is_next_name(name: &str) -> bool {
     name == "Next" || (name.ends_with("Next") && is_module_prefix(&name[..name.len() - 4]))
+}
+
+/// The variables whose values an abstract `module` with these `definitions` observes: its own,
+/// and of those that a module around it declares the ones that its `Init` or `Next` uses. All of
+/// them if these use a name that is not known here, or a constant for which `given`, the `WITH`
+/// of the instance, does not have an expression without names that has one value in a run.
+pub(crate) fn observed_variables(
+    module: &Spec,
+    definitions: &Definitions,
+    given: &[(Arc<str>, Expr)],
+) -> Vec<Arc<str>> {
+    let Some(scope) = &module.nested else {
+        return module.vars.clone();
+    };
+    let is_around = |name: &Arc<str>| scope.captured.contains(name);
+    let used = names_used(definitions, |name| is_init_name(name) || is_next_name(name));
+    let is_fixed = |constant: &Arc<str>| {
+        given
+            .iter()
+            .filter(|(target, _)| target == constant)
+            .any(|(_, value)| {
+                free_names(value, &[]).is_empty() && !uses_run_dependent_builtin(value, definitions)
+            })
+    };
+    let is_known = |name: &Arc<str>| {
+        definitions.contains_key(name)
+            || module.vars.contains(name)
+            || (module.constants.contains(name) && !is_around(name) && is_fixed(name))
+    };
+    let all_known = used.iter().all(is_known);
+    module
+        .vars
+        .iter()
+        .filter(|var| !is_around(var) || !all_known || used.contains(*var))
+        .cloned()
+        .collect()
+}
+
+/// The names that the definitions for which `is_start` holds use, directly or through other
+/// `definitions`.
+fn names_used(definitions: &Definitions, is_start: impl Fn(&str) -> bool) -> BTreeSet<Arc<str>> {
+    let starts = definitions.keys().filter(|name| is_start(name));
+    let mut pending: Vec<Arc<str>> = starts.cloned().collect();
+    let mut used = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if used.insert(name.clone())
+            && let Some((params, body)) = definitions.get(&name)
+        {
+            pending.extend(free_names(body, params));
+        }
+    }
+    used
 }
 
 /// Pick the abstract module's `Init`/`Next` operator: prefer the exact canonical
@@ -62,7 +115,7 @@ fn select_op(
 /// A resolved refinement target: the abstract `Init`/`Next` operators reached
 /// through `alias`, and the refinement mapping used to detect stutter steps.
 ///
-/// `mapping` covers *every* abstract variable, not only the `WITH` clauses: an
+/// `mapping` covers *every* abstract variable ([`observed_variables`]), not only the `WITH` clauses: an
 /// abstract variable omitted from `WITH` takes TLA+'s implicit same-name
 /// substitution (abstract `v` ← concrete `v`), and a stutter must hold the whole
 /// abstract image fixed, so those implicit identity mappings must be compared too.
