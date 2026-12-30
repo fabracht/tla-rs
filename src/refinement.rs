@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
-    Definitions, EvalError, at_next_level, eval, resolved_instance_def_names,
+    Definitions, EvalError, at_next_level, eval, has_variable, resolved_instance_def_names,
     resolved_instance_vars,
 };
 use crate::intern::primed_name;
@@ -32,6 +32,29 @@ fn is_init_name(name: &str) -> bool {
 
 fn is_next_name(name: &str) -> bool {
     name == "Next" || (name.ends_with("Next") && is_module_prefix(&name[..name.len() - 4]))
+}
+
+/// The variables whose values an abstract `module` with these `definitions` observes: its own,
+/// and of those that a module around it declares the ones that occur in its `Init` or `Next`.
+pub(crate) fn observed_variables(module: &Spec, definitions: &Definitions) -> Vec<Arc<str>> {
+    let is_around = |var: &Arc<str>| {
+        module
+            .nested
+            .as_ref()
+            .is_some_and(|scope| scope.captured.contains(var))
+    };
+    let occurs = |var: &Arc<str>| {
+        definitions
+            .iter()
+            .filter(|(name, _)| is_init_name(name) || is_next_name(name))
+            .any(|(_, (_, body))| has_variable(body, var, definitions))
+    };
+    module
+        .vars
+        .iter()
+        .filter(|var| !is_around(var) || occurs(var))
+        .cloned()
+        .collect()
 }
 
 /// Pick the abstract module's `Init`/`Next` operator: prefer the exact canonical
@@ -62,7 +85,7 @@ fn select_op(
 /// A resolved refinement target: the abstract `Init`/`Next` operators reached
 /// through `alias`, and the refinement mapping used to detect stutter steps.
 ///
-/// `mapping` covers *every* abstract variable, not only the `WITH` clauses: an
+/// `mapping` covers *every* abstract variable ([`observed_variables`]), not only the `WITH` clauses: an
 /// abstract variable omitted from `WITH` takes TLA+'s implicit same-name
 /// substitution (abstract `v` ← concrete `v`), and a stutter must hold the whole
 /// abstract image fixed, so those implicit identity mappings must be compared too.

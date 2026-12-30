@@ -1910,6 +1910,16 @@ pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions
     refers_to_state(expr, defs, &|e| reads_state_itself(e, vars, false))
 }
 
+/// Whether `var` occurs in `expr` or in a definition it uses. A call to an unknown operator
+/// counts as an occurrence.
+pub(crate) fn has_variable(expr: &Expr, var: &Arc<str>, defs: &Definitions) -> bool {
+    refers_to_state(expr, defs, &|part| match part {
+        Expr::Var(name) | Expr::Prime(name) => name == var,
+        Expr::Unchanged(names) => names.contains(var),
+        _ => false,
+    })
+}
+
 /// [`reads_variables`], where a call to an unknown operator, such as one of an instance
 /// with parameters, is not counted.
 pub(crate) fn is_seen_to_read_variables(
