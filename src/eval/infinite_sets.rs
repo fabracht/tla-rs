@@ -1298,7 +1298,6 @@ mod tests {
     fn value(source: &str) -> Result<Value> {
         let mut env = Env::new();
         crate::stdlib::load_builtins(&mut env);
-        crate::stdlib::load_module("Integers", &mut env);
         let expr = crate::parser::parse_expr(source).expect("an expression");
         eval(&expr, &mut env, &Definitions::new())
     }

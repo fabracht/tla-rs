@@ -611,6 +611,7 @@ fn format_expr(expr: &Expr) -> String {
         Expr::Lit(Value::Bool(false)) => "FALSE".to_string(),
         Expr::Lit(Value::Int(n)) => n.to_string(),
         Expr::Lit(Value::Str(s)) => crate::ast::quote_string(s),
+        Expr::Lit(value) => crate::checker::format_value(value),
         Expr::Var(name) => crate::config::with_target_names(name),
         Expr::Prime(name) => format!("{}'", crate::config::with_target_names(name)),
         Expr::Eq(l, r) => format!("{} = {}", format_expr(l), format_expr(r)),

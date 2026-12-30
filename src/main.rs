@@ -20,7 +20,7 @@ use tla_checker::checker::{
 use tla_checker::config::{
     apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
     override_operators_without_cfg, parse_cfg, parse_constant_value, read_module_specifications,
-    split_top_level,
+    split_top_level, with_operator_value,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
@@ -297,6 +297,7 @@ fn run_sweep(
         let label = format_value_short(val);
         let mut domains = base_domains.clone();
         domains.insert(sweep_name.into(), val.clone());
+        let spec = &with_operator_value(spec, sweep_name, val);
 
         println!("  {}={} ...", sweep_name, label);
         let result = check(spec, &domains, config);
@@ -1052,6 +1053,11 @@ fn main() -> ExitCode {
     {
         constants.retain(|(name, _)| name != swept);
     }
+    let swept_first = sweep
+        .iter()
+        .filter(|(name, _)| spec.constants.contains(name) || matches!(name.as_ref(), "Nat" | "Int"))
+        .filter_map(|(name, values)| Some((name.clone(), values.first()?.clone())));
+    let given_constants: Vec<_> = constants.iter().cloned().chain(swept_first).collect();
     let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
         let cfg_input = match fs::read_to_string(cfg_file) {
@@ -1086,11 +1092,6 @@ fn main() -> ExitCode {
             })
             .map(|(_, target)| target.clone())
             .collect();
-        let swept = sweep
-            .iter()
-            .filter(|(name, _)| spec.constants.contains(name))
-            .filter_map(|(name, values)| Some((name.clone(), values.first()?.clone())));
-        let given_constants: Vec<_> = constants.iter().cloned().chain(swept).collect();
         spec = match override_operators(
             &tlc_cfg,
             spec,
@@ -1132,7 +1133,7 @@ fn main() -> ExitCode {
             spec,
             &input,
             Some(Path::new(&spec_path)),
-            &constants,
+            &given_constants,
         ) {
             Ok(spec) => spec,
             Err(e) => {

@@ -630,7 +630,7 @@ fn a_value_for_the_natural_numbers_does_not_import_them() {
     for arguments in [["-c", "Nat={0}"], ["--config", "Valued.cfg"]] {
         let output = tla_in(&dir, &arguments);
         assert!(
-            output.contains("undefined variable `Nat`"),
+            output.contains("Unknown operator `Nat`"),
             "{arguments:?}: {output}"
         );
     }

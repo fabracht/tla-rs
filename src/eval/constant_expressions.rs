@@ -1903,11 +1903,10 @@ mod tests {
         });
     }
 
-    /// How often `expr` was evaluated for `uses` uses of it, with `Nat` bound.
-    fn evaluations_with_nat(expr: &Expr, defs: &Definitions, uses: usize) -> usize {
+    /// How often `expr` was evaluated for `uses` uses of it.
+    fn evaluations_of(expr: &Expr, defs: &Definitions, uses: usize) -> usize {
         let count = Cell::new(0);
         let mut env = Env::new();
-        crate::stdlib::load_module("Naturals", &mut env);
         let _run = keep_constant_expressions([expr], defs);
         with_state_vars(&[], || {
             for _ in 0..uses {
@@ -1973,8 +1972,12 @@ mod tests {
     #[test]
     fn a_filter_and_a_function_are_kept() {
         let defs = Definitions::from([(name("F"), definition(least_above_five(up_to(9))))]);
-        for expr in [those_in(up_to(9)), above(var("Nat")), at_one("F")] {
-            assert_eq!(evaluations_with_nat(&expr, &defs, 4), 2, "{expr:?}");
+        for expr in [
+            those_in(up_to(9)),
+            above(Expr::Lit(Value::IntSet(crate::ast::IntDomain::Nat))),
+            at_one("F"),
+        ] {
+            assert_eq!(evaluations_of(&expr, &defs, 4), 2, "{expr:?}");
         }
     }
 }

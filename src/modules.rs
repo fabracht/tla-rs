@@ -1154,6 +1154,26 @@ impl ModuleRegistry {
         imported
     }
 
+    /// Whether `module` sees a meaning of the standard operator `name` through a module that it
+    /// or, for a nested one, a module around it imports.
+    pub(crate) fn imports(&mut self, module: &Spec, name: &str, base_path: &Path) -> bool {
+        let name: Arc<str> = name.into();
+        let around = module.nested.as_deref();
+        let written: Vec<InstanceDecl> = module
+            .instances
+            .iter()
+            .filter(|inst| inst.is_written())
+            .cloned()
+            .collect();
+        let symbols = self.imported_symbols(&module.extends, around, &written, base_path);
+        let is_given = |names: &ScopeNames| names.contains(&name);
+        symbols.contains_key(&name)
+            || is_given(&self.imported_names(&module.extends, &written, base_path))
+            || around.is_some_and(|scope| {
+                is_given(&self.imported_names(&scope.extends, &scope.instances, base_path))
+            })
+    }
+
     /// The [`redefinable_names`] that `module` shows to those importing it.
     fn shown_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> Arc<ShownSymbols> {
         if let Some(known) = self.symbols.get(module) {
@@ -1175,7 +1195,9 @@ impl ModuleRegistry {
             return ShownSymbols::default();
         };
         let own: BTreeMap<Arc<str>, bool> = redefinable_names()
-            .filter(|key| loaded.definition_sites.contains_key(key))
+            .filter(|key| {
+                loaded.definition_sites.contains_key(key) || loaded.theorem_names.contains(key)
+            })
             .map(|key| (key.clone(), loaded.defines_local(&key)))
             .collect();
         let (extends, instances) = (loaded.extends.clone(), loaded.instances.clone());
@@ -1203,7 +1225,7 @@ impl ModuleRegistry {
             .map(|(_, symbol, _)| infix_key(symbol))
             .chain(
                 parser::standard_names()
-                    .filter(|name| crate::stdlib::defining_module(name) == Some(module))
+                    .filter(|name| crate::stdlib::definition_seen_through(module, name).is_some())
                     .map(crate::intern::intern),
             )
             .collect();
@@ -2073,6 +2095,18 @@ fn nested_module_paths(name: &str, module: &Spec) -> Vec<Arc<str>> {
             let deeper = nested_module_paths(&path, nested);
             std::iter::once(path).chain(deeper)
         })
+        .collect()
+}
+
+/// The modules that `spec`, read from `source_path`, imports or holds nested.
+pub(crate) fn modules_of(spec: &Spec, source_path: &Path) -> Vec<Arc<str>> {
+    let imported = spec.instances.iter().map(|inst| &inst.module_name);
+    let nested = nested_module_paths(&writer_name(spec, source_path), spec);
+    spec.extends
+        .iter()
+        .chain(imported)
+        .cloned()
+        .chain(nested)
         .collect()
 }
 
@@ -5375,7 +5409,6 @@ fn standard_definitions(
         }
     };
     let named = parser::standard_names()
-        .chain(["Nat", "Int"])
         .filter(|name| {
             crate::stdlib::defining_module(name).is_some_and(|module| {
                 modules.contains(module) && (module != "TLC" || registry.selects_operator(name))

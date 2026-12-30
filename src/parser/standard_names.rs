@@ -24,11 +24,16 @@ pub(super) fn name_qualified(tokens: &mut [Spanned<Token>]) -> BTreeSet<Arc<str>
         if is_qualified && let Some((name, _)) = builtin_operator(&tokens[at].value) {
             qualified.insert(name.into());
         }
-        if is_qualified || is_substituted || names_module(tokens, at) {
+        if is_qualified || is_substituted || names_module(tokens, at) || is_label(tokens, at) {
             name_token(&mut tokens[at].value);
         }
     }
     qualified
+}
+
+/// Whether the name at `at` is a label, `Len :: e` or `Len(i) :: e`.
+fn is_label(tokens: &[Spanned<Token>], at: usize) -> bool {
+    is_name(&tokens[at].value) && *value_at(tokens, after_group(tokens, at + 1)) == Token::LabelSep
 }
 
 /// Whether the standard operator's name at `at` is that of a module, in its header or where it is
@@ -125,6 +130,24 @@ pub(super) fn name_own(
     named
 }
 
+/// `Nat` and `Int`, if the module around all nested ones uses them as the standard sets.
+pub(super) fn used_sets(
+    tokens: &[Spanned<Token>],
+    bounds: &[NestedModuleBound],
+) -> Vec<&'static str> {
+    let nested = module_ranges(bounds);
+    let is_used = |set: &Token| {
+        tokens.iter().any(|token| {
+            token.value == *set && !nested.iter().any(|range| range.contains(&token.span.start))
+        })
+    };
+    [Token::Nat, Token::Integers]
+        .iter()
+        .filter(|set| is_used(set))
+        .filter_map(|set| builtin_operator(set).map(|(name, _)| name))
+        .collect()
+}
+
 /// The offset of each `INSTANCE` without a name.
 fn unnamed_instances(tokens: &[Spanned<Token>]) -> Vec<u32> {
     tokens
@@ -209,8 +232,15 @@ impl OwnNames {
                     let declared = declared_names(tokens, at + 1);
                     own.add(tokens, declared, open_lets == 0);
                 }
-                Token::Exists | Token::Forall | Token::Choose | Token::Lambda => {
+                Token::Exists | Token::Forall | Token::Choose | Token::Lambda | Token::Take => {
                     own.add(tokens, bound_names(tokens, at + 1), false);
+                }
+                Token::CustomOp(symbol) if matches!(&**symbol, "\\EE" | "\\AA") => {
+                    own.add(tokens, bound_names(tokens, at + 1), false);
+                }
+                Token::New => own.add(tokens, [at + 1], false),
+                Token::Ident(kind) if matches!(&**kind, "STATE" | "ACTION" | "TEMPORAL") => {
+                    own.add(tokens, [at + 1], false);
                 }
                 Token::LBracket if opens_function(tokens, at) => {
                     own.add(tokens, bound_names(tokens, at + 1), false);

@@ -52,7 +52,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 | `lazy_value.rs` | `LazySet` and `LazyFunction`: the other sets and functions built from an infinite set, held as their parts |
 | `substitution.rs` | `substitute_expr` (capture-avoiding, renames bound variables via `fresh_name`) `apply_substitutions` for `INSTANCE ... WITH`, and `prime_distribute`, which pushes a prime into an expression for the parser and for a primed instance substitution |
 | `standard_operators.rs` | What each infix operator of a standard module stands for, and what an instance of a standard module applies |
-| `stdlib.rs` | Built-in modules: `BOOLEAN`, `STRING`, `Nat`, `Int`; recognizes `Naturals`, `Integers`, `Sequences`, `FiniteSets`, `TLC`, `Bags`, `Bits` as standard modules (their operators are `Expr` variants handled by the parser and evaluator) |
+| `stdlib.rs` | Built-in sets `BOOLEAN` and `STRING`; recognizes `Naturals`, `Integers`, `Sequences`, `FiniteSets`, `TLC`, `Bags`, `Bits` as standard modules (their operators are `Expr` variants handled by the parser and evaluator) |
 | `level.rs` | `LevelAnalysis`: constant/state/action/temporal level of an expression, as SANY (`exact`) and as TLC's coarser bound (`bound`) |
 | `liveness.rs` | `FairnessTable` (WF/SF enabledness and occurrence, Emerson–Lei `fair_components`, `witness_cycle`) and the legacy property-shape checks (`find_violation`) |
 | `ltl.rs` | `ltl::Builder`: TLA+ temporal formula → negation-normal-form `Ltl` over an `AtomTable` |

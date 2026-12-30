@@ -16,7 +16,7 @@ use crate::config::{
 use crate::demo::{self, Beat, BeatReport, Manifest, run_beat};
 use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
-use crate::parser::{parse_expr, parse_root};
+use crate::parser::{ParseError, parse_expr_about, parse_root};
 use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario_for};
 
 use super::SCHEMA_VERSION;
@@ -38,6 +38,7 @@ pub struct LoadedSpec {
     pub spec_path: PathBuf,
     pub checker_config: CheckerConfig,
     pub warnings: Vec<ParseWarning>,
+    unparsed_constraint: Option<ParseError>,
 }
 
 pub struct FailedLoad {
@@ -59,6 +60,7 @@ struct ConfiguredSpec {
     domains: Env,
     checker_config: CheckerConfig,
     warnings: Vec<String>,
+    unparsed_constraint: Option<ParseError>,
 }
 
 pub fn prepare(
@@ -82,7 +84,7 @@ fn prepare_constrained(
     config_path: Option<&str>,
     user_constants: &BTreeMap<String, String>,
     liveness_engine: LivenessEngine,
-    state_constraint: Option<Expr>,
+    state_constraint: Option<&str>,
 ) -> Result<LoadedSpec, FailedLoad> {
     crate::intern::clear();
     let path = PathBuf::from(spec_path);
@@ -137,6 +139,7 @@ fn prepare_constrained(
                 spec_path: path,
                 checker_config: configured.checker_config,
                 warnings,
+                unparsed_constraint: configured.unparsed_constraint,
             })
         }
         Err(error) => Err(FailedLoad { error, warnings }),
@@ -152,7 +155,7 @@ fn configure(
     config_path: Option<&str>,
     user_constants: &BTreeMap<String, String>,
     liveness_engine: LivenessEngine,
-    mut state_constraint: Option<Expr>,
+    state_constraint: Option<&str>,
 ) -> Result<ConfiguredSpec, StructuredError> {
     let mut warnings = Vec::new();
     let mut domains = Env::new();
@@ -162,6 +165,13 @@ fn configure(
         liveness_engine,
         ..CheckerConfig::default()
     };
+
+    let mut unparsed_constraint = None;
+    let mut read_constraint = |spec: &Spec| {
+        let read = parse_expr_about(state_constraint?, spec);
+        read.map_err(|error| unparsed_constraint = Some(error)).ok()
+    };
+    let mut constraint;
 
     let cli_constants: Vec<(Arc<str>, crate::ast::Value)> = user_constants
         .iter()
@@ -191,11 +201,14 @@ fn configure(
             .map_err(|e| StructuredError::config(format!("cfg parse error: {}", e)))?;
         spec = override_operators(&cfg_parsed, spec, contents, Some(path), &cli_constants)
             .map_err(|e| StructuredError::config(format!("cfg apply error: {}", e)))?;
-        if let Some(Expr::Var(name)) = &state_constraint
+        constraint = read_constraint(&spec);
+        if let Some(Expr::Var(name)) = &constraint
             && names_a_definition(&spec, name)
         {
-            cfg_parsed.constraints.push(name.clone());
-            state_constraint = None;
+            cfg_parsed
+                .constraints
+                .push(crate::ast::written_name(name).as_ref().into());
+            constraint = None;
         }
         warnings = apply_config(
             &cfg_parsed,
@@ -210,11 +223,12 @@ fn configure(
     } else {
         spec = override_operators_without_cfg(spec, contents, Some(path), &cli_constants)
             .map_err(|e| StructuredError::config(format!("constants: {}", e)))?;
-        if let Some(Expr::Var(name)) = &state_constraint {
+        constraint = read_constraint(&spec);
+        if let Some(Expr::Var(name)) = &constraint {
             leave_out_invariants(&mut spec, std::slice::from_ref(name));
         }
     }
-    if let Some(expr) = state_constraint {
+    if let Some(expr) = constraint {
         checker_config.state_constraints.push(expr);
         checker_config.state_constraint_names.push(None);
     }
@@ -230,6 +244,7 @@ fn configure(
         domains,
         checker_config,
         warnings,
+        unparsed_constraint,
     })
 }
 
@@ -383,21 +398,12 @@ pub fn check_spec(input: &CheckSpecInput) -> CheckSpecOutput {
 }
 
 fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
-    let (state_constraint, unparsed_constraint) = match input
-        .state_constraint
-        .as_deref()
-        .map(parse_expr)
-        .transpose()
-    {
-        Ok(constraint) => (constraint, None),
-        Err(error) => (None, Some(error)),
-    };
     let mut loaded = match prepare_constrained(
         &input.spec_path,
         input.config_path.as_deref(),
         &input.constants,
         liveness_engine(input.liveness_engine),
-        state_constraint,
+        input.state_constraint.as_deref(),
     ) {
         Ok(loaded) => loaded,
         Err(failed) => {
@@ -453,7 +459,9 @@ fn check_spec_of_one_check(input: &CheckSpecInput) -> CheckSpecOutput {
         }
     }
 
-    if let (Some(source), Some(error)) = (&input.state_constraint, unparsed_constraint) {
+    if let (Some(source), Some(error)) =
+        (&input.state_constraint, loaded.unparsed_constraint.take())
+    {
         let source = Source::new("<state_constraint>".to_string(), source.clone());
         let span = error
             .span
