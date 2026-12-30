@@ -268,25 +268,60 @@ fn the_first_instance_counts_across_modules() {
 /// Another instance of the name, for a module of its own or with parameters, is refused.
 #[test]
 fn another_instance_of_an_imported_name_is_refused() {
-    for (name, extends, body) in [
-        ("module", "Holder", "Foo == INSTANCE Other WITH c <- 2"),
+    for (name, extends, body, place) in [
+        (
+            "module",
+            "Holder",
+            "Foo == INSTANCE Other WITH c <- 2",
+            "in module Holder",
+        ),
         (
             "parameters",
             "Holder",
             "Foo(k) == INSTANCE Given WITH c <- k",
+            "in module Holder",
         ),
         (
             "nested",
             "Integers",
             "Foo == INSTANCE Given WITH c <- 1\n---- MODULE Inner ----\n\
              Foo == INSTANCE Plain\n====\nJ == INSTANCE Inner\nASSUME J!Foo!Value = 9",
+            "in a module around this one",
         ),
     ] {
         let (code, text) = check_extending(&format!("another_{name}"), extends, body);
         assert_eq!(code, Some(REFUSED), "{name}: {text}");
         assert!(
-            text.contains("multiple definitions of `Foo`"),
+            text.contains("multiple definitions of `Foo`") && text.contains(place),
             "{name}: {text}"
         );
+    }
+}
+
+/// The substitutions of an instance that does not count have to be right too.
+#[test]
+fn a_repeated_instance_has_its_substitutions_checked() {
+    let first = "Foo == INSTANCE Given WITH c <- 1";
+    for (kind, repeated, message) in [
+        (
+            "missing",
+            "Foo == INSTANCE Given",
+            "Substitution missing for symbol c",
+        ),
+        (
+            "illegal",
+            "Foo == INSTANCE Given WITH c <- 2, zz <- 3",
+            "'zz' is not a legal target",
+        ),
+    ] {
+        for (place, extends, body) in [
+            ("inside", "Integers", format!("{first}\n{repeated}")),
+            ("across", "Holder", repeated.to_owned()),
+        ] {
+            let name = format!("{kind}_{place}");
+            let (code, text) = check_extending(&name, extends, &body);
+            assert_eq!(code, Some(REFUSED), "{name}: {text}");
+            assert!(text.contains(message), "{name}: {text}");
+        }
     }
 }

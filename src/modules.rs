@@ -804,40 +804,41 @@ impl ModuleRegistry {
         if spec.instances.iter().all(|inst| inst.alias.is_none()) {
             return Ok(Vec::new());
         }
-        let mut before = self.imported_names(&spec.extends, &[], base_path).instances;
+        let mut before = self.imported_names(&spec.extends, &[], base_path);
         if let Some(scope) = &spec.nested {
-            before.extend(scope.instances.iter().cloned());
-            let around = self.imported_names(&scope.extends, &scope.instances, base_path);
-            before.extend(around.instances);
+            before.instances.extend(scope.instances.iter().cloned());
+            before.include(&self.imported_names(&scope.extends, &scope.instances, base_path));
         }
         let mut warnings = Vec::new();
         let mut kept = Vec::new();
         for inst in std::mem::take(&mut spec.instances) {
             let Some(alias) = &inst.alias else {
-                before.extend(
-                    self.exported_names(&inst.module_name, base_path)
-                        .instances
-                        .clone(),
-                );
+                before.include_definitions(&self.exported_names(&inst.module_name, base_path));
                 kept.push(inst);
                 continue;
             };
-            let Some(first) = before.iter().find(|first| first.alias == inst.alias) else {
+            let mut known = before.instances.iter();
+            let Some(first) = known.find(|first| first.alias == inst.alias) else {
                 kept.push(inst);
                 continue;
             };
             let (line, column) = inst.site;
+            let place = match before.origins.get(alias) {
+                Some(module) => format!("in module {}", shown_path(module)),
+                None => format!("in a module around this one, on line {}", first.site.0),
+            };
             if first.module_name != inst.module_name || first.params.len() != inst.params.len() {
                 return Err(format!(
-                    "multiple definitions of `{alias}` (line {line}, column {column}): a module \
-                     around or imported by this one defines it"
+                    "multiple definitions of `{alias}` (line {line}, column {column}): the first \
+                     one is {place}"
                 ));
             }
             warnings.push(format!(
-                "`{alias}` (line {line}, column {column}) is an instance of `{}` in a module \
-                 around or imported by this one already; the first one counts",
+                "`{alias}` (line {line}, column {column}) is an instance of `{}` already, {place}; \
+                 the first one counts",
                 inst.module_name
             ));
+            spec.written_names.repeated.push(inst);
         }
         spec.instances = kept;
         Ok(warnings)
@@ -2113,6 +2114,24 @@ fn standard_operator(name: &Arc<str>, module: &Spec) -> Option<Expr> {
     ))
 }
 
+/// `module` with the instances it leaves out as repeated.
+fn with_repeated_instances(module: &Spec) -> std::borrow::Cow<'_, Spec> {
+    if module.written_names.repeated.is_empty() {
+        return std::borrow::Cow::Borrowed(module);
+    }
+    let mut written = module.clone();
+    written
+        .instances
+        .extend(module.written_names.repeated.iter().cloned());
+    std::borrow::Cow::Owned(written)
+}
+
+/// The path of a module, `M!N`, as messages show it.
+fn shown_path(path: &str) -> String {
+    let names: Vec<&str> = path.rsplit('!').collect();
+    names.join(" in ")
+}
+
 /// SANY's errors for an `INSTANCE` in `spec`, or in a module it reaches, whose `WITH` names
 /// what the instanced module does not declare or names it twice, or that leaves out what
 /// is not visible where the `INSTANCE` is written either.
@@ -2121,9 +2140,10 @@ fn reject_wrong_substitutions(
     source_path: &Path,
     resolver: &mut InstanceResolver,
 ) -> Result<(), String> {
-    let declarations = resolver.instanced_declarations(&spec.instances);
-    let missing = missing_substitutions(spec, source_path, &declarations)?;
-    resolver.reject_missing(spec, source_path, &missing)?;
+    let written = with_repeated_instances(spec);
+    let declarations = resolver.instanced_declarations(&written.instances);
+    let missing = missing_substitutions(&written, source_path, &declarations)?;
+    resolver.reject_missing(&written, source_path, &missing)?;
     let nested = spec
         .nested_modules
         .values()
@@ -2142,21 +2162,17 @@ fn reject_wrong_substitutions(
             continue;
         };
         pending.extend(referenced_modules(module));
-        if module.instances.is_empty() {
+        if module.instances.is_empty() && module.written_names.repeated.is_empty() {
             continue;
         }
-        let instances = module.instances.clone();
-        let declarations = resolver.instanced_declarations(&instances);
+        let module = with_repeated_instances(module).into_owned();
+        let declarations = resolver.instanced_declarations(&module.instances);
         let path = resolver
             .registry
             .find_module(&name, &spec_path)
             .map_err(|error| error.describe(&name))?;
-        let Some(module) = resolver.registry.get(&name) else {
-            continue;
-        };
-        let missing = missing_substitutions(module, &path, &declarations)?;
+        let missing = missing_substitutions(&module, &path, &declarations)?;
         if !missing.is_empty() {
-            let module = module.clone();
             resolver.reject_missing(&module, &path, &missing)?;
         }
     }
