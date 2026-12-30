@@ -294,6 +294,38 @@ fn a_step_changes_the_level_in_a_refinement() {
     }
 }
 
+/// A step whose values cannot be compared is an error, with `[A]_v` as with `--check-refinement`,
+/// and a value that denotes the same at each level does not change.
+#[test]
+fn a_step_between_values_that_cannot_be_compared_is_an_error() {
+    let step = "Init == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE";
+    for (name, given, expected) in [
+        ("kinds", "IF x = 1 THEN 1 ELSE \"a\"", EVALUATION_FAILS),
+        (
+            "function",
+            "[n \\in Nat |-> IF D > 0 THEN n ELSE 0]",
+            EVALUATION_FAILS,
+        ),
+        ("filter", "{n \\in Nat : n < 5 /\\ D > 0}", EVALUATION_FAILS),
+        ("constant", "[n \\in Nat |-> IF D > 0 THEN 1 ELSE 0]", HOLDS),
+        ("changing", "[n \\in Nat |-> n + D]", PROPERTY_VIOLATED),
+    ] {
+        let body = format!(
+            "D == TLCGet(\"level\")\nW == {given}\nI == INSTANCE Counter WITH y <- 1, s <- W\n\
+             {step}\nP == [][FALSE]_W\n====\n---- MODULE Counter ----\nEXTENDS Naturals\n\
+             VARIABLES y, s\nInit == y = 1 /\\ s = s\nNext == y' = y + 1 /\\ s' = s"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run(&format!("compared_{name}"), "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{name}: {text}");
+        for engine in ENGINES {
+            let name = format!("compared_{name}_property");
+            let (code, text) = run_with("PROPERTY P", &name, engine, &body, &[]);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
 /// A Boolean is written `TRUE` or `FALSE` (#633).
 #[test]
 fn a_boolean_is_printed_as_tla_writes_it() {

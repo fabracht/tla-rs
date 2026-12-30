@@ -205,7 +205,7 @@ impl RefinementSpec {
         for (_abstract_var, mapping) in &self.mapping {
             let before = eval(mapping, &mut env, defs)?;
             let after = at_next_level(|| eval(mapping, &mut successor_env, defs))?;
-            if before != after {
+            if !crate::eval::values_equal(&before, &after)? {
                 return Ok(false);
             }
         }
