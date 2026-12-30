@@ -109,7 +109,7 @@ pub(crate) use self::global_state::copy_let_instance;
 pub(crate) use self::global_state::definitions_of_instances;
 pub(crate) use self::global_state::is_instance_of_run;
 pub(crate) use self::global_state::{
-    EffectState, at_level, at_next_level, evaluate_trace_at, loaded_instances, loads_tlcext,
+    EffectState, after_step_from, at_level, evaluate_trace_at, loaded_instances, loads_tlcext,
     noting_search_reads, registers, set_registers, track_trace, with_state_vars, without_effects,
 };
 pub(crate) use self::global_state::{

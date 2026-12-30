@@ -156,6 +156,14 @@ pub(super) fn reads_level(expr: &Expr, defs: &Definitions) -> bool {
     })
 }
 
+/// Whether the value of `expr` depends on `Trace`, as [`reads_level`] on the level.
+pub(super) fn reads_trace(expr: &Expr, defs: &Definitions) -> bool {
+    let is_trace = |part: &Expr| matches!(part, Expr::TLCExt(TlcExtOperator::Trace, _));
+    finds_outside(expr, defs, &[], &is_trace, &|part| {
+        matches!(part, Expr::ReplacedConstant(..))
+    })
+}
+
 /// Whether `expr` can have different values, or an effect each time, for the copies of a
 /// state that one step generates. The level, the configuration and the `Trace` are the same
 /// for all of them, while a register, any other statistic, a random element and the time can
